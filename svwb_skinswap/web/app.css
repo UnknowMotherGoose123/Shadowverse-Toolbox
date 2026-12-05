@@ -950,7 +950,7 @@ img { user-select: none; -webkit-user-drag: none; }
 .plan-head { display: flex; align-items: center; gap: 12px; }
 .plan-head .settings-title { margin: 0; }
 .plan-head .dirty { margin-left: auto; font-size: 13px; }
-#planBack .back { transform: rotate(180deg); }
+#planBack .back, #morphBack .back { transform: rotate(180deg); }
 .plan-card h3 .plan-count { margin-left: 6px; font-size: 13px; font-weight: 500; color: var(--text3); }
 .pane-plan .plan-list { max-height: none; overflow: visible; gap: 10px; margin-right: 0; padding-right: 0; }
 .pane-plan .plan-row { grid-template-columns: 56px minmax(0, 1fr) 24px 56px minmax(0, 1fr) auto 32px; gap: 12px; padding: 10px 12px; border-radius: 12px; }
@@ -1037,6 +1037,65 @@ img { user-select: none; -webkit-user-drag: none; }
 .avatar-noimg { width: 72px; height: 76px; margin: 0 auto 2px; display: flex; align-items: center; justify-content: center; font-size: 10px; opacity: .5; border-radius: 6px; background: rgba(127,127,127,.12); }
 .avatar-costume-act { justify-content: flex-end; gap: 10px; margin-top: 2px; }
 .avatar-pick-text { font-size: 13px; opacity: .9; }
+.avatar-morph { margin: 6px 0 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line, rgba(255,255,255,.12)); }
+.avatar-morph-title { display: block; font-size: 13px; margin: 2px 0 4px; opacity: .9; }
+.avatar-morph .dialog-sub { font-size: 12px; margin: 0 0 6px; }
+.avatar-morph-row { flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.morph-search { width: 100%; max-width: 260px; margin: 0 0 6px; padding: 5px 9px; border-radius: 8px; font-size: 12px;
+  border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.2); color: inherit; }
+.morph-grid { max-height: 230px; }
+.emote-grid { display: flex; flex-wrap: wrap; gap: 6px; max-height: 190px; overflow: auto; padding: 4px; }
+.emote-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px 4px 6px; border-radius: 999px; cursor: pointer;
+  border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.2); color: inherit; font-size: 12px; }
+.emote-chip img { width: 22px; height: 22px; object-fit: contain; }
+.emote-chip:hover { border-color: rgba(255,255,255,.4); }
+.emote-chip.on { border-color: #e8c46a; box-shadow: 0 0 0 1px #e8c46a inset; color: #f3d892; }
+#morphAdd:disabled, #emoteAdd:disabled { opacity: .45; cursor: not-allowed; }
+.avatar-morph-row select { min-width: 0; max-width: 240px; }
+@media (max-width: 720px) { .avatar-morph-row select { max-width: none; flex: 1 1 40%; } }
+/* 配色选择（套装互换「显示成的配色」、无变身套装替换「③ 配色」）：游戏衣柜里每种配色的图 */
+.color-grid { max-height: none; }
+.color-thumb img { background: rgba(var(--fg-rgb), .04); border-radius: 6px; }
+.color-follow { font-size: 11px; opacity: .8; text-align: center; padding: 0 4px; }
+.avatar-pair-pic { display: inline-block; vertical-align: middle; margin-right: 6px; }
+.avatar-pair-pic img, .avatar-pair-pic .avatar-noimg { width: 30px; height: 32px; margin: 0; object-fit: contain; border-radius: 5px; font-size: 8px; }
+/* 无变身套装替换：乐园小人页的入口按钮 + 子页面里已设置的列表 */
+.morph-entry { display: flex; align-items: center; gap: 12px; width: 100%; margin: 6px 0 10px; padding: 12px 14px; text-align: left;
+  border-radius: 10px; border: 1px solid var(--line2); background: rgba(var(--fg-rgb), .04); color: inherit; cursor: pointer; font: inherit; }
+.morph-entry:hover { border-color: var(--gold); background: rgba(var(--fg-rgb), .07); }
+.morph-entry-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.morph-entry-main b { font-size: 14px; color: var(--gold-text, inherit); }
+.morph-entry-main small { font-size: 12px; opacity: .75; }
+.morph-entry-thumbs { display: flex; align-items: center; gap: 6px; flex: none; }
+.morph-entry-pair { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: rgba(var(--fg-rgb), .06); }
+.morph-entry-pair img, .morph-entry-pair .avatar-noimg { width: 34px; height: 36px; margin: 0; object-fit: contain; border-radius: 6px; font-size: 9px; }
+.morph-entry-more { font-size: 12px; opacity: .7; }
+.morph-entry-go { flex: none; width: 16px; height: 16px; opacity: .7; }
+.morph-list { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 4px; }
+.morph-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line2); background: rgba(var(--fg-rgb), .03); }
+.morph-item-pic { flex: none; width: 64px; height: 68px; display: flex; align-items: center; justify-content: center; border-radius: 8px; background: rgba(var(--fg-rgb), .05); overflow: hidden; }
+.morph-item-pic img { width: 100%; height: 100%; object-fit: contain; }
+.morph-item-pic .avatar-noimg { width: 100%; height: 100%; margin: 0; }
+.morph-item-t { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.morph-item-t small { font-size: 11px; opacity: .65; }
+.morph-item-t b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.morph-item .btn { flex: none; }
+/* 乐园小人和它的子页面内容很长，没有单独的列表区：整页滚动，各块保持原高度不被压扁 */
+#pane-avatar .dialog, #pane-morph .dialog { overflow-y: auto; }
+#pane-avatar .dialog > *, #pane-morph .dialog > *, #pane-morph .avatar-morph > * { flex-shrink: 0; }
+/* 套装、动作只有两三排：直接展开，免得滚轮先卡在小框里；上衣有一百多件，保留自己的滚动 */
+@media (min-width: 721px) {
+  #pane-avatar .avatar-thumbs, #pane-avatar .emote-grid, #pane-morph #morphCosGrid { max-height: none; overflow: visible; }
+}
+#morphOverlay .plan-head, #pane-morph .plan-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+#pane-morph .settings-title { margin: 0; }
+@media (max-width: 720px) {
+  .morph-entry-thumbs { display: none; }
+  .morph-item { gap: 6px; padding: 8px; }
+  .morph-item .home-arrow { display: none; }
+  .morph-item-t b { white-space: normal; word-break: break-all; }
+  .morph-item-pic { width: 52px; height: 56px; }
+}
 .avatar-parts { margin: 8px 0; font-size: 13px; }
 .avatar-parts summary { cursor: pointer; opacity: .8; margin-bottom: 6px; }
 .face-mark.frame-ok { background: rgba(212, 168, 74, .92); color: #2a1c05; }

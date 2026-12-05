@@ -35,7 +35,7 @@ from .core import (
 
 APP_ID = 'svwb-skinswap'
 APP_NAME = '影之诗工具箱'
-VERSION = '2.3.8'
+VERSION = '2.3.9'
 # 一代主战者（怀旧服）功能：发版默认隐藏入口；用户自用版需要打开（当前安装的 exe 里是 True）
 CLASSIC_ENABLED = True
 PREFERRED_PORT = 47321
@@ -1253,6 +1253,15 @@ class Backend:
         with open(p, 'rb') as f:
             return f.read()
 
+    def avatar_icon_bytes(self, kind, item_id):
+        """乐园上衣 / 动作图标（从游戏资源解出来，见 core.avatar_icon）。"""
+        if not self.sw or self.demo:
+            raise ApiError('没有游戏目录')
+        data = self.sw.avatar_icon(kind, item_id)
+        if not data:
+            raise ApiError('游戏里没有这个图标')
+        return data
+
     def avatar_payload(self):
         slots = self.sw.avatar_models() if self.sw and not self.demo else []
         try:
@@ -1266,8 +1275,15 @@ class Backend:
         # 旧配置里套装按模型名记，换成套装 ID（界面按 ID 显示名字）
         by_model = {c['model']: c['id'] for c in costumes}
         lst = [[s, by_model.get(a, a), by_model.get(b, b)] if s == 'costume' else [s, a, b] for s, a, b in self._avatar()]
+        try:
+            extras = self.sw.avatar_extras() if self.sw and not self.demo else {}
+        except Exception as ex:
+            self.log(f'读取乐园小人上衣/动作列表失败：{ex}', 'warn')
+            extras = {}
         return {'list': lst, 'applied': self._avatar_applied(), 'costumes': costumes,
-                'slots': [s for s in slots if s.get('slot') != 'costume'], 'thumbs': self.avatar_thumbs() if slots else {}}
+                'slots': [s for s in slots if s.get('slot') != 'costume'], 'thumbs': self.avatar_thumbs() if slots else {},
+                'tops': extras.get('tops') or [], 'emotes': extras.get('emotes') or [],
+                'dedicated': extras.get('dedicated') or [], 'intl': bool(self.sw and not self.demo and self.sw.is_intl())}
 
     def set_avatar(self, lst):
         if lst is None:
@@ -2331,6 +2347,21 @@ class Backend:
                 'label': f'自定义卡面：{self._card_name(cid_s)}',
                 'was': '',
             })
+        # 乐园小人（套装互换、无变身套装替换、专属动作）算一组
+        av_w, av_h = self._avatar(), self._avatar_applied()
+        if av_w or av_h:
+            def av_desc(lst):
+                n = {}
+                for x in lst:
+                    n[x[0]] = n.get(x[0], 0) + 1
+                parts = [f'{lab} {n[k]} 个' for k, lab in (('costume', '套装'), ('costcolor', '指定配色'),
+                                                          ('morph', '无变身套装替换'), ('emote', '专属动作')) if n.get(k)]
+                other = sum(v for k, v in n.items() if k not in ('costume', 'costcolor', 'morph', 'emote'))
+                parts += [f'外观 {other} 个'] if other else []
+                return '乐园小人：' + ('、'.join(parts) or '全部取消')
+            st = 'done' if av_w == av_h else 'new' if not av_h else 'changed' if av_w else 'remove'
+            out.append({'key': 'avatar', 'kind': 'avatar', 'status': st, 'label': av_desc(av_w or av_h),
+                        'was': av_desc(av_h) if st == 'changed' else ''})
         stale = bool(self.sw.logic_stale()) if self.sw else False
         return {'groups': out, 'stale': stale}
 
@@ -2341,7 +2372,7 @@ class Backend:
         self._require_idle()
         swaps = self._engine_swaps()
         self._sync_classic(self.sw)
-        if not swaps and not self._has_cards() and not self._classic_plan():
+        if not swaps and not self._has_cards() and not self._classic_plan() and not self._avatar():
             return self._start_task('revert', '还原', self._do_revert)
         art = self._card_art()
         sty = self._card_style()
@@ -2412,7 +2443,8 @@ class Backend:
         if self.demo:
             need = sorted(map(list, swaps)) != sorted(self.demo_applied)
             return need, ('替换方案有变化' if need else '没有变化')
-        if not swaps and not self._has_cards() and not self._applied_all() and not self._foil_scenes_applied():
+        if (not swaps and not self._has_cards() and not self._applied_all() and not self._foil_scenes_applied()
+                and not self._avatar() and not self._avatar_applied()):
             return False, '没有设置替换'
         return self.sw.needs_update(swaps)
 
@@ -2873,6 +2905,9 @@ class Handler(BaseHTTPRequestHandler):
                 if path == '/api/avatar_thumb':
                     nm = (qs.get('name') or [''])[0]
                     return self._send(200, b.avatar_thumb_bytes(nm), 'image/webp', {'Cache-Control': 'no-store'})
+                if path == '/api/avatar_icon':
+                    return self._send(200, b.avatar_icon_bytes((qs.get('kind') or [''])[0], (qs.get('id') or [''])[0]),
+                                      'image/png', {'Cache-Control': 'max-age=86400'})
                 if path == '/api/avatar':
                     return self._json(b.avatar_payload())
 

@@ -162,12 +162,37 @@ class _Asm:
             self.types.append((self.string(ns), self.string(name), ml))
         self.n_methods = rows[0x06]
         self.m_start, self.m_size, self.sidx = start[0x06], sizes[0x06], sidx
+        self.f_start, self.f_size, self.bidx, self.n_fields = start[0x04], sizes[0x04], bidx, rows[0x04]
 
     def method(self, row):
         """MethodDef 第 row 行：(名字, RVA)。"""
         q = self.m_start + (row - 1) * self.m_size
         nm = struct.unpack_from('<H' if self.sidx == 2 else '<I', self.raw, q + 8)[0]
         return self.string(nm), struct.unpack_from('<I', self.raw, q)[0]
+
+    def field(self, row):
+        """Field 第 row 行：(名字, 签名字节)。"""
+        if not 1 <= row <= self.n_fields:
+            raise HotfixError(f'字段行号 {row} 越界')
+        q = self.f_start + (row - 1) * self.f_size + 2
+        rd = lambda pos, n: struct.unpack_from('<H' if n == 2 else '<I', self.raw, pos)[0]
+        nm, sig = rd(q, self.sidx), rd(q + self.sidx, self.bidx)
+        sig_blob = b''
+        if '#Blob' in self.streams:
+            p = self.md + self.streams['#Blob'] + sig
+            b0 = self.raw[p]
+            if b0 & 0x80 == 0:
+                n, p = b0, p + 1
+            elif b0 & 0xC0 == 0x80:
+                n, p = ((b0 & 0x3F) << 8) | self.raw[p + 1], p + 2
+            else:
+                n, p = struct.unpack_from('>I', self.raw, p)[0] & 0x1FFFFFFF, p + 4
+            sig_blob = bytes(self.raw[p:p + n])
+        return self.string(nm), sig_blob
+
+    def method_flags(self, row):
+        """MethodDef 第 row 行的 Flags（0x10 = static）。"""
+        return struct.unpack_from('<H', self.raw, self.m_start + (row - 1) * self.m_size + 6)[0]
 
     def methods_of(self, ns, name):
         for i, (tns, tn, ml) in enumerate(self.types):
@@ -1489,8 +1514,8 @@ def analyze(raw):
     return out
 
 
-def copies(data_dir):
-    """所有 View.bytes 副本：安装包自带、StreamingAssets 补丁目录、LocalLow 补丁目录（老版本）；
+def copies(data_dir, name='View.bytes'):
+    """所有 View.bytes（或 name 指定的其它热更新程序集）副本：安装包自带、StreamingAssets 补丁目录、LocalLow 补丁目录（老版本）；
     手机版只有游戏下载后拷出来的 files/Hotfix/Android/Release（安装包里那份改不了，游戏优先用下载的新版）。"""
     cands = [os.path.join(data_dir, 'StreamingAssets', 'Hotfix', 'Release'),
              os.path.join(data_dir, 'StreamingAssets', 'Hotfix', 'Windows', 'Release'),
@@ -1503,8 +1528,8 @@ def copies(data_dir):
                                       'Hotfix', 'Windows', 'Release'))
     except Exception:
         pass
-    return [os.path.normpath(os.path.join(p, 'View.bytes')) for p in cands
-            if gamefs.FS.isfile(os.path.join(p, 'View.bytes'))]
+    return [os.path.normpath(os.path.join(p, name)) for p in cands
+            if gamefs.FS.isfile(os.path.join(p, name))]
 
 
 def _copy_ver(d):
@@ -1525,7 +1550,7 @@ def _active_copy(paths):
     if len(paths) <= 1:
         return paths[0] if paths else None
     norm = lambda s: s.replace('\\', '/').lower()
-    base = next((p0 for p0 in paths if norm(p0).endswith('/streamingassets/hotfix/release/view.bytes')), None)
+    base = next((p0 for p0 in paths if '/streamingassets/hotfix/release/' in norm(p0)), None)
     best = base
     bestv = _copy_ver(os.path.dirname(base)) if base else None
     for p0 in paths:

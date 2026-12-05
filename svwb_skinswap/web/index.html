@@ -641,7 +641,7 @@
   <div class="overlay" id="avatarOverlay" hidden>
     <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="avatarTitle">
       <h2 id="avatarTitle">乐园小人</h2>
-      <p class="dialog-sub">乐园里的变身套装：先在上面一排点你穿着的套装，再在下面一排点想让它显示成的套装，然后点「加入」。以后穿这套时，小人的模型、配色、体型和语音动作都会显示成另一套。名字和游戏里一致；标「未上架」的是游戏数据里有、但还没开放获取的套装。只改你电脑上的显示，改动自动保存，点右边的「一键替换」生效，「全部还原」恢复。</p>
+      <p class="dialog-sub">乐园里的变身套装：先在上面一排点你穿着的套装，再在下面一排点想让它显示成的套装，然后点「加入」。以后穿这套时，小人的模型、配色、体型、语音和专属动作都会显示成另一套。名字和游戏里一致；标「未上架」的是游戏数据里有、但还没开放获取的套装。只改你电脑上的显示，改动自动保存，点右边的「一键替换」生效，「全部还原」恢复。</p>
       <div class="avatar-costume" id="avatarCostume">
         <div class="avatar-costume-row">
           <b>穿着的套装</b>
@@ -651,9 +651,37 @@
           <b>显示成</b>
           <div class="avatar-thumbs" id="avatarDstGrid"></div>
         </div>
+        <div class="avatar-costume-row" id="avatarColorRow" hidden>
+          <b>显示成的配色</b>
+          <div class="avatar-thumbs color-grid" id="avatarColorGrid"></div>
+        </div>
         <div class="home-pick avatar-costume-act">
           <span class="avatar-pick-text" id="avatarPickText"></span>
           <button type="button" class="btn btn-gold btn-sm" id="avatarAdd">加入</button>
+        </div>
+      </div>
+      <button type="button" class="morph-entry" id="morphOpen">
+        <span class="morph-entry-main">
+          <b>无变身套装替换</b>
+          <small id="morphEntrySub">没有变身套装也能显示成套装样式：穿着指定上衣时变身</small>
+        </span>
+        <span class="morph-entry-thumbs" id="morphEntryThumbs"></span>
+        <svg class="ico morph-entry-go"><use href="#i-arrow"/></svg>
+      </button>
+      <div class="avatar-morph" id="avatarMorph">
+        <b class="avatar-morph-title">专属动作</b>
+        <p class="dialog-sub">专属动作要穿着那套衣服，游戏才会放进动作菜单。这里选一个你已经有的普通动作，让它播成某套的专属动作（动画、名字、音效都换）。只有你自己的屏幕上看得到，别人看到的还是原来的普通动作。上面「套装显示成别的套装」时，原套装的专属动作会自动跟着换，不用在这里设置。</p>
+        <div class="avatar-costume-row">
+          <b>① 要替换的普通动作（点一个）</b>
+          <div class="emote-grid" id="emoteSrcGrid"></div>
+        </div>
+        <div class="avatar-costume-row">
+          <b>② 播成的专属动作</b>
+          <div class="avatar-thumbs morph-grid" id="emoteDstGrid"></div>
+        </div>
+        <div class="home-pick avatar-costume-act">
+          <span class="avatar-pick-text" id="emotePickText"></span>
+          <button type="button" class="btn btn-gold btn-sm" id="emoteAdd">加入</button>
         </div>
       </div>
       <details class="avatar-parts" id="avatarParts">
@@ -669,7 +697,40 @@
       <div class="home-pairs" id="avatarList"></div>
       <div class="dialog-actions">
         <button class="btn btn-ghost" id="avatarClear" type="button">全部清空</button>
+        <button class="btn btn-gold" id="avatarApplyOnly" type="button" title="只重新替换乐园小人，其它替换保持游戏里现在的样子">只替换乐园小人</button>
       </div>
+    </div>
+  </div>
+
+  <!-- ================= 无变身套装替换（乐园小人的子页面） ================= -->
+  <div class="overlay" id="morphOverlay" hidden>
+    <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="morphTitle">
+      <div class="plan-head">
+        <button class="btn btn-ghost btn-sm" id="morphBack" type="button"><svg class="ico back"><use href="#i-arrow"/></svg>返回乐园小人</button>
+        <h2 id="morphTitle" class="settings-title">无变身套装替换</h2>
+      </div>
+      <div class="avatar-morph">
+        <p class="dialog-sub">先在乐园衣柜里穿上一件上衣（不要穿套装），在这里选同一件上衣和想变成的套装，加入后点「一键替换」或乐园小人页的「只替换乐园小人」。以后只要穿着这件上衣，小人就显示成这套变身套装；换别的上衣就恢复。只有你自己的屏幕上看得到，别人看到的还是原来的衣服；别的玩家穿同一件上衣，在你屏幕上也会变。会改一处游戏代码，「全部还原」时一起恢复。国际服不支持。</p>
+        <div class="avatar-costume-row">
+          <b>① 穿着的上衣（点一件）</b>
+          <input id="morphTopSearch" class="morph-search" type="text" placeholder="搜索上衣名字" spellcheck="false">
+          <div class="avatar-thumbs morph-grid" id="morphTopGrid"><div class="detected-loading"><div class="spinner"></div>正在读取上衣…</div></div>
+        </div>
+        <div class="avatar-costume-row">
+          <b>② 变成的套装</b>
+          <div class="avatar-thumbs morph-grid" id="morphCosGrid"></div>
+        </div>
+        <div class="avatar-costume-row" id="morphColorRow" hidden>
+          <b>③ 配色</b>
+          <div class="avatar-thumbs color-grid" id="morphColorGrid"></div>
+        </div>
+        <div class="home-pick avatar-costume-act">
+          <span class="avatar-pick-text" id="morphPickText"></span>
+          <button type="button" class="btn btn-gold btn-sm" id="morphAdd">加入</button>
+        </div>
+      </div>
+      <b class="avatar-morph-title">已设置的</b>
+      <div class="morph-list" id="morphList"></div>
     </div>
   </div>
 

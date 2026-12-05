@@ -9,6 +9,7 @@ import base64
 import functools
 import glob
 import hashlib
+import io
 import json
 import os
 import re
@@ -35,6 +36,7 @@ from . import wwise  # noqa: E402
 from . import spine  # noqa: E402
 from . import usm  # noqa: E402
 from . import hotfix  # noqa: E402
+from . import parkpatch  # noqa: E402   乐园小人「无变身套装替换」的代码补丁（Presentation.bytes）
 from . import hotfix_intl  # noqa: E402  国际服没有 Hotfix 程序集，异画补丁要打在 GameAssembly.dll 的原生代码上
 from . import gamefs  # noqa: E402   游戏目录的读写都经过它（手机版换成走 Shizuku 的实现）
 from . import intl  # noqa: E402     国际服：meta 是加密的，先解出一份普通 SQLite 副本再读
@@ -1456,6 +1458,11 @@ class SkinSwapper:
             self._mirror_drop(h)
         if self.state.get('hotfix'):
             reverted += self._code_patch().revert(self.state['hotfix'])
+        if not self.is_intl():
+            try:
+                reverted += parkpatch.revert(self.data_dir)
+            except Exception:
+                pass
         try:
             # 旧版（v2.3.4）先打异画补丁、后开 120 帧时，还原会把判断高级异画的入口弄坏（游戏打开牌组/手牌卡死），
             # 没有记录也查一遍所有代码副本，坏了就指回原版
@@ -1569,7 +1576,9 @@ class SkinSwapper:
             sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
             saved = {k: getattr(self, k) for k in ('classic', 'card_art', 'card_style', 'card_quiet',
                                                    'card_style_keepvoice', 'card_style_voice', 'card_faces',
-                                                   'custom_cards', 'foil_scenes')}
+                                                   'custom_cards', 'foil_scenes', 'avatar')}
+            if 'avatar' not in only:        # 乐园小人没选中：保持游戏里现在的样子
+                self.avatar = [tuple(x) for x in prev.get('avatar') or [] if len(x) == 3]
             self.classic = [x for x in prev_classic if f'skin:{x[0]}' not in only] + \
                            [(str(a), str(c)) for a, c in (saved['classic'] or []) if f'skin:{a}' in only]
             prev_custom = norm_custom_cards(prev.get('custom_cards'))
@@ -1770,6 +1779,30 @@ class SkinSwapper:
                 if home_voice and has_master:
                     report.append(f'主页插画：{len(home_voice)} 张原本没有语音（{"、".join(home_voice)}），'
                                   f'已改成直接播放来源插画的语音和台词')
+            park_rules = [] if self.is_intl() else self.park_rules()
+            if self.avatar_morph_rules() and self.is_intl():
+                report.append('乐园小人：国际服没有热更新代码，「无变身套装替换」这次没有生效')
+            if not self.is_intl():
+                try:
+                    n_pk, pk_bad, pk_skip = parkpatch.apply(self.data_dir, park_rules)
+                    for p0, why in pk_bad:
+                        report.append(f'乐园小人：认不出游戏代码 {p0}（{why}），「无变身套装替换」没生效')
+                    for p0, why in pk_skip:
+                        self.log(f'乐园小人：旧版本代码副本 {p0} 当前游戏不会加载，已跳过（{why}）')
+                    park_done = list(parkpatch.applied_rules(self.data_dir)) if park_rules else []
+                    n_m = sum(1 for r in park_done if r[0] == parkpatch.MORPH)
+                    n_f = sum(1 for r in park_done if r[0] == parkpatch.COLORFIX)
+                    if n_m:
+                        report.append(f'乐园小人：{n_m} 件上衣穿上后显示成变身套装（只有自己的屏幕上看得到）')
+                    if n_f:
+                        report.append(f'乐园小人：{n_f} 套套装换成了配色更少的套装，穿着对方没有的配色时自动改用默认配色（不会白模）')
+                except Exception as ex:
+                    park_done = []
+                    if park_rules:
+                        report.append(f'乐园小人：「无变身套装替换」写入游戏代码失败（{ex}）')
+            else:
+                park_done = []
+            self._park_done = park_done
             for h, (name, enc) in files.items():
                 p, bp = self._path(h), self._backup_path(h)
                 if not os.path.exists(bp):
@@ -1799,7 +1832,9 @@ class SkinSwapper:
                           'frame_gold': bool(self.frame_gold),
                           'names': {str(k): str(v) for k, v in (self.names or {}).items()},
                           'avatar': [list(x) for x in (self.avatar or [])]
-                          if MASTER_NAME in {v['name'] for v in written.values()} else [],
+                          if MASTER_NAME in {v['name'] for v in written.values()}
+                          or getattr(self, '_park_done', None) else [],
+                          'park': [list(x) for x in (getattr(self, '_park_done', None) or [])],
                           'classic': [list(x) for x in classic_done],
                           'classic_frames': bool(self.classic_frames),
                           'classic_noframe': self.classic_noframe_effective(classic_done),
@@ -2681,10 +2716,136 @@ class SkinSwapper:
     )
 
     # 变身套装（AvatarPartsCostume）每行：[0]套装 ID [1]模型名 [2]默认配色 [3]可选配色 [4][语音, 动作组]
-    # [5]图标 [6]性别骨架（1 男 2 女） [7]体型（1 S 2 M 3 L） [8]排序 [9]其它。
-    # 「A 显示成 B」：A 这一行除了自己的 ID、图标、排序，其余都换成 B 的——只换模型名的话，A 的配色序号在 B 里
+    # [5]专属动作 ID（AvatarEmoteMaster 里动作组 2 的那行，游戏叫 DedicatedEmoteId） [6]性别骨架（1 男 2 女）
+    # [7]体型（1 S 2 M 3 L） [8]排序 [9]其它。
+    # 「A 显示成 B」：A 这一行除了自己的 ID、专属动作、排序，其余都换成 B 的——只换模型名的话，A 的配色序号在 B 里
     # 可能没有（芙莉莲系列只有 1 种配色），男女骨架、体型也对不上，会加载失败或动作错乱。
+    # 专属动作 ID 不能换：乐园的动作菜单是服务器按 A 下发的（里面是 A 的专属动作 ID），客户端还拿它判断「这是不是
+    # 套装动作」。要播 B 的专属动作，是在动作表里把 A 的专属动作那行的动画换成 B 的（见 _rewrite_emotes）。
     COSTUME_COPY = (1, 2, 3, 4, 6, 7)
+    # 动作表（AvatarEmoteMaster）每行：[0]动作 ID [1]动作组（1 通用 2 套装专属） [2]动画名 an_{0}_cmn_emote_N
+    # [3]名字文字 [4]? [5]音效 [6..10]手持道具 [11]?。「X 播 Y」：X 这行的动画、名字、音效、道具换成 Y 的。
+    EMOTE_COPY = (2, 3, 5, 6, 7, 8, 9, 10)
+
+    def avatar_morph_rules(self):
+        """「无变身套装替换」规则：[(上衣 ID, 套装 ID, 配色)]。配置里记成 ['morph', 上衣 ID, '套装 ID:配色']。"""
+        out = []
+        for slot, src, dst in self.avatar or []:
+            if str(slot) != 'morph':
+                continue
+            try:
+                cos, _, col = str(dst).partition(':')
+                out.append((int(src), int(cos), int(col or 1)))
+            except ValueError:
+                continue
+        return [r[1:] for r in parkpatch.norm_rules([(parkpatch.MORPH, *x) for x in out])]
+
+    @staticmethod
+    def _costume_colors(r):
+        """套装行的全部配色编号（升序）。"""
+        lst = r[3] if isinstance(r[3], list) and r[3] else [r[2]]
+        try:
+            return sorted({int(x) for x in lst})
+        except (TypeError, ValueError):
+            return [1]
+
+    @staticmethod
+    def _costume_ncolor(r):
+        """套装行的配色数（可选配色是 1..N 的排列，取最大值）。"""
+        lst = r[3] if isinstance(r[3], list) and r[3] else [r[2]]
+        try:
+            return max(int(x) for x in lst)
+        except (TypeError, ValueError):
+            return 1
+
+    def park_rules(self, mm=None):
+        """Presentation.bytes 代码补丁的规则（见 parkpatch）：变身 (1, 上衣, 套装, 配色) + 配色修正 (2, 套装, 配色数, 默认配色)。
+        配色修正：套装 A 显示成配色更少的 B 时，穿着 B 没有的配色编号就改用 B 的默认配色，不再白模。"""
+        try:
+            mm = mm or self._master()
+            rows = self._costume_rows(mm) if mm and 'AvatarPartsCostume' in mm.header else []
+        except Exception:
+            rows = []
+        orig = {str(r[0]): r for r in rows}
+        eff = dict(orig)                              # 套装互换后每套实际显示的那行
+        for slot, src, dst in self.avatar or []:
+            if str(slot) == 'costume':
+                a, b = self._costume_key(rows, src), self._costume_key(rows, dst)
+                if a and b and a != b:
+                    eff[a] = orig[b]
+        out = []
+        # 用户指定的目标配色 ['costcolor', 套装A, 配色]：穿 A 时固定显示成这种配色（配色数记 0，见 parkpatch.norm_rules）
+        for slot, src, dst in self.avatar or []:
+            if str(slot) != 'costcolor':
+                continue
+            a = self._costume_key(rows, src)
+            e = eff.get(a) if a else None
+            try:
+                col = int(dst)
+            except ValueError:
+                continue
+            if e is not None and col in self._costume_colors(e):
+                out.append((parkpatch.COLORFIX, int(a), 0, col))
+        for tops, cos, col in self.avatar_morph_rules():
+            e = eff.get(str(cos))
+            if e is not None and not 1 <= col <= self._costume_ncolor(e):
+                col = int(e[2]) if isinstance(e[2], int) else 1
+            out.append((parkpatch.MORPH, tops, cos, col))
+        for a, r in orig.items():
+            e = eff[a]
+            if e is not r and self._costume_ncolor(e) < self._costume_ncolor(r):
+                d = int(e[2]) if isinstance(e[2], int) else 1
+                out.append((parkpatch.COLORFIX, int(a), self._costume_ncolor(e), d))
+        return list(parkpatch.norm_rules(out))
+
+    def _emote_map(self, mm):
+        """动作替换 {X: Y}：套装 A 显示成 B 时 A 的专属动作播 B 的；再加上用户指定的 ['emote', X, Y]（优先）。"""
+        if 'AvatarEmoteMaster' not in mm.header:
+            return {}
+        ids = {r[0] for r in mm.table('AvatarEmoteMaster') if r}
+        want = {}
+        if 'AvatarPartsCostume' in mm.header:
+            rows = self._costume_rows(mm)
+            ded = {str(r[0]): r[5] for r in rows}
+            for slot, src, dst in self.avatar or []:
+                if str(slot) != 'costume':
+                    continue
+                a, b = self._costume_key(rows, src), self._costume_key(rows, dst)
+                if a and b and a != b:
+                    x, y = ded.get(a), ded.get(b)
+                    if isinstance(x, int) and isinstance(y, int) and x > 0 and y > 0 and x != y and x in ids and y in ids:
+                        want[x] = y
+        for slot, src, dst in self.avatar or []:
+            if str(slot) != 'emote':
+                continue
+            try:
+                x, y = int(src), int(dst)
+            except ValueError:
+                continue
+            if x != y and x in ids and y in ids:
+                want[x] = y
+        return want
+
+    def _rewrite_emotes(self, mm):
+        want = self._emote_map(mm)
+        if not want:
+            return 0
+        rows = mm.table('AvatarEmoteMaster')
+        orig = {r[0]: list(r) for r in rows if r}
+        out, n = [], 0
+        for r in rows:
+            y = want.get(r[0]) if r else None
+            if y is not None and len(r) > max(self.EMOTE_COPY) and len(orig[y]) > max(self.EMOTE_COPY):
+                nr = list(r)
+                for i in self.EMOTE_COPY:
+                    nr[i] = orig[y][i]
+                out.append(nr)
+                n += 1
+            else:
+                out.append(r)
+        if n:
+            mm.set_table('AvatarEmoteMaster', out)
+        return n
 
     def _costume_rows(self, mm):
         return [r for r in mm.table('AvatarPartsCostume') if len(r) > 7 and isinstance(r[1], str)]
@@ -2710,9 +2871,10 @@ class SkinSwapper:
             if a and b and a != b:
                 want[a] = b
                 na, nb = (len(orig[k][3]) if isinstance(orig[k][3], list) else 1 for k in (a, b))
-                if nb < na:
+                if nb < na and self.is_intl():
                     # 游戏按「模型名 + 正在穿的配色编号」找贴图包（p2_<模型>_00N_packages）。要显示成的套装配色少，
-                    # 穿着第 nb+1 种以后的配色就找不到贴图，小人全白（2026-12-04 用户：c_zoe01 5 色 → c_fr01 1 色）。
+                    # 穿着第 nb+1 种以后的配色就找不到贴图，小人全白、眼睛没颜色（2026-12-04 用户：c_zoe01 5 色 → c_fr01 1 色）。
+                    # 国服由 parkpatch 的配色修正自动改成默认配色（见 park_rules），国际服没有热更新代码只能提醒
                     self.log(f'乐园小人：{orig[a][1]} 有 {na} 种配色，换成的 {orig[b][1]} 只有 {nb} 种。'
                              f'游戏里穿的如果是第 {nb + 1} 种及以后的配色，小人会因为找不到贴图显示成全白——'
                              f'请在乐园的衣柜里把这套的配色换成前 {nb} 种')     # core 的 log 只收一个参数
@@ -2732,6 +2894,127 @@ class SkinSwapper:
         mm.set_table('AvatarPartsCostume', out)
         return n
 
+    TOPS_ICON_DIR = 'UI/AvatarPartsIcon/tops/'
+    COSTUME_ICON_FMT = 'UI/AvatarPartsIcon/costume/icon_{}_{:03d}'     # 套装每种配色一张（衣柜里的图）
+    EMOTE_ICON_FMT = 'UI/EmoteIcon/utx_ic_mtv_emote_{:03d}'
+
+    def _tops_icons(self, rows=None):
+        """{上衣 ID: [图标资源名, ...]}（游戏衣柜里的图标 icon_<上衣>_<配色>，只列本地有的）。"""
+        rows = rows or self._rows()
+        out = {}
+        for k in rows:
+            if k.startswith(self.TOPS_ICON_DIR):
+                m = re.match(r'icon_(\d+)_(\d+)$', k[len(self.TOPS_ICON_DIR):])
+                if m:
+                    out.setdefault(m.group(1), []).append(k)
+        return out
+
+    def avatar_icon(self, kind, item_id):
+        """乐园界面用的小图标 PNG：kind='tops' 上衣（优先默认配色那张）、'emote' 动作。没有返回 None。
+        从游戏资源里解出来，缓存在 state_dir/avatar_icons。"""
+        item_id = str(item_id)
+        if kind == 'costume':                       # id = <套装>_<配色>
+            if not re.match(r'^\d{1,10}_\d{1,3}$', item_id):
+                return None
+        elif kind not in ('tops', 'emote') or not item_id.isdigit():
+            return None
+        cache = os.path.join(self.state_dir, 'avatar_icons', f'{kind}_{item_id}.png')
+        if os.path.isfile(cache):
+            with open(cache, 'rb') as fp:
+                return fp.read()
+        rows = self._rows()
+        if kind == 'tops':
+            names = sorted(self._tops_icons(rows).get(item_id) or [])
+            try:
+                mm = self._master(rows)
+                dflt = next((r[2] for r in mm.table('AvatarPartsTops') if r and str(r[0]) == item_id), None)
+            except Exception:
+                dflt = None
+            first = f'{self.TOPS_ICON_DIR}icon_{item_id}_{dflt}'
+            if first in names:
+                names.remove(first)
+                names.insert(0, first)
+        elif kind == 'costume':
+            cid, col = item_id.split('_')
+            names = [self.COSTUME_ICON_FMT.format(int(cid), int(col))]
+        else:
+            names = [self.EMOTE_ICON_FMT.format(int(item_id))]
+        from PIL import Image
+        for nm in names:
+            row = rows.get(nm)
+            data = self._read_orig(row) if row else None
+            if not data:
+                continue
+            try:
+                env = UnityPy.load(data)
+                objs = sorted(env.objects, key=lambda o: o.type.name != 'Sprite')
+                im = next((o.read().image for o in objs if o.type.name in ('Sprite', 'Texture2D')), None)
+            except Exception:
+                im = None
+            if im is None:
+                continue
+            im = im.convert('RGBA')
+            bbox = im.getbbox()
+            if bbox:
+                im = im.crop(bbox)
+            im.thumbnail((128, 128), Image.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, 'PNG', optimize=True)
+            out = buf.getvalue()
+            try:
+                os.makedirs(os.path.dirname(cache), exist_ok=True)
+                with open(cache + '.tmp', 'wb') as fp:
+                    fp.write(out)
+                os.replace(cache + '.tmp', cache)
+            except OSError:
+                pass
+            return out
+        return None
+
+    def avatar_extras(self):
+        """「无变身套装替换」和「专属动作」用的列表：
+        tops [{id, model, name}]、emotes 普通动作 [{id, name}]、dedicated 专属动作 [{id, name, costume}]。"""
+        rows_idx = self._rows()
+        mm = self._master(rows_idx)
+        if not mm:
+            return {'tops': [], 'emotes': [], 'dedicated': []}
+        lab, _ = self._labels(rows_idx)
+        pm = {r[0]: r for r in mm.table('AvatarPartsMaster')} if 'AvatarPartsMaster' in mm.header else {}
+
+        def item_name(i):
+            key = (pm.get(i) or [None, None, f'MetaverseItemNameText_{i}'])[2]
+            return str(lab.get(key) or lab.get(f'MetaverseItemNameText_{i}') or '').strip()
+        tops = []
+        icons = self._tops_icons(rows_idx)
+        if 'AvatarPartsTops' in mm.header:
+            for r in mm.table('AvatarPartsTops'):
+                if len(r) > 1 and isinstance(r[0], int) and isinstance(r[1], str):
+                    nm = item_name(r[0])
+                    tops.append({'id': str(r[0]), 'model': r[1], 'name': nm or r[1], 'hidden': not nm,
+                                 'icon': str(r[0]) in icons})
+            tops.sort(key=lambda t: (t['hidden'], not t['icon']))
+        emotes, dedicated = [], []
+        if 'AvatarEmoteMaster' in mm.header:
+            ded_of, ded_cos = {}, {}
+            if 'AvatarPartsCostume' in mm.header:
+                for r in self._costume_rows(mm):
+                    if isinstance(r[5], int) and r[5] > 0:
+                        ded_of.setdefault(r[5], item_name(r[0]) or r[1])
+                        ded_cos.setdefault(r[5], str(r[0]))
+            emote_icons = {k[len('UI/EmoteIcon/utx_ic_mtv_emote_'):] for k in rows_idx
+                           if k.startswith('UI/EmoteIcon/utx_ic_mtv_emote_')}
+            for r in mm.table('AvatarEmoteMaster'):
+                if len(r) < 6 or not isinstance(r[0], int) or not isinstance(r[3], str):
+                    continue
+                name = str(lab.get(r[3]) or '').strip()
+                if r[1] == 2:
+                    dedicated.append({'id': str(r[0]), 'name': name or f'专属动作 {r[0]}',
+                                      'costume': ded_of.get(r[0], ''), 'costumeId': ded_cos.get(r[0], '')})
+                elif r[1] == 1 and r[4] and name and '{Sequence}' not in str(r[2]):
+                    # 动作组 1 里 [4] 为 0 的是 NPC / 剧情用的，玩家拿不到
+                    emotes.append({'id': str(r[0]), 'name': name, 'icon': f'{r[0]:03d}' in emote_icons})
+        return {'tops': tops, 'emotes': emotes, 'dedicated': dedicated}
+
     def avatar_costumes(self):
         """乐园小人的全部变身套装：[{id, model, name, hidden, colors}]，名字取游戏内文字（MetaverseItemNameText_<ID>）。"""
         rows_idx = self._rows()
@@ -2746,7 +3029,13 @@ class SkinSwapper:
             name = str(lab.get(key) or lab.get(f'MetaverseItemNameText_{r[0]}') or '').strip()
             hidden = not name
             out.append({'id': str(r[0]), 'model': r[1], 'name': name or f'未上架套装（{r[1]}）', 'hidden': hidden,
-                        'colors': len(r[3]) if isinstance(r[3], list) else 1})
+                        'colors': len(r[3]) if isinstance(r[3], list) else 1,
+                        'defColor': r[2] if isinstance(r[2], int) else 1,
+                        # 每种配色的编号，以及游戏里有图标的那些（界面上配色缩略图用 /api/avatar_icon?kind=costume）
+                        'colorList': self._costume_colors(r),
+                        'colorIcons': [c for c in self._costume_colors(r)
+                                       if self.COSTUME_ICON_FMT.format(r[0], c) in rows_idx],
+                        'dedicated': str(r[5]) if isinstance(r[5], int) and r[5] > 0 else ''})
         out.sort(key=lambda x: (x['hidden'], int(x['id'])))
         return out
 
@@ -2818,6 +3107,7 @@ class SkinSwapper:
         if self.avatar:
             tabs = {s[0]: s[2] for s in self.AVATAR_SLOTS}
             n_av += self._rewrite_costumes(mm)
+            n_av += self._rewrite_emotes(mm)
             for slot, src, dst in self.avatar:
                 if str(slot) == 'costume':
                     continue                      # 变身套装按整行换，见 _rewrite_costumes
@@ -2912,9 +3202,11 @@ class SkinSwapper:
         n_style = self._rewrite_card_styles(mm)     # 先换风格，同一张卡也选了动态异画时以异画为准
         n_card = self._rewrite_cards(mm)
         n_hv = self._rewrite_home_voice(mm, swaps)
-        if not n and not n_evo and not n_tf and not n_card and not n_style and not n_face and not n_hv and not n_gold:
+        # 2026-12-05：只换了乐园小人（没有别的替换）时 n_av 没算进来，主数据不会写回，乐园小人替换不生效
+        if not n and not n_evo and not n_tf and not n_card and not n_style and not n_face and not n_hv and not n_gold \
+                and not n_av:
             return mdata, 0, 0
-        return mm.build(), n, n_evo + n_tf + n_card + n_style + n_face + n_hv + n_gold
+        return mm.build(), n, n_evo + n_tf + n_card + n_style + n_face + n_hv + n_gold + n_av
 
     # ------------------------------------------------------------ 主页插画语音
     # 游戏按“装备的插画 ID”加载语音包 dx_home_{ID}，台词名则来自插画 Spine 里的事件。
@@ -3883,6 +4175,12 @@ class SkinSwapper:
                         return True, '游戏更新了代码文件，一代进化动画需要重新替换一次'
                 except Exception:
                     pass
+        if self.state.get('park') and not self.is_intl():
+            try:
+                if [list(x) for x in parkpatch.applied_rules(self.data_dir)] != [list(x) for x in self.state['park']]:
+                    return True, '游戏更新了代码文件，乐园小人「无变身套装替换」需要重新替换一次'
+            except Exception:
+                pass
         if self.state.get('classic') and self.state.get('classic_algo') != classic.ALGO_VER:
             # 一代主战者的生成方式更新了（2026-12-01：换了新版工具后自动检查仍说「替换仍然有效」，游戏里还是旧效果）
             return True, '工具更新了一代主战者的生成方式（赛马娘进化、待机动画等），需要重新替换一次'
