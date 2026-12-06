@@ -10,7 +10,7 @@ import re
 import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.06-1'     # 生成算法有变化时改这里，让结果缓存失效（12-06：按目标预制体的实际比例换算，修怀旧皮肤里人物缩小）
+ALGO_VER = 'classic-2026.12.06-3'     # 生成算法有变化时改这里，让结果缓存失效（12-06：双态闭眼切图+精简轻量化骨骼+严格手臂抬层）
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -1047,31 +1047,39 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None):
     tex = next((o.read() for o in env.objects if o.type.name == 'Texture2D' and o.read().m_Name == base), None)
     if d_at is None or tex is None:
         raise ValueError(f'找不到 {base} 的图集或贴图')
-    sv1 = json.loads(pack.read(leader['files']['skel']).decode('utf-8-sig'))
+    sv1_src = json.loads(pack.read(leader['files']['skel']).decode('utf-8-sig'))
     chibi = kind == 'vs' and is_chibi(leader, pack)
-    page_text = pack.read(leader['files']['atlas']).decode('utf-8-sig')
-    img = pack.image(leader['files']['tex'])
-    if leader.get('static'):
-        idle = static_idle(sv1, leader, img, page_text, kind, budget, pack=pack)
-        if idle:
-            img, page_text = idle
-    wide_bg = bool(sv1.pop('_wide_cutin', False))
-    bgd = classic_bg(leader) if kind == 'class' else None
-    skel = build_skeleton(sv1, placement_head(leader, pack), kind, names,
-                          body=(leader.get('frame') or {}).get('body') if chibi else None, max_top=VS_TOP if chibi else None,
-                          emote=leader.get('emote'), bg=bgd[0] if bgd else None)
-    bg_n = skel.pop('_bg_slots', 0)
-    place = skel.pop('_place', (1.0, 0.0, 0.0))
-    # 目标预制体的显示比例和二代普通皮肤不一样（怀旧皮肤 100000 起）：整体换算过去，不然人被缩小、位置偏
-    fit = refit_to_chain(skel, kind, spine_chain(env, o_sk))
-    cutin_center = CUTIN_CENTER
-    if fit:
-        r, tx, ty = fit
-        place = (place[0] * r, place[1] * r + tx, place[2] * r + ty)
-        cutin_center = (CUTIN_CENTER[0] * r + tx, CUTIN_CENTER[1] * r + ty)
-        print(f'[一代主战者] {base} 的预制体比例和二代普通皮肤不同，骨骼按 {r:.3f} 倍换算', flush=True)
+    page_text_src = pack.read(leader['files']['atlas']).decode('utf-8-sig')
+    img_src = pack.image(leader['files']['tex'])
     wb_bytes = _script_bytes(d_sk)
-    inject_wb_events(skel, wb_bytes, zero_evo=kind == 'class' and bool((leader.get('files') or {}).get('evo_se')))
+
+    def _prepare_skel_and_img(static_budget):
+        cur_sv1 = copy.deepcopy(sv1_src)
+        cur_pt = page_text_src
+        cur_im = img_src
+        if leader.get('static'):
+            idle = static_idle(cur_sv1, leader, cur_im, cur_pt, kind, static_budget, pack=pack)
+            if idle:
+                cur_im, cur_pt = idle
+        cur_wide = bool(cur_sv1.pop('_wide_cutin', False))
+        bgd = classic_bg(leader) if kind == 'class' else None
+        cur_sk = build_skeleton(cur_sv1, placement_head(leader, pack), kind, names,
+                                body=(leader.get('frame') or {}).get('body') if chibi else None, max_top=VS_TOP if chibi else None,
+                                emote=leader.get('emote'), bg=bgd[0] if bgd else None)
+        cur_bgn = cur_sk.pop('_bg_slots', 0)
+        cur_place = cur_sk.pop('_place', (1.0, 0.0, 0.0))
+        fit = refit_to_chain(cur_sk, kind, spine_chain(env, o_sk))
+        cur_cc = CUTIN_CENTER
+        if fit:
+            r, tx, ty = fit
+            cur_place = (cur_place[0] * r, cur_place[1] * r + tx, cur_place[2] * r + ty)
+            cur_cc = (CUTIN_CENTER[0] * r + tx, CUTIN_CENTER[1] * r + ty)
+            if static_budget == budget:
+                print(f'[一代主战者] {base} 的预制体比例和二代普通皮肤不同，骨骼按 {r:.3f} 倍换算', flush=True)
+        inject_wb_events(cur_sk, wb_bytes, zero_evo=kind == 'class' and bool((leader.get('files') or {}).get('evo_se')))
+        return cur_sk, cur_im, cur_pt, bgd, cur_bgn, cur_place, cur_wide, cur_cc
+
+    skel, img, page_text, bgd, bg_n, place, wide_bg, cutin_center = _prepare_skel_and_img(budget)
     if kind == 'vs' and VS_TRIM and not leader.get('static'):
         # 入场立绘只播待机、还被立绘框裁掉下半身，却装着整张战斗模型贴图（进化部件、特效都在）：
         # 要放进二代原文件大小，只能整张缩小（2026-12-05 全量测试：83 位缩到 63%～95%，用户反馈入场立绘糊）。
@@ -1174,6 +1182,15 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None):
         at2.save()
         _set_textures(env2, [(tx2, pma_img, True, {'m_TextureFormat': 12})])
         out = env2.file.save(packer=texfit_flags(env2))
+    if leader.get('static') and budget and len(out) > budget:
+        tight_bgt = max(int(budget * 0.40), int(budget * (budget * 0.90) / len(out)))
+        skel, img, page_text, bgd, bg_n, place, wide_bg, cutin_center = _prepare_skel_and_img(tight_bgt)
+        env2 = UnityPy.load(data_a)
+        tas2 = [o.read() for o in env2.objects if o.type.name == 'TextAsset']
+        sk2 = max((d for d in tas2 if d.m_Name == sk_name), key=lambda d: len(_script_bytes(d)))
+        at2 = next(d for d in tas2 if d.m_Name == base + '.atlas')
+        tx2 = next(o.read() for o in env2.objects if o.type.name == 'Texture2D' and o.read().m_Name == base)
+        out, _, _, _ = _pack_variant(env2, sk2, at2, tx2, img, skel, fmt_override=12 if tex.m_TextureFormat == 25 else None)
     return out
 
 
@@ -1549,7 +1566,7 @@ UMA_BACK_LINING = True
 # 恢复成原来的处理，只留真正的 bug 修复。开关留着，环境变量可以临时打开做离线对比。
 UMA_BANG_SPLIT = os.environ.get('UMA_BANG_SPLIT', '1') == '1'
 UMA_FREEZE_EYES = os.environ.get('UMA_FREEZE_EYES', '0') == '1'
-UMA_FACE_EVER_FRONT = os.environ.get('UMA_FACE_EVER_FRONT', '0') == '1'
+UMA_FACE_EVER_FRONT = os.environ.get('UMA_FACE_EVER_FRONT', '1') == '1'
 # 刘海和后脑勺连成一大块时逐个三角形挑出刘海挪到脸前（2026-12-04 特别周额头一条皮肤色带子）
 UMA_BANG_TRI = False     # 试过，特别周的刘海部件剔除后已碎成小块、颜色也对不上，没效果，先关掉
 
@@ -1706,6 +1723,319 @@ def freeze_uma_eyes(sk, fps=15.0):
     return len(chosen)
 
 
+def _eval_slot_world_pos(sk, att, anim, t):
+    """快速计算单插槽网格在动作 anim 的 t 时刻各顶点世界坐标（只求该插槽涉及骨骼）。"""
+    bones = sk['bones']
+    v = att['vertices']
+    mats = {}
+    i = 0
+    out = []
+    while i < len(v):
+        c = int(v[i])
+        wx = wy = 0.0
+        for m in range(c):
+            bi = int(v[i + 1 + 4 * m])
+            mat = mats.get(bi)
+            if mat is None:
+                mat = mats[bi] = _flat_bone_mat(bones[bi], anim, t)
+            lx, ly, w = v[i + 2 + 4 * m], v[i + 3 + 4 * m], v[i + 4 + 4 * m]
+            a_, b_, cc_, dd_, tx, ty = mat
+            wx += (a_ * lx + b_ * ly + tx) * w
+            wy += (cc_ * lx + dd_ * ly + ty) * w
+        out.append((wx, wy))
+        i += 1 + 4 * c
+    return out
+
+
+def _collect_uma_emote_motion(sk, slots, atts, pos0, face_idx, fsn, fy0):
+    """从原始 drawOrder 提取真正大幅挥动手腕/前臂的手臂抬层关键帧（不再恢复背面三角，避免躯干/裙摆撕裂）。"""
+    import numpy as np
+    if face_idx is None:
+        return {}, set(), {}
+    emote_move = {}
+    centroids0 = {sn: np.mean(pos0[sn], axis=0) for sn in pos0 if pos0[sn]}
+    att_of = {}
+    for s in slots:
+        sn = s.get('name') or ''
+        an_s = s.get('attachment') or ''
+        if not an_s or sn.endswith('_o'):
+            continue
+        att = (atts.get(sn) or {}).get(an_s)
+        ps0 = pos0.get(sn)
+        if not att or not ps0 or not att.get('triangles'):
+            continue
+        att_of[sn] = att
+
+    for an_, a_ in (sk.get('animations') or {}).items():
+        if an_ in ('idle', 'extra_2'):
+            continue
+        dos = a_.get('drawOrder') or a_.get('draworder') or []
+        if not dos:
+            continue
+        dur = max([k.get('time', 0.0) for tl in (a_.get('bones') or {}).values() for kk in tl.values() for k in kk] or [0.0])
+        for j in range(5):
+            ps_all = _eval_idle_world_pos(sk, atts, an_, dur * j / 4)[0]
+            for sn, pst in ps_all.items():
+                if sn not in att_of:
+                    continue
+                mv = float(np.linalg.norm(np.mean(pst, axis=0) - centroids0[sn]))
+                if mv > emote_move.get((an_, sn), 0.0):
+                    emote_move[(an_, sn)] = mv
+
+    setup = [s.get('name') or '' for s in slots]
+    setup_idx = {s: i for i, s in enumerate(setup)}
+    uma_front_by_anim = {}
+    for an_, a_ in (sk.get('animations') or {}).items():
+        if an_ in ('idle', 'extra_2'):
+            continue
+        dos = a_.get('drawOrder') or a_.get('draworder') or []
+        if not dos:
+            continue
+        uf_keys = []
+        for kf in dos:
+            offs = kf.get('offsets') or []
+            if not offs:
+                uf_keys.append({'time': kf.get('time', 0.0), 'slots': []})
+                continue
+            ord_ = _draw_decode(setup, offs)
+            fi_k = ord_.index(fsn) if fsn in ord_ else face_idx
+            front = []
+            for oi, sn in enumerate(ord_):
+                if sn.endswith('_o') or sn not in pos0 or sn not in att_of:
+                    continue
+                ps0 = pos0[sn]
+                my = sum(p[1] for p in ps0) / len(ps0)
+                if my >= fy0 - 50.0 or emote_move.get((an_, sn), 0.0) < 28.0:
+                    continue
+                nt_s = len(att_of[sn]['triangles']) // 3
+                if nt_s <= 90 and oi > fi_k:
+                    if f'{sn}_o' in setup_idx:
+                        front.append(f'{sn}_o')
+                    front.append(sn)
+            uf_keys.append({'time': kf.get('time', 0.0), 'slots': front})
+        if any(k['slots'] for k in uf_keys):
+            uma_front_by_anim[an_] = uf_keys
+    return {}, set(), uma_front_by_anim
+
+
+def _sort_uma_face_layers(fatt, fpos, page_np, fy0, fh, keep_set=None):
+    """按脸部图层重排闭合态三角形（口腔 -> 眼白 -> 眼球 -> 脸皮/眼皮 -> 暗色睫毛），返回重排后的三角形列表。"""
+    import numpy as np
+    ph, pw = page_np.shape[:2]
+    ftris = fatt.get('triangles') or []
+    fuvs = fatt.get('uvs') or []
+    if not ftris or not fuvs or not fpos:
+        return None
+    ft_list = [(ftris[3 * k], ftris[3 * k + 1], ftris[3 * k + 2]) for k in range(len(ftris) // 3)]
+    f_comps = _split_mesh_components(ft_list)
+    if not f_comps:
+        return None
+    c0 = max(f_comps, key=len)
+    u0m = min(fuvs[2 * v] for t in c0 for v in t)
+    u0M = max(fuvs[2 * v] for t in c0 for v in t)
+    v0m = min(fuvs[2 * v + 1] for t in c0 for v in t)
+    v0M = max(fuvs[2 * v + 1] for t in c0 for v in t)
+    eye_tris_set = set()
+    eye_centers = []
+    for c in f_comps:
+        if 16 <= len(c) <= 36:
+            us = [fuvs[2 * v] for t in c for v in t]
+            vs = [fuvs[2 * v + 1] for t in c for v in t]
+            if max(us) < u0m or min(us) > u0M or max(vs) < v0m or min(vs) > v0M:
+                xs = [fpos[v][0] for t in c for v in t]
+                ys = [fpos[v][1] for t in c for v in t]
+                rad = max(float(np.hypot(np.array(xs) - np.mean(xs), np.array(ys) - np.mean(ys)).max()), 10.0)
+                eye_centers.append((float(np.mean(xs)), float(np.mean(ys)), rad * 2.2))
+                eye_tris_set.update(c)
+    if not eye_centers:
+        return None
+
+    sample_w = ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1 / 3, 1 / 3, 1 / 3), (0.5, 0.5, 0), (0, 0.5, 0.5), (0.5, 0, 0.5))
+    layered = []
+    for k, (i0, i1, i2) in enumerate(ft_list):
+        if keep_set is not None and k not in keep_set:
+            continue
+        cx = (fpos[i0][0] + fpos[i1][0] + fpos[i2][0]) / 3.0
+        cy = (fpos[i0][1] + fpos[i1][1] + fpos[i2][1]) / 3.0
+        u = (fuvs[2 * i0] + fuvs[2 * i1] + fuvs[2 * i2]) / 3.0
+        v = (fuvs[2 * i0 + 1] + fuvs[2 * i1 + 1] + fuvs[2 * i2 + 1]) / 3.0
+        r, g, b, _ = [int(x) for x in page_np[min(ph - 1, max(0, int(v * ph))), min(pw - 1, max(0, int(u * pw)))]]
+        lum = 0.299 * r + 0.587 * g + 0.114 * b
+        in_eye = any(((cx - ex) ** 2 + (cy - ey) ** 2) ** 0.5 <= rad for ex, ey, rad in eye_centers)
+        min_lum = 255.0
+        if in_eye and (i0, i1, i2) not in eye_tris_set:
+            for a, b_, c_ in sample_w:
+                uu = a * fuvs[2 * i0] + b_ * fuvs[2 * i1] + c_ * fuvs[2 * i2]
+                vv = a * fuvs[2 * i0 + 1] + b_ * fuvs[2 * i1 + 1] + c_ * fuvs[2 * i2 + 1]
+                rr, gg, bb, aa = [int(x) for x in page_np[min(ph - 1, max(0, int(vv * ph))), min(pw - 1, max(0, int(uu * pw)))]]
+                if aa > 80:
+                    ml = 0.299 * rr + 0.587 * gg + 0.114 * bb
+                    if ml < min_lum:
+                        min_lum = ml
+        if (i0, i1, i2) in eye_tris_set:
+            lay = 0
+        elif cy < fy0 + 0.44 * fh and ((r > 150 and r - g > 30) or lum < 145):
+            lay = -2
+        elif in_eye and min(r, g, b) > 202 and (r - b) < 22:
+            lay = -1
+        elif in_eye and min_lum < 142:
+            lay = 2
+        else:
+            lay = 1
+        layered.append((lay, k, i0, i1, i2))
+    layered.sort(key=lambda x: (x[0], x[1]))
+    sorted_tups = [(i0, i1, i2) for _, _, i0, i1, i2 in layered]
+    fatt['triangles'] = [v for t_ in sorted_tups for v in t_]
+    return sorted_tups
+
+
+def _build_uma_2state_face(sk, atts, slots, slot_pos, face_idx, page_np, fy0, fy1):
+    """构建睁眼/闭眼双态脸部附件：睁眼帧保持原顺序不遮瞳孔，仅在闭眼帧切至含折叠眼皮与前景睫毛的 closed 附件。"""
+    import numpy as np
+    fsn = slots[face_idx].get('name') or ''
+    fan = slots[face_idx].get('attachment') or ''
+    fatt_src = (atts.get(fsn) or {}).get(fan)
+    fpos = slot_pos.get(fsn)
+    if not fatt_src or not fpos or not fatt_src.get('triangles') or not fatt_src.get('uvs'):
+        return None, None, None, {}
+    fatt_raw = copy.deepcopy(fatt_src)
+    ft = fatt_raw['triangles']
+    fuvs = fatt_raw['uvs']
+    ft_list = [(ft[3 * k], ft[3 * k + 1], ft[3 * k + 2]) for k in range(len(ft) // 3)]
+    f_comps = _split_mesh_components(ft_list)
+    if not f_comps:
+        return fsn, fan, None, {}
+    c0 = max(f_comps, key=len)
+    u0m = min(fuvs[2 * v] for t in c0 for v in t)
+    u0M = max(fuvs[2 * v] for t in c0 for v in t)
+    v0m = min(fuvs[2 * v + 1] for t in c0 for v in t)
+    v0M = max(fuvs[2 * v + 1] for t in c0 for v in t)
+    eye_tris_set, eye_centers = set(), []
+    for c in f_comps:
+        if 16 <= len(c) <= 36:
+            us = [fuvs[2 * v] for t in c for v in t]
+            vs = [fuvs[2 * v + 1] for t in c for v in t]
+            if max(us) < u0m or min(us) > u0M or max(vs) < v0m or min(vs) > v0M:
+                xs = [fpos[v][0] for t in c for v in t]
+                ys = [fpos[v][1] for t in c for v in t]
+                rad = max(float(np.hypot(np.array(xs) - np.mean(xs), np.array(ys) - np.mean(ys)).max()), 10.0)
+                eye_centers.append((float(np.mean(xs)), float(np.mean(ys)), rad * 2.2))
+                eye_tris_set.update(c)
+    if not eye_centers:
+        return fsn, fan, None, {}
+
+    w0_list = [
+        (fpos[i1][0] - fpos[i0][0]) * (fpos[i2][1] - fpos[i0][1]) - (fpos[i1][1] - fpos[i0][1]) * (fpos[i2][0] - fpos[i0][0])
+        for i0, i1, i2 in ft_list
+    ]
+    eye_fold_idx = [
+        k for k, (i0, i1, i2) in enumerate(ft_list)
+        if (i0, i1, i2) not in eye_tris_set and w0_list[k] >= 0
+        and any(((fpos[i0][0] + fpos[i1][0] + fpos[i2][0]) / 3.0 - ex) ** 2
+                + ((fpos[i0][1] + fpos[i1][1] + fpos[i2][1]) / 3.0 - ey) ** 2 <= r * r
+                for ex, ey, r in eye_centers)
+    ]
+    if not eye_fold_idx:
+        return fsn, fan, None, {}
+
+    f_ever = set()
+    closed_timelines = {}
+    has_any_closed = False
+    for an_, a_ in (sk.get('animations') or {}).items():
+        if an_ == 'extra_2':
+            continue
+        dur = _anim_end(a_)
+        n_samp = max(2, int(round(dur * 15)) + 1)
+        keys = []
+        last_st = None
+        for j in range(n_samp):
+            t_ = round(dur * j / max(1, n_samp - 1), 4)
+            ps_ = _eval_slot_world_pos(sk, fatt_raw, a_, t_)
+            cf = 0
+            for k in eye_fold_idx:
+                i0, i1, i2 = ft_list[k]
+                if (ps_[i1][0] - ps_[i0][0]) * (ps_[i2][1] - ps_[i0][1]) - (ps_[i1][1] - ps_[i0][1]) * (ps_[i2][0] - ps_[i0][0]) < -1.0:
+                    cf += 1
+                    f_ever.add(k)
+            if cf >= 3:
+                for k, (i0, i1, i2) in enumerate(ft_list):
+                    if (ps_[i1][0] - ps_[i0][0]) * (ps_[i2][1] - ps_[i0][1]) - (ps_[i1][1] - ps_[i0][1]) * (ps_[i2][0] - ps_[i0][0]) < -0.5:
+                        f_ever.add(k)
+            st_ = 'closed' if cf >= 3 else 'open'
+            if st_ != last_st:
+                keys.append({'time': t_, 'name': f'{fan}_closed' if st_ == 'closed' else fan})
+                last_st = st_
+        if any(k['name'] != fan for k in keys):
+            has_any_closed = True
+            closed_timelines[an_] = keys
+        else:
+            closed_timelines[an_] = [{'time': 0, 'name': fan}]
+    if not has_any_closed:
+        return fsn, fan, None, {}
+
+    keep_set = {k for k in range(len(ft_list)) if w0_list[k] < 0 or k in f_ever}
+    fatt_closed = copy.deepcopy(fatt_raw)
+    sorted_tups = _sort_uma_face_layers(fatt_closed, fpos, page_np, fy0, fy1 - fy0, keep_set=keep_set)
+    if not sorted_tups:
+        return fsn, fan, None, {}
+    _compact_mesh_att(fatt_closed, sorted_tups)
+    return fsn, fan, fatt_closed, closed_timelines
+
+
+def _lift_uma_forehead_bangs(sk, atts, page_np, ref_match_dist, existing_names, fsn, fx0, fx1, fy0, fh):
+    """把仍留在脸后方、但位于额头发际线区域（眼上且匹配参考图）的刘海三角形单拆并提到脸前。"""
+    ph, pw = page_np.shape[:2]
+    cur_slots = sk.get('slots') or []
+    cur_fidx = next((i for i, s in enumerate(cur_slots) if s.get('name') == fsn), None)
+    if cur_fidx is None or fh <= 1e-3:
+        return 0
+    pos_cur, _ = _eval_idle_world_pos(sk, atts, 'idle', 0.0)
+    add_front = []
+    for idx in range(cur_fidx):
+        s = cur_slots[idx]
+        sn = s.get('name') or ''
+        an_s = s.get('attachment') or ''
+        if not an_s or sn.endswith('_o'):
+            continue
+        att = (atts.get(sn) or {}).get(an_s)
+        ps = pos_cur.get(sn)
+        if not att or not ps or not att.get('triangles'):
+            continue
+        tris = att['triangles']
+        uvs = att['uvs']
+        if len(tris) // 3 < 120:
+            continue
+        col_hex = (s.get('color') or 'ffffffff').ljust(8, 'f')
+        cr, cg, cb = [int(col_hex[j:j + 2], 16) / 255.0 for j in (0, 2, 4)]
+        tri_tups = [(tris[3 * k], tris[3 * k + 1], tris[3 * k + 2]) for k in range(len(tris) // 3)]
+        lift_idx = set()
+        for k, (i0, i1, i2) in enumerate(tri_tups):
+            cx = (ps[i0][0] + ps[i1][0] + ps[i2][0]) / 3.0
+            cy = (ps[i0][1] + ps[i1][1] + ps[i2][1]) / 3.0
+            if fx0 - 4 <= cx <= fx1 + 4 and cy >= fy0 + 0.68 * fh:
+                u = (uvs[2 * i0] + uvs[2 * i1] + uvs[2 * i2]) / 3.0
+                v = (uvs[2 * i0 + 1] + uvs[2 * i1 + 1] + uvs[2 * i2 + 1]) / 3.0
+                samp = page_np[min(ph - 1, max(0, int(v * ph))), min(pw - 1, max(0, int(u * pw)))]
+                if samp[3] > 128 and ref_match_dist(cx, cy, samp, cr, cg, cb) <= 80.0:
+                    lift_idx.add(k)
+        if len(lift_idx) >= 5:
+            stay_tups = [t_ for k, t_ in enumerate(tri_tups) if k not in lift_idx]
+            lift_tups = [t_ for k, t_ in enumerate(tri_tups) if k in lift_idx]
+            if stay_tups and lift_tups:
+                nsn = f'{sn}__f2'
+                while nsn in existing_names:
+                    nsn += '_'
+                existing_names.add(nsn)
+                latt = copy.deepcopy(att)
+                _compact_mesh_att(att, stay_tups)
+                _compact_mesh_att(latt, lift_tups)
+                atts[nsn] = {nsn: latt}
+                add_front.append(dict(s, name=nsn, attachment=nsn))
+    if add_front:
+        sk['slots'] = cur_slots[:cur_fidx + 1] + add_front + cur_slots[cur_fidx + 1:]
+    return len(add_front)
+
+
 def clean_uma_spine(sk, page_img, ref_img, meta):
     """修正赛马娘 3D→2D Spine 网格的双面背面穿帮、前发被脸遮挡以及纯脸槽后方遮眼内衬。
 
@@ -1740,11 +2070,31 @@ def clean_uma_spine(sk, page_img, ref_img, meta):
         ys = [q[1] for q in pos]
         xs = [q[0] for q in pos]
         nt = len(att.get('triangles') or []) // 3
-        if nt >= 900 and max(ys) > head_cutoff and min(us) < 0.15 and max(vs) > 0.70 and nt > best_nt:
+        my = sum(ys) / len(ys)
+        if my > head_cutoff and 1500 <= nt <= 2600 and nt > best_nt:
             best_nt = nt
             face_idx = idx
             face_box = (min(xs), max(xs), min(ys), max(ys))
             face_is_pure = max(us) < 0.55
+    if face_idx is None:
+        for idx, s in enumerate(slots):
+            sn = s.get('name') or ''
+            pos = slot_pos.get(sn)
+            att = (atts.get(sn) or {}).get(s.get('attachment') or '')
+            if not pos or not att or sn.endswith('_o'):
+                continue
+            uvs = att.get('uvs') or []
+            if not uvs:
+                continue
+            us, vs = uvs[0::2], uvs[1::2]
+            ys = [q[1] for q in pos]
+            xs = [q[0] for q in pos]
+            nt = len(att.get('triangles') or []) // 3
+            if nt >= 900 and max(ys) > head_cutoff and min(us) < 0.15 and max(vs) > 0.70 and nt > best_nt:
+                best_nt = nt
+                face_idx = idx
+                face_box = (min(xs), max(xs), min(ys), max(ys))
+                face_is_pure = max(us) < 0.55
 
     rx0, ry0, rx1, ry1 = meta['rect']
     rw, rh = ref_img.size
@@ -1765,26 +2115,17 @@ def clean_uma_spine(sk, page_img, ref_img, meta):
 
     fx0, fx1, fy0, fy1 = face_box if face_box else (0.0, 0.0, 0.0, 0.0)
     forehead_y = fy0 + 0.55 * (fy1 - fy0)
-    # 脸只有一层（不是双面网格），闭眼时上眼皮翻到正面、待机时是折起来的背面：只看待机首帧会把闭眼的眼皮和眼线剔掉
-    # （2026-12-04 用户：无声铃鹿用「思考」等表情时眼睛没了）。脸插槽在任何动作的任何采样帧里朝正面过的三角形都保留。
-    face_ever_front = {}
-    if face_idx is not None and UMA_FACE_EVER_FRONT:
+    # 闭眼时上眼皮/睫毛与手臂翻转面在待机首帧是背面：采样动作保留翻转正面过的三角形，重排脸部眼层，并保留表情手臂 drawOrder。
+    ever_front, flip_slots, uma_front_by_anim = ({}, set(), {})
+    fsn_2s = fan_2s = fatt_closed_2s = None
+    closed_tl_2s = {}
+    if not layered and face_idx is not None and not slots[face_idx].get('umaDyn'):
         fsn = slots[face_idx].get('name')
-        fatt = (atts.get(fsn) or {}).get(slots[face_idx].get('attachment') or '')
-        if fatt:
-            ft = fatt['triangles']
-            ever = set()
-            for an_, a_ in (sk.get('animations') or {}).items():
-                dur = max([k.get('time', 0.0) for tl in (a_.get('bones') or {}).values() for kk in tl.values() for k in kk] or [0.0])
-                for j in range(12):
-                    ps = _eval_idle_world_pos(sk, atts, an_, dur * j / 11)[0].get(fsn)
-                    if not ps:
-                        continue
-                    for q in range(len(ft) // 3):
-                        a0, a1, a2 = ps[ft[3 * q]], ps[ft[3 * q + 1]], ps[ft[3 * q + 2]]
-                        if (a1[0] - a0[0]) * (a2[1] - a0[1]) - (a1[1] - a0[1]) * (a2[0] - a0[0]) < -0.5:
-                            ever.add(q)
-            face_ever_front[fsn] = ever
+        if UMA_FACE_EVER_FRONT:
+            fsn_2s, fan_2s, fatt_closed_2s, closed_tl_2s = _build_uma_2state_face(
+                sk, atts, slots, slot_pos, face_idx, page_np, fy0, fy1)
+            ever_front, flip_slots, uma_front_by_anim = _collect_uma_emote_motion(
+                sk, slots, atts, slot_pos, face_idx, fsn, fy0)
     culled = 0
     reordered = 0
     existing_names = {s.get('name') for s in slots}
@@ -1807,7 +2148,7 @@ def clean_uma_spine(sk, page_img, ref_img, meta):
         cr, cg, cb = [int(col_hex[j:j + 2], 16) / 255.0 for j in (0, 2, 4)]
 
         neg_tris, pos_cnt = [], 0
-        ever = face_ever_front.get(sn, set()) if idx == face_idx else set()
+        ever = ever_front.get(sn, set()) if sn in flip_slots else set()
         for t in range(len(tris) // 3):
             i0, i1, i2 = tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]
             wa = (pos[i1][0] - pos[i0][0]) * (pos[i2][1] - pos[i0][1]) - (pos[i1][1] - pos[i0][1]) * (pos[i2][0] - pos[i0][0])
@@ -1946,6 +2287,23 @@ def clean_uma_spine(sk, page_img, ref_img, meta):
     keep = {x.get('name') for x in new_slots}
     for sn in [k for k in atts if k not in keep]:
         del atts[sn]
+    if not layered and face_idx is not None and not slots[face_idx].get('umaDyn') and UMA_BANG_SPLIT and face_box:
+        reordered += _lift_uma_forehead_bangs(
+            sk, atts, page_np, ref_match_dist, existing_names, face_slot_name, fx0, fx1, fy0, fy1 - fy0)
+        keep = {x.get('name') for x in sk['slots']}
+    if fatt_closed_2s and fsn_2s in atts and fan_2s in atts[fsn_2s]:
+        atts[fsn_2s][f'{fan_2s}_closed'] = fatt_closed_2s
+        anims_sk = sk.get('animations') or {}
+        for an_, keys in closed_tl_2s.items():
+            if an_ in anims_sk:
+                anims_sk[an_].setdefault('slots', {}).setdefault(fsn_2s, {})['attachment'] = keys
+    if uma_front_by_anim:
+        anims_sk = sk.get('animations') or {}
+        for an_, uf_keys in uma_front_by_anim.items():
+            if an_ in anims_sk:
+                filtered = [{'time': k['time'], 'slots': [s_ for s_ in k['slots'] if s_ in keep]} for k in uf_keys]
+                if any(k['slots'] for k in filtered):
+                    anims_sk[an_]['umaFront'] = filtered
     return culled + reordered
 
 
@@ -2032,8 +2390,13 @@ def static_idle(sv1, leader, img, atlas_text, kind='class', budget=None, pack=No
     names = [f'{IDLE_SLOT}_{i:03d}' for i in range(len(frames))]
     evo_bg = meta.get('_evo_bg') if kind == 'class' else None
     drop_evolve = kind != 'class'
-    # 画质按目标包大小分配：已恢复 1 级 mip，不再扣减 MIP_COST
-    cap = (budget or DEFAULT_BUDGET) * PX_PER_BYTE.get(kind, 4.4)
+    # 画质按目标包大小分配：已恢复 1 级 mip，不再扣减 MIP_COST；细分骨骼 JSON 较大时扣除超出的压缩体积以稳进原包预算
+    sp_extra = 0
+    if sp:
+        sp_json_len = len(json.dumps(sp[0], ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+        sp_extra = max(0, int(sp_json_len * 0.135) - 650000)
+    eff_budget = max(int((budget or DEFAULT_BUDGET) * 0.45), (budget or DEFAULT_BUDGET) - sp_extra)
+    cap = eff_budget * PX_PER_BYTE.get(kind, 4.4)
     regs = _atlas_regions(img, atlas_text) or []
     a0 = sum(w_ * h_ for n_, w_, h_ in regs if not n_.startswith('evolve_'))
     aev = 0 if (drop_evolve or evo_bg) else sum(w_ * h_ for n_, w_, h_ in regs if n_.startswith('evolve_'))
@@ -3755,6 +4118,7 @@ CLASSIC_FRAME_KEYS = frozenset({
 })
 # 赛马娘（3601..3608, 3617）：3D 转 2D 的效果还在优化，暂时从可选里移除（2026-12-04 用户要求，界面上有黄色提醒）。
 # 列表里不显示、已存的方案不生效（下次替换会把之前换上的赛马娘还原）。优化好之后把这里清空即可。
+# 2026-12-06 做了眼层重排、翻转面保留、前发刘海补齐、手臂表情层修复后曾放开，用户要求先继续屏蔽。
 UMA_IDS = frozenset({'3601', '3602', '3603', '3604', '3605', '3606', '3607', '3608', '3617'})
 EXCLUDED_IDS = UMA_IDS
 _FRAME_ZIP_LOCK = None

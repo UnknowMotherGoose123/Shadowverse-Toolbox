@@ -27,6 +27,18 @@ def _pack_lz4block(obj, high=False) -> bytes:
     return b'\xc9' + struct.pack('>I', len(payload)) + b'\x63' + payload
 
 
+def _lsm_is_short(rows):
+    """国际服的 LeaderSkinMaster 少一列：国服 [ID, 排序号, 名字, 职业, 职业, 1, SkinType, 0, bool, BaseSkinId, 卡牌ID]，
+    国际服 [ID, 名字, 职业, 职业, 1, SkinType, 0, bool, BaseSkinId, 卡牌ID]（没有排序号）。"""
+    return bool(rows) and all(isinstance(r, list) and len(r) == 10 and isinstance(r[1], str) for r in rows)
+
+
+# 列和国服不一样的表：读出来时补成国服的列位置（代码里统一按国服下标用），写回时去掉补的列。
+# 2026-12-06 发现：原来国际服按国服下标读 SkinType/BaseSkinId，全部错一位——豪华/专属边框皮肤 34 个只认出 1 个，
+# 一代边框名单是空的，改主数据时还会把「卡牌 ID」那列当成 BaseSkinId 写。
+_SHORT_TABLES = {'LeaderSkinMaster': (_lsm_is_short, 1)}
+
+
 class MasterMemory:
     def __init__(self, data: bytes):
         self.data = data
@@ -46,14 +58,26 @@ class MasterMemory:
         不会后一步从原始数据重读、把前一步的改动覆盖掉（例如卡牌风格和卡面异画都改 CardMaster）。"""
         if name in self.changed:
             return copy.deepcopy(self.changed[name])
-        return msgpack.unpackb(self.raw_table(name), raw=False, strict_map_key=False, ext_hook=_ext_hook)
+        return self.original_table(name)
 
     def original_table(self, name):
         """原始数据里的表（不管之前有没有 set_table 改过）。"""
-        return msgpack.unpackb(self.raw_table(name), raw=False, strict_map_key=False, ext_hook=_ext_hook)
+        rows = msgpack.unpackb(self.raw_table(name), raw=False, strict_map_key=False, ext_hook=_ext_hook)
+        spec = _SHORT_TABLES.get(name)
+        if spec and spec[0](rows):
+            self.short = getattr(self, 'short', set()) | {name}
+            at = spec[1]
+            rows = [r[:at] + [i] + r[at:] for i, r in enumerate(rows)]   # 补的列放表里的顺序（当排序号用）
+        return rows
 
     def set_table(self, name, rows, high=False):
-        self.replaced[name] = _pack_lz4block(rows, high=high)
+        out = rows
+        if name in _SHORT_TABLES and name in self.header and name not in getattr(self, 'short', ()):
+            self.original_table(name)          # 没读过原表时先判断一次是不是少列的版本
+        if name in getattr(self, 'short', ()):
+            at = _SHORT_TABLES[name][1]
+            out = [r[:at] + r[at + 1:] for r in rows]
+        self.replaced[name] = _pack_lz4block(out, high=high)
         self.changed[name] = rows
 
     def build(self) -> bytes:

@@ -1192,14 +1192,17 @@ def _foil_fix_edits(raw, unpatch=False):
 # 游戏按主战者的 SkinType 选：豪华皮肤（SkinType 1）用 HighRank 那组——卡牌在左上角、约半屏高，人物特写在右；
 # 其它皮肤用普通那组——卡牌在中间偏左、几乎占满屏高。一代主战者的进化是全屏特写、脸在正中，普通那组会把脸挡住。
 # 补丁：BattleView.GetEvolveAspectRatioSetting / GetOpponentEvolveAspectRatioSetting 开头加一段——
-#   当前（我方/对方）主战者的皮肤编号在名单里，就改用 GetHighRankEvolveAspectRatioSetting（豪华皮肤那组卡牌位置），
-#   其余照原逻辑。演出流程（EvolveVfx）不变，只换卡牌的位置/大小参数；名单外的主战者完全不受影响。
+#   当前（我方/对方）主战者的皮肤编号在名单里，就改用豪华皮肤那组卡牌位置（我方 GetHighRankEvolveAspectRatioSetting，
+#   对方 GetOpponentHighRankEvolveAspectRatioSetting——对方在屏幕上方，有自己的一组参数），其余照原逻辑。演出流程（EvolveVfx）不变，只换卡牌的位置/大小参数；名单外的主战者完全不受影响。
 # 新函数体和尾部记录写在最后一个节末尾（和普卡闪卡同样的做法），MethodDef 的 RVA 指过去；还原时指回、清零。
-EVO_MAGIC_BEG = b'SVWBEVOC1'
-EVO_MAGIC_END = b'1COVEBWVS'
-EVO_SITES = (('GetEvolveAspectRatioSetting', 'get_AllyLeaderView'),
-             ('GetOpponentEvolveAspectRatioSetting', 'get_OppoLeaderView'))
-EVO_USE = 'GetHighRankEvolveAspectRatioSetting'
+# 第 1 版对方也用了我方那组（GetHighRankEvolveAspectRatioSetting）：对面和我用同一个皮肤、在名单里时，对面进化的卡牌
+# 按我方的路径摆，看不到对面的进化动画（2026-12-06 用户反馈）。第 2 版对方改用对方那组；认到第 1 版就重打。
+EVO_MAGIC_BEG = b'SVWBEVOC2'
+EVO_MAGIC_END = b'2COVEBWVS'
+EVO_MAGICS = ((b'SVWBEVOC1', b'1COVEBWVS', 1), (EVO_MAGIC_BEG, EVO_MAGIC_END, 2))
+EVO_VER = 2
+EVO_SITES = (('GetEvolveAspectRatioSetting', 'get_AllyLeaderView', 'GetHighRankEvolveAspectRatioSetting'),
+             ('GetOpponentEvolveAspectRatioSetting', 'get_OppoLeaderView', 'GetOpponentHighRankEvolveAspectRatioSetting'))
 EVO_MAX_IDS = 4000
 
 
@@ -1217,12 +1220,21 @@ def norm_evo_ids(ids):
 
 def _evo_find_footer(a):
     """已打的一代进化补丁的尾部记录：{'blob_off','blob_len','orig_vsz','entries':[(row, orig_rva, new_rva)],
-    'ids': (...), 'at_sec_end'}；没有返回 None。"""
+    'ids': (...), 'at_sec_end', 'ver'}；没有返回 None。"""
     if not a.sec_hdrs:
         return None
     _nm, _hoff, vsz, _va, rsz, rptr = a.sec_hdrs[-1]
     seg_end = rptr + min(len(a.raw) - rptr, max(vsz, rsz))
     seg = bytes(a.raw[rptr:seg_end])
+    for beg, end, ver in EVO_MAGICS:
+        info = _evo_find_footer_one(a, seg, rptr, seg_end, vsz, beg, end)
+        if info:
+            info['ver'] = ver
+            return info
+    return None
+
+
+def _evo_find_footer_one(a, seg, rptr, seg_end, vsz, EVO_MAGIC_BEG, EVO_MAGIC_END):
     pos = seg.find(EVO_MAGIC_BEG)
     while pos >= 0:
         meta = rptr + pos + len(EVO_MAGIC_BEG)
@@ -1293,15 +1305,14 @@ def _evo_bodies(a, ids):
         return hits[0]
     calc_tok = _method_tok(a, ns, 'EvolveViewAspectRatioSettings', 'CalcAspectSetting')
     idnum_tok = _method_tok(a, ns, 'BattleLeaderView', 'get_IdNumber')
-    use_row, use_rva = one(EVO_USE)
     calc_pat = b'\x28' + struct.pack('<I', calc_tok)
-    for row, rva in ((use_row, use_rva),):
-        mb = _parse_method_blob(a, rva)
-        if calc_pat not in mb['code'] or mb['eh']:
-            raise HotfixError(f'BattleView.{EVO_USE} 结构和预期不一样（游戏代码可能更新了）')
-    use_tok = 0x06000000 | use_row
     out = []
-    for site, leader in EVO_SITES:
+    for site, leader, use in EVO_SITES:
+        use_row, use_rva = one(use)
+        umb = _parse_method_blob(a, use_rva)
+        if calc_pat not in umb['code'] or umb['eh']:
+            raise HotfixError(f'BattleView.{use} 结构和预期不一样（游戏代码可能更新了）')
+        use_tok = 0x06000000 | use_row
         row, rva = one(site)
         lrow, _lrva = one(leader)
         mb = _parse_method_blob(a, rva)
@@ -1340,7 +1351,7 @@ def _evo_apply_raw(raw, ids):
     norm = norm_evo_ids(ids)
     a = _Asm(bytearray(raw))
     cur = _evo_find_footer(a)
-    if cur and cur['ids'] == norm and norm and _evo_entries_ok(a, cur):
+    if cur and cur['ver'] == EVO_VER and cur['ids'] == norm and norm and _evo_entries_ok(a, cur):
         return bytes(raw), False
     changed = False
     if cur:
@@ -1395,7 +1406,8 @@ def _evo_state(a):
         if not info:
             _evo_bodies(a, (1,))
             return {'evo': 'orig', 'evo_ids': []}
-        return {'evo': 'patched' if _evo_entries_ok(a, info) else 'partial', 'evo_ids': list(info['ids'])}
+        return {'evo': 'patched' if _evo_entries_ok(a, info) else 'partial', 'evo_ids': list(info['ids']),
+                'evo_ver': info.get('ver', EVO_VER)}
     except HotfixError as ex:
         return {'evo': 'unknown', 'evo_ids': [], 'evo_why': str(ex)}
 

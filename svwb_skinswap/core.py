@@ -257,6 +257,9 @@ FRAME_PARTS = ('battle_ui', 'evo_point')
 #  12：默认主战者（1001～1007）换皮时按来源的关联卡/回归插画 ID 自动替换主页插画，修复同 ID 冲突报错
 #  13：支持自定义卡面贴图包替换（Assets/_Wizard2Resources/Card/Textures、MaterialsLow、Header）
 APPLY_LOGIC = 13
+# 国际服 LeaderSkinMaster 少一列，2026-12-06 以前按国服下标读写（SkinType/BaseSkinId 错位，改主数据时写错列）。
+# 修好后国际服替换过的要重新替换一次（替换总是从原版备份重新生成，重做就对了）；国服不受影响，不用重做。
+LSM_COLS_FIX = 1
 MERGE_LOGIC = 4
 IMAGE_LOGIC = 5
 
@@ -1843,6 +1846,7 @@ class SkinSwapper:
                           # 部分替换时没重做的一代主战者还是旧生成方式做的，版本号沿用之前的
                           'classic_algo': (prev.get('classic_algo', '') if kept else classic.ALGO_VER) if classic_done else '',
                           'sleeve1_algo': sleeve1.VER,
+                          'lsm_cols': LSM_COLS_FIX,
                           'logic': APPLY_LOGIC, 'time': time.time()}
             self._save_state()
         stats['changed'] = len(fresh)
@@ -2465,17 +2469,20 @@ class SkinSwapper:
 
     def classic_frame_targets(self, rows=None):
         """能挂一代重绘边框的二代皮肤：有专属边框（SkinType 1/2）、边框 ID 就是自己（BaseSkinId 为 0 或等于自己）、
-        没有别的皮肤指向这套边框，并且边框、遮罩、进化点框都已下载。换的只是它自己的边框，不会串到别的皮肤。"""
+        没有别的皮肤指向这套边框，并且边框、进化点框都已下载（遮罩有的话也要已下载；有的豪华皮肤本来就没有遮罩）。换的只是它自己的边框，不会串到别的皮肤。"""
         if not classic._classic_frames_zip():
             return set()
         rows = rows or self._rows()
         lsm = self._lsm()
 
         def slot_ok(fid):
+            # 遮罩可以没有：徒姬 1215、吉尔达利娅 1232 是豪华皮肤（SkinType 1），游戏资源里本来就没有它们的遮罩，
+            # 游戏照样显示专属边框。原来要求三样都在，这两个被排除（2026-12-06 用户：「徒姬为什么放不了一代主战者边框」）。
+            # 没有遮罩时只换边框和进化点框（写入时不存在的资源会跳过）；有遮罩就必须已下载。
             need = (rows.get(f'UI/LeaderSkinFrame/utx_base_btl_leader_{fid}'),
-                    rows.get(f'Battle/Textures/LeaderSkin/Mask/utx_encampment_mask_{fid}'),
                     rows.get(f'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{fid}_active'))
-            return all(r is not None and self._file_ok(r) for r in need)
+            mask = rows.get(f'Battle/Textures/LeaderSkin/Mask/utx_encampment_mask_{fid}')
+            return all(r is not None and self._file_ok(r) for r in need) and (mask is None or self._file_ok(mask))
         users = {}                                  # 边框 ID → 用这套边框的皮肤
         for sid, r in lsm.items():
             if is_special(r):
@@ -4230,8 +4237,11 @@ class SkinSwapper:
             return True, '工具更新了一代卡背的生成方式（修复动态卡背的黑斑和点卡背时游戏崩溃），需要重新替换一次'
         if self.state.get('classic') and self.applied_noframe() != self.classic_noframe_effective(self.state.get('classic')):
             return True, '一代主战者「带不带边框」的选择有变化'
+        if (self.is_intl() and (self.state.get('classic') or self.state.get('applied'))
+                and (self.state.get('lsm_cols') or 0) < LSM_COLS_FIX):
+            return True, '工具修复了国际服读错主战者皮肤数据的问题（专属边框、豪华进化、一代边框会出错），需要重新替换一次'
         if self.state.get('classic') or self.state.get('applied'):
-            want_evo = self.evo1_ids(self.state.get('applied'), self.state.get('classic'))
+            want_evo =self.evo1_ids(self.state.get('applied'), self.state.get('classic'))
             have_evo = self.applied_evo1()
             if have_evo is None and want_evo:
                 return True, '新增了「一代进化动画」（进化卡牌放左上角），需要重新替换一次'
@@ -4241,6 +4251,9 @@ class SkinSwapper:
                 try:
                     sts = hotfix.status(self.data_dir)
                     act = hotfix._active_copy([st['path'] for st in sts])
+                    if any(st['path'] == act and st.get('evo') == 'patched'
+                           and st.get('evo_ver', hotfix.EVO_VER) < hotfix.EVO_VER for st in sts):
+                        return True, '工具修复了一代进化动画（对面和你用同一个皮肤时看不到对面的进化动画），需要重新替换一次'
                     if any(st['path'] == act and (st.get('evo') != 'patched'
                                                   or sorted(st.get('evo_ids') or []) != want_evo) for st in sts):
                         return True, '游戏更新了代码文件，一代进化动画需要重新替换一次'
