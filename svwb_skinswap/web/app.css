@@ -609,6 +609,10 @@ img { user-select: none; -webkit-user-drag: none; }
 .style-opt:disabled { opacity: .4; cursor: not-allowed; }
 .style-opt .gold-tag { position: absolute; left: 4px; top: 4px; padding: 1px 6px; border-radius: 6px; font-size: 10.5px; font-style: normal; font-weight: 700; color: #f6d58a; background: linear-gradient(180deg, #3b2c10, #1d1607); border: 1px solid #b98a2e; box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
 .style-card .voice-btn { display: inline-block; }
+.style-card .gold-btn { display: inline-block; }
+.style-card .voice-btn + .gold-btn { margin-left: 4px; }
+.style-card .gold-btn:not(.off) { color: #f6d58a; background: linear-gradient(180deg, #3b2c10, #1d1607); border-color: #b98a2e; }
+.style-card .gold-btn:disabled { opacity: .5; cursor: not-allowed; }
 .dialog-home { width: min(900px, 100%); }
 .home-pick { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .home-slot { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 12px; border-radius: 10px; border: 1px dashed var(--line2); background: rgba(var(--fg-rgb), .03); color: var(--text); font: inherit; cursor: pointer; text-align: left; }
@@ -747,6 +751,10 @@ img { user-select: none; -webkit-user-drag: none; }
 /* 一代主战者 */
 .classic-pack { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: rgba(var(--fg-rgb), .03); font-size: 13px; color: var(--text2); }
 .classic-pack span { flex: 1; min-width: 0; }
+.classic-patches { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: -2px 0 10px; font-size: 12px; color: var(--text2); }
+.classic-patch-tag { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; border: 1px solid rgba(var(--acc-rgb), .35); background: rgba(var(--acc-rgb), .08); color: var(--acc-text); }
+.classic-patch-tag button { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1; opacity: .75; }
+.classic-patch-tag button:hover { opacity: 1; }
 .foil-panel { margin-bottom: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: rgba(var(--fg-rgb), .03); display: flex; flex-direction: column; gap: 7px; }
 .foil-main { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); cursor: pointer; flex-wrap: wrap; }
 .foil-main input { accent-color: var(--gold-text2); }

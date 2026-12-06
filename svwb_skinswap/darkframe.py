@@ -3,7 +3,8 @@
 
 官方的卡框不是卡面资源：游戏按主数据 CardStyleResource 的第 5 列（FrameId）去加载
 Card/Frame/{FrameId:03d}/ 下的贴图和材质。有暗金框版本的卡，资源索引里有两套风格：
-基础风格（FrameId=0）和暗金风格（FrameId=101），两套卡面资源其实一样，只有卡框不同。
+基础风格（FrameId=0）和暗金风格（FrameId=101），两套卡面资源其实一样，只有卡框不同；
+但它们都是风格插画（…02），不是卡的默认插画（…00），所以补的行只借卡框，卡面资源用卡自己的。
 
 但只改原有行的 FrameId 不够，也会改坏别的显示（比如战场上的衍生物会跟着来源卡的风格
 显示边框）：集合等界面显示卡框时，用的是「玩家给这张卡装备的风格」（CardStyleId），
@@ -14,6 +15,9 @@ Card/Frame/{FrameId:03d}/ 下的贴图和材质。有暗金框版本的卡，资
 哨兵值官方没有公开，这里按最可能的 0 / -1 两个都补一行（多出来的那行没有代码会查到，
 不影响游戏）。补几百行后主数据会比原来大十几字节，`core.fit_size` 会自动把最大的几张表
 重新高强度压缩一遍腾出空间。全程只改主数据，不改游戏代码和资源。
+
+2026-12-07 起按卡选择：界面上卡牌风格列表里逐张打开「暗金框」，只给选中的卡补行（原来一个总开关给所有
+有暗金版本的卡都加，没装风格的原版卡面也带暗金框）。
 """
 
 GOLD_FRAME = 101
@@ -48,6 +52,12 @@ def _token_ids(mm):
     return out
 
 
+def gold_base_cards(mm):
+    """有暗金框版本的卡，按普通卡 ID（CardMaster[6] NormalCardId）归并：界面上按这张卡逐张选要不要暗金框。"""
+    cm = {r[0]: r for r in mm.table('CardMaster')}
+    return {cm[c][6] if c in cm else c for c in gold_cards(mm)}
+
+
 def gold_cards(mm):
     """有暗金框版本的卡 ID 集合（资源索引里存在 FrameId=101 风格行的主卡本身，不含纹章/激奏、衍生物等关联卡）。"""
     csr = mm.table('CardStyleResource')
@@ -55,11 +65,18 @@ def gold_cards(mm):
     return {r[1] for r in csr if r[4] == GOLD_FRAME and is_main_card(r[1]) and r[1] not in tokens}
 
 
-def apply_to_master(mm):
-    """把暗金框写进主数据，返回新增的行数（0 表示这一版主数据里没有暗金框资源）。"""
+def apply_to_master(mm, want=None):
+    """把暗金框写进主数据，返回新增的行数（0 表示没有要补的）。
+    want：要暗金框的普通卡 ID（界面上逐张选；同一张卡的普通版、闪卡版、欢迎卡等按 CardMaster[6] NormalCardId 一起补）。
+    None = 所有有暗金版本的卡（原来的全局开关；2026-12-07 用户：「暗金框应该是每张卡区分，不是用一个开关所有的，
+    这样原版卡面也会误出现暗金框」，界面已改成逐张选，只有旧调用会传 None）。"""
     rows = [list(r) for r in mm.table('CardStyleResource')]
     tokens = _token_ids(mm)
+    cm = {r[0]: r for r in mm.table('CardMaster')}
     cards = {r[1] for r in rows if r[4] == GOLD_FRAME and is_main_card(r[1]) and r[1] not in tokens}
+    if want is not None:
+        want = {int(c) for c in want}
+        cards = {c for c in cards if c in want or (c in cm and cm[c][6] in want)}
     if not cards:
         return 0
     have = {(r[0], r[1]) for r in rows}
@@ -74,6 +91,14 @@ def apply_to_master(mm):
             nr = list(src)
             nr[0] = sid             # 哨兵 StyleId，让「没装备风格」也能查到这一行
             nr[4] = GOLD_FRAME      # 暗金框
+            # 只借暗金框，卡面还用卡自己的：官方暗金/基础风格行的插画是风格插画（…02），不是卡的默认插画（…00）。
+            # 原来整行照抄，没装风格的暗金卡全被显示成风格插画（2026-12-07 用户朋友：「没有替换正义的卡面风格，
+            # 但是他被替换成了别的卡面风格」），卡面互换、风格替换对这些卡也失效
+            c = cm.get(cid)
+            if c is not None:
+                nr[2] = c[2]        # CardResourceId：卡默认的资源（之后的风格/异画替换由 sync_sentinels 跟上）
+                nr[3] = c[4]        # CardTextId：卡默认的文本
+            nr[5] = 0               # StyleEffectId：没装风格没有风格特效
             add.append(nr)
             have.add((sid, cid))
     if not add:
@@ -83,3 +108,20 @@ def apply_to_master(mm):
     rows.sort(key=lambda r: r[0])
     mm.set_table('CardStyleResource', rows, high=True)
     return len(add)
+
+
+def sync_sentinels(mm):
+    """哨兵行（StyleId 0/-1）的卡面资源跟上 CardMaster 最终的资源：卡牌风格替换只改 CardMaster[2]，
+    暗金卡没装风格时游戏查到的是哨兵行，不跟上的话风格替换对暗金卡不生效。返回改了的行数。"""
+    rows = mm.table('CardStyleResource')
+    cm = {r[0]: r for r in mm.table('CardMaster')}
+    n = 0
+    for r in rows:
+        if r[0] in SENTINELS:
+            c = cm.get(r[1])
+            if c is not None and r[2] != c[2]:
+                r[2] = c[2]
+                n += 1
+    if n:
+        mm.set_table('CardStyleResource', rows, high=True)
+    return n

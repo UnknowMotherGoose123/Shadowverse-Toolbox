@@ -1412,6 +1412,58 @@ def _evo_state(a):
         return {'evo': 'unknown', 'evo_ids': [], 'evo_why': str(ex)}
 
 
+OPP_EVO_RUN_PREFIX = '<Run>d__'                     # EvolveVfx.Run 的状态机（我方/对手/豪华进化共用）
+OPP_EVO_ISALLY = ('Wizard2.View', 'EvolveVfx', 'get_IsAlly')
+OPP_EVO_PLAY = ('Wizard2.View', 'BattleLeaderView', 'PlayEvolveMotionAsync')
+OPP_EVO_NEW = b'\x17\x00\x00\x00\x00\x00'                 # ldc.i4.1; nop ×5
+
+
+def _opp_evo_point(a):
+    """（2026-12-07 试过后用户要求改回原版，core 已不再打这个补丁；保留定位，用来识别和还原打过的。）
+    对手进化也全屏：EvolveVfx.Run 里 `_leader.PlayEvolveMotionAsync(this.IsAlly, …)` 的 isAlly 恒为 true。
+    原版对手进化时主战者不出框（BattleLeaderView.EvolutionMotionAsync 里 isAlly 为假就不调 OutFrame/IntoFrame），
+    动作也换成对手版（10_extra_b*），只在头像框里播；我方是出框、全屏播 10_extra_a*。
+    把取 IsAlly 的 `ldloc; callvirt get_IsAlly`（6 字节）换成 `ldc.i4.1` + 5 个 nop：我方本来就是 true，不受影响；
+    对手的主战者也出框全屏播我方那套进化动作，结束时入框。其它按敌我区分的数据（进化点、场上卡、通知）都不动。
+    返回 (名字, 偏移, 原版字节或 None, 补丁字节, 当前字节)；认不出返回 None。"""
+    isally = _all_method_toks(a, *OPP_EVO_ISALLY)
+    play = _all_method_toks(a, *OPP_EVO_PLAY)
+    if len(isally) != 1 or not play:
+        return None
+    hits = []
+    for i, (tns, tn, ml) in enumerate(a.types):
+        if not tn.startswith(OPP_EVO_RUN_PREFIX):
+            continue
+        hi = a.types[i + 1][2] if i + 1 < len(a.types) else a.n_methods + 1
+        for row in range(ml, hi):
+            nm, rva = a.method(row)
+            if nm != 'MoveNext' or not rva:
+                continue
+            off, n = a.code(rva)
+            body = bytes(a.raw[off:off + n])
+            if not any(body[k] in (0x28, 0x6F) and struct.unpack_from('<I', body, k + 1)[0] in play
+                       for k in range(n - 4)):
+                continue
+            ins = _decode_il(body)
+            for j, (o, b, _k, _t) in enumerate(ins):
+                if len(b) != 5 or b[0] not in (0x28, 0x6F) or struct.unpack_from('<I', b, 1)[0] not in play:
+                    continue
+                # 往回最多 24 条指令（补丁后多出 4 个 nop）找取 isAlly 的那 6 字节（后面紧跟 ldarg.0; ldfld 取下一个参数）
+                starts = {x[0] for x in ins[max(0, j - 24):j]}
+                for q in sorted(starts):
+                    cur = body[q:q + 6]
+                    if body[q + 6:q + 8] != b'\x02\x7b' or q + 6 > o:
+                        continue
+                    if cur == OPP_EVO_NEW:
+                        hits.append((off + q, None, cur))
+                    elif cur[0] in (0x06, 0x07, 0x08, 0x09) and cur[1] in (0x28, 0x6F)                             and struct.unpack_from('<I', cur, 2)[0] in isally:
+                        hits.append((off + q, cur, cur))
+    if len(hits) != 1:
+        return None
+    o, orig, cur = hits[0]
+    return ('对手进化全屏', o, orig, OPP_EVO_NEW, cur)
+
+
 def _evo_strip(raw):
     """原始（可能带 0x5A 头）文件字节 -> 去掉一代进化补丁后的字节（没有补丁返回 None）。"""
     plain = _plain(raw)
@@ -1523,6 +1575,11 @@ def analyze(raw):
         out.update(frame_gold='unknown', frame_gold_why=str(ex), frame_gold_points=[])
     out.update(_foil_state(a))
     out.update(_evo_state(a))
+    op = _opp_evo_point(a)
+    if op:
+        out.update(opp_evo=_state([op]), opp_evo_point=(op[1], op[2], op[3]))
+    else:
+        out.update(opp_evo='unknown', opp_evo_point=None)
     return out
 
 
@@ -1590,15 +1647,16 @@ def status(data_dir):
         except Exception as ex:
             info = {'state': 'unknown', 'why': str(ex), 'points': [], 'home': 'unknown', 'home_point': None,
                     'frame_gold': 'unknown', 'frame_gold_points': [], 'foil': 'unknown', 'foil_scenes': [],
-                    'evo': 'unknown', 'evo_ids': []}
+                    'evo': 'unknown', 'evo_ids': [], 'opp_evo': 'unknown', 'opp_evo_point': None}
         out.append({'path': p, **info})
     return out
 
 
-def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo_ids=()):
+def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo_ids=(), opp_evo=False):
     """给所有副本打补丁（已打过的点跳过）。card：卡面异画；home：主页插画语音包；frame_gold：战场暗金框校验；
     foil_scenes：普卡显示为闪卡的生效场景（'battle'|'deck'|'collection' 的子集）；
     evo_ids：进化时卡牌放左上角（借豪华皮肤那组卡牌位置）的主战者皮肤编号（一代主战者用）。
+    opp_evo：对手进化时主战者也出框、全屏播放进化动作（和我方一样），见 _opp_evo_point。
     返回 (记录 {路径: [{'off', 'orig', 'new'} | {'foil': [...]}]}, 认不出的副本 [(路径, 原因)])。"""
     rec, bad, skipped = {}, [], []
     norm_foil = tuple(sc for sc in FOIL_SCENES if sc in set(foil_scenes or ()))
@@ -1640,6 +1698,14 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                     todo += [(off, orig, new) for _, off, orig, new, _ in gpts if orig is not None]
                 else:
                     todo += [(off, orig, new) for off, orig, new in st.get('frame_gold_points') or [] if orig is not None]
+        if opp_evo:
+            if st.get('opp_evo_point') is None:
+                if stale:
+                    skipped.append((p, _copy_ver(os.path.dirname(p)), '找不到主战者进化动作的代码'))
+                else:
+                    bad.append((p, '找不到主战者进化动作的代码（游戏代码可能更新了），对手进化全屏没生效'))
+            elif st['opp_evo_point'][1] is not None:
+                todo.append(st['opp_evo_point'])
         items = []
         if todo:
             _write_at(p, [(off, new) for off, _, new in todo])

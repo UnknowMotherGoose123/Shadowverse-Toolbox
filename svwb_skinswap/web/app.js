@@ -158,7 +158,6 @@ function onState(st) {
   renderCardArt(st);
   renderCardStyle(st);
   renderNameDot(st);
-  renderGoldFrame(st);
   renderHomeBar(st);
   renderSleeveBar(st);
   renderClassicBar(st);
@@ -543,7 +542,9 @@ function rpFeatures(st) {
   push(card, 'art', 'i-cardplus', `卡面异画 ${n(st.cardArt)} 张${n(st.foilScenes) ? ` · 普卡闪卡（${foilFmt(st.foilScenes)}）` : ''}`, n(st.cardArt) + n(st.foilScenes), '#dotArt');
   push(card, 'face', 'i-swap', `卡面互换 ${n(st.cardFaces)} 张`, n(st.cardFaces), '#dotFace');
   push(card, 'customcard', 'i-image', `自定义卡面 ${n(st.customCards)} 张`, n(st.customCards), '#dotCustomCard');
-  push(card, 'style', 'i-frame', `卡牌风格 ${n(st.cardStyle)} 张`, n(st.cardStyle), '#dotStyle');
+  const nSty = n(st.cardStyle), nGold = n(st.frameGoldCards);
+  push(card, 'style', 'i-frame', nSty || !nGold ? `卡牌风格 ${nSty} 张${nGold ? ` · 暗金框 ${nGold} 张` : ''}` : `卡牌风格 · 暗金框 ${nGold} 张`,
+    nSty + nGold, '#dotStyle');
   push(card, 'name', 'i-pen', `卡牌改名 ${n(st.names)} 张`, n(st.names), '#dotName');
   push(card, 'sleeve', 'i-layers', sl.length === 1 ? `卡背 ${sleeveName(sl[0].target)} → ${sleeveName(sl[0].source)}` : `卡背 ${sl.length} 个`, sl.length, '#dotSleeve');
   push(other, 'home', 'i-home', `主页插画 ${n(st.homeSwaps)} 张`, n(st.homeSwaps), '#dotHome');
@@ -1324,13 +1325,17 @@ function styleKey(m) { return JSON.stringify(Object.keys(m || {}).sort().map((k)
 function renderCardStyle(st) {
   const sel = st.cardStyle || {}, done = st.cardStyleApplied || {};
   const n = Object.keys(sel).length, nd = Object.keys(done).length;
+  // 暗金框逐张选（2026-12-07 起，原来是一个总开关），和风格一起显示在这一栏
+  const g = st.frameGoldCards || [], gd = st.frameGoldApplied || [];
+  const same = styleKey(sel) === styleKey(done) && JSON.stringify(g) === JSON.stringify(gd);
+  const segs = (n ? [`${n} 张风格`] : []).concat(g.length ? [`暗金框 ${g.length} 张`] : []);
   const sum = $('#cardStyleSum');
-  if (!n && !nd) sum.textContent = '把卡显示成联动、Q 版等其它卡牌风格';
-  else if (styleKey(sel) === styleKey(done)) sum.innerHTML = `<span class="on">${n} 张已生效</span>`;
-  else if (!n) sum.innerHTML = '已全部恢复原版 · 点「一键替换」生效';
-  else sum.innerHTML = `<span class="on">已选 ${n} 张</span> · 点「一键替换」生效`;
+  if (!n && !nd && !g.length && !gd.length) sum.textContent = '把卡显示成联动、Q 版等其它卡牌风格';
+  else if (same) sum.innerHTML = `<span class="on">${segs.join(' + ')} 已生效</span>`;
+  else if (!segs.length) sum.innerHTML = '已全部恢复原版 · 点「一键替换」生效';
+  else sum.innerHTML = `<span class="on">已选 ${segs.join(' + ')}</span> · 点「一键替换」生效`;
   $('#btnCardStyle').disabled = !st.game.ok || !!st.task;
-  $('#dotStyle').hidden = styleKey(sel) === styleKey(done);
+  $('#dotStyle').hidden = same;
 }
 
 function renderNameDot(st) {
@@ -1338,22 +1343,6 @@ function renderNameDot(st) {
   const changed = Object.keys(want).length > 0 && styleKey(want) !== styleKey(done);
   const dot = $('#dotName');
   if (dot) dot.hidden = !changed;
-}
-
-function renderGoldFrame(st) {
-  // 暗金卡框开关跟着后端状态走（切换后会立刻保存）
-  const box = $('#styleGoldFrame');
-  const intl = !!(st.intl && st.intl.encrypted);
-  if (box) {
-    box.checked = !!st.frameGold && !intl;
-    box.disabled = intl;
-    const lab = box.closest('label');
-    if (lab) {
-      lab.classList.toggle('off', intl);
-      lab.title = intl ? '国际服暂不支持暗金卡框（缺少战场卡框的修复，开了会让战场上所有卡都变暗金）。'
-        : '给官方有暗金框版本的卡显示暗金框，其它卡保持默认。官方暗金框的形状改不了，只换颜色质感；在游戏里要完全退出再替换。';
-    }
-  }
 }
 
 /* ------------------------------------------------------------------ 卡牌改名 */
@@ -1399,7 +1388,7 @@ async function openStyles() {
   S.styleSel = Object.assign({}, (S.state && S.state.cardStyle) || {});
   S.styleKeep = new Set(((S.state && S.state.cardStyleKeepVoice) || []).map(String));
   $('#styleVoiceAll').checked = !S.state || S.state.cardStyleVoice !== false;
-  $('#styleGoldFrame').checked = !!(S.state && S.state.frameGold);
+  S.goldSel = new Set(((S.state && S.state.frameGoldCards) || []).map(String));
   $('#styleSearch').value = '';
   $('#styleOnlySel').checked = false;
   if (!S.styleCards) {
@@ -1413,8 +1402,11 @@ function renderStyles() {
   const q = $('#styleSearch').value.trim();
   const only = $('#styleOnlySel').checked;
   const all = S.styleCards || [];
-  const list = all.filter((c) => (!q || c.name.includes(q) || String(c.id).includes(q)) && (!only || S.styleSel[c.id]));
-  const darkTip = '游戏里这个风格另有带暗金框的版本（两者插画相同）。卡框要在游戏里真正拥有并装备才会显示，本工具只能换插画，卡框保持原样。';
+  const gsel = S.goldSel || (S.goldSel = new Set());
+  const intl = !!(S.state && S.state.intl && S.state.intl.encrypted);
+  const list = all.filter((c) => (!q || c.name.includes(q) || String(c.id).includes(q))
+    && (!only || S.styleSel[c.id] || gsel.has(String(c.id))));
+  const darkTip = '游戏里这个风格另有带暗金框的版本（两者插画相同）。选风格只换插画；要暗金框，点卡名旁边的「暗金框」按钮单独给这张卡打开。';
   $('#styleList').innerHTML = list.length ? list.map((c) => {
     const cur = Number(S.styleSel[c.id] || 0);
     const opt = (s) => {
@@ -1429,13 +1421,21 @@ function renderStyles() {
     const keep = S.styleKeep.has(String(c.id));
     const vbtn = sel && sel.voice && $('#styleVoiceAll').checked
       ? `<button type="button" class="quiet-btn voice-btn${keep ? ' off' : ''}" data-voice="${c.id}" title="${esc(VOICE_TIP)}">语音：${keep ? '原版' : '风格版'}</button>` : '';
-    return `<div class="style-card${cur ? ' on' : ''}">
-      <div class="nm">${esc(c.name)}<small>#${c.id}</small>${also}${vbtn}</div>
+    const gOn = gsel.has(String(c.id));
+    const gbtn = c.gold
+      ? `<button type="button" class="quiet-btn gold-btn${gOn ? '' : ' off'}" data-gold="${c.id}"${intl ? ' disabled' : ''} title="${esc(intl ? GOLD_TIP_INTL : GOLD_TIP)}">暗金框：${gOn ? '开' : '关'}</button>` : '';
+    return `<div class="style-card${cur || gOn ? ' on' : ''}">
+      <div class="nm">${esc(c.name)}<small>#${c.id}</small>${also}${vbtn}${gbtn}</div>
       <div class="style-opts">${opt(null)}${c.styles.map(opt).join('')}</div>
     </div>`;
   }).join('') : `<div class="plan-empty">${only ? '还没有选任何风格' : '没有找到这张卡'}</div>`;
-  $('#styleCount').textContent = `已选 ${Object.keys(S.styleSel).length} 张 / 共 ${all.length} 张有风格`;
+  $('#styleCount').textContent = `已选 ${Object.keys(S.styleSel).length} 张 / 共 ${all.length} 张有风格`
+    + (gsel.size ? ` · 暗金框 ${gsel.size} 张` : '');
 }
+
+const GOLD_TIP = '给这张卡显示官方暗金框（普通版、闪卡版一起），其它卡不受影响。插画不变：没选风格就是原版插画 + 暗金框，'
+  + '选了风格就是风格插画 + 暗金框。只有你自己的屏幕上看得到；改完要完全退出游戏再替换。';
+const GOLD_TIP_INTL = '国际服暂不支持暗金卡框（缺少战场卡框的修复，开了会让战场上所有卡都变暗金）。';
 
 const VOICE_TIP = '这个风格带专属语音（打出、攻击、进化、破坏时的台词）。默认跟着风格换；选「原版」就保留这张卡原来的语音，插画和特效照样换成风格的。'
   + '注意：如果你本来就拥有这个风格，它的语音也会一起变回原版。';
@@ -1444,7 +1444,8 @@ async function saveStyles() {
   try {
     const keepVoice = [...S.styleKeep].filter((id) => S.styleSel[id]).map(Number);
     const voice = $('#styleVoiceAll').checked;
-    onState(await api('/api/card_style', { styles: S.styleSel, keepVoice, voice, frame: $('#styleGoldFrame').checked }));
+    const goldCards = [...(S.goldSel || [])].map(Number);
+    onState(await api('/api/card_style', { styles: S.styleSel, keepVoice, voice, goldCards }));
   } catch (e) { fail(e); }
 }
 
@@ -1929,18 +1930,30 @@ async function openClassic() {
   const st = S.state || {};
   const pk = st.classic && st.classic.pack;
   S.classicPackSeen = JSON.stringify(pk);
+  const patches = (pk && pk.patches) || [];
   $('#classicPackText').textContent = pk
-    ? `已导入数据包：${pk.count} 个一代主战者（${Math.round(pk.size / 1048576)} MB，${pk.texts ? '带台词字幕' : '没有台词字幕'}）`
-    : '还没有导入一代主战者数据包（.svpack 文件）';
-  $('#classicImport').textContent = pk ? '换一个数据包…' : '导入数据包…';
-  // 标题右边的数据包标签：高清 v2 / 高清 / 普通
+    ? (pk.hasMain === false
+        ? `仅导入了补充包（${pk.count} 个主战者），请再导入完整版主数据包以解锁全部主战者`
+        : `已导入数据包：${pk.count} 个一代主战者（${Math.round(pk.size / 1048576)} MB，${pk.texts ? '带台词字幕' : '没有台词字幕'}）`)
+    : '还没有导入一代主战者数据包（支持主包 + 补充包多个 .svpack 叠加导入）';
+  $('#classicImport').textContent = pk ? '导入 / 追加数据包…' : '导入数据包…';
+  $('#classicImport').title = '可按住 Ctrl 多选，或先导入完整主包再追加补充包（无需重下 2.6G 主包）';
+  // 标题右边的数据包标签：高清 v2 / 高清 / 普通（含补充包数量）
   $('#classicPackChip').hidden = !pk;
-  $('#classicPack').hidden = !!pk;      // 已导入时标题右边的标签就够了，鼠标放上去看详情
+  $('#classicPack').hidden = !!(pk && pk.hasMain !== false);      // 只有补充包没有主包时保留提示条
   if (pk) {
     const up = pk.upscaled || '';
-    $('#classicPackName').textContent = !up ? '数据包 · 普通' : /v2/i.test(up) ? '数据包 · 高清 v2' : '数据包 · 高清';
+    const baseLbl = !up ? '数据包 · 普通' : /v2/i.test(up) ? '数据包 · 高清 v2' : '数据包 · 高清';
+    $('#classicPackName').textContent = patches.length ? `${baseLbl} +${patches.length}补充包` : baseLbl;
     $('#classicPackChip').title = `${pk.count} 个一代主战者，${Math.round(pk.size / 1048576)} MB${up ? '\n' + up : ''}`;
   }
+  const pbox = $('#classicPatches');
+  pbox.hidden = !patches.length;
+  pbox.innerHTML = patches.length
+    ? '<span>已叠加补充包：</span>' + patches.map((pt, idx) =>
+        `<span class="classic-patch-tag" title="${esc(pt.upscaled || pt.made || '')}">${esc(pt.name)} (${Math.round(pt.size / 1048576)} MB)<button type="button" data-rm-patch="${idx}" title="移除该补充包">×</button></span>`
+      ).join('')
+    : '';
   $('#classicBody').hidden = !pk;
   $('#classicClear').hidden = !pk;
   if (!pk) return;
@@ -3084,6 +3097,14 @@ function bind() {
   $('#classicImport').addEventListener('click', async () => {
     try { onState(await api('/api/classic/import', {})); } catch (e) { fail(e); }
   });
+  $('#classicPatches').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-rm-patch]');
+    if (!b) return;
+    const patches = (((S.state || {}).classic || {}).pack || {}).patches || [];
+    const pt = patches[Number(b.dataset.rmPatch)];
+    if (!pt) return;
+    try { onState(await api('/api/classic/remove_patch', { path: pt.path })); } catch (err) { fail(err); }
+  });
   $('#classicClear').addEventListener('click', () => { S.classicSel = []; renderClassic(); saveClassic(); });
   $('#classicSearch').addEventListener('input', renderClassic);
   $('#classicWantFrame').addEventListener('change', (e) => {
@@ -3331,7 +3352,6 @@ function bind() {
     renderFacePick();
   });
   $('#styleClear').addEventListener('click', () => { S.styleSel = {}; renderStyles(); saveStyles(); });
-  $('#styleGoldFrame').addEventListener('change', saveStyles);
   $('#styleSearch').addEventListener('input', renderStyles);
   $('#styleOnlySel').addEventListener('change', renderStyles);
   $('#styleVoiceAll').addEventListener('change', () => { const t = $('#styleList').scrollTop; renderStyles(); $('#styleList').scrollTop = t; saveStyles(); });
@@ -3350,6 +3370,17 @@ function bind() {
   });
   $('#nameClear').addEventListener('click', () => { S.names = {}; renderNames(); saveNames(); });
   $('#styleList').addEventListener('click', (e) => {
+    const g = e.target.closest('.gold-btn');
+    if (g) {
+      if (g.disabled) return;
+      const id = g.dataset.gold;
+      if (S.goldSel.has(id)) S.goldSel.delete(id); else S.goldSel.add(id);
+      const top = $('#styleList').scrollTop;
+      renderStyles();
+      $('#styleList').scrollTop = top;
+      saveStyles();
+      return;
+    }
     const v = e.target.closest('.voice-btn');
     if (v) {
       const id = v.dataset.voice;

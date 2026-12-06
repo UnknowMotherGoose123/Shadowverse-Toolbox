@@ -20,8 +20,8 @@ android {
         applicationId = "io.github.svtoolbox"
         minSdk = 24
         targetSdk = 36
-        versionCode = 10
-        versionName = "2.4.0"          // 和电脑版工具箱同一个版本号
+        versionCode = 11
+        versionName = "2.4.1"          // 和电脑版工具箱同一个版本号
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -122,6 +122,7 @@ chaquopy {
             install("numpy")
             install("chaquopy-openblas")    // numpy 的本地依赖（--no-deps 不会自动装；缺了手机上一导入 numpy 就报
             install("chaquopy-libcxx")      // 「_multiarray_umath.so … namespace clns-…」，一代主战者全部失败）
+            install("chaquopy-libgfortran") // openblas 自己依赖 libgfortran.so.3；缺了 openblas 加载失败，报「libopenblas.so not found」（12-06 v2.4.0 手机版启动就失败）
             install("chaquopy-libjpeg")     // pillow 的本地依赖（加了 --no-deps 要手动列出）
             install("chaquopy-freetype")
         }

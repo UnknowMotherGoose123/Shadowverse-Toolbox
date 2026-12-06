@@ -36,8 +36,10 @@ IID_IFileOpenDialog = GUID('D57C7288-D4AD-4768-BE02-9D969532D960')
 IID_IShellItem = GUID('43826D1E-E718-42EE-BC55-A1E261C37BFE')
 
 # 虚函数表下标（IUnknown 0-2，IModalWindow 3，IFileDialog 4 起）
-_RELEASE, _SHOW, _SETOPTIONS, _GETOPTIONS, _SETFOLDER, _SETTITLE, _GETRESULT = 2, 3, 9, 10, 12, 17, 20
+_RELEASE, _SHOW, _SETOPTIONS, _GETOPTIONS, _SETFOLDER, _SETTITLE, _GETRESULT, _GETRESULTS = 2, 3, 9, 10, 12, 17, 20, 27
 _SI_GETDISPLAYNAME = 5
+_SIA_GETCOUNT, _SIA_GETITEMAT = 7, 8
+FOS_ALLOWMULTISELECT = 0x200
 
 
 def _method(obj, index, restype, *argtypes):
@@ -139,6 +141,61 @@ def pick_file(title='选择文件', patterns=(('所有文件', '*.*'),), initial
         return path
     finally:
         _release(item)
+        _release(folder)
+        _release(dlg)
+        if hr_init in (0, 1):
+            _ole32raw.CoUninitialize()
+
+
+def pick_files(title='选择文件（可按住 Ctrl 多选）', patterns=(('所有文件', '*.*'),), initial=None, owner=None):
+    """弹出支持多选的“打开文件”对话框，返回路径列表；取消返回 []。"""
+    hr_init = _ole32raw.CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+    if owner is None:
+        owner = _user32.GetForegroundWindow()
+    dlg = ctypes.c_void_p()
+    arr = ctypes.c_void_p()
+    folder = ctypes.c_void_p()
+    out = []
+    try:
+        _ole32.CoCreateInstance(ctypes.byref(CLSID_FileOpenDialog), None, CLSCTX_INPROC_SERVER,
+                                ctypes.byref(IID_IFileOpenDialog), ctypes.byref(dlg))
+        opts = wintypes.DWORD()
+        _method(dlg, _GETOPTIONS, ctypes.HRESULT, ctypes.POINTER(wintypes.DWORD))(ctypes.byref(opts))
+        _method(dlg, _SETOPTIONS, ctypes.HRESULT, wintypes.DWORD)(
+            opts.value | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_ALLOWMULTISELECT)
+        specs = (_FilterSpec * len(patterns))(*[_FilterSpec(n, p) for n, p in patterns])
+        _method(dlg, _SETFILETYPES, ctypes.HRESULT, wintypes.UINT, ctypes.POINTER(_FilterSpec))(len(patterns), specs)
+        _method(dlg, _SETTITLE, ctypes.HRESULT, wintypes.LPCWSTR)(title)
+        if initial:
+            try:
+                _shell32.SHCreateItemFromParsingName(initial, None, ctypes.byref(IID_IShellItem), ctypes.byref(folder))
+                _method(dlg, _SETFOLDER, ctypes.HRESULT, ctypes.c_void_p)(folder)
+            except OSError:
+                pass
+        try:
+            _method(dlg, _SHOW, ctypes.HRESULT, wintypes.HWND)(owner)
+        except OSError as ex:
+            if (ex.winerror or 0) & 0xFFFFFFFF == HRESULT_CANCELLED:
+                return []
+            raise
+        _method(dlg, _GETRESULTS, ctypes.HRESULT, ctypes.POINTER(ctypes.c_void_p))(ctypes.byref(arr))
+        cnt = wintypes.DWORD()
+        _method(arr, _SIA_GETCOUNT, ctypes.HRESULT, ctypes.POINTER(wintypes.DWORD))(ctypes.byref(cnt))
+        for i in range(cnt.value):
+            item = ctypes.c_void_p()
+            _method(arr, _SIA_GETITEMAT, ctypes.HRESULT, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p))(i, ctypes.byref(item))
+            try:
+                name = ctypes.c_wchar_p()
+                _method(item, _SI_GETDISPLAYNAME, ctypes.HRESULT, wintypes.DWORD, ctypes.POINTER(ctypes.c_wchar_p))(
+                    SIGDN_FILESYSPATH, ctypes.byref(name))
+                if name.value:
+                    out.append(name.value)
+                _ole32raw.CoTaskMemFree(name)
+            finally:
+                _release(item)
+        return out
+    finally:
+        _release(arr)
         _release(folder)
         _release(dlg)
         if hr_init in (0, 1):

@@ -607,11 +607,10 @@
   <div class="overlay" id="styleOverlay" hidden>
     <div class="dialog dialog-cards dialog-styles" role="dialog" aria-modal="true" aria-labelledby="styleTitle">
       <h2 id="styleTitle">换成其它卡牌风格</h2>
-      <p class="dialog-sub">每张卡点一下想要的风格（不用拥有这个风格）。普通版、闪卡版都会换成它。只改你电脑上的显示，卡牌本身和对手看到的都不变。同一张卡也选了「卡面异画」时以异画为准。想连卡框一起变成暗金框，勾下面工具条里的「暗金卡框」，会给官方有暗金框版本的卡显示暗金框（其它卡保持默认银色框）。标着「语音」的风格带专属语音，默认跟着换，可以在卡名下改回原版语音。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub">每张卡点一下想要的风格（不用拥有这个风格）。普通版、闪卡版都会换成它。只改你电脑上的显示，卡牌本身和对手看到的都不变。同一张卡也选了「卡面异画」时以异画为准。想要暗金框的卡，点卡名下面的「暗金框」按钮逐张打开（只有官方有暗金框版本的卡才有这个按钮，没打开的卡保持原版卡框）。标着「语音」的风格带专属语音，默认跟着换，可以在卡名下改回原版语音。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="card-tools">
         <input id="styleSearch" type="text" placeholder="搜索卡名" spellcheck="false">
         <label class="style-only" title="关掉后，所有选了风格的卡都只换卡面和特效，语音保留这张卡原来的"><input type="checkbox" id="styleVoiceAll">风格语音也一起换</label>
-        <label class="style-only" title="给官方有暗金框版本的卡显示暗金框，其它卡保持默认。官方暗金框的形状改不了，只换颜色质感；在游戏里要完全退出再替换。"><input type="checkbox" id="styleGoldFrame">暗金卡框</label>
         <label class="style-only"><input type="checkbox" id="styleOnlySel">只看已选</label>
         <span class="card-count" id="styleCount"></span>
       </div>
@@ -943,10 +942,10 @@
         </div>
       </div>
       <p class="dialog-sub classic-long" id="classicLong" hidden>把初代影之诗的主战者放进二代：战斗里的动画模型、匹配和选择界面的立绘、头像，以及对战语音和台词字幕都换成一代的。先在游戏里装备一个你有的皮肤（哪个都行），在这里点「我装备的」、选它，再点「换成」、选一代主战者，点「加入」。进化和超进化统一使用普通皮肤的通用效果；选的是带专属进化演出或专属边框的皮肤时（格子上标「通用进化」），这些专属效果也会换回普通的。<b>要不要一代主战者的边框（战斗边框、进化点框）每一组单独选</b>：选好一代主战者后勾上「带边框」，左边就只列出能放边框的皮肤（自己独占一套专属边框的豪华皮肤；普通皮肤和跟别的皮肤共用边框的放不了，防止串到别的皮肤）；不勾就只换人物，任何皮肤都能放。加入后也可以点每一组后面的「带边框 / 不带边框」切换。<b>用一代还是二代的进化动画也每一组单独选</b>：默认「二代进化动画」，进化时放大的卡牌照二代原样放在中间；需要的话点一下换成「一代进化动画」，像一代那样把卡牌放到左上角、不挡住主战者的脸（国际服不支持，始终是二代的）。只改你电脑上的显示，对手看到的仍是你实际装备的皮肤。改动自动保存，点右边的「一键替换」生效。</p>
-      <div class="notice-warn" role="note"><svg class="ico"><use href="#i-warn"/></svg><span>赛马娘主战者的移植工作量较大，目前仍在优化中，暂时不能选择。</span></div>
       <div class="classic-pack" id="classicPack">
         <span id="classicPackText">还没有导入一代主战者数据包</span>
       </div>
+      <div class="classic-patches" id="classicPatches" hidden></div>
       <div id="classicBody" hidden>
         <div class="pick-card classic-pick">
           <div class="home-pick pick-row">

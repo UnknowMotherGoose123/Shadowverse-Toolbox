@@ -260,7 +260,10 @@ FRAME_PARTS = ('battle_ui', 'evo_point')
 #   9：暗金卡框不再给纹章/激奏等关联卡补「默认暗金框」（它们不管从哪来都变成暗金框，只比主数据）
 #  12：默认主战者（1001～1007）换皮时按来源的关联卡/回归插画 ID 自动替换主页插画，修复同 ID 冲突报错
 #  13：支持自定义卡面贴图包替换（Assets/_Wizard2Resources/Card/Textures、MaterialsLow、Header）
-APPLY_LOGIC = 13
+#  14：显示成异画的卡，卡牌风格行（CardStyleResource）也指向异画资源（装了风格的卡原来卡面空白，只比主数据）
+#  15：显示成异画的卡，初始卡组里的副本（StarterCardIdMapper 映射到它的卡）也一起换（原来没效果，只比主数据）
+#  16：暗金卡框补的「没装风格」行只借卡框，卡面用卡自己的（原来没装风格的暗金卡被显示成风格插画，只比主数据）
+APPLY_LOGIC = 16
 # 国际服 LeaderSkinMaster 少一列，2026-12-06 以前按国服下标读写（SkinType/BaseSkinId 错位，改主数据时写错列）。
 # 修好后国际服替换过的要重新替换一次（替换总是从原版备份重新生成，重做就对了）；国服不受影响，不用重做。
 LSM_COLS_FIX = 1
@@ -798,7 +801,7 @@ class SkinSwapper:
         self.card_style_keepvoice = []          # 卡牌风格里保留原版语音的卡（普通卡 ID），见 _rewrite_card_styles
         self.card_style_voice = True            # 总开关：风格的语音也一起换；关掉 = 所有风格都保留原版语音
         self.allow_grow = True                  # 放不进原文件时直接写入更大的文件（不降画质），见 fit_size；2026-12-06 用户实测游戏不核对大小
-        self.frame_gold = False                 # 暗金卡框：让有暗金框版本的卡显示官方暗金框，见 darkframe
+        self.frame_gold_cards = []              # 暗金卡框：要显示官方暗金框的普通卡 ID（逐张选），见 darkframe
         self._gold_rows = 0
         self.foil_scenes = []                   # 普卡显示为闪卡的生效场景（'battle'|'deck'|'collection'）
         self.names = {}                         # 卡牌改名：{基础卡 ID: 新名字}，见 _rewrite_master
@@ -1524,6 +1527,11 @@ class SkinSwapper:
         self._save_state()
         return reverted, skipped
 
+    @property
+    def frame_gold(self):
+        """选了要暗金框的卡没有（原来是一个总开关，2026-12-07 改成逐张选）。"""
+        return bool(self.frame_gold_cards)
+
     # ------------------------------------------------------------ intl
     def is_intl(self):
         """国际服的 meta 是加密的（国服是明文 SQLite）。"""
@@ -1890,6 +1898,7 @@ class SkinSwapper:
                           'foil_scenes': foil_scenes if code_rec else [],
                           'classic_evo1': evo_ids if code_rec else [],
                           'frame_gold': bool(self.frame_gold),
+                          'frame_gold_cards': sorted(int(c) for c in self.frame_gold_cards),
                           'names': {str(k): str(v) for k, v in (self.names or {}).items()},
                           'avatar': [list(x) for x in (self.avatar or [])]
                           if MASTER_NAME in {v['name'] for v in written.values()}
@@ -2789,7 +2798,7 @@ class SkinSwapper:
                     hit = (None, notes + [f'失败：{na}：{ex}'], {'failed': 1})
                     if attempt == 0:
                         try:
-                            pk = classic.Pack(pk.path)      # 换一个新的文件句柄重读（并行时各项各开各的，不动共用的那个）
+                            pk = classic.Pack(getattr(pk, 'paths', pk.path))      # 换一个新的文件句柄重读（保留叠加补充包）
                             L = pk.leaders[cid]
                         except Exception:
                             break
@@ -3346,7 +3355,7 @@ class SkinSwapper:
         # 暗金卡框：只给「官方有暗金框版本」的卡把 FrameId 改成 101，其它卡保持默认银色框
         # 国际服没有战场卡框的修复补丁（GameAssembly.dll 里还没找到对应代码），开了会让战场上所有没装备风格的卡都变暗金，
         # 所以国际服先不生效（界面上灰掉并说明）
-        n_gold = darkframe.apply_to_master(mm) if self.frame_gold and not self.is_intl() else 0
+        n_gold = darkframe.apply_to_master(mm, self.frame_gold_cards) if self.frame_gold and not self.is_intl() else 0
         if self.frame_gold and self.is_intl():
             self.log('暗金卡框：国际服暂不支持（缺少战场卡框修复，开了会让战场上所有卡都变暗金），这次没有生效')
         # 乐园小人：把装扮部件的模型名换成另一个已有模型（骨架/动作共用 p1，换名即可）
@@ -3448,6 +3457,8 @@ class SkinSwapper:
         n_face = self._rewrite_card_faces(mm)
         n_style = self._rewrite_card_styles(mm)     # 先换风格，同一张卡也选了动态异画时以异画为准
         n_card = self._rewrite_cards(mm)
+        if n_gold:
+            n_style += darkframe.sync_sentinels(mm)   # 暗金框补的哨兵行跟上风格替换后的卡面资源
         n_hv = self._rewrite_home_voice(mm, swaps)
         # 2026-12-05：只换了乐园小人（没有别的替换）时 n_av 没算进来，主数据不会写回，乐园小人替换不生效
         if not n and not n_evo and not n_tf and not n_card and not n_style and not n_face and not n_hv and not n_gold \
@@ -3859,6 +3870,7 @@ class SkinSwapper:
             e['also'] = []
             merged[key] = e
         out = []
+        gold = darkframe.gold_base_cards(mm)
         for e in sorted(merged.values(), key=lambda x: (str(x['id'])[0] == '9', x['id'])):   # 衍生卡排在普通卡后面
             by_tex = {}
             for sid, t, frame, vo in sorted(e.pop('raw')):
@@ -3873,6 +3885,7 @@ class SkinSwapper:
             styles = sorted(by_tex.values(), key=lambda x: min(x['sids']))
             if not styles:
                 continue
+            e['gold'] = e['id'] in gold          # 官方有暗金框版本：界面上可以单独给这张卡打开暗金框
             for st in styles:
                 st['sid'] = min(st['sids'])          # 存进配置的是不带暗金框的那个（插画一样）
             for i, st in enumerate(styles):
@@ -4277,7 +4290,17 @@ class SkinSwapper:
         # 配合 hotfix.py 的代码补丁，各界面找动画时都换成异画卡的 ID
         mpt = mm.table('StarterCardIdMapper')
         mpby = {r[0]: r for r in mpt}
-        n = 0
+        cst = mm.table('CardStyleResource')             # [0]StyleId [1]CardId [2]CardResourceId …
+        style_by = {}
+        for sr in cst:
+            style_by.setdefault(sr[1], []).append(sr)
+        # 初始卡组里的副本（卡包 81001/81002，如 86244110 灼热的安纳提玛·班德奈特）是另一张卡，原版映射表把它映射到
+        # 普通卡（86244110 → 10144110）；游戏按映射后的 ID 找人物动画、判断是不是异画。只改普通/闪卡时，
+        # 用初始卡组那张的人看不到效果（2026-12-07 用户：「替换了但是游戏内没效果」）。副本一起改，映射直接指向异画卡。
+        starters = {}
+        for sr in mm.original_table('StarterCardIdMapper'):
+            starters.setdefault(sr[1], []).append(sr[0])
+        n = n_style = 0
         # （目标卡, 异画卡）：卡面异画是这张卡自己的异画；卡面互换选了“异画”的是来源卡的异画
         todo = [(int(base), (ocm.get(int(base)) or [0] * 9)[8]) for base in self.card_art]
         todo += [(a, h) for a, h, _ in foil_faces]
@@ -4286,7 +4309,8 @@ class SkinSwapper:
             hp = ocm.get(hid)                           # [8] HighRankFoilCardId
             if not rb or not hp or hp[5] != 2 or hp[0] not in hpby:
                 continue
-            for cid in {rb[6], rb[7]}:                  # [6] NormalCardId [7] FoilCardId
+            own = {rb[6], rb[7]}                        # [6] NormalCardId [7] FoilCardId
+            for cid in own | {s for c in own for s in starters.get(c, ()) if s != hp[0]}:
                 r = by.get(cid)
                 if not r:
                     continue
@@ -4304,6 +4328,17 @@ class SkinSwapper:
                 if mpby.get(cid, [cid, None])[1] != hp[0]:
                     mpby[cid] = [cid, hp[0]]
                     n += 1
+                # 卡牌风格：卡的主人装了风格时，游戏按 (风格ID, 卡ID) 查 CardStyleResource 取卡面资源，不看 CardMaster[2]；
+                # 补丁又让这张卡算作高级异画，于是去找「风格插画_2_M」这个不存在的材质 → 卡面空白、没有人物。
+                # 2026-12-07 用户朋友截图：卡面互换「焦灰的安纳提玛·班德奈特 ← 小凤异画」，对手装了班德奈特的风格。
+                # 把这张卡的风格行也指向异画资源：装没装风格都显示成选定的异画（风格的卡框/特效列不动）
+                for sr in style_by.get(cid, ()):
+                    if sr[2] != hp[2]:
+                        sr[2] = hp[2]
+                        n_style += 1
+        if n_style:
+            mm.set_table('CardStyleResource', cst, high=True)
+            n += n_style
         if n:
             mm.set_table('CardMaster', cmt, high=True)
             mm.set_table('HighPremiumCard', sorted(hpby.values(), key=lambda r: r[0]), high=True)
@@ -4474,7 +4509,9 @@ class SkinSwapper:
             return True, '卡牌风格语音设置有变化'
         if self.faces_effective() != norm_faces(self.state.get('card_faces')):
             return True, '卡面互换设置有变化'
-        if bool(self.frame_gold) != bool(self.state.get('frame_gold')):
+        if (bool(self.frame_gold) != bool(self.state.get('frame_gold'))
+                or sorted(int(c) for c in self.frame_gold_cards)
+                != sorted(int(c) for c in self.state.get('frame_gold_cards') or [])):
             return True, '暗金卡框设置有变化'
         foil_sc = norm_foil_scenes(self.foil_scenes)
         if foil_sc != norm_foil_scenes(self.state.get('foil_scenes')):
@@ -4520,6 +4557,10 @@ class SkinSwapper:
                         return True, '游戏更新了代码文件，一代进化动画需要重新替换一次'
                 except Exception:
                     pass
+        if self.state.get('opp_evo') and not self.is_intl():
+            # 2026-12-07 试过「对手进化也全屏」（hotfix._opp_evo_point，对手主战者出框全屏），用户实测有问题、要求改回游戏原版
+            # （对手只在头像框里播）：打过的那次替换记录里有这个补丁点，重新替换时按记录还原、不再打
+            return True, '对手进化动画改回游戏原版（在对手头像框里播放），需要重新替换一次'
         if self.state.get('park') and not self.is_intl():
             try:
                 if [list(x) for x in parkpatch.applied_rules(self.data_dir)] != [list(x) for x in self.state['park']]:

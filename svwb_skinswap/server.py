@@ -54,7 +54,7 @@ from .core import (
 
 APP_ID = 'svwb-skinswap'
 APP_NAME = '影之诗工具箱'
-VERSION = '2.4.0'
+VERSION = '2.4.1'
 # 一代主战者（怀旧服）功能：发版默认隐藏入口；用户自用版需要打开（当前安装的 exe 里是 True）
 CLASSIC_ENABLED = True
 PREFERRED_PORT = 47321
@@ -157,6 +157,11 @@ class ApiError(Exception):
         self.status = status
 
 
+def _is_classic_patch(meta, n_leaders):
+    """判断 .svpack 是否为补充包（带有 role='patch' / patch_id，或仅含少数增量主战者）。"""
+    return bool((meta or {}).get('role') == 'patch' or (meta or {}).get('patch_id') or int(n_leaders or 0) < 50)
+
+
 class Backend:
     def __init__(self, data_dir, demo=False):
         self.data_dir = data_dir
@@ -165,9 +170,9 @@ class Backend:
         self.demo = demo
         self.lock = threading.RLock()
         self.cfg = self._load_cfg()
-        cp = self.cfg.get('classic_pack')
-        if cp and os.path.isfile(cp):
-            self._clean_classic_dir(cp)          # 上次换数据包时没删掉的旧包（当时还被打开着）
+        keeps = [p for p in ([self.cfg.get('classic_pack')] + list(self.cfg.get('classic_patches') or [])) if p and os.path.isfile(p)]
+        if keeps:
+            self._clean_classic_dir(keeps)          # 上次换数据包时没删掉的旧包（当时还被打开着）
         self.sw = None
         self.game_error = None
         self.skins = []
@@ -265,6 +270,9 @@ class Backend:
                     x[2].append('home')
             cfg['parts_home'] = 1
         cfg['swaps'] = [swap_record(*x) for x in swap_list(cfg.get('swaps', []))]
+        # 2026-12-07 暗金卡框从总开关改成逐张选（frame_gold_cards）：旧开关作废、不自动全选
+        # （总开关就是全选，没装风格的原版卡面也带暗金框，用户：「暗金框应该是每张卡区分」）
+        cfg.pop('frame_gold', None)
         return cfg
 
     def _save_cfg(self):
@@ -548,7 +556,7 @@ class Backend:
                 'dirty': (sorted(swap_list(eng), key=repr) != sorted(eng_applied, key=repr)
                           or sorted(self._card_art()) != sorted(self._card_art_applied())
                           or self._card_style() != self._card_style_applied()
-                          or bool(self.cfg.get('frame_gold')) != bool(self.sw.state.get('frame_gold') if self.sw and not self.demo else False)
+                          or self._frame_gold() != self._frame_gold_applied()
                           or self._foil_scenes() != self._foil_scenes_applied()
                           or self._names() != self._names_applied()
                           or self._avatar() != self._avatar_applied()
@@ -579,8 +587,8 @@ class Backend:
                 'sleeve1': self._sleeve1_state(),
                 'cardStyleKeepVoice': [int(c) for c in self.cfg.get('card_style_keepvoice') or []],
                 'cardStyleVoice': self.cfg.get('card_style_voice', True) is not False,
-                'frameGold': bool(self.cfg.get('frame_gold')),
-                'frameGoldApplied': bool((self.sw.state.get('frame_gold') if self.sw and not self.demo else False)),
+                'frameGoldCards': self._frame_gold(),
+                'frameGoldApplied': self._frame_gold_applied(),
                 'foilScenes': self._foil_scenes(),
                 'foilScenesApplied': self._foil_scenes_applied(),
                 'names': {str(k): str(v) for k, v in self._names().items()},
@@ -688,7 +696,7 @@ class Backend:
         sw.card_quiet = [int(c) for c in self.cfg.get('card_quiet') or []]
         sw.card_style_keepvoice = [int(c) for c in self.cfg.get('card_style_keepvoice') or []]
         sw.card_style_voice = self.cfg.get('card_style_voice', True) is not False
-        sw.frame_gold = bool(self.cfg.get('frame_gold'))
+        sw.frame_gold_cards = self._frame_gold()
         sw.set_allow_grow(True)        # 2026-12-06 用户实测游戏不核对文件大小：放不下时一律直接写入更大的文件，不再提供开关
         sw.foil_scenes = norm_foil_scenes(self.cfg.get('foil_scenes'))
         sw.names = {str(k): str(v) for k, v in (self.cfg.get('names') or {}).items()}
@@ -802,7 +810,7 @@ class Backend:
     # ------------------------------------------------------------ 配置方案（保存/载入替换方案和设置）
     PROFILE_KEYS = ('swaps', 'home_swaps', 'sleeves', 'card_art', 'card_quiet', 'card_style', 'card_style_keepvoice',
                     'card_style_voice', 'card_faces', 'classic', 'fps120', 'auto_rescan', 'ui',
-                    'frame_gold', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_evo1', 'swap_evo1')
+                    'frame_gold_cards', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_evo1', 'swap_evo1')
 
     def _profiles_path(self):
         return os.path.join(self.data_dir, 'profiles.json')
@@ -1206,7 +1214,16 @@ class Backend:
         return sorted(int(c) for c in (self.sw.state.get('card_quiet') or [])) if self.sw and not self.demo else []
 
     def _frame_gold(self):
-        return bool(self.cfg.get('frame_gold'))
+        """要显示暗金框的普通卡 ID（卡牌风格列表里逐张选）。"""
+        return sorted({int(c) for c in self.cfg.get('frame_gold_cards') or [] if str(c).isdigit()})
+
+    def _frame_gold_applied(self):
+        if not self.sw or self.demo:
+            return []
+        st = self.sw.state
+        if st.get('frame_gold') and not st.get('frame_gold_cards'):
+            return [0]                    # 旧版总开关替换进去的（所有暗金卡）：和任何逐张选的都不一样，界面提示要重新替换
+        return sorted(int(c) for c in st.get('frame_gold_cards') or [])
 
     def _foil_scenes(self):
         return norm_foil_scenes(self.cfg.get('foil_scenes'))
@@ -1519,9 +1536,9 @@ class Backend:
         except Exception as ex:
             raise ApiError(f'读取卡牌风格失败：{ex}')
 
-    def set_card_style(self, styles, keep_voice=None, voice=None, frame=None):
+    def set_card_style(self, styles, keep_voice=None, voice=None, gold=None):
         """styles：{普通卡 ID: 风格 ID}；keep_voice：其中保留原版语音的卡（不传就保持原设置）；
-        frame：暗金卡框（把所有卡的默认卡框换成暗金框，不传就保持原设置）。"""
+        gold：要显示暗金框的普通卡 ID 列表（逐张选，不传就保持原设置）。"""
         if not isinstance(styles, dict):
             raise ApiError('styles 必须是对象')
         st = {k: v for k, v in norm_styles(styles).items() if v}
@@ -1532,19 +1549,23 @@ class Backend:
         keep_voice = sorted({int(x) for x in keep_voice if str(x).isdigit() and int(x) in st})
         if voice is None:
             voice = self.cfg.get('card_style_voice', True) is not False
+        if gold is not None:
+            if not isinstance(gold, list):
+                raise ApiError('goldCards 必须是列表')
+            gold = sorted({int(x) for x in gold if str(x).isdigit()})
         with self.lock:
             self.cfg['card_style'] = {str(k): v for k, v in st.items()}
             self.cfg['card_style_keepvoice'] = keep_voice
             self.cfg['card_style_voice'] = bool(voice)
-            if frame is not None:
-                self.cfg['frame_gold'] = bool(frame)
+            if gold is not None:
+                self.cfg['frame_gold_cards'] = gold
             self._save_cfg()
             if self.sw:
                 self.sw.card_style = st
                 self.sw.card_style_keepvoice = keep_voice
                 self.sw.card_style_voice = bool(voice)
-                if frame is not None:
-                    self.sw.frame_gold = bool(frame)
+                if gold is not None:
+                    self.sw.frame_gold_cards = gold
         return self.state()
 
     def _card_faces(self):
@@ -1871,19 +1892,30 @@ class Backend:
 
     def _has_cards(self):
         return bool(self.cfg.get('card_art') or self.cfg.get('card_style') or self.cfg.get('card_faces')
-                    or self.cfg.get('frame_gold') or self.cfg.get('foil_scenes')
+                    or self.cfg.get('frame_gold_cards') or self.cfg.get('foil_scenes')
                     or self.cfg.get('names') or self.cfg.get('custom_cards'))
 
     # ------------------------------------------------------------ 一代（怀旧服）主战者
+    def _classic_paths(self):
+        out, seen = [], set()
+        for p in [self.cfg.get('classic_pack')] + list(self.cfg.get('classic_patches') or []):
+            if not p or not os.path.isfile(p):
+                continue
+            np = os.path.normcase(os.path.abspath(p))
+            if np not in seen:
+                seen.add(np)
+                out.append(p)
+        return out
+
     def _classic_pack(self):
-        p = self.cfg.get('classic_pack')
+        paths = self._classic_paths()
         cur = getattr(self, '_cpack', None)
-        if not p or not os.path.isfile(p):
+        if not paths:
             return None
-        if cur is not None and cur.path == p:
+        if cur is not None and getattr(cur, 'paths', [cur.path]) == paths:
             return cur
         try:
-            self._cpack = classic.Pack(p)
+            self._cpack = classic.Pack(paths)
         except Exception as ex:
             self.log(f'一代主战者数据包读不了：{ex}', 'error')
             self._cpack = None
@@ -2047,8 +2079,23 @@ class Backend:
         e1_done = self.sw.applied_evo1() if self.sw and not self.demo else None
         e1_done = {str(x) for x in e1_done} if e1_done is not None else None
         intl = bool(self.sw and not self.demo and self.sw.is_intl())
-        return {'pack': {'count': len(pk.leaders), 'made': pk.meta.get('made', ''), 'size': os.path.getsize(pk.path),
-                         'texts': bool(pk.meta.get('texts')), 'upscaled': str(pk.meta.get('upscaled') or '')} if pk else None,
+        has_main = bool(self.cfg.get('classic_pack') and os.path.isfile(self.cfg['classic_pack']))
+        patches = []
+        if pk:
+            patch_set = {os.path.normcase(os.path.abspath(p)) for p in (self.cfg.get('classic_patches') or [])}
+            names_map = dict(self.cfg.get('classic_patch_names') or {})
+            for lp, _zf, lm, _lk in getattr(pk, '_layers', []):
+                if _is_classic_patch(lm, len(lm.get('leaders') or [])) or os.path.normcase(os.path.abspath(lp)) in patch_set:
+                    patches.append({'path': lp,
+                                    'name': lm.get('name') or names_map.get(lp) or os.path.basename(lp),
+                                    'patchId': lm.get('patch_id', ''),
+                                    'made': lm.get('made', ''),
+                                    'size': os.path.getsize(lp) if os.path.isfile(lp) else 0,
+                                    'upscaled': str(lm.get('upscaled') or '')})
+        return {'pack': {'count': len(pk.leaders), 'made': pk.meta.get('made', ''),
+                         'size': sum(os.path.getsize(p) for p in getattr(pk, 'paths', [pk.path]) if os.path.isfile(p)),
+                         'texts': bool(pk.meta.get('texts')), 'upscaled': str(pk.meta.get('upscaled') or ''),
+                         'hasMain': has_main, 'patches': patches} if pk else None,
                 'plan': [{'target': a, 'source': c, 'frame': a not in nf, 'evo1': a in e1} for a, c in self._classic_plan()],
                 'applied': [{'target': a, 'source': c, 'frame': a not in nf_done,
                              'evo1': bool(e1_done is not None and a in e1_done)} for a, c in self._classic_applied()],
@@ -2165,37 +2212,99 @@ class Backend:
             names = os.listdir(d)
         except OSError:
             return
+        keeps = {os.path.normcase(os.path.abspath(k)) for k in ([keep] if isinstance(keep, str) else (keep or [])) if k}
         for n in names:
             p = os.path.join(d, n)
-            if os.path.normcase(p) != os.path.normcase(keep or '') and (n.endswith('.svpack') or n.endswith('.svpack.tmp')):
+            if os.path.normcase(os.path.abspath(p)) not in keeps and (n.endswith('.svpack') or n.endswith('.svpack.tmp')):
                 try:
                     os.remove(p)
                 except OSError:
                     pass
 
     def _activate_classic(self, dst, cur=''):
-        try:
-            pk = classic.Pack(dst)
-            n = len(pk.leaders)
-            pk.close()
-        except Exception as ex:
-            raise ApiError(f'这不是一代主战者数据包，或文件已损坏：{ex}')
+        items = dst if isinstance(dst, (list, tuple)) else [dst]
+        loaded = []
+        for it in items:
+            dp, disp = (it[0], it[1]) if isinstance(it, (list, tuple)) else (it, os.path.basename(it))
+            try:
+                pk = classic.Pack(dp)
+                info = (dp, disp, dict(pk.meta), len(pk.leaders))
+                pk.close()
+                loaded.append(info)
+            except Exception as ex:
+                raise ApiError(f'这不是一代主战者数据包，或文件已损坏：{ex}')
+        loaded.sort(key=lambda x: _is_classic_patch(x[2], x[3]))
         with self.lock:
-            self.cfg['classic_pack'] = dst
+            patches = list(self.cfg.get('classic_patches') or [])
+            pnames = dict(self.cfg.get('classic_patch_names') or {})
+            patch_msgs = []
+            had_main_change = False
+            for dp, disp, m, n_ld in loaded:
+                if _is_classic_patch(m, n_ld):
+                    pid = str(m.get('patch_id') or '')
+                    kept_p = []
+                    for ep in patches:
+                        if not os.path.isfile(ep):
+                            continue
+                        same = os.path.normcase(os.path.abspath(ep)) == os.path.normcase(os.path.abspath(dp))
+                        if not same and pid:
+                            try:
+                                epk = classic.Pack(ep)
+                                same = str(epk.meta.get('patch_id') or '') == pid
+                                epk.close()
+                            except Exception:
+                                pass
+                        if not same:
+                            kept_p.append(ep)
+                    kept_p.append(dp)
+                    patches = kept_p
+                    pnames[dp] = m.get('name') or disp
+                    patch_msgs.append(m.get('name') or disp)
+                else:
+                    self.cfg['classic_pack'] = dp
+                    had_main_change = True
+            self.cfg['classic_patches'] = patches
+            self.cfg['classic_patch_names'] = {k: v for k, v in pnames.items() if k in patches}
             self._save_cfg()
             old = getattr(self, '_cpack', None)
             self._cpack = None
-        if old is not None and old.path != dst:
+        if old is not None:
             old.close()
         self._sync_classic(self.sw)
-        if cur and os.path.normcase(cur) != os.path.normcase(dst):
-            self._clean_classic_dir(dst)
-        msg = f'已导入一代主战者数据包：{n} 个主战者'
+        self._clean_classic_dir(self._classic_paths())
+        pk_all = self._classic_pack()
+        total_n = len(pk_all.leaders) if pk_all else 0
+        if patch_msgs and not had_main_change:
+            has_main = bool(self.cfg.get('classic_pack') and os.path.isfile(self.cfg['classic_pack']))
+            msg = (f'已追加补充包（{"、".join(patch_msgs)}），共 {total_n} 个主战者'
+                   if has_main else f'已导入补充包（{"、".join(patch_msgs)}），请再导入完整版主数据包以解锁全部主战者')
+        else:
+            msg = f'已导入一代主战者数据包：{total_n} 个主战者' + (f'（含 {len(patches)} 个补充包）' if patches else '')
         self.log(msg, 'ok')
         return msg, {}
 
+    def remove_classic_patch(self, path):
+        if not path:
+            return self.state()
+        target = os.path.normcase(os.path.abspath(str(path)))
+        with self.lock:
+            patches = [p for p in (self.cfg.get('classic_patches') or [])
+                       if os.path.normcase(os.path.abspath(p)) != target and os.path.isfile(p)]
+            self.cfg['classic_patches'] = patches
+            pnames = dict(self.cfg.get('classic_patch_names') or {})
+            self.cfg['classic_patch_names'] = {k: v for k, v in pnames.items() if k in patches}
+            self._save_cfg()
+            old = getattr(self, '_cpack', None)
+            self._cpack = None
+        if old is not None:
+            old.close()
+        self._sync_classic(self.sw)
+        self._clean_classic_dir(self._classic_paths())
+        self.log('已移除补充包', 'info')
+        return self.state()
+
     def import_classic(self, path=None):
-        """导入一代主战者数据包：复制到工具的数据目录（原文件可以删掉）。"""
+        """导入一代主战者数据包：支持一次多选，或先导主包再追加补充包（自动叠加，不必重下完整大包）。"""
         if not path and os.name != 'nt':
             raise ApiError('手机版暂时不能导入一代主战者数据包，请在电脑版里使用')
         if not path:
@@ -2203,8 +2312,9 @@ class Backend:
 
             def dlg():
                 try:
-                    from .winpick import pick_file
-                    result['path'] = pick_file('选择一代主战者数据包', (('一代主战者数据包', '*.svpack'), ('所有文件', '*.*')))
+                    from .winpick import pick_files
+                    result['paths'] = pick_files('选择一代主战者数据包或补充包（可按住 Ctrl 多选）',
+                                                 (('一代主战者数据包', '*.svpack'), ('所有文件', '*.*')))
                 except Exception as ex:
                     result['error'] = str(ex)
             t = threading.Thread(target=dlg, daemon=True)
@@ -2212,32 +2322,40 @@ class Backend:
             t.join()
             if result.get('error'):
                 raise ApiError('无法打开文件选择框：' + result['error'], 500)
-            path = result.get('path')
-            if not path:
+            paths = result.get('paths') or []
+            if not paths:
                 return self.state()
-        path = os.path.normpath(str(path).strip().strip('"'))
-        try:
-            pk = classic.Pack(path)
-            pk.close()
-        except Exception as ex:
-            raise ApiError(f'这不是一代主战者数据包，或文件已损坏：{ex}')
+        elif isinstance(path, (list, tuple)):
+            paths = [os.path.normpath(str(p).strip().strip('"')) for p in path if str(p).strip()]
+        else:
+            paths = [os.path.normpath(str(path).strip().strip('"'))]
+        validated = []
+        for p in paths:
+            try:
+                pk = classic.Pack(p)
+                validated.append((p, _is_classic_patch(pk.meta, len(pk.leaders))))
+                pk.close()
+            except Exception as ex:
+                raise ApiError(f'{os.path.basename(p)} 不是有效的一代主战者数据包：{ex}')
+        validated.sort(key=lambda x: x[1])
         dst_dir = os.path.join(self.data_dir, 'classic')
-        cur = self.cfg.get('classic_pack') or ''
 
         def fn():
             os.makedirs(dst_dir, exist_ok=True)
-            dst = path
-            if os.path.normcase(os.path.dirname(os.path.abspath(path))) != os.path.normcase(os.path.abspath(dst_dir)):
-                # 每次导入存成新文件名再切换，不覆盖旧文件：旧数据包这时多半还被打开着（界面在刷新头像），
-                # Windows 上覆盖打开中的文件会报「拒绝访问」（WinError 5）
+            imported = []
+            for p, _ip in validated:
+                if os.path.normcase(os.path.dirname(os.path.abspath(p))) == os.path.normcase(os.path.abspath(dst_dir)):
+                    imported.append((p, os.path.basename(p)))
+                    continue
                 stamp = time.strftime("%Y%m%d-%H%M%S")
                 dst = os.path.join(dst_dir, f'classic-{stamp}.svpack')
                 k = 1
                 while os.path.exists(dst):
                     k += 1
                     dst = os.path.join(dst_dir, f'classic-{stamp}-{k}.svpack')
-                dst = self._copy_pack(path, dst, '一代主战者数据包')
-            return self._activate_classic(dst, cur)
+                dst = self._copy_pack(p, dst, os.path.basename(p))
+                imported.append((dst, os.path.basename(p)))
+            return self._activate_classic(imported)
         return self._start_task('import', '导入数据包', fn)
 
     def set_classic_frames(self, on):
@@ -2565,7 +2683,7 @@ class Backend:
                                            f'{self._name(a)} → {self._name(b)}' + ('' if parts is None else f'（只替换 {len(parts)} 部分）'))
                                           for a, b, parts in swap_list(swaps)] + ([f'卡面异画 {len(art)} 张'] if art else [])
                                          + ([f'卡牌风格 {len(sty)} 张'] if sty else [])
-                                         + (['暗金卡框'] if self._frame_gold() else [])
+                                         + ([f'暗金卡框 {len(self._frame_gold())} 张'] if self._frame_gold() else [])
                                          + ([f'普卡闪卡（{"/".join(FOIL_SCENE_LABELS.get(s, s) for s in self._foil_scenes())}）']
                                             if self._foil_scenes() else [])
                                          + ([f'卡牌改名 {len(self._names())} 张'] if self._names() else [])
@@ -2604,7 +2722,7 @@ class Backend:
                 self.cfg['card_quiet'] = []
                 self.cfg['card_style_keepvoice'] = []
                 self.cfg['card_faces'] = []
-                self.cfg['frame_gold'] = False
+                self.cfg['frame_gold_cards'] = []
                 self.cfg['foil_scenes'] = []
                 self.cfg['names'] = {}
                 self.cfg['custom_cards'] = {}
@@ -2612,7 +2730,7 @@ class Backend:
                 self.cfg['mods'] = []
                 if self.sw:
                     self.sw.card_art = []
-                    self.sw.frame_gold = False
+                    self.sw.frame_gold_cards = []
                     self.sw.foil_scenes = []
                     self.sw.names = {}
                     self.sw.card_style = {}
@@ -3235,7 +3353,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/profiles':
                 return self._json(b.profile_action(body))
             if path == '/api/classic/import':
-                return self._json(b.import_classic(body.get('path')))
+                return self._json(b.import_classic(body.get('paths') or body.get('path')))
+            if path == '/api/classic/remove_patch':
+                return self._json(b.remove_classic_patch(body.get('path')))
             if path == '/api/classic/plan':
                 return self._json(b.set_classic(body.get('pairs')))
             if path == '/api/swap_evo':
@@ -3262,7 +3382,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.mod_action(body))
             if path == '/api/card_style':
                 return self._json(b.set_card_style(body.get('styles'), body.get('keepVoice'), body.get('voice'),
-                                                   body.get('frame')))
+                                                   body.get('goldCards')))
             if path == '/api/names':
                 return self._json(b.set_names(body.get('names')))
             if path == '/api/avatar':
@@ -3627,8 +3747,8 @@ def selftest(args):
              f'python={sys.version}']
     try:
         from . import xxforge, wwvorbis, classic as _classic
-        cp = Backend(data_dir)._load_cfg().get('classic_pack')
-        emb_idle = bool(cp and os.path.isfile(cp) and _classic.Pack(cp).meta.get('idle'))
+        pk_chk = Backend(data_dir)._classic_pack()
+        emb_idle = bool(pk_chk and pk_chk.meta.get('idle'))
         lines.append(f'xxclaw={"有" if xxforge._claw_dll() else "没有"} wb_fx={"有" if _classic._wb_fx_zip() else "没有"} '
                      f'vorbis={"有" if wwvorbis.available() else "没有"} classic_bg={"有" if _classic._classic_bg_zip() else "没有"} classic_pfx={"有" if _classic._classic_pfx_zip() else "没有"} '
                      f'classic_idle={"有(内嵌)" if emb_idle else "有" if _classic._classic_idle_zip() else "没有"}')
@@ -3679,9 +3799,8 @@ def selftest(args):
             import numpy
             from . import classic as _classic, hca as _hca
             lines.append(f'numpy={numpy.__version__}')
-            cp = Backend(data_dir)._load_cfg().get('classic_pack')
-            if cp and os.path.isfile(cp):
-                pk = _classic.Pack(cp)
+            pk = Backend(data_dir)._classic_pack()
+            if pk and pk.leaders:
                 L = next(iter(pk.leaders.values()))
                 sr, pcm = _hca.decode_acb(pk.read(next(iter(L['voices'].values()))), _hca.SHADOWVERSE_KEY)
                 sk = _classic.build_skeleton(json.loads(pk.read(L['files']['skel']).decode('utf-8-sig')),

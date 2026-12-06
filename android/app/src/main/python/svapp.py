@@ -173,7 +173,77 @@ def _patch(server, core, fps, data_dir):
         return self._start_task('import', '导入数据包', fn)
 
     def import_classic(self, path=None):
-        return _android_import_pack(self, '.svpack', '一代主战者数据包', 'classic', 'classic', 'classic_pack', _orig_import_classic, B._activate_classic, path)
+        import json, time, zipfile
+        from svmobile import gopen
+        if path:
+            return _orig_import_classic(self, path)
+        hits = _scan_phone_packs('.svpack')
+        if not hits:
+            raise server.ApiError(
+                '未在手机「Download（下载）」等常见目录找到 .svpack 文件。\n'
+                '请先把电脑上的一代主战者数据包或补充包（.svpack）传到手机「下载（Download）」文件夹后，再点导入。'
+            )
+        known_srcs = list(self.cfg.get('classic_src_keys') or [])
+        known_set = set(known_srcs)
+        has_main = bool(self.cfg.get('classic_pack') and os.path.isfile(self.cfg['classic_pack']))
+        metas = []
+        for src_path, total in hits:
+            is_patch = False
+            try:
+                with gopen(src_path, 'rb') as fp, zipfile.ZipFile(fp) as zf:
+                    m = json.loads(zf.read('pack.json').decode('utf-8'))
+                    is_patch = server._is_classic_patch(m, len(m.get('leaders') or []))
+            except Exception:
+                pass
+            skey = f'{os.path.basename(src_path)}:{total}'
+            metas.append((src_path, total, is_patch, skey))
+        if has_main:
+            todo = [it for it in metas if it[2] and it[3] not in known_set]
+            if not todo:
+                todo = [it for it in metas if it[3] not in known_set][:1] or [metas[0]]
+        else:
+            mains = [it for it in metas if not it[2]]
+            patches = [it for it in metas if it[2]]
+            todo = ([mains[0]] if mains else []) + patches
+            if not todo:
+                todo = [metas[0]]
+
+        def fn():
+            dst_dir = os.path.join(self.data_dir, 'classic')
+            os.makedirs(dst_dir, exist_ok=True)
+            copied = []
+            new_keys = list(known_srcs)
+            try:
+                for idx, (src_path, total, _ip, skey) in enumerate(todo):
+                    stamp = time.strftime('%Y%m%d-%H%M%S')
+                    dst = os.path.join(dst_dir, f'classic-{stamp}-{idx}.svpack')
+                    tmp = dst + '.tmp'
+                    done = 0
+                    bname = os.path.basename(src_path)
+                    self._progress(0, total, f'正在读取手机数据包 {bname}…')
+                    with gopen(src_path, 'rb') as fi, open(tmp, 'wb') as fo:
+                        while True:
+                            b = fi.read(8 << 20)
+                            if not b:
+                                break
+                            fo.write(b)
+                            done += len(b)
+                            self._progress(done, total, f'正在复制数据包 {bname} ({done >> 20} / {max(1, total >> 20)} MB)')
+                    os.replace(tmp, dst)
+                    copied.append((dst, bname))
+                    if skey not in new_keys:
+                        new_keys.append(skey)
+                self.cfg['classic_src_keys'] = new_keys[-20:]
+                return B._activate_classic(self, copied)
+            except Exception:
+                for dst, _ in copied:
+                    try:
+                        os.remove(dst)
+                    except OSError:
+                        pass
+                raise
+
+        return self._start_task('import', '导入数据包', fn)
 
     def import_sleeve1(self, path=None):
         return _android_import_pack(self, '.svsleeve', '一代卡背数据包', 'sleeve1', 'sleeve1', 'sleeve1_pack', _orig_import_sleeve1, B._activate_sleeve1, path)
