@@ -25,6 +25,24 @@ from . import classic
 from . import sleeve1
 from . import thirdmod
 from . import gamefs
+
+
+def _exe_stamp():
+    try:
+        st = os.stat(sys.executable)
+        return st.st_size, st.st_mtime
+    except OSError:
+        return None
+
+
+# 打包版（单文件 exe）用到某个模块时才从 exe 文件里按位置读出来：exe 在工具开着的时候被换成新版，
+# 旧窗口再读就是错位的数据（2026-12-05 用户测试：替换报 zlib「incorrect header check」，连报错处理也跟着崩，界面一直卡在替换中）
+_EXE_STAMP = _exe_stamp() if getattr(sys, 'frozen', False) else None
+EXE_REPLACED_MSG = '工具文件已经换成了新版本，这个窗口还是旧版、没法继续运行：请关闭工具后重新打开'
+
+
+def exe_replaced():
+    return bool(_EXE_STAMP) and _exe_stamp() != _EXE_STAMP
 from . import hotfix
 from . import hotfix_intl
 from .core import (
@@ -2205,6 +2223,8 @@ class Backend:
             raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
 
     def _start_task(self, kind, label, fn):
+        if exe_replaced():
+            raise ApiError(EXE_REPLACED_MSG, 409)
         with self.lock:
             if self.task:
                 raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
@@ -2217,12 +2237,24 @@ class Backend:
                 summary, extra = fn()
                 if kind in ('apply', 'revert'):
                     self._set_health(False, '替换已是最新' if kind == 'apply' else '已还原')
-            except Exception as ex:
+            except BaseException as ex:
                 ok, summary = False, str(ex)
-                self.log(f'{label}失败：{ex}', 'error')
-                self.log(traceback.format_exc(), 'debug')
-            if kind in ('apply', 'revert'):
-                self.refresh_meta()
+                if exe_replaced():
+                    summary = EXE_REPLACED_MSG
+                # 报错处理本身也不能崩：不然任务一直不结束，界面永远卡在「正在执行」
+                try:
+                    self.log(f'{label}失败：{summary}', 'error')
+                    self.log(traceback.format_exc(), 'debug')
+                except BaseException:
+                    pass
+            try:
+                if kind in ('apply', 'revert'):
+                    self.refresh_meta()
+            except BaseException as ex:
+                try:
+                    self.log(f'刷新状态失败：{ex!r}', 'debug')
+                except BaseException:
+                    pass
             with self.lock:
                 self.task = None
                 self.result_seq += 1

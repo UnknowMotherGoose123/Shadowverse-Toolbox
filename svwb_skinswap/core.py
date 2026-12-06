@@ -2290,22 +2290,35 @@ class SkinSwapper:
                 return None
             now = time.time()
             os.utime(p + '.bin', (now, now))
+            if meta.get('none'):
+                return None, meta['notes'], meta['add']
             return data, meta['notes'], meta['add']
         except Exception:
             return None
 
     def _cache_put(self, key, result):
         fitted, notes, add = result
-        if fitted is None:
+        if fitted is None and (not isinstance(add, dict) or add.get('failed') or add.get('kept_voice') or add.get('kept')
+                               or any(str(x).startswith('失败') for x in notes or ())):
+            # 出错的结果不缓存，下次重试。语音包保留原样的也不缓存：校验值伪造偶尔会失败（「校验值没对上」，
+            # 2026-12-05 性能测试对比时遇到），缓存下来以后就一直没声音
             return
+        # 确定没法替换的结果（放不下、语音保留原样等）也缓存：原来不缓存，每次替换都要重算一遍
+        # （语音包校验值搜索一次就要几秒，2026-12-05 性能测试）。记一个空的 .bin，清理缓存时照常按它算
+        none = fitted is None
+        if none:
+            fitted = b''
         try:
             os.makedirs(self.cache_dir, exist_ok=True)
             p = os.path.join(self.cache_dir, key)
             with open(p + '.bin.tmp', 'wb') as fp:
                 fp.write(fitted)
             os.replace(p + '.bin.tmp', p + '.bin')
+            meta = {'sha1': sha1(fitted), 'notes': notes, 'add': add}
+            if none:
+                meta['none'] = True
             with open(p + '.json', 'w', encoding='utf-8') as fp:
-                json.dump({'sha1': sha1(fitted), 'notes': notes, 'add': add}, fp, ensure_ascii=False)
+                json.dump(meta, fp, ensure_ascii=False)
         except OSError:
             pass
 
@@ -2498,6 +2511,9 @@ class SkinSwapper:
             except Exception:
                 bg100k = None
         done = []
+        seq = []          # 按原顺序记下要做的事：('msg', 文本, 统计键) / ('item', 序号) / ('end', A, 一代 ID, 名字)
+        jobs = []         # [(cid, nm, a, na, dst, kind, mk_override, base, head, key)]
+        hits = {}
         for a, cid in self._classic_pairs(skip_targets):
             L = pk.leaders[cid]
             head = (L.get('frame') or {}).get('head')
@@ -2534,11 +2550,10 @@ class SkinSwapper:
                     if bgn in rows and bgn not in names:
                         extra.append(bgn)
                 names = names + extra
-            wrote = 0
             yielded = (getattr(self, '_classic_yield', None) or {}).get(a)
             if yielded:
                 lab = {k: v for k, v, _ in CATEGORIES}
-                report.append(f'一代 {nm}：{"、".join(lab.get(k, k) for k in sorted(yielded))}用普通换皮里设的来源皮肤，一代不替换这几部分')
+                seq.append(('msg', f'一代 {nm}：{"、".join(lab.get(k, k) for k in sorted(yielded))}用普通换皮里设的来源皮肤，一代不替换这几部分', None))
             for na in names:
                 dst = rows[na]
                 kind = None
@@ -2564,103 +2579,159 @@ class SkinSwapper:
                 if categorize(na) in (getattr(self, '_classic_yield', None) or {}).get(a, ()):
                     continue                     # 这部分用户另外设了普通换皮（比如开战立绘用二代原生的）
                 if not self._file_ok(dst):
-                    report.append(f'一代 {nm}：{short(na)} 没下载，跳过')
-                    stats['skipped'] = stats.get('skipped', 0) + 1
+                    seq.append(('msg', f'一代 {nm}：{short(na)} 没下载，跳过', 'skipped'))
                     continue
-                if progress:
-                    progress(total - 1, total, f'一代主战者 {nm} → {self._skin_label(a)}：{short(na)}')
                 donor, base = '', None
                 if kind == 'class' and a in donor_models:
                     donor, base = donor_models[a]
                     if base is None:
-                        report.append(f'一代 {nm}：借普通皮肤 {self._skin_label(donor)} 的模型失败，改用原模型（进化时可能还有原皮肤的专属演出）')
+                        seq.append(('msg', f'一代 {nm}：借普通皮肤 {self._skin_label(donor)} 的模型失败，改用原模型（进化时可能还有原皮肤的专属演出）', None))
                         donor = ''
                 key = hashlib.sha1('\0'.join([FIT_CACHE_VER, 'classic', classic.ALGO_VER, pk.ident, cid, a, na,
                                               dst['h'], str(dst['l']), donor, sha1(base) if base else '']).encode()).hexdigest()
+                idx = len(jobs)
+                jobs.append((cid, nm, a, na, dst, kind, mk_override, base, head, key))
+                seq.append(('item', idx, None))
                 hit = self._cache_get(key)
-                if hit is None:
-                    # 读一代数据包偶尔会读坏（2026-11-30 用户替换时模型/语音报解压错误、图片全部生成失败，事后重读又正常）：
-                    # 失败或图片没生成出来时，重新打开数据包再试一次；还失败就把完整报错写进日志
-                    for attempt in (0, 1):
-                        notes = []
+                if hit is not None:
+                    hits[idx] = hit
+            seq.append(('end', a, cid, nm))
+
+        def gen(job):
+            cid, nm, a, na, dst, kind, mk_override, base, head, key = job
+            pk = self.classic_pack
+            L = pk.leaders[cid]
+            hit = None
+            for attempt in (0, 1):
+                notes = []
+                try:
+                    data_a = base if base else self._read_orig(dst)
+                    if data_a is None:
+                        raise RuntimeError('读不到原文件')
+                    if kind in ('class', 'vs'):
+                        out = classic.rewrite_spine_bundle(data_a, kind, L, pk, head, budget=dst['l'])
+                        fitted = self._fit_bundle(out, dst['l'], na, notes, None, 0, 1)
+                    elif kind == 'image':
+                        # 放不进原文件时逐级退让：先降分辨率（显示大小不变），再降颜色精度
+                        fitted, img_fail = None, False
+                        mk = mk_override or classic.image_for(na, L, pk)
+                        for sc, bits in ((1, 0), (0.95, 0), (0.9, 0), (0.85, 0), (0.8, 0), (0.7, 0), (0.6, 0), (0.5, 0),
+                                         (1, 6), (1, 5), (1, 4), (0.7, 4), (0.5, 3),
+                                         # 原文件特别小的（如 1603 的对战记录小头像 16 KB）再往下降
+                                         (0.4, 3), (0.3, 3), (0.25, 2)):
+                            out = classic.paint_bundle(data_a, mk, bits, sc)
+                            if out is None:
+                                img_fail = True          # 图片没画出来（不是放不下）
+                                break
+                            fitted = fit_size('bundle', out, dst['l'])
+                            if fitted is not None:
+                                if sc < 1 or bits:
+                                    notes.append(f'{short(na)}：' + '、'.join(
+                                        ([f'分辨率降到 {round(sc * 100)}%（显示大小不变）'] if sc < 1 else [])
+                                        + ([f'颜色精度降到每通道 {bits} 位'] if bits else [])) + '，以放进原文件')
+                                break
+                    else:
+                        # 必须放进原文件大小（游戏按索引里登记的大小读，变大的语音包整包无声）；放不下保留原语音
+                        # 末尾留 8 字节伪造校验值（游戏会核对语音包的哈希）
+                        room = pck_room(dst['l'])
+                        out = classic.rewrite_voice_pck(data_a, a, L, pk, log=notes.append, limit=room) if room else None
+                        if room is None:
+                            notes.append('语音：这个皮肤的语音包长度没法让游戏的校验通过，保留了二代原语音')
+                        fitted = fit_size('pck', out, dst['l']) if out else None
+                        if fitted is not None:
+                            fitted, why = forge_pck(fitted, len(out), dst)
+                            if fitted is None:
+                                notes.append(f'语音：{why}，保留了二代原语音')
+                    # 语音放不下时 rewrite_voice_pck 已写明原因（保留原语音），不再算“放不进原文件”
+                    hit = (fitted, notes, {'kept': 1} if kind == 'voice' and fitted is None else {})
+                    if attempt == 0 and kind == 'image' and fitted is None and img_fail:
+                        raise RuntimeError('图片没有生成出来')
+                    break
+                except Exception as ex:
+                    import traceback
+                    print(f'[一代主战者] {na} 第 {attempt + 1} 次生成失败：\n' + traceback.format_exc(), flush=True)
+                    hit = (None, notes + [f'失败：{na}：{ex}'], {'failed': 1})
+                    if attempt == 0:
                         try:
-                            data_a = base if base else self._read_orig(dst)
-                            if data_a is None:
-                                raise RuntimeError('读不到原文件')
-                            if kind in ('class', 'vs'):
-                                out = classic.rewrite_spine_bundle(data_a, kind, L, pk, head, budget=dst['l'])
-                                fitted = self._fit_bundle(out, dst['l'], na, notes, None, 0, 1)
-                            elif kind == 'image':
-                                # 放不进原文件时逐级退让：先降分辨率（显示大小不变），再降颜色精度
-                                fitted, img_fail = None, False
-                                mk = mk_override or classic.image_for(na, L, pk)
-                                for sc, bits in ((1, 0), (0.95, 0), (0.9, 0), (0.85, 0), (0.8, 0), (0.7, 0), (0.6, 0), (0.5, 0),
-                                                 (1, 6), (1, 5), (1, 4), (0.7, 4), (0.5, 3),
-                                                 # 原文件特别小的（如 1603 的对战记录小头像 16 KB）再往下降
-                                                 (0.4, 3), (0.3, 3), (0.25, 2)):
-                                    out = classic.paint_bundle(data_a, mk, bits, sc)
-                                    if out is None:
-                                        img_fail = True          # 图片没画出来（不是放不下）
-                                        break
-                                    fitted = fit_size('bundle', out, dst['l'])
-                                    if fitted is not None:
-                                        if sc < 1 or bits:
-                                            notes.append(f'{short(na)}：' + '、'.join(
-                                                ([f'分辨率降到 {round(sc * 100)}%（显示大小不变）'] if sc < 1 else [])
-                                                + ([f'颜色精度降到每通道 {bits} 位'] if bits else [])) + '，以放进原文件')
-                                        break
-                            else:
-                                # 必须放进原文件大小（游戏按索引里登记的大小读，变大的语音包整包无声）；放不下保留原语音
-                                # 末尾留 8 字节伪造校验值（游戏会核对语音包的哈希）
-                                room = pck_room(dst['l'])
-                                out = classic.rewrite_voice_pck(data_a, a, L, pk, log=notes.append, limit=room) if room else None
-                                if room is None:
-                                    notes.append('语音：这个皮肤的语音包长度没法让游戏的校验通过，保留了二代原语音')
-                                fitted = fit_size('pck', out, dst['l']) if out else None
-                                if fitted is not None:
-                                    fitted, why = forge_pck(fitted, len(out), dst)
-                                    if fitted is None:
-                                        notes.append(f'语音：{why}，保留了二代原语音')
-                            # 语音放不下时 rewrite_voice_pck 已写明原因（保留原语音），不再算“放不进原文件”
-                            hit = (fitted, notes, {'kept': 1} if kind == 'voice' and fitted is None else {})
-                            if attempt == 0 and kind == 'image' and fitted is None and img_fail:
-                                raise RuntimeError('图片没有生成出来')
+                            pk = classic.Pack(pk.path)      # 换一个新的文件句柄重读（并行时各项各开各的，不动共用的那个）
+                            L = pk.leaders[cid]
+                        except Exception:
                             break
-                        except Exception as ex:
-                            import traceback
-                            print(f'[一代主战者] {na} 第 {attempt + 1} 次生成失败：\n' + traceback.format_exc(), flush=True)
-                            hit = (None, notes + [f'失败：{na}：{ex}'], {'failed': 1})
-                            if attempt == 0:
-                                try:
-                                    pk = self.classic_pack = classic.Pack(pk.path)      # 换一个新的文件句柄重读
-                                    L = pk.leaders[cid]
-                                except Exception:
-                                    break
-                    self._cache_put(key, hit)
-                fitted, notes, add = hit
-                report.extend(f'一代 {nm}：{x}' for x in notes)
-                for k2, v in add.items():
-                    stats[k2] = stats.get(k2, 0) + v
-                if fitted is None:
-                    if not add:
-                        report.append(f'一代 {nm}：{short(na)} 放不进原文件，跳过')
-                        stats['too_big'] = stats.get('too_big', 0) + 1
-                    continue
-                files[dst['h']] = (na, xor_file(fitted, dst['e']))
-                if frame_groups is not None and not is_skin_asset(na, a):
-                    frame_groups[dst['h']] = f'skin:{a}'
-                wrote += 1
-            if wrote:
-                done.append((a, cid))
-                report.append(f'一代主战者：{nm} 已放进 {self._skin_label(a)}（{wrote} 个资源）')
+            return hit
+
+        # 第二遍：没命中缓存的并行生成。原来一项一项串行做，三位一代主战者首次生成要两三分钟（2026-12-05 用户：替换太慢）。
+        # 数据包读取有锁；手机版内存小，仍然一项一项做
+        todo = [i for i in range(len(jobs)) if i not in hits]
+        workers = min(3, max(1, (os.cpu_count() or 2) // 2)) if os.name == 'nt' else 1
+        label = {}
+        for i in todo:
+            c_, nm_, a_, na_ = jobs[i][:4]
+            label[i] = f'一代主战者 {nm_} → {self._skin_label(a_)}：{short(na_)}'
+        if progress and todo:
+            progress(total - 1, total, label[todo[0]])
+        if workers > 1 and len(todo) > 1:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = {ex.submit(gen, jobs[i]): i for i in todo}
+                for fut in as_completed(futs):
+                    i = futs[fut]
+                    hits[i] = fut.result()
+                    self._cache_put(jobs[i][9], hits[i])
+                    if progress:
+                        progress(total - 1, total, label[i])
+        else:
+            for i in todo:
+                if progress:
+                    progress(total - 1, total, label[i])
+                hits[i] = gen(jobs[i])
+                self._cache_put(jobs[i][9], hits[i])
+
+        # 第三遍：按原顺序汇总（日志顺序和以前一样）
+        wrote = 0
+        for op in seq:
+            if op[0] == 'msg':
+                report.append(op[1])
+                if op[2]:
+                    stats[op[2]] = stats.get(op[2], 0) + 1
+                continue
+            if op[0] == 'end':
+                _, a, cid, nm = op
+                if wrote:
+                    done.append((a, cid))
+                    report.append(f'一代主战者：{nm} 已放进 {self._skin_label(a)}（{wrote} 个资源）')
+                wrote = 0
+                continue
+            cid, nm, a, na, dst = jobs[op[1]][:5]
+            fitted, notes, add = hits[op[1]]
+            report.extend(f'一代 {nm}：{x}' for x in notes)
+            for k2, v in add.items():
+                stats[k2] = stats.get(k2, 0) + v
+            if fitted is None:
+                if not add:
+                    report.append(f'一代 {nm}：{short(na)} 放不进原文件，跳过')
+                    stats['too_big'] = stats.get('too_big', 0) + 1
+                continue
+            files[dst['h']] = (na, xor_file(fitted, dst['e']))
+            if frame_groups is not None and not is_skin_asset(na, a):
+                frame_groups[dst['h']] = f'skin:{a}'
+            wrote += 1
         return done
 
     def _skin_label(self, sid):
         # 优先用皮肤列表里的中文名：主数据 LeaderSkinMaster 的名字列国服是日文（歪原火織），国际服是序号（3）
+        # 名字表按资源索引缓存：原来每次都调 catalogue()（要逐个检查两千多个文件在不在），
+        # 一次替换写日志就调八十多次、查二十多万次文件，白花七八秒（2026-12-05 性能测试）
         try:
-            c = next((x for x in self.catalogue() if str(x.get('id')) == str(sid)), None)
-            if c and c.get('name'):
-                return f'{c["name"]}({sid})'
+            rows = self._rows()
+            cache = getattr(self, '_label_names', None)
+            if not cache or cache[0] is not rows:
+                if self._master(rows) is None:
+                    self._read_master(rows)
+                labels, _ = self._labels(rows)
+                names = {str(r[0]): labels.get(f'LSPT_N{r[0]}') or r[2] for r in self._master(rows).table('LeaderSkinMaster')}
+                self._label_names = cache = (rows, names)
+            nm = cache[1].get(str(sid))
+            if nm:
+                return f'{nm}({sid})'
         except Exception:
             pass
         try:

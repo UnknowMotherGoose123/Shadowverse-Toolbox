@@ -7,9 +7,10 @@
 import copy
 import json
 import re
+import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.04-9'     # 生成算法有变化时改这里，让结果缓存失效
+ALGO_VER = 'classic-2026.12.06-1'     # 生成算法有变化时改这里，让结果缓存失效（12-06：按目标预制体的实际比例换算，修怀旧皮肤里人物缩小）
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -961,6 +962,71 @@ def _nonstatic_target_wh(img, kind, has_bg, tex_fmt, budget):
     return (nw, nh) if (nw > w0 or nh > h0) else None
 
 
+# 摆放参数（FRAMES、VS_TOP、VS_CLIP_X）是按二代普通皮肤的预制体标定的：骨骼单位 × SkeletonDataAsset.scale(0.01)
+# × 节点缩放连乘 + 节点位移 = 预制体里的位置。二代普通皮肤基本一样（战斗模型 Spine 节点 0.15，入场立绘 Scale 节点
+# 0.84 位移 (0.19, -0.26) 再乘 0.15），但怀旧皮肤（100000 起）完全不同：class_100012 是 Offset 0.8 上移 0.21 再乘 0.1，
+# 一代主战者照二代的数值摆进去只剩一半大（2026-12-06 用户反馈「巴巴洛丝（怀旧）被错误地缩小」）。
+# 写进去时按目标预制体的实际比例换算，显示出来就和放进二代普通皮肤一样大、一样的位置。
+SPINE_REF = {'class': (0.0015, 0.0, 0.0), 'vs': (0.00126, 0.19, -0.26)}
+
+
+def spine_chain(env, skel_obj):
+    """主骨骼在预制体里的显示比例：(k, px, py)，预制体里的位置 = k × 骨骼坐标 + (px, py)。
+    k = SkeletonDataAsset.scale × Spine 节点到预制体根的节点缩放连乘（只看 x）。找不到返回 None。"""
+    mbs = []
+    for o in env.objects:
+        if o.type.name == 'MonoBehaviour':
+            try:
+                mbs.append((o, o.read_typetree()))
+            except Exception:
+                pass
+    sda = next(((o.path_id, float(tt.get('scale') or 0.01)) for o, tt in mbs
+                if isinstance(tt.get('skeletonJSON'), dict) and tt['skeletonJSON'].get('m_PathID') == skel_obj.path_id), None)
+    if not sda:
+        return None
+    go = next((tt['m_GameObject']['m_PathID'] for o, tt in mbs
+               if isinstance(tt.get('skeletonDataAsset'), dict) and tt['skeletonDataAsset'].get('m_PathID') == sda[0]
+               and isinstance(tt.get('m_GameObject'), dict)), None)
+    trs, by_go = {}, {}
+    for o in env.objects:
+        if o.type.name in ('Transform', 'RectTransform'):
+            try:
+                tt = o.read_typetree()
+            except Exception:
+                continue
+            trs[o.path_id] = tt
+            by_go[tt['m_GameObject']['m_PathID']] = o.path_id
+    cur = by_go.get(go)
+    if cur is None:
+        return None
+    k, px, py, seen = sda[1], 0.0, 0.0, set()
+    while cur in trs and cur not in seen:
+        seen.add(cur)
+        t = trs[cur]
+        s, p = t['m_LocalScale']['x'], t['m_LocalPosition']
+        px, py, k = p['x'] + s * px, p['y'] + s * py, k * s
+        cur = (t.get('m_Father') or {}).get('m_PathID')
+    return (k, px, py) if k > 1e-9 else None
+
+
+def refit_to_chain(d, kind, chain):
+    """按目标预制体的实际比例把摆好的骨骼整体换算过去（等比缩放 + 根骨骼平移），显示效果和放进二代普通皮肤一样。
+    返回 (r, tx, ty)：新坐标 = r × 原坐标 + (tx, ty)；不用换算返回 None。"""
+    ref = SPINE_REF.get(kind)
+    if not ref or not chain:
+        return None
+    k0, x0, y0 = ref
+    k, px, py = chain
+    r, tx, ty = k0 / k, (x0 - px) / k, (y0 - py) / k
+    if abs(r - 1) < 0.01 and abs(tx) < 2 and abs(ty) < 2:
+        return None
+    scale_skeleton(d, r)
+    root = d['bones'][0]
+    root['x'] = round(root.get('x', 0) + tx, 3)
+    root['y'] = round(root.get('y', 0) + ty, 3)
+    return r, tx, ty
+
+
 def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None):
     """二代 Spine 预制体包（class_* 战斗模型 / vs_* 对战立绘）：骨骼换成一代的（转 4.2 JSON），图集、贴图跟着换。
     包里的对象、名字、引用关系都不动，只改这三样的内容（骨骼文本资源的名字去掉 .skel，游戏就按 JSON 读）。"""
@@ -996,6 +1062,14 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None):
                           emote=leader.get('emote'), bg=bgd[0] if bgd else None)
     bg_n = skel.pop('_bg_slots', 0)
     place = skel.pop('_place', (1.0, 0.0, 0.0))
+    # 目标预制体的显示比例和二代普通皮肤不一样（怀旧皮肤 100000 起）：整体换算过去，不然人被缩小、位置偏
+    fit = refit_to_chain(skel, kind, spine_chain(env, o_sk))
+    cutin_center = CUTIN_CENTER
+    if fit:
+        r, tx, ty = fit
+        place = (place[0] * r, place[1] * r + tx, place[2] * r + ty)
+        cutin_center = (CUTIN_CENTER[0] * r + tx, CUTIN_CENTER[1] * r + ty)
+        print(f'[一代主战者] {base} 的预制体比例和二代普通皮肤不同，骨骼按 {r:.3f} 倍换算', flush=True)
     wb_bytes = _script_bytes(d_sk)
     inject_wb_events(skel, wb_bytes, zero_evo=kind == 'class' and bool((leader.get('files') or {}).get('evo_se')))
     if kind == 'vs' and VS_TRIM and not leader.get('static'):
@@ -1028,7 +1102,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None):
             cur_img, cur_page = merge_bg_page(cur_img, page_text, bgd[2], bgd[1], max_h=7808)
         else:
             cur_page = page_text
-        cutin = kind == 'class' and leader.get('static') and static_cutin(cur_skel, cur_img, cur_page, wide_bg=wide_bg)
+        cutin = kind == 'class' and leader.get('static') and static_cutin(cur_skel, cur_img, cur_page, wide_bg=wide_bg, center=cutin_center)
         cutin_box = cur_skel.pop('_cutin_box', None)
         if cutin:
             cur_img = cutin
@@ -1110,6 +1184,9 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None):
 # 2026-12-01 用户：「表情不要是静态画面，还有对战入场动画」。
 # 2026-12-01 用户：「想办法让赛马娘主战者头像动起来」。
 IDLE_SLOT = 'idle3d'
+# 几个随工具打包的数据文件第一次用到时才打开：打开时先把全局变量设成 False，多线程（一代主战者并行生成）
+# 同时进来，后来的线程会以为文件不存在、生成的结果缺特效还被缓存。打开过程要加锁
+_LAZY_LOCK = threading.RLock()
 _CLASSIC_IDLE = None
 _IDLE_ZIP_LOCK = threading.Lock()
 
@@ -1122,23 +1199,24 @@ HI_PRIORITY = 1.2          # 进化人物层的画质系数比待机/表情高�
 
 def _classic_idle_zip():
     global _CLASSIC_IDLE
-    if _CLASSIC_IDLE is None:
-        import sys
-        # 数据文件（几十 MB）放在工具 exe 旁边：影之诗赛马娘动画数据.zip（tools/build_classic_idle.py 生成）
-        here = os.path.dirname(os.path.abspath(__file__))
-        cands = [os.path.join(os.path.dirname(os.path.abspath(sys.executable)), IDLE_DATA_NAME),
-                 os.path.join(here, '..', IDLE_DATA_NAME),
-                 os.path.join(here, 'data', 'classic_idle.zip')]
-        if getattr(sys, '_MEIPASS', None):
-            cands.append(os.path.join(sys._MEIPASS, 'svwb_skinswap', 'data', 'classic_idle.zip'))
-        _CLASSIC_IDLE = False
-        for c in cands:
-            if os.path.isfile(c):
-                try:
-                    _CLASSIC_IDLE = zipfile.ZipFile(c)
-                    break
-                except Exception:
-                    pass
+    with _LAZY_LOCK:
+        if _CLASSIC_IDLE is None:
+            import sys
+            # 数据文件（几十 MB）放在工具 exe 旁边：影之诗赛马娘动画数据.zip（tools/build_classic_idle.py 生成）
+            here = os.path.dirname(os.path.abspath(__file__))
+            cands = [os.path.join(os.path.dirname(os.path.abspath(sys.executable)), IDLE_DATA_NAME),
+                     os.path.join(here, '..', IDLE_DATA_NAME),
+                     os.path.join(here, 'data', 'classic_idle.zip')]
+            if getattr(sys, '_MEIPASS', None):
+                cands.append(os.path.join(sys._MEIPASS, 'svwb_skinswap', 'data', 'classic_idle.zip'))
+            _CLASSIC_IDLE = False
+            for c in cands:
+                if os.path.isfile(c):
+                    try:
+                        _CLASSIC_IDLE = zipfile.ZipFile(c)
+                        break
+                    except Exception:
+                        pass
     return _CLASSIC_IDLE or None
 
 
@@ -2686,7 +2764,7 @@ CUTIN_CENTER = (0.0, 680.0)    # 战斗画面中心在二代战斗模型坐标�
 CUTIN_FEATHER = 0.09
 
 
-def static_cutin(skel, img, atlas_text, wide_bg=False):
+def static_cutin(skel, img, atlas_text, wide_bg=False, center=None):
     """放大进化帧附件、给进化帧的图羽化四边。返回改好的贴图（PIL），没有进化帧返回 None。skel 原地修改。"""
     import numpy as np
     from PIL import Image
@@ -2712,7 +2790,7 @@ def static_cutin(skel, img, atlas_text, wide_bg=False):
             en = ev_tl[j_].get('name')
             if en and en.startswith('evolve_'):
                 hi_ev_idx.setdefault(hn, []).append(int(en[7:]))
-    cx, cy = CUTIN_CENTER
+    cx, cy = center or CUTIN_CENTER
     base_w = None
     for sk in skel.get('skins', []):
         atts = {an: att for an, att in ((sk.get('attachments') or {}).get('evolve') or {}).items() if an.startswith('evolve_')}
@@ -2793,19 +2871,20 @@ _WB_FX = None
 
 def _wb_fx_zip():
     global _WB_FX
-    if _WB_FX is None:
-        import sys
-        cands = [os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'wb_fx.zip')]
-        if getattr(sys, '_MEIPASS', None):
-            cands.append(os.path.join(sys._MEIPASS, 'svwb_skinswap', 'data', 'wb_fx.zip'))
-        _WB_FX = False
-        for c in cands:
-            if os.path.isfile(c):
-                try:
-                    _WB_FX = zipfile.ZipFile(c)
-                    break
-                except Exception:
-                    pass
+    with _LAZY_LOCK:
+        if _WB_FX is None:
+            import sys
+            cands = [os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'wb_fx.zip')]
+            if getattr(sys, '_MEIPASS', None):
+                cands.append(os.path.join(sys._MEIPASS, 'svwb_skinswap', 'data', 'wb_fx.zip'))
+            _WB_FX = False
+            for c in cands:
+                if os.path.isfile(c):
+                    try:
+                        _WB_FX = zipfile.ZipFile(c)
+                        break
+                    except Exception:
+                        pass
     return _WB_FX or None
 
 
@@ -3084,19 +3163,20 @@ _CLASSIC_BG = None
 
 def _classic_bg_zip():
     global _CLASSIC_BG
-    if _CLASSIC_BG is None:
-        import sys
-        cands = [os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'classic_bg.zip')]
-        if getattr(sys, '_MEIPASS', None):
-            cands.append(os.path.join(sys._MEIPASS, 'svwb_skinswap', 'data', 'classic_bg.zip'))
-        _CLASSIC_BG = False
-        for c in cands:
-            if os.path.isfile(c):
-                try:
-                    _CLASSIC_BG = zipfile.ZipFile(c)
-                    break
-                except Exception:
-                    pass
+    with _LAZY_LOCK:
+        if _CLASSIC_BG is None:
+            import sys
+            cands = [os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'classic_bg.zip')]
+            if getattr(sys, '_MEIPASS', None):
+                cands.append(os.path.join(sys._MEIPASS, 'svwb_skinswap', 'data', 'classic_bg.zip'))
+            _CLASSIC_BG = False
+            for c in cands:
+                if os.path.isfile(c):
+                    try:
+                        _CLASSIC_BG = zipfile.ZipFile(c)
+                        break
+                    except Exception:
+                        pass
     return _CLASSIC_BG or None
 
 
@@ -3323,19 +3403,20 @@ _CLASSIC_PFX = None
 
 def _classic_pfx_zip():
     global _CLASSIC_PFX
-    if _CLASSIC_PFX is None:
-        import sys
-        cands = [os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'classic_pfx.zip')]
-        if getattr(sys, '_MEIPASS', None):
-            cands.append(os.path.join(sys._MEIPASS, 'svwb_skinswap', 'data', 'classic_pfx.zip'))
-        _CLASSIC_PFX = False
-        for c in cands:
-            if os.path.isfile(c):
-                try:
-                    _CLASSIC_PFX = zipfile.ZipFile(c)
-                    break
-                except Exception:
-                    pass
+    with _LAZY_LOCK:
+        if _CLASSIC_PFX is None:
+            import sys
+            cands = [os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'classic_pfx.zip')]
+            if getattr(sys, '_MEIPASS', None):
+                cands.append(os.path.join(sys._MEIPASS, 'svwb_skinswap', 'data', 'classic_pfx.zip'))
+            _CLASSIC_PFX = False
+            for c in cands:
+                if os.path.isfile(c):
+                    try:
+                        _CLASSIC_PFX = zipfile.ZipFile(c)
+                        break
+                    except Exception:
+                        pass
     return _CLASSIC_PFX or None
 
 

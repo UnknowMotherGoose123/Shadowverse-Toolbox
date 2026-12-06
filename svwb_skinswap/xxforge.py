@@ -138,6 +138,14 @@ def lanes(n):
 
 
 def _claw_dll():
+    """带锁的 _claw_dll_load：加载时先把 _CLAW 设成 False，多线程同时进来后来的会以为没有这个模块。"""
+    if _CLAW is not None:
+        return _CLAW or None
+    with _CLAW_LOCK:
+        return _claw_dll_load()
+
+
+def _claw_dll_load():
     """多线程爪碰撞搜索（native/xxclaw.c 编出来的库：电脑版 xxclaw.dll，手机版 APK 里的 libxxclaw.so）；加载不了返回 None。"""
     global _CLAW
     if _CLAW is not None:
@@ -169,6 +177,8 @@ def _claw_dll():
 
 
 _CLAW = None
+_CLAW_LOCK = __import__('threading').Lock()
+_CLAW_CALL_LOCK = __import__('threading').Lock()
 
 
 def _accs(data, end):
@@ -223,7 +233,10 @@ def forge_claw(data, target, free_from, threads=None, limit=0):
     cA = int.from_bytes(os.urandom(8), 'little')
     cB = int.from_bytes(os.urandom(8), 'little')
     x, y = ctypes.c_uint64(), ctypes.c_uint64()
-    ok = dll.xxclaw(T, cA, cB, seed, limit, threads or max(1, (os.cpu_count() or 2) - 1), ctypes.byref(x), ctypes.byref(y))
+    # xxclaw 的搜索状态全是全局变量（哈希表、目标值、结果），两个语音包同时搜会互相覆盖，结果「校验值没对上」甚至崩溃
+    # （2026-12-05 性能测试里多个语音包并行处理时遇到）。它自己就是多线程搜索，排队调用不会变慢
+    with _CLAW_CALL_LOCK:
+        ok = dll.xxclaw(T, cA, cB, seed, limit, threads or max(1, (os.cpu_count() or 2) - 1), ctypes.byref(x), ctypes.byref(y))
     if not ok:
         raise ForgeError('校验值搜索没有找到解')
     v1, v3 = x.value, y.value
