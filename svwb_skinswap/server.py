@@ -24,6 +24,7 @@ from . import fps, fps_intl, updates
 from . import classic
 from . import sleeve1
 from . import thirdmod
+from . import stage as stagemod
 from . import gamefs
 
 
@@ -53,7 +54,7 @@ from .core import (
 
 APP_ID = 'svwb-skinswap'
 APP_NAME = '影之诗工具箱'
-VERSION = '2.3.9'
+VERSION = '2.4.0'
 # 一代主战者（怀旧服）功能：发版默认隐藏入口；用户自用版需要打开（当前安装的 exe 里是 True）
 CLASSIC_ENABLED = True
 PREFERRED_PORT = 47321
@@ -554,6 +555,7 @@ class Backend:
                           or self._card_quiet() != self._card_quiet_applied()
                           or self._card_faces() != self._card_faces_applied()
                           or custom_cards_sig(self._custom_cards()) != custom_cards_sig(self._custom_cards_applied())
+                          or stagemod.stages_sig(self._stages()) != stagemod.stages_sig(self._stages_applied())
                           or (self.sw.keepvoice_effective() if self.sw and not self.demo else [])
                           != (sorted(map(int, self.sw.state.get('card_style_keepvoice') or [])) if self.sw and not self.demo else [])
                           or self._classic_plan() != self._classic_applied()
@@ -585,9 +587,12 @@ class Backend:
                 'namesApplied': {str(k): str(v) for k, v in self._names_applied().items()},
                 'avatar': self._avatar(),
                 'avatarApplied': self._avatar_applied(),
-                'cardFaces': [{'target': a, 'source': b, 'voice': v, 'foil': f} for a, b, v, f in self._card_faces()],
-                'cardFacesApplied': [{'target': a, 'source': b, 'voice': v, 'foil': f} for a, b, v, f in self._card_faces_applied()],
+                'cardFaces': [{'target': a, 'source': b, 'voice': v, 'foil': f, 'name': nm} for a, b, v, f, nm in self._card_faces()],
+                'cardFacesApplied': [{'target': a, 'source': b, 'voice': v, 'foil': f, 'name': nm}
+                                     for a, b, v, f, nm in self._card_faces_applied()],
                 'customCards': self._custom_cards_state(),
+                'stages': self._stages_state(),
+                'stagesApplied': self._stages_state(self._stages_applied()),
                 'customCardsApplied': self._custom_cards_state(self._custom_cards_applied()),
                 'mods': self.mods_payload()['mods'],
                 'modPlan': [{'target': a, 'modId': mid, 'parts': list(p) if p else None} for a, mid, p in self._mods_plan()],
@@ -684,11 +689,13 @@ class Backend:
         sw.card_style_keepvoice = [int(c) for c in self.cfg.get('card_style_keepvoice') or []]
         sw.card_style_voice = self.cfg.get('card_style_voice', True) is not False
         sw.frame_gold = bool(self.cfg.get('frame_gold'))
+        sw.set_allow_grow(True)        # 2026-12-06 用户实测游戏不核对文件大小：放不下时一律直接写入更大的文件，不再提供开关
         sw.foil_scenes = norm_foil_scenes(self.cfg.get('foil_scenes'))
         sw.names = {str(k): str(v) for k, v in (self.cfg.get('names') or {}).items()}
         sw.avatar = [tuple(x) for x in (self.cfg.get('avatar') or []) if len(x) == 3]
         sw.card_faces = norm_faces(self.cfg.get('card_faces'))
         sw.custom_cards = self._custom_cards()
+        sw.stages = self._stages()
         self._sync_classic(sw)
 
     # ------------------------------------------------------------ 自选背景图片
@@ -945,6 +952,19 @@ class Backend:
                     self.log(f'有 {len(bad)} 个皮肤的游戏文件被改过、但本工具没有它们的备份：{who}。'
                              '多半是之前替换过、没还原就卸载了旧版工具（旧版的备份随卸载删掉了），所以列表里会出现重复的图，'
                              '「全部还原」也还原不了它们。请在游戏的设置里修复资源（或重新下载这些资源）后再用本工具。', 'warn')
+                try:
+                    kept, lost = sw.grown_status()
+                except Exception as ex:
+                    kept, lost = 0, []
+                    self.log(f'检查写大的文件时出错：{ex}', 'debug')
+                if kept or lost:
+                    msg = f'写入的更大文件： {kept + len(lost)} 个文件里 {kept} 个还在'
+                    if lost:
+                        who = '、'.join(lost[:8]) + ('…' if len(lost) > 8 else '')
+                        self.log(msg + f'，{len(lost)} 个已经被游戏换回原版或删掉（{who}）。说明游戏会核对文件大小，'
+                                 '请把日志导出发给作者', 'warn')
+                    else:
+                        self.log(msg + '，都没有被游戏换回', 'info')
             except Exception as ex:
                 self.log(f'读取皮肤列表失败：{ex}', 'error')
                 self.log(traceback.format_exc(), 'debug')
@@ -1434,6 +1454,10 @@ class Backend:
         msg = f'已导入第三方 Mod「{mf["name"]}」：识别 {mf["asset_count"]} 个资源（来自 {orig_desc}）'
         if mf.get('unmatched_count'):
             msg += f'，另有 {mf["unmatched_count"]} 个文件未识别'
+        if mf.get('labels'):
+            msg += f'；带了 {len(mf["labels"])} 条人物名字/语音字幕，替换时优先用 Mod 里的'
+        else:
+            msg += f'；没带人物名字和语音字幕，替换时用 {orig_desc} 的'
         self.log(msg, 'ok')
         return {'imported': mf['id'], 'assetCount': mf['asset_count'], 'unmatchedCount': mf.get('unmatched_count', 0),
                 'origId': mf.get('orig_id'), 'state': self.state()}
@@ -1538,10 +1562,11 @@ class Backend:
             raise ApiError(f'读取卡牌数据失败：{ex}')
 
     def set_card_faces(self, pairs):
-        """pairs：[{target: 显示成别的卡面的卡, source: 用谁的卡面, voice: 语音也换, foil: 用来源卡的动态异画}]。"""
+        """pairs：[{target: 显示成别的卡面的卡, source: 用谁的卡面, voice: 语音也换, foil: 用来源卡的动态异画, name: 名字也换}]。"""
         if not isinstance(pairs, list):
             raise ApiError('pairs 必须是列表')
-        faces = norm_faces([(p.get('target'), p.get('source'), p.get('voice', True) is not False, bool(p.get('foil')))
+        faces = norm_faces([(p.get('target'), p.get('source'), p.get('voice', True) is not False, bool(p.get('foil')),
+                             bool(p.get('name')))
                             for p in pairs if isinstance(p, dict)])
         with self.lock:
             self.cfg['card_faces'] = faces
@@ -1725,6 +1750,123 @@ class Backend:
                 self.sw.custom_cards = normed
             self._prune_custom_card_files()
         self.log(f'已设置自定义卡面（{self._card_name(cid)} · {"进化后" if slot == "evo" else "主卡面"}）', 'ok')
+        return self.state()
+
+    # ------------------------------------------------------------ 战场背景
+    def _stages_dir(self):
+        return os.path.join(self.data_dir, 'stages')
+
+    def _stages(self):
+        return stagemod.norm_stages(self.cfg.get('stages'))
+
+    def _stages_applied(self):
+        return stagemod.norm_stages(self.sw.state.get('stages')) if self.sw and not self.demo else {}
+
+    def _stages_state(self, data=None):
+        st = self._stages() if data is None else stagemod.norm_stages(data)
+        return {k: dict(v, url=f'/img/stagesrc/{v["file"]}') for k, v in st.items()}
+
+    def _prune_stage_files(self):
+        d = self._stages_dir()
+        if not os.path.isdir(d):
+            return
+        keep = {v['file'] for src in (self._stages(), self._stages_applied()) for v in src.values()}
+        for fn in os.listdir(d):
+            if fn not in keep:
+                try:
+                    os.remove(os.path.join(d, fn))
+                except OSError:
+                    pass
+
+    def stage_file(self, name):
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+\.png', str(name or '')):
+            return None
+        p = os.path.join(self._stages_dir(), name)
+        return p if os.path.isfile(p) else None
+
+    def stage_list(self):
+        """游戏里的对战场地：[{id, downloaded}]（封面图走 /img/stage/<id>，原背景走 /img/field/<id>）。"""
+        if not self.sw or self.demo:
+            return {'stages': []}
+        rows = self.sw._rows()
+        out = []
+        for sid in stagemod.stage_ids(rows):
+            ok = all(f.format(sid) in rows and self.sw._file_ok(rows[f.format(sid)]) for f in stagemod.SCENES)
+            out.append({'id': sid, 'downloaded': ok})
+        return {'stages': out, 'aspect': SkinSwapper.STAGE_ASPECT}
+
+    def set_stages(self, body):
+        """战场背景：action = set（选图片，可带构图）/ update（只改构图）/ remove / clear。"""
+        import base64
+        import hashlib
+        import io
+        from PIL import Image
+        act = str(body.get('action') or 'set')
+        if act == 'clear':
+            with self.lock:
+                self.cfg['stages'] = {}
+                self._save_cfg()
+                if self.sw:
+                    self.sw.stages = {}
+                self._prune_stage_files()
+            self.log('已清空全部战场背景', 'info')
+            return self.state()
+        try:
+            sid = int(body.get('sid'))
+        except (TypeError, ValueError):
+            raise ApiError('无效的场地编号')
+        k = str(sid)
+        st = self._stages()
+        recipe = stagemod.norm_recipe(dict(st.get(k) or {}, **(body.get('recipe') or {})))
+        if act == 'remove':
+            st.pop(k, None)
+        elif act == 'update':
+            if k not in st:
+                raise ApiError('这个场地还没有选图片')
+            st[k].update(recipe)
+        elif act == 'set':
+            data = str(body.get('data') or '')
+            if ',' in data[:128]:
+                data = data.split(',', 1)[1]
+            try:
+                raw = base64.b64decode(data, validate=False)
+            except Exception:
+                raise ApiError('图片数据损坏，请重新选择')
+            if not raw:
+                raise ApiError('没有收到图片内容')
+            if len(raw) > self.BG_MAX:
+                raise ApiError('图片太大了（请换 30 MB 以内的图片）')
+            try:
+                with Image.open(io.BytesIO(raw)) as im:
+                    im = im.convert('RGB')
+                    if max(im.size) > 8192:
+                        im.thumbnail((8192, 8192), Image.LANCZOS)
+                    buf = io.BytesIO()
+                    im.save(buf, format='PNG', compress_level=4)
+                    png = buf.getvalue()
+            except Exception:
+                raise ApiError('认不出这张图片，请使用 JPG、PNG、WebP 或 BMP 格式')
+            digest = hashlib.sha1(png).hexdigest()
+            fname = f'{k}_{digest[:12]}.png'
+            os.makedirs(self._stages_dir(), exist_ok=True)
+            dst = os.path.join(self._stages_dir(), fname)
+            if not os.path.isfile(dst):
+                with open(dst + '.tmp', 'wb') as fp:
+                    fp.write(png)
+                os.replace(dst + '.tmp', dst)
+            st[k] = dict({'sid': sid, 'file': fname, 'sha1': digest}, **recipe)
+        else:
+            raise ApiError(f'未知操作：{act}')
+        with self.lock:
+            self.cfg['stages'] = stagemod.norm_stages(st)
+            self._save_cfg()
+            if self.sw:
+                self.sw.stages = self._stages()
+            self._prune_stage_files()
+        if act == 'set':
+            self.log(f'已给 {sid} 号场地选了战场背景图片，点「一键替换」生效', 'ok')
+        elif act == 'remove':
+            self.log(f'已取消 {sid} 号场地的战场背景（替换后恢复原样）', 'info')
         return self.state()
 
     def _has_cards(self):
@@ -2379,6 +2521,14 @@ class Backend:
                 'label': f'自定义卡面：{self._card_name(cid_s)}',
                 'was': '',
             })
+        st_w, st_h = self._stages(), self._stages_applied()
+        for k in sorted(set(st_w) | set(st_h), key=lambda x: int(x) if x.isdigit() else 0):
+            wi, hi = st_w.get(k), st_h.get(k)
+            ws = stagemod.stages_sig({k: wi}) if wi else []
+            hs = stagemod.stages_sig({k: hi}) if hi else []
+            st = 'done' if wi and ws == hs else 'new' if wi and not hi else 'changed' if wi else 'remove'
+            out.append({'key': f'stage:{k}', 'kind': 'stage', 'status': st,
+                        'label': f'战场背景：{k} 号场地' + ('' if wi else '（恢复原样）'), 'was': ''})
         # 乐园小人（套装互换、无变身套装替换、专属动作）算一组
         av_w, av_h = self._avatar(), self._avatar_applied()
         if av_w or av_h:
@@ -2404,7 +2554,8 @@ class Backend:
         self._require_idle()
         swaps = self._engine_swaps()
         self._sync_classic(self.sw)
-        if not swaps and not self._has_cards() and not self._classic_plan() and not self._avatar():
+        if (not swaps and not self._has_cards() and not self._classic_plan() and not self._avatar()
+                and not self._stages()):
             return self._start_task('revert', '还原', self._do_revert)
         art = self._card_art()
         sty = self._card_style()
@@ -2420,6 +2571,7 @@ class Backend:
                                          + ([f'卡牌改名 {len(self._names())} 张'] if self._names() else [])
                                          + ([f'卡面互换 {len(self._card_faces())} 张'] if self._card_faces() else [])
                                          + ([f'自定义卡面 {len(self._custom_cards())} 张'] if self._custom_cards() else [])
+                                         + ([f'战场背景 {len(self._stages())} 个场地'] if self._stages() else [])
                                          + [f'一代主战者 {self._classic_name(c)} → {self._name(a)}' for a, c in self._classic_plan()]), 'info')
         return self._start_task('apply', '替换', lambda: self._do_apply(swaps))
 
@@ -2456,6 +2608,7 @@ class Backend:
                 self.cfg['foil_scenes'] = []
                 self.cfg['names'] = {}
                 self.cfg['custom_cards'] = {}
+                self.cfg['stages'] = {}
                 self.cfg['mods'] = []
                 if self.sw:
                     self.sw.card_art = []
@@ -2467,7 +2620,9 @@ class Backend:
                     self.sw.card_style_keepvoice = []
                     self.sw.card_faces = []
                     self.sw.custom_cards = {}
+                    self.sw.stages = {}
                 self._prune_custom_card_files()
+                self._prune_stage_files()
                 self._save_cfg()
         return self._start_task('revert', '还原', self._do_revert)
 
@@ -2930,6 +3085,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(b.homes_payload())
                 if path == '/api/sleeve_list':
                     return self._json(b.sleeves_payload())
+                if path == '/api/stage_list':
+                    return self._json(b.stage_list())
                 if path == '/api/card_styles':
                     return self._json(b.card_styles_payload())
                 if path == '/api/names':
@@ -2989,6 +3146,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(404, b'', 'text/plain')
                 with open(f, 'rb') as fp:
                     return self._send(200, fp.read(), ctype, {'Cache-Control': 'no-cache'})
+            m = re.fullmatch(r'/img/stagesrc/([A-Za-z0-9_.-]+\.png)', path)
+            if m:
+                p = b.stage_file(m.group(1))
+                if not p:
+                    return self._send(404, b'', 'image/png', {'Cache-Control': 'no-cache'})
+                with open(p, 'rb') as fp:
+                    return self._send(200, fp.read(), 'image/png', {'Cache-Control': 'max-age=86400'})
             m = re.fullmatch(r'/img/customcard/([A-Za-z0-9_.-]+\.(?:png|jpg|jpeg|webp|bmp))', path)
             if m:
                 p = b.custom_card_file(m.group(1))
@@ -3088,6 +3252,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.set_card_faces(body.get('pairs')))
             if path == '/api/custom_cards':
                 return self._json(b.set_custom_cards(body))
+            if path == '/api/stages':
+                return self._json(b.set_stages(body))
             if path == '/api/mods/import':
                 return self._json(b.import_mod(body))
             if path == '/api/mods/plan':
@@ -3612,7 +3778,22 @@ def selftest(args):
         fp.write('\n'.join(lines) + '\n')
 
 
+def _safe_stdio():
+    """控制台/管道的编码不一定能写简体中文（繁体系统是 cp950、日文系统是 cp932）：print 一个简体字就抛
+    UnicodeEncodeError，把正在做的替换整个打断（2026-12-06 繁体 Windows 用户替换一代主战者失败）。
+    写不进去的字改成转义（\\uXXXX），永远不因为打日志出错。"""
+    for name in ('stdout', 'stderr'):
+        s = getattr(sys, name, None)
+        if s is None:
+            continue
+        try:
+            s.reconfigure(errors='backslashreplace')
+        except Exception:
+            pass
+
+
 def main(argv=None):
+    _safe_stdio()
     ap = argparse.ArgumentParser(description=APP_NAME)
     ap.add_argument('--game', help='影之诗安装目录')
     ap.add_argument('--port', type=int, default=0)
@@ -3643,6 +3824,7 @@ def main(argv=None):
             sys.stderr = sys.stderr or fp
         except OSError:
             pass
+        _safe_stdio()
 
     port = args.port or PREFERRED_PORT
     # 后台自动化（--no-browser，脚本/自检用）不许抢正在用的窗口实例：端口被占就另开一个端口，

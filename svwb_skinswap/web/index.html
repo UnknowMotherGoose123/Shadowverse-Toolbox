@@ -114,6 +114,7 @@
       <button class="tab" type="button" data-tab="sleeve"><svg class="ico"><use href="#i-layers"/></svg><span class="tab-label">卡背</span><i class="tab-dot" id="dotSleeve" hidden></i><b class="tab-n" data-n="sleeve" hidden></b></button>
       <div class="side-sec">其他</div>
       <button class="tab" type="button" data-tab="home"><svg class="ico"><use href="#i-home"/></svg><span class="tab-label">主页插画</span><i class="tab-dot" id="dotHome" hidden></i><b class="tab-n" data-n="home" hidden></b></button>
+      <button class="tab" type="button" data-tab="stage"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">战场背景</span><i class="tab-dot" id="dotStage" hidden></i><b class="tab-n" data-n="stage" hidden></b></button>
       <button class="tab" type="button" data-tab="mods"><svg class="ico"><use href="#i-puzzle"/></svg><span class="tab-label">第三方 Mod</span><i class="tab-dot" id="dotMods" hidden></i><b class="tab-n" data-n="mods" hidden></b></button>
       <button class="tab tab-settings" type="button" data-tab="settings"><svg class="ico"><use href="#i-sliders"/></svg><span class="tab-label">设置</span></button>
     </nav>
@@ -738,13 +739,14 @@
   <div class="overlay" id="faceOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-face" role="dialog" aria-modal="true" aria-labelledby="faceTitle">
       <h2 id="faceTitle">卡面互换</h2>
-      <p class="dialog-sub">先点要换卡面的卡，再点想显示成的那张。普通版、闪卡版都会换，进化后的卡面也跟着换；卡牌的效果、名字、数值都不变，只改你电脑上的显示。随从要换成同样有进化卡面的卡（随从或部分护符），法术、护符可以换成任何卡。标着「异画」的卡有动态异画，选它当来源时可以连人物动画和异画的入场立绘一起换（会改一处游戏代码，「全部还原」时一起恢复）。同一张卡也选了「卡面异画」或「卡牌风格」时以那两个为准。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub">先点要换卡面的卡，再点想显示成的那张。普通版、闪卡版都会换，进化后的卡面也跟着换；卡牌的效果、数值都不变，只改你电脑上的显示；勾「名字也换」时卡名也显示成来源卡的。随从要换成同样有进化卡面的卡（随从或部分护符），法术、护符可以换成任何卡。标着「异画」的卡有动态异画，选它当来源时可以连人物动画和异画的入场立绘一起换（会改一处游戏代码，「全部还原」时一起恢复）。同一张卡也选了「卡面异画」或「卡牌风格」时以那两个为准。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="faceSlotA" data-slot="a"><small>要换卡面的卡</small><b>点下面的卡</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
         <button type="button" class="home-slot" id="faceSlotB" data-slot="b"><small>显示成</small><b>点下面的卡</b></button>
         <div class="face-opts">
           <label title="连来源卡的语音一起换；不勾 = 只换卡面，保留这张卡原来的语音"><input type="checkbox" id="faceVoice" checked>语音也换</label>
+          <label title="卡名也显示成来源卡的名字（对战、牌组、卡牌详情里都是）；「卡牌改名」里手动改过名的卡以那边为准"><input type="checkbox" id="faceNameChk">名字也换</label>
           <label title="同时加一组反方向的：两张卡互相显示成对方的卡面"><input type="checkbox" id="faceBoth">双向互换</label>
           <label id="faceFoilLbl" title="来源卡有动态异画时：显示成它的异画，带人物动画和异画专属的入场立绘"><input type="checkbox" id="faceFoil" checked>用异画</label>
         </div>
@@ -829,6 +831,43 @@
       <div class="home-grid face-grid" id="ccGrid"><div class="detected-loading"><div class="spinner"></div>正在读取卡牌…</div></div>
       <div class="dialog-actions">
         <button class="btn btn-ghost" id="ccClearAll" type="button">全部清空</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 战场背景 ================= -->
+  <div class="overlay" id="stageOverlay" hidden>
+    <div class="dialog dialog-cards dialog-home dialog-stage" role="dialog" aria-modal="true" aria-labelledby="stageTitle">
+      <h2 id="stageTitle">战场背景</h2>
+      <p class="dialog-sub">点下面的场地，导入一张自己的图片（JPG / PNG / WebP / BMP）当对战背景。用滑块调构图，右边预览里框住的部分就是对战时铺满屏幕的画面（场地上原来的建筑、地面都会换成这张图）。低画质设置下显示的 2D 背景也一起换。图片越清楚越好（宽度超过 1600 时用 4096 高清天空盒）。新文件会比原文件大，工具会直接写入（已实测游戏不会重新下载）。改动自动保存，点右边的「一键替换」生效。</p>
+      <div class="home-grid stage-grid" id="stGrid"><div class="detected-loading"><div class="spinner"></div>正在读取场地…</div></div>
+      <div class="cc-editor">
+        <div class="cc-empty" id="stEmpty">先在下方点一个场地</div>
+        <div class="cc-panel" id="stPanel" hidden>
+          <div class="cc-head">
+            <b id="stName">-</b>
+            <span class="cc-meta" id="stMeta"></span>
+            <button type="button" class="btn btn-sm btn-danger-ghost" id="stRemove" hidden>取消这个场地的背景</button>
+          </div>
+          <div class="st-compare">
+            <div class="st-box"><span>原背景</span><img id="stOrig" alt=""></div>
+            <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
+            <div class="st-box st-box-new"><span>新背景</span><canvas id="stCanvas" width="740" height="416" hidden></canvas><em id="stHint">还没导入图片</em></div>
+          </div>
+          <div class="st-acts">
+            <button type="button" class="btn btn-sm btn-violet" id="stPick">导入图片…</button>
+            <input type="file" id="stFile" accept="image/png,image/jpeg,image/webp,image/bmp" hidden>
+          </div>
+          <div class="st-sliders" id="stSliders">
+            <label><span>放大</span><input type="range" id="stZoom" min="1" max="5" step="0.01" value="1"><output id="stZoomV">1.00×</output></label>
+            <label><span>左右</span><input type="range" id="stX" min="0" max="1" step="0.005" value="0.5"><output id="stXV">50%</output></label>
+            <label><span>上下</span><input type="range" id="stY" min="0" max="1" step="0.005" value="0.5"><output id="stYV">50%</output></label>
+            <label><span>白化</span><input type="range" id="stWhite" min="0" max="100" step="1" value="0"><output id="stWhiteV">0</output></label>
+          </div>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" id="stClearAll" type="button">全部清空</button>
       </div>
     </div>
   </div>

@@ -1027,7 +1027,7 @@ def refit_to_chain(d, kind, chain):
     return r, tx, ty
 
 
-def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None):
+def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=False):
     """二代 Spine 预制体包（class_* 战斗模型 / vs_* 对战立绘）：骨骼换成一代的（转 4.2 JSON），图集、贴图跟着换。
     包里的对象、名字、引用关系都不动，只改这三样的内容（骨骼文本资源的名字去掉 .skel，游戏就按 JSON 读）。"""
     import UnityPy
@@ -1058,7 +1058,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None):
         cur_pt = page_text_src
         cur_im = img_src
         if leader.get('static'):
-            idle = static_idle(cur_sv1, leader, cur_im, cur_pt, kind, static_budget, pack=pack)
+            idle = static_idle(cur_sv1, leader, cur_im, cur_pt, kind, static_budget, pack=pack, hq=hq)
             if idle:
                 cur_im, cur_pt = idle
         cur_wide = bool(cur_sv1.pop('_wide_cutin', False))
@@ -2355,7 +2355,7 @@ def classic_idle(leader, pack=None):
     return (meta, frames, emotes, hi, sp) if frames else None
 
 
-def static_idle(sv1, leader, img, atlas_text, kind='class', budget=None, pack=None):
+def static_idle(sv1, leader, img, atlas_text, kind='class', budget=None, pack=None, hq=False):
     """3D 渲染帧排进贴图（_repack_static）、加进一代骨骼（3.8 dict，原地修改）。新插槽 IDLE_SLOT 放在 body 上面：
     一代 idle 动作改成逐帧切换待机帧（body 不显示）；战斗模型（class）里有渲染帧的表情动作（greet、damage……）也换成逐帧
     切换（只有战斗里看得到的上半身）；其余动作把 IDLE_SLOT 关掉、照旧用官方立绘。
@@ -2404,7 +2404,8 @@ def static_idle(sv1, leader, img, atlas_text, kind='class', budget=None, pack=No
     idle_max = 1.0 if kind == 'class' else 2.0          # 对战入场立绘放大约 2 倍显示
     s_idle = frames[0].width / (idle_rect[2] - idle_rect[0]) if frames else 1.0
     t_idle = min(s_idle, idle_max)
-    if emotes:
+    if emotes and not hq:
+        # hq（允许写入更大的文件）时保留全部帧。
         # 表情动作每秒 15 帧降到 10 帧（每 3 帧去 1 帧），省下的地方给分辨率（2026-12-02 用户：「还是很糊」）
         meta = dict(meta, emotes={c: dict(e) for c, e in meta['emotes'].items()})
         for c in list(emotes):

@@ -37,6 +37,108 @@ CONTAINER_EXTS = ('.prefab', '.bytes', '.png', '.jpg', '.tga', '.mat', '.asset',
 
 MOD_PREFIX = 'mod:'
 
+# Mod 自带的名字/字幕标签（MasterTextLabel 的键，和 core.LABEL_PATTERN 一致；第 2 组是皮肤 ID）
+LABEL_RE = re.compile(r'^(ET_[A-Za-z0-9]+_|ET_[A-Za-z0-9]+_[A-Za-z0-9]+_|LSPT_[NCI]|'
+                      r'HomeIllustMessageText_dx_home_|HomeIllustrationName_)(\d+)(_ENG|_\d+)?$')
+MASTER_LOGIC = 'Master/mastermemory.bytes'
+LABEL_TEXT_EXTS = ('.txt', '.json', '.csv', '.tsv')
+
+
+def label_sid(key):
+    m = LABEL_RE.match(str(key))
+    return m.group(2) if m else None
+
+
+def _labels_from_master(buf):
+    from .master import MasterMemory
+    try:
+        mm = MasterMemory(buf)
+        if 'MasterTextLabel' not in mm.header:
+            return None
+        return {str(r[0]): str(r[1]) for r in mm.table('MasterTextLabel')
+                if len(r) > 1 and isinstance(r[1], str) and label_sid(r[0])}
+    except Exception:
+        return None
+
+
+def _labels_from_text(raw: bytes):
+    """Mod 作者附带的文字标签：JSON（{键: 文字} 或 [[键, 文字]]），或每行「键=文字」「键<Tab>文字」「键,文字」。"""
+    txt = None
+    for enc in ('utf-8-sig', 'gb18030', 'utf-16'):
+        try:
+            txt = raw.decode(enc)
+            break
+        except Exception:
+            continue
+    if not txt:
+        return {}
+    out = {}
+    try:
+        js = json.loads(txt)
+        items = js.items() if isinstance(js, dict) else [
+            (x.get('key') or x.get('id'), x.get('text') or x.get('value')) if isinstance(x, dict)
+            else (tuple(x[:2]) if isinstance(x, (list, tuple)) and len(x) >= 2 else (None, None)) for x in js]
+        for k, v in items:
+            if k is not None and isinstance(v, str) and label_sid(k):
+                out[str(k)] = v
+        return out
+    except Exception:
+        pass
+    for line in txt.splitlines():
+        line = line.strip()
+        for sep in ('\t', '=', ','):
+            if sep in line:
+                k, v = line.split(sep, 1)
+                k, v = k.strip().strip('"'), v.strip()
+                if len(v) >= 2 and v[0] == v[-1] == '"':
+                    v = v[1:-1].replace('""', '"')
+                if label_sid(k):
+                    out[k] = v.replace('\\n', '\n')   # 文字里写的 \n 当换行
+                break
+    return out
+
+
+def _scan_labels(entries, text_entries, by_hashes, rows, any_hash=False):
+    """扫描 Mod 里的名字/字幕标签：改过的主数据文件（按哈希名或文件名认），以及附带的文字文件。
+    返回 ({标签键: 文字}, 用掉的主数据文件相对路径集合)。文字文件里的优先于主数据。
+    any_hash：认不出的哈希名文件也按主数据试（游戏更新后主数据文件名会变，旧 Mod 里的按名字对不上）。"""
+    labels, used = {}, set()
+    mrow = rows.get(MASTER_LOGIC)
+    mrows = [mrow] if mrow else []
+    for bh in by_hashes:
+        for r in bh.values():
+            if r.get('n') == MASTER_LOGIC and r not in mrows:
+                mrows.append(r)
+    for rel, raw in entries:
+        base = os.path.basename(rel)
+        rs = []
+        if HASH_NAME_RE.fullmatch(base.upper()):
+            rs = [bh.get(base.upper()) for bh in by_hashes]
+            rs = [r for r in rs if r and r.get('n') == MASTER_LOGIC]
+            if not rs and any_hash and _magic_kind(raw) is None:
+                rs = mrows
+            if not rs:
+                continue
+        elif base.lower() == 'mastermemory.bytes':
+            rs = [mrow] if mrow else [{}]
+        else:
+            continue
+        got = None
+        for r in rs:
+            cands = ([xor_file(raw, r['e'])] if r.get('e') else []) + [raw]
+            for buf in cands:
+                got = _labels_from_master(buf)
+                if got is not None:
+                    break
+            if got is not None:
+                break
+        if got is not None:
+            labels.update(got)
+            used.add(rel)
+    for rel, raw in text_entries:
+        labels.update(_labels_from_text(raw))
+    return labels, used
+
 
 def sha1_hex(data: bytes) -> str:
     return hashlib.sha1(data).hexdigest()
@@ -360,7 +462,7 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
         if isinstance(er, dict) and er:
             by_hashes.append({r['h'].upper(): r for r in er.values()})
 
-    entries = []
+    entries, text_entries = [], []
     default_name = name
     ext_tmp = None
     scan_root = src_path
@@ -382,6 +484,11 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
                     if os.path.getsize(fp) == 0:
                         continue
                     low = fn.lower()
+                    if os.path.splitext(low)[1] in LABEL_TEXT_EXTS:
+                        if os.path.getsize(fp) <= 4 << 20:
+                            with open(fp, 'rb') as f:
+                                text_entries.append((rel, f.read()))
+                        continue
                     if '.' in fn and os.path.splitext(low)[1] in SKIP_EXTS and not HASH_NAME_RE.fullmatch(fn.upper()):
                         continue
                     with open(fp, 'rb') as f:
@@ -396,6 +503,10 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
                     if rel.lower().startswith('__macosx/'):
                         continue
                     bn = os.path.basename(rel)
+                    if os.path.splitext(bn.lower())[1] in LABEL_TEXT_EXTS:
+                        if zi.file_size <= 4 << 20:
+                            text_entries.append((rel, zf.read(zi.filename)))
+                        continue
                     if '.' in bn and os.path.splitext(bn.lower())[1] in SKIP_EXTS and not HASH_NAME_RE.fullmatch(bn.upper()):
                         continue
                     entries.append((rel, zf.read(zi.filename)))
@@ -411,8 +522,11 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
     matched, unmatched = [], []
     seen_orig = set()
     digest = hashlib.sha1()
+    all_labels, master_rels = _scan_labels(entries, text_entries, by_hashes, rows)
 
     for rel, raw in sorted(entries, key=lambda x: x[0]):
+        if rel in master_rels:
+            continue
         res = _identify_asset(rel, raw, rows, rows_low, by_hashes, asset_any, categorize_fn)
         if not res:
             unmatched.append(rel)
@@ -436,6 +550,12 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
             'sha1': fhash,
             '_bytes': plain,
         })
+
+    left = set(unmatched)
+    lab2, used2 = _scan_labels([(r, w) for r, w in entries if r in left], [], by_hashes, rows, any_hash=True)
+    if used2:
+        all_labels = {**lab2, **all_labels}
+        unmatched = [r for r in unmatched if r not in used2]
 
     if not matched:
         raise ValueError(f'扫描了 {len(entries)} 个文件，但没有识别出影之诗主战者资源'
@@ -479,6 +599,8 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
         thumb_list.append(rec)
 
     orig_id = class_id or max(id_counts, key=lambda k: id_counts[k])
+    # 只留 Mod 里这些皮肤的名字/字幕（整份主数据里其它皮肤的不要）
+    labels = {k: v for k, v in all_labels.items() if label_sid(k) in id_counts}
     thumb_file = _extract_thumb(thumb_list, files_dir, os.path.join(mod_root, 'thumb.webp'))
 
     manifest = {
@@ -491,6 +613,7 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
         'unmatched': unmatched[:40],
         'unmatched_count': len(unmatched),
         'assets': stored_assets,
+        'labels': labels,          # Mod 自带的名字/字幕（替换时优先用，没有的用底子皮肤的）
         'thumb': thumb_file,
         'made': time.strftime('%Y-%m-%d %H:%M:%S'),
         'sha1': digest.hexdigest(),

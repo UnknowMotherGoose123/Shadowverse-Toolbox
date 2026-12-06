@@ -164,6 +164,7 @@ function onState(st) {
   renderClassicBar(st);
   renderFaceBar(st);
   renderCustomCardBar(st);
+  renderStageBar(st);
   renderModsBar(st);
   renderSideCounts(st);
   renderRightPanel(st);
@@ -547,6 +548,7 @@ function rpFeatures(st) {
   push(card, 'sleeve', 'i-layers', sl.length === 1 ? `卡背 ${sleeveName(sl[0].target)} → ${sleeveName(sl[0].source)}` : `卡背 ${sl.length} 个`, sl.length, '#dotSleeve');
   push(other, 'home', 'i-home', `主页插画 ${n(st.homeSwaps)} 张`, n(st.homeSwaps), '#dotHome');
   push(other, 'mods', 'i-puzzle', `第三方 Mod ${n(st.modPlan)} 组`, n(st.modPlan), '#dotMods');
+  push(other, 'stage', 'i-image', `战场背景 ${n(st.stages)} 个场地`, n(st.stages), '#dotStage');
   const av = st.avatar || [], avd = st.avatarApplied || [];
   const avWait = JSON.stringify(av) !== JSON.stringify(avd);
   if (av.length || avWait) other.push({ tab: 'avatar', icon: 'i-user', title: av.length ? `乐园小人 ${av.length} 个` : '乐园小人 · 已全部取消', ok: !avWait, cnt: av.length });
@@ -655,10 +657,10 @@ async function rpClassicEdit(fn) {
 function renderSideCounts(st) {
   const n = (x) => (Array.isArray(x) ? x.length : Object.keys(x || {}).length);
   const cnt = { skin: st.plan.length, classic: classicPlan(st).length, avatar: n(st.avatar), art: n(st.cardArt), face: n(st.cardFaces),
-    customcard: n(st.customCards), style: n(st.cardStyle), name: n(st.names), sleeve: n(st.sleeves), home: n(st.homeSwaps), mods: n(st.modPlan) };
+    customcard: n(st.customCards), style: n(st.cardStyle), name: n(st.names), sleeve: n(st.sleeves), home: n(st.homeSwaps), mods: n(st.modPlan), stage: n(st.stages) };
   const sig = (x) => `${x.target}>${x.source}>${JSON.stringify(x.parts || null)}`;
   const skinWait = !!st.dirty && JSON.stringify(st.plan.map(sig).sort()) !== JSON.stringify(st.applied.map(sig).sort());
-  const dotOf = { classic: '#dotClassic', art: '#dotArt', face: '#dotFace', customcard: '#dotCustomCard', style: '#dotStyle', name: '#dotName', sleeve: '#dotSleeve', home: '#dotHome', mods: '#dotMods' };
+  const dotOf = { classic: '#dotClassic', art: '#dotArt', face: '#dotFace', customcard: '#dotCustomCard', style: '#dotStyle', name: '#dotName', sleeve: '#dotSleeve', home: '#dotHome', mods: '#dotMods', stage: '#dotStage' };
   $$('#tabs .tab-n').forEach((b) => {
     const k = b.dataset.n, v = cnt[k] || 0;
     const d = dotOf[k] && $(dotOf[k]);
@@ -1187,7 +1189,7 @@ async function doApply() {
 
 /* ------------------------------------------------------------------ 只替换选中的 */
 const PICK_ST = { done: '已生效', new: '待应用', changed: '有改动', remove: '待取消' };
-const PICK_KIND = { skin: '换皮', classic: '一代主战者', home: '主页插画', cards: '卡面', sleeve: '卡背', customcard: '自定义卡面', mod: '第三方 Mod', avatar: '乐园小人' };
+const PICK_KIND = { stage: '战场背景', skin: '换皮', classic: '一代主战者', home: '主页插画', cards: '卡面', sleeve: '卡背', customcard: '自定义卡面', mod: '第三方 Mod', avatar: '乐园小人' };
 async function openPick() {
   const st = S.state;
   if (st && st.game && st.game.running) { toast('warn', '游戏正在运行', '替换前请先完全退出游戏。', 5000); return; }
@@ -1447,7 +1449,7 @@ async function saveStyles() {
 }
 
 /* ------------------------------------------------------------------ 选项卡 */
-const TAB_PANES = { art: '#cardOverlay', style: '#styleOverlay', name: '#nameOverlay', face: '#faceOverlay', customcard: '#customCardOverlay', home: '#homeOverlay', sleeve: '#sleeveOverlay', mods: '#modsOverlay', classic: '#classicOverlay', avatar: '#avatarOverlay', morph: '#morphOverlay' };
+const TAB_PANES = { stage: '#stageOverlay', art: '#cardOverlay', style: '#styleOverlay', name: '#nameOverlay', face: '#faceOverlay', customcard: '#customCardOverlay', home: '#homeOverlay', sleeve: '#sleeveOverlay', mods: '#modsOverlay', classic: '#classicOverlay', avatar: '#avatarOverlay', morph: '#morphOverlay' };
 function mountPanes() {
   // 卡面异画 / 卡牌风格 / 主页插画原来是弹窗：把内容搬进主区域左栏，作为选项卡页面
   for (const [k, sel] of Object.entries(TAB_PANES)) {
@@ -1469,7 +1471,7 @@ function phoneLayout() {
 }
 
 function setTab(t) {
-  if (!['skin', 'art', 'style', 'name', 'avatar', 'morph', 'face', 'customcard', 'home', 'sleeve', 'mods', 'classic', 'settings', 'plan'].includes(t)) t = 'skin';
+  if (!['skin', 'art', 'style', 'name', 'avatar', 'morph', 'face', 'customcard', 'home', 'sleeve', 'mods', 'classic', 'stage', 'settings', 'plan'].includes(t)) t = 'skin';
   if (t === 'plan' && S.tab && S.tab !== 'plan') S.prevTab = S.tab;      // 「返回」回到点开前的那一页
   S.tab = t;
   $('#app').dataset.tab = t;
@@ -1490,6 +1492,7 @@ function setTab(t) {
     else if (t === 'sleeve') openSleeves();
     else if (t === 'face') openFaces();
     else if (t === 'customcard') openCustomCards();
+    else if (t === 'stage') openStages();
     else if (t === 'mods') openMods();
     else if (t === 'classic') openClassic();
   }
@@ -2049,7 +2052,7 @@ async function saveClassic() {
 }
 
 /* ------------------------------------------------------------------ 卡面互换 */
-function faceKey(list) { return JSON.stringify((list || []).map((p) => [p.target, p.source, p.voice !== false, !!p.foil]).sort()); }
+function faceKey(list) { return JSON.stringify((list || []).map((p) => [p.target, p.source, p.voice !== false, !!p.foil, !!p.name]).sort()); }
 function faceHasFoil(id) { const c = faceCard(id); return !!(c && c.hp); }
 function faceCard(id) { return (S.faceById || {})[id]; }
 function faceName(id) { const c = faceCard(id); return c ? c.name : String(id); }
@@ -2069,7 +2072,7 @@ function renderFaceBar(st) {
 }
 
 async function openFaces() {
-  S.faceSel = ((S.state && S.state.cardFaces) || []).map((p) => ({ target: p.target, source: p.source, voice: p.voice !== false, foil: !!p.foil }));
+  S.faceSel = ((S.state && S.state.cardFaces) || []).map((p) => ({ target: p.target, source: p.source, voice: p.voice !== false, foil: !!p.foil, name: !!p.name }));
   S.facePick = { a: 0, b: 0, slot: 'a' };
   if (!S.faces) {
     try {
@@ -2110,7 +2113,7 @@ function renderFacePick() {
   $('#faceAdd').disabled = !ok;
   $('#faceAdd').title = pk.a && pk.b && !ok ? '随从有进化后的卡面，只能换成同样有进化卡面的卡' : '';
   const over = (id) => (st.cardArt || []).includes(id) || String(id) in (st.cardStyle || {});
-  $('#facePairs').innerHTML = S.faceSel.map((p, i) => `<span class="home-pair"${over(p.target) ? ' title="这张卡也选了卡面异画或卡牌风格，以那边为准"' : ''}>${esc(faceName(p.target))} → ${esc(faceName(p.source))}${over(p.target) ? '（以异画/风格为准）' : ''}${faceHasFoil(p.source) ? `<button type="button" class="face-vo${p.foil ? '' : ' off'}" data-foil="${i}" title="${p.foil ? '显示成来源卡的动态异画（带动画和入场立绘），点一下改成普通卡面' : '只用普通卡面，点一下改成动态异画（带动画和入场立绘）'}">异画</button>` : ''}<button type="button" class="face-vo${p.voice ? '' : ' off'}" data-vo="${i}" title="${p.voice ? '语音也换成来源卡的，点一下改成保留原版语音' : '只换卡面、保留原版语音，点一下改成语音也换'}">语音</button><button type="button" data-del="${i}" title="移除">×</button></span>`).join('');
+  $('#facePairs').innerHTML = S.faceSel.map((p, i) => `<span class="home-pair"${over(p.target) ? ' title="这张卡也选了卡面异画或卡牌风格，以那边为准"' : ''}>${esc(faceName(p.target))} → ${esc(faceName(p.source))}${over(p.target) ? '（以异画/风格为准）' : ''}${faceHasFoil(p.source) ? `<button type="button" class="face-vo${p.foil ? '' : ' off'}" data-foil="${i}" title="${p.foil ? '显示成来源卡的动态异画（带动画和入场立绘），点一下改成普通卡面' : '只用普通卡面，点一下改成动态异画（带动画和入场立绘）'}">异画</button>` : ''}<button type="button" class="face-vo${p.voice ? '' : ' off'}" data-vo="${i}" title="${p.voice ? '语音也换成来源卡的，点一下改成保留原版语音' : '只换卡面、保留原版语音，点一下改成语音也换'}">语音</button><button type="button" class="face-vo${p.name ? '' : ' off'}" data-nm="${i}" title="${p.name ? `卡名也显示成「${esc(faceName(p.source))}」，点一下改成保留原名` : '保留原来的卡名，点一下改成名字也换成来源卡的'}（「卡牌改名」里手动改过的以那边为准）">名字</button><button type="button" data-del="${i}" title="移除">×</button></span>`).join('');
   const tg = new Set(S.faceSel.map((p) => p.target)), src = new Set(S.faceSel.map((p) => p.source));
   document.querySelectorAll('#faceGrid .face-tile').forEach((t) => {
     const id = Number(t.dataset.id);
@@ -2129,6 +2132,133 @@ async function saveFaces() {
   try {
     onState(await api('/api/card_faces', { pairs: S.faceSel }));
   } catch (e) { fail(e); }
+}
+
+/* ------------------------------------------------------------------ 战场背景 */
+const ST_ASPECT = 740 / 416;
+function stKey(map) {
+  return JSON.stringify(Object.keys(map || {}).sort().map((k) => { const v = map[k] || {}; return [k, v.sha1, v.zoom, v.x, v.y, v.white]; }));
+}
+function renderStageBar(st) {
+  const gk = (st.game && st.game.dir) || '';
+  if (S.stGame !== gk) { S.stGame = gk; S.stageList = null; S.stSid = null; if (S.tab === 'stage' && st.game && st.game.ok) openStages(); }
+  $('#dotStage').hidden = stKey(st.stages) === stKey(st.stagesApplied);
+  if (S.tab === 'stage' && S.stageList) { renderStageGrid(); renderStageEditor(); }
+}
+async function openStages() {
+  if (!S.stageList) {
+    try { S.stageList = (await api('/api/stage_list')).stages || []; } catch (e) { fail(e); return; }
+  }
+  if (!S.stSid && S.stageList.length) S.stSid = S.stageList[0].id;
+  renderStageGrid();
+  renderStageEditor();
+}
+function renderStageGrid() {
+  const cur = (S.state && S.state.stages) || {};
+  $('#stGrid').innerHTML = (S.stageList || []).map((s) => {
+    const has = String(s.id) in cur;
+    return `<button type="button" class="home-tile${has ? ' is-cc' : ''}${S.stSid === s.id ? ' is-a' : ''}" data-st="${s.id}" ${s.downloaded ? '' : 'title="游戏里还没下载这个场地"'}>
+      <img src="/img/stage/${s.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${has ? '<i class="cc-badge">已改</i>' : ''}<span>${s.id} 号场地${s.downloaded ? '' : '（未下载）'}</span></button>`;
+  }).join('') || '<div class="plan-empty">没有找到场地（游戏还没下载对战资源？）</div>';
+}
+function stRecipe() {
+  return { zoom: +$('#stZoom').value, x: +$('#stX').value, y: +$('#stY').value, white: +$('#stWhite').value };
+}
+function stOutputs() {
+  const r = stRecipe();
+  $('#stZoomV').textContent = r.zoom.toFixed(2) + '×';
+  $('#stXV').textContent = Math.round(r.x * 100) + '%';
+  $('#stYV').textContent = Math.round(r.y * 100) + '%';
+  $('#stWhiteV').textContent = String(r.white);
+}
+S.stImgs = {};
+function stDraw() {
+  const item = ((S.state && S.state.stages) || {})[String(S.stSid)];
+  const cv = $('#stCanvas');
+  cv.hidden = !item;
+  $('#stHint').hidden = !!item;
+  if (!item) return;
+  let im = S.stImgs[item.url];
+  if (!im) {
+    im = new Image();
+    im.onload = () => stDraw();
+    im.src = item.url;
+    S.stImgs[item.url] = im;
+  }
+  if (!im.complete || !im.naturalWidth) return;
+  const r = stRecipe();
+  const iw = im.naturalWidth, ih = im.naturalHeight;
+  const w = Math.min(iw, ih * ST_ASPECT) / r.zoom, h = w / ST_ASPECT;
+  const ctx = cv.getContext('2d');
+  ctx.globalAlpha = 1;
+  ctx.drawImage(im, (iw - w) * r.x, (ih - h) * r.y, w, h, 0, 0, cv.width, cv.height);
+  if (r.white) { ctx.globalAlpha = r.white / 100; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height); ctx.globalAlpha = 1; }
+}
+function renderStageEditor() {
+  const s = (S.stageList || []).find((x) => x.id === S.stSid);
+  $('#stEmpty').hidden = !!s;
+  $('#stPanel').hidden = !s;
+  if (!s) return;
+  const st = S.state || {};
+  const item = (st.stages || {})[String(s.id)];
+  const done = (st.stagesApplied || {})[String(s.id)];
+  $('#stName').textContent = `${s.id} 号场地`;
+  $('#stMeta').textContent = !s.downloaded ? '游戏里还没下载这个场地，先进一局这个场地的对战再来'
+    : item ? (done && stKey({ a: item }) === stKey({ a: done }) ? '已生效' : '已设置 · 点「一键替换」生效')
+      : done ? '已取消 · 点「一键替换」恢复原样' : '';
+  $('#stRemove').hidden = !item;
+  const src = `/img/field/${s.id}`;
+  if ($('#stOrig').getAttribute('src') !== src) $('#stOrig').setAttribute('src', src);
+  $('#stPick').textContent = item ? '换一张图片…' : '导入图片…';
+  $('#stSliders').classList.toggle('is-off', !item);
+  if (item && document.activeElement && !document.activeElement.closest('#stSliders')) {
+    $('#stZoom').value = item.zoom; $('#stX').value = item.x; $('#stY').value = item.y; $('#stWhite').value = item.white;
+  }
+  stOutputs();
+  stDraw();
+}
+async function stUpload(file) {
+  if (!file || !S.stSid) return;
+  if (file.size > 30 * 1024 * 1024) { toast('warn', '图片太大了', '请换一张 30 MB 以内的图片。'); return; }
+  const data = await new Promise((ok, bad) => {
+    const r = new FileReader();
+    r.onload = () => ok(r.result);
+    r.onerror = () => bad(new Error('读取图片失败'));
+    r.readAsDataURL(file);
+  }).catch((err) => { fail(err); return null; });
+  if (!data) return;
+  try {
+    onState(await api('/api/stages', { action: 'set', sid: S.stSid, data, recipe: { zoom: 1, x: 0.5, y: 0.5, white: 0 } }));
+    $('#stZoom').value = 1; $('#stX').value = 0.5; $('#stY').value = 0.5; $('#stWhite').value = 0;
+    renderStageGrid(); renderStageEditor();
+    toast('ok', '已导入战场背景', '用滑块调好构图后，点右边「一键替换」写进游戏。');
+  } catch (err) { fail(err); }
+}
+function bindStages() {
+  $('#stGrid').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-st]');
+    if (!b) return;
+    S.stSid = Number(b.dataset.st);
+    renderStageGrid(); renderStageEditor();
+  });
+  $('#stPick').addEventListener('click', () => $('#stFile').click());
+  $('#stFile').addEventListener('change', async (e) => {
+    const f = e.target.files && e.target.files[0]; e.target.value = '';
+    await stUpload(f);
+  });
+  for (const id of ['#stZoom', '#stX', '#stY', '#stWhite']) {
+    $(id).addEventListener('input', () => { stOutputs(); stDraw(); });
+    $(id).addEventListener('change', async () => {
+      if (!S.stSid) return;
+      try { onState(await api('/api/stages', { action: 'update', sid: S.stSid, recipe: stRecipe() })); renderStageEditor(); } catch (err) { fail(err); }
+    });
+  }
+  $('#stRemove').addEventListener('click', async () => {
+    try { onState(await api('/api/stages', { action: 'remove', sid: S.stSid })); renderStageGrid(); renderStageEditor(); } catch (err) { fail(err); }
+  });
+  $('#stClearAll').addEventListener('click', async () => {
+    try { onState(await api('/api/stages', { action: 'clear' })); renderStageGrid(); renderStageEditor(); } catch (err) { fail(err); }
+  });
 }
 
 /* ------------------------------------------------------------------ 自定义卡面 */
@@ -3047,6 +3177,7 @@ function bind() {
       renderCustomCardEditor();
     }
   });
+  bindStages();
   $('#ccPickNorm').addEventListener('click', () => $('#ccFileNorm').click());
   $('#ccPickEvo').addEventListener('click', () => $('#ccFileEvo').click());
   $('#ccFileNorm').addEventListener('change', async (e) => {
@@ -3171,9 +3302,9 @@ function bind() {
   $('#faceAdd').addEventListener('click', () => {
     const { a, b } = S.facePick;
     if (!a || !b || a === b) return;
-    const voice = $('#faceVoice').checked, foil = $('#faceFoil').checked;
-    const add = [{ target: a, source: b, voice, foil: foil && faceHasFoil(b) }];
-    if ($('#faceBoth').checked) add.push({ target: b, source: a, voice, foil: foil && faceHasFoil(a) });
+    const voice = $('#faceVoice').checked, foil = $('#faceFoil').checked, name = $('#faceNameChk').checked;
+    const add = [{ target: a, source: b, voice, foil: foil && faceHasFoil(b), name }];
+    if ($('#faceBoth').checked) add.push({ target: b, source: a, voice, foil: foil && faceHasFoil(a), name });
     const ts = new Set(add.map((p) => p.target));
     S.faceSel = S.faceSel.filter((p) => !ts.has(p.target)).concat(add);
     S.facePick = { a: 0, b: 0, slot: 'a' };
@@ -3182,7 +3313,9 @@ function bind() {
   });
   $('#facePairs').addEventListener('click', (e) => {
     const v = e.target.closest('[data-vo]'), d = e.target.closest('[data-del]'), f = e.target.closest('[data-foil]');
+    const nm = e.target.closest('[data-nm]');
     if (f) S.faceSel[Number(f.dataset.foil)].foil = !S.faceSel[Number(f.dataset.foil)].foil;
+    else if (nm) S.faceSel[Number(nm.dataset.nm)].name = !S.faceSel[Number(nm.dataset.nm)].name;
     else if (v) S.faceSel[Number(v.dataset.vo)].voice = !S.faceSel[Number(v.dataset.vo)].voice;
     else if (d) S.faceSel.splice(Number(d.dataset.del), 1);
     else return;

@@ -45,6 +45,7 @@ from . import sleeve1  # noqa: E402  一代卡背
 from . import xxforge  # noqa: E402  语音包要让整个文件的 xxHash64 和资源索引里记的一样，游戏才会用
 from . import darkframe  # noqa: E402  暗金卡框：把默认卡框资源换成暗金框的
 from . import thirdmod  # noqa: E402   第三方主战者 Mod 自动扫描与读取
+from . import stage as stagemod  # noqa: E402   战场背景替换
 
 UnityPy.config.FALLBACK_UNITY_VERSION = "2022.3.0f1"
 
@@ -148,7 +149,7 @@ def norm_styles(d):
 
 
 def norm_faces(x):
-    """卡面互换设置统一成 [[目标卡 ID, 来源卡 ID, 语音也换(bool), 用来源卡的动态异画(bool)], ...]
+    """卡面互换设置统一成 [[目标卡 ID, 来源卡 ID, 语音也换(bool), 用来源卡的动态异画(bool), 名字也换(bool)], ...]
     （按目标卡排序，同一张目标卡只留第一条）。"""
     out, seen = [], set()
     for p in x or []:
@@ -159,7 +160,8 @@ def norm_faces(x):
         if a == b or a in seen:
             continue
         seen.add(a)
-        out.append([a, b, bool(p[2]) if len(p) > 2 else True, bool(p[3]) if len(p) > 3 else False])
+        out.append([a, b, bool(p[2]) if len(p) > 2 else True, bool(p[3]) if len(p) > 3 else False,
+                    bool(p[4]) if len(p) > 4 else False])
     return sorted(out)
 
 
@@ -226,6 +228,8 @@ IMAGE_KINDS = {
     'card': [('Card/Header/log_{id}0', None)],                 # 卡牌在卡组列表里的横条图（普通卡 ID）
     'home': [('UI/Home/utx_pict_Illustration_{id}', (480, 480))],               # 主页插画（插画 ID）
     'cardtex': [('Assets/_Wizard2Resources/Card/Textures/{id}', (300, 300))],   # 卡面贴图（卡面资源 ID）
+    'stage': [('UI/BattleStage/utx_pict_stage_{id}', None)],                     # 战场封面（场地 ID）
+    'field': [('Battle/Textures/FieldLow/Field{id2}', None)],                    # 战场原背景（低画质预渲染图）
     'sleeve': [('Sleeve/Materials/sleeve_{id}_M', (360, 360)),                  # 卡背（卡背 ID）
                ('Assets/_Wizard2Resources/Sleeve/Textures/sleeve_{id}', (360, 360))],
 }
@@ -668,14 +672,19 @@ FIT_CACHE_VER = 'fit-2026.12.04-1'      # 处理算法有变化时改这里，�
 FIT_CACHE_LIMIT = 3 * 1024 ** 3          # 结果缓存最多占 3GB，超出删最久没用的
 
 
-def fit_size(kind, plain: bytes, size: int):
-    """把内容调整到正好 size 字节；放不下返回 None。"""
+def fit_size(kind, plain: bytes, size: int, grow=False):
+    """把内容调整到正好 size 字节；放不下返回 None。
+    grow（实验开关「允许写入比原文件大的文件」）：资源包放不下时不再返回 None，直接返回原内容（比原文件大，不补零），
+    这样不用降分辨率/颜色精度。能放下时照旧补零到原大小，尽量少改文件大小。"""
     if len(plain) > size and kind == 'bundle':
+        orig = plain
         try:
             env = UnityPy.load(plain)
             plain = env.file.save(packer='lzma')
         except Exception:
-            return None
+            return orig if grow else None
+        if len(plain) > size and grow:
+            return orig                    # 用原来的 LZ4 版本：游戏原包都是 LZ4，读得快
     if len(plain) > size and kind == 'master':
         # 主数据放不下时，把最大的几张表重新用高强度 LZ4 压一遍（内容不变，只是压缩率更高），
         # 通常能腾出几百 KB。典型场景：暗金卡框要往 CardStyleResource 里补几百行。
@@ -700,6 +709,16 @@ def pck_room(size):
     # 尾部有完整 8 字节段时直接解；没有（长度除以 32 余数不到 8，180 个对战语音包里 40 个）时改最后一个整块、
     # 用 xxclaw.dll 搜索（几秒到几十秒），内容要在那一块之前结束
     return xxforge.room(size)
+
+
+def pck_grow_len(n):
+    """实验开关：语音包放不进原文件时，算一个比内容长、末尾有能直接伪造校验值的 8 字节段的新长度。"""
+    L = n + 8
+    while True:
+        ls = xxforge.lanes(L)
+        if ls and ls[-1] >= max(n, 257):
+            return L
+        L += 1
 
 
 def forge_pck(plain: bytes, content_len: int, row):
@@ -778,6 +797,7 @@ class SkinSwapper:
         self.card_quiet = []                    # 卡面异画里关掉入场立绘演出的卡（普通卡 ID），见 _quiet_summons
         self.card_style_keepvoice = []          # 卡牌风格里保留原版语音的卡（普通卡 ID），见 _rewrite_card_styles
         self.card_style_voice = True            # 总开关：风格的语音也一起换；关掉 = 所有风格都保留原版语音
+        self.allow_grow = True                  # 放不进原文件时直接写入更大的文件（不降画质），见 fit_size；2026-12-06 用户实测游戏不核对大小
         self.frame_gold = False                 # 暗金卡框：让有暗金框版本的卡显示官方暗金框，见 darkframe
         self._gold_rows = 0
         self.foil_scenes = []                   # 普卡显示为闪卡的生效场景（'battle'|'deck'|'collection'）
@@ -788,6 +808,8 @@ class SkinSwapper:
         self.card_faces = []                    # 卡面互换：[[目标卡, 来源卡, 语音也换]]（普通卡 ID），见 _rewrite_card_faces
         self.custom_cards = {}                  # 自定义卡面：{卡 ID: {'cid', 'fit', 'evoSame', 'normal', 'evo'}}
         self.custom_cards_dir = os.path.join(state_dir, 'custom_cards')
+        self.stages = {}                        # 战场背景：{场地 ID: {'sid', 'file', 'sha1', 构图}}，见 stage.py
+        self.stages_dir = os.path.join(state_dir, 'stages')
         self.mods_dir = os.path.join(state_dir, 'mods')
         self.classic_pack = None                # 一代主战者数据包（classic.Pack），由界面后端设置
         self.sleeve1 = None                     # 一代卡背数据包（sleeve1.SleevePack），由界面后端设置
@@ -944,7 +966,32 @@ class SkinSwapper:
         return rows
 
     def _file_ok(self, row):
-        return gamefs.FS.getsize(self._path(row['h'])) == row['l']
+        n = gamefs.FS.getsize(self._path(row['h']))
+        if n == row['l']:
+            return True
+        rec = self.state.get('files', {}).get(row['h'])
+        return bool(rec and rec.get('size') and n == rec['size'])      # 本工具按实验开关写大的文件
+
+    def grown_status(self):
+        """实验开关写入的更大文件现在的情况：(还在的个数, [被换回原版/被删的资源名])。
+        游戏要是核对文件大小，会把它们当坏文件重新下载，这里就能看出来。"""
+        kept, lost = 0, []
+        for h, rec in (self.state.get('files') or {}).items():
+            if not rec.get('size'):
+                continue
+            p = self._path(h)
+            n = gamefs.FS.getsize(p)
+            same = False
+            if n == rec['size']:
+                try:
+                    same = sha1(gamefs.FS.read(p)) == rec.get('new')
+                except OSError:
+                    pass
+            if same:
+                kept += 1
+            else:
+                lost.append(rec.get('name') or h)
+        return kept, lost
 
     def _backup_path(self, h):
         return os.path.join(self.backup_dir, h)
@@ -1317,7 +1364,7 @@ class SkinSwapper:
             return out
         rows = self._rows()
         for tpl, size in srcs:
-            row = rows.get(tpl.format(id=sid))
+            row = rows.get(tpl.format(id=sid, id2=sid.zfill(2)))
             if not row or not self._file_ok(row):
                 continue
             os.makedirs(cache_dir, exist_ok=True)
@@ -1579,7 +1626,7 @@ class SkinSwapper:
             sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
             saved = {k: getattr(self, k) for k in ('classic', 'card_art', 'card_style', 'card_quiet',
                                                    'card_style_keepvoice', 'card_style_voice', 'card_faces',
-                                                   'custom_cards', 'foil_scenes', 'avatar')}
+                                                   'custom_cards', 'foil_scenes', 'avatar', 'stages')}
             if 'avatar' not in only:        # 乐园小人没选中：保持游戏里现在的样子
                 self.avatar = [tuple(x) for x in prev.get('avatar') or [] if len(x) == 3]
             self.classic = [x for x in prev_classic if f'skin:{x[0]}' not in only] + \
@@ -1590,6 +1637,11 @@ class SkinSwapper:
                                if f'customcard:{cid}' in only})
             self.custom_cards = {cid: v for cid, v in eff_custom.items() if f'customcard:{cid}' in only}
             self._eff_custom_cards = eff_custom
+            prev_st = stagemod.norm_stages(prev.get('stages'))
+            eff_st = {k: v for k, v in prev_st.items() if f'stage:{k}' not in only}
+            eff_st.update({k: v for k, v in stagemod.norm_stages(saved['stages']).items() if f'stage:{k}' in only})
+            self.stages = {k: v for k, v in eff_st.items() if f'stage:{k}' in only}
+            self._eff_stages = eff_st
             if 'cards' not in only:
                 self.card_art = [int(c) for c in prev.get('card_art') or []]
                 self.card_style = norm_styles(prev.get('card_style'))
@@ -1692,6 +1744,7 @@ class SkinSwapper:
                     a = next((str(x[0]) for x in classic_done if is_skin_asset(na, str(x[0]))), None)
                     groups[h] = f'skin:{a}' if a else None
         self._custom_card_files(rows, files, groups, stats, report, progress, total)
+        self._stage_files(rows, files, groups, stats, report, progress, total)
         for a, b, _ in (donors if only is None else sel_donors):
             report.append(f'一代主战者：{self._skin_label(a)} 是特殊皮肤，模型借用了普通皮肤 {self._skin_label(b)} 的底子，'
                           f'进化和超进化改用通用效果')
@@ -1725,7 +1778,8 @@ class SkinSwapper:
                         if self.frame_gold and getattr(self, '_gold_rows', 0):
                             report.append('暗金卡框：已让有暗金框版本的卡显示官方暗金框（其它卡保持默认）')
                         if self.faces_effective():
-                            report.append(f'卡面互换：{len(self.faces_effective())} 张卡显示成了别的卡的卡面')
+                            report.append(f'卡面互换：{len(self.faces_effective())} 张卡显示成了别的卡的卡面'
+                                          + (f'，其中 {self._face_names} 张名字也换了' if getattr(self, '_face_names', 0) else ''))
                         for a, b in getattr(self, 'faces_skipped', []):
                             report.append(f'卡面互换：{a} 是随从（有进化后的卡面），{b} 没有进化卡面，这组跳过了')
 
@@ -1815,10 +1869,13 @@ class SkinSwapper:
                             self._mirror_put(h, fp.read())
                 gamefs.FS.write_atomic(p, enc)
                 written[h] = {'name': name, 'new': sha1(enc), 'group': 'master' if name == MASTER_NAME else groups.get(h)}
+                if len(enc) != (rows.get(name) or {}).get('l', len(enc)):
+                    written[h]['size'] = len(enc)      # 实验开关写入的更大文件：记下实际大小，_file_ok 认它
         finally:
             fresh = [v for v in written.values() if v['name'] != MASTER_NAME]
             written = dict(keep, **written)
             self.state = {'engine': 'inplace', 'files': written, 'applied': [swap_record(*s) for s in swaps],
+                          'grow': bool(self.allow_grow),
                           'card_art': [int(c) for c in self.card_art] if MASTER_NAME in
                           {v['name'] for v in written.values()} else [],
                           'card_style': {str(k): int(v) for k, v in self.card_style.items()} if MASTER_NAME in
@@ -1843,6 +1900,8 @@ class SkinSwapper:
                           'classic_noframe': self.classic_noframe_effective(classic_done),
                           'custom_cards': norm_custom_cards(
                               getattr(self, '_eff_custom_cards', None) if only is not None else self.custom_cards),
+                          'stages': stagemod.norm_stages(
+                              getattr(self, '_eff_stages', None) if only is not None else self.stages),
                           # 部分替换时没重做的一代主战者还是旧生成方式做的，版本号沿用之前的
                           'classic_algo': (prev.get('classic_algo', '') if kept else classic.ALGO_VER) if classic_done else '',
                           'sleeve1_algo': sleeve1.VER,
@@ -1882,10 +1941,19 @@ class SkinSwapper:
                     stats['no_target'] = stats.get('no_target', 0) + 1
                     continue
                 assets = mf.get('assets') or {}
+                base = self._mod_base(a, b, rows)
+                base_set = skin_by_id.get(base, ()) if base else ()
                 # 收集该 Mod 内按 orig_id 分组的资产，支持同一个包内多种来源编号资产各自映射到 a
                 for nb, rec in sorted(assets.items()):
                     src_sid = str(rec.get('orig_id') or mf.get('orig_id') or '')
                     if not src_sid:
+                        continue
+                    if base and src_sid == base and nb in base_set:
+                        # 底子皮肤自己的资源：下面按普通换皮排计划，读数据时用 Mod 里的这份
+                        raw = thirdmod.read_mod_asset(self.mods_dir, b, rec)
+                        if raw is not None:
+                            mem_srcs[(a, nb)] = raw
+                            src_ids[(a, nb)] = base
                         continue
                     na = rep(nb, src_sid, a)
                     if BASE_ID_ASSET.search(nb):
@@ -1915,7 +1983,9 @@ class SkinSwapper:
                     if shared:
                         shares.setdefault((a, nb), []).extend(shared)
                         stats['shared'] = stats.get('shared', 0) + len(shared)
-                continue
+                if not base:
+                    continue
+                b = base          # Mod 没带的部分（语音包等）用底子皮肤的，见 _mod_base
             if parts == SLEEVE_PARTS:
                 # 卡背：整个材质包（主贴图、动态卡背的遮罩和特效设置）换成来源卡背的，包里的编号改成目标的；
                 # 来源引用、目标不会加载的共享特效贴图（Card/Common/Foil/…）并进来（2026-12-01 用户要求加卡背替换）
@@ -2094,6 +2164,17 @@ class SkinSwapper:
 
     # ------------------------------------------------------------ 后台预先计算
     # 用户在界面上选好方案后就开始算（结果进缓存）；点“一键替换”时多半已算完，只剩写文件
+    def set_allow_grow(self, on):
+        """实验开关「允许写入比原文件大的文件」。改了就让后台预处理停下（它按旧设置算的结果不能用）。"""
+        on = bool(on)
+        if on == self.allow_grow:
+            return
+        self.allow_grow = on
+        with self._pre_lock:
+            if self._pre:
+                self._pre['cancel'].set()
+                self._pre = None
+
     def precompute(self, swaps, on_done=None):
         try:
             swaps = self._norm_swaps(swaps)
@@ -2166,7 +2247,7 @@ class SkinSwapper:
                     # 图片类包：把来源画面写进原皮肤自己的纹理（尺寸/格式/Sprite 区域都不变）
                     try:
                         full = repaint_bundle(data_a, data)
-                        fitted = fit_size('bundle', full, dst['l'])
+                        fitted = fit_size('bundle', full, dst['l'], self.allow_grow)
                         if fitted is None and can_resize(data_a, data):
                             # 放不下：降分辨率（Sprite 跟着换算，显示大小不变），比降颜色精度出色块好得多。
                             # 压缩后大小大致跟像素数成正比，按差多少估一个起点
@@ -2187,7 +2268,7 @@ class SkinSwapper:
                     except Exception as ex:
                         notes.append(f'重绘失败，改用整包替换：{short(na)}（{ex}）')
                 if fitted is None and is_image and not repainted:
-                    fitted = fit_size('bundle', rewrite_bundle(data, b, a, cab_maps.get(a, {})), dst['l'])
+                    fitted = fit_size('bundle', rewrite_bundle(data, b, a, cab_maps.get(a, {})), dst['l'], self.allow_grow)
                 elif fitted is None and not is_image:
                     cm = cab_maps.get(a, {})
                     c1 = na.startswith('Sleeve/Materials/') and sleeve1.is_classic(b)
@@ -2226,7 +2307,8 @@ class SkinSwapper:
                 # 游戏会核对语音包的哈希：必须放进原文件大小（末尾留 8 字节伪造校验值），放不下就保留原皮肤的语音，
                 # 否则整个包被游戏弃用，连原来的台词都没声音
                 room = pck_room(dst['l'])
-                if room is not None and len(out) > room:
+                grow = self.allow_grow and (room is None or len(out) > room)
+                if not grow and room is not None and len(out) > room:
                     # 比原文件大：把来源的 Vorbis 语音解码，降采样率重编成 ADPCM 放进去（音质略降，一句不删）
                     # （2026-12-01 用户：「可以稍微压一点音质，一定要让语音替换成功」）
                     small = None
@@ -2239,7 +2321,13 @@ class SkinSwapper:
                     if small:
                         out, rate = small
                         msg += f'；比原文件大，已重编成 ADPCM {rate} Hz 放进原文件（音质略降，台词一句不少）'
-                if room is None:
+                if grow:
+                    # 实验开关：加长文件（末尾留出伪造校验值的 8 字节段），音质不降
+                    L = pck_grow_len(len(out))
+                    fitted, why = forge_pck(out + b'\x00' * (L - len(out)), len(out), dict(dst, l=L))
+                    if fitted is not None:
+                        msg += f'；比原文件大（{L >> 10} KB，原 {dst["l"] >> 10} KB），直接写入更大的文件，音质不降'
+                elif room is None:
                     fitted, why = None, '这个语音包的长度没法让游戏的校验通过'
                 elif len(out) > room:
                     fitted, why = None, '比原文件大，压到最低音质也放不下'
@@ -2265,11 +2353,37 @@ class SkinSwapper:
             return None, notes + [f'失败：{nb}：{ex}'], {'failed': 1}
         if fitted is None:
             return None, notes + [f'跳过（来源比原文件大，放不下）：{short(na)}'], {'too_big': 1}
+        if len(fitted) > dst['l'] and not any('直接写入更大的文件' in n for n in notes):
+            notes.append(f'{short(na)}：比原文件大（{len(fitted) >> 10} KB，原 {dst["l"] >> 10} KB），'
+                         '直接写入更大的文件，画质不降')
         return fitted, notes, add
 
     # ------------------------------------------------------------ 结果缓存
     # 同样的输入（来源文件、目标位置、改名映射、嵌入包、算法版本）得到同样的输出：
     # 再次点“一键替换”、换回之前的方案、启动时自动重新替换，都直接用缓存，不再重新编码
+    def _mod_base(self, a, b, rows=None):
+        """第三方 Mod 的底子皮肤：Mod 是在哪个皮肤的文件上改的（manifest 的 orig_id）。
+        游戏里有这个皮肤、且不是替换目标本身时返回它的 ID，否则 None。
+        Mod 只带了部分文件（常见的只有模型和立绘、没有语音包），直接覆盖底子皮肤时，没带的语音、名字、字幕、
+        进化演出都还是底子皮肤的；套到别的皮肤上也要一样，所以按「从底子皮肤换皮」处理，Mod 带的文件用 Mod 的
+        （2026-12-06 用户反馈：第三方 Mod 套上后语音、人物名字、语音字幕都不对）。"""
+        if not str(b).startswith(thirdmod.MOD_PREFIX):
+            return None
+        mf = thirdmod.load_mod(self.mods_dir, b)
+        base = str((mf or {}).get('orig_id') or '')
+        if not base.isdigit() or base == str(a):
+            return None
+        rows = rows if rows is not None else self._rows()
+        return base if f'Prefabs/LeaderSkin/class_{base}' in rows else None
+
+    def _mod_effective(self, swaps, rows=None):
+        """方案里的第三方 Mod 换成它的底子皮肤（主数据里的名字/字幕/进化设置/立绘摆放、主页语音按底子皮肤走）。"""
+        out = []
+        for x in swaps:
+            a, b, parts = x[0], x[1], x[2] if len(x) > 2 else None
+            out.append((a, self._mod_base(a, b, rows) or b, parts))
+        return out
+
     def _fit_key(self, a, b, nb, na, dst, data, cab_map, emb, keep_voice=False):
         h = hashlib.sha1()
         for part in (FIT_CACHE_VER, a, b, nb, na, dst['h'], dst['l'], sorted(cab_map.items())):
@@ -2278,6 +2392,8 @@ class SkinSwapper:
             h.update((self.sleeve1.ident + sleeve1.VER).encode('utf-8') + b'\0')
         if keep_voice:
             h.update(b'keep_voice\0')
+        if self.allow_grow:
+            h.update(b'grow\0')
         h.update(hashlib.sha1(data).digest())
         for e in emb:
             h.update(hashlib.sha1(e).digest())
@@ -2595,7 +2711,8 @@ class SkinSwapper:
                         seq.append(('msg', f'一代 {nm}：借普通皮肤 {self._skin_label(donor)} 的模型失败，改用原模型（进化时可能还有原皮肤的专属演出）', None))
                         donor = ''
                 key = hashlib.sha1('\0'.join([FIT_CACHE_VER, 'classic', classic.ALGO_VER, pk.ident, cid, a, na,
-                                              dst['h'], str(dst['l']), donor, sha1(base) if base else '']).encode()).hexdigest()
+                                              dst['h'], str(dst['l']), donor, sha1(base) if base else '']
+                                             + (['grow-hq2'] if self.allow_grow else [])).encode()).hexdigest()
                 idx = len(jobs)
                 jobs.append((cid, nm, a, na, dst, kind, mk_override, base, head, key))
                 seq.append(('item', idx, None))
@@ -2616,7 +2733,9 @@ class SkinSwapper:
                     if data_a is None:
                         raise RuntimeError('读不到原文件')
                     if kind in ('class', 'vs'):
-                        out = classic.rewrite_spine_bundle(data_a, kind, L, pk, head, budget=dst['l'])
+                        out = classic.rewrite_spine_bundle(data_a, kind, L, pk, head,
+                                                         budget=dst['l'] * (4 if self.allow_grow else 1),
+                                                         hq=self.allow_grow)
                         fitted = self._fit_bundle(out, dst['l'], na, notes, None, 0, 1)
                     elif kind == 'image':
                         # 放不进原文件时逐级退让：先降分辨率（显示大小不变），再降颜色精度
@@ -2630,8 +2749,11 @@ class SkinSwapper:
                             if out is None:
                                 img_fail = True          # 图片没画出来（不是放不下）
                                 break
-                            fitted = fit_size('bundle', out, dst['l'])
+                            fitted = fit_size('bundle', out, dst['l'], self.allow_grow)
                             if fitted is not None:
+                                if len(fitted) > dst['l']:
+                                    notes.append(f'{short(na)}：比原文件大（{len(fitted) >> 10} KB，原 {dst["l"] >> 10} KB），'
+                                                 '直接写入更大的文件，画质不降')
                                 if sc < 1 or bits:
                                     notes.append(f'{short(na)}：' + '、'.join(
                                         ([f'分辨率降到 {round(sc * 100)}%（显示大小不变）'] if sc < 1 else [])
@@ -2641,12 +2763,19 @@ class SkinSwapper:
                         # 必须放进原文件大小（游戏按索引里登记的大小读，变大的语音包整包无声）；放不下保留原语音
                         # 末尾留 8 字节伪造校验值（游戏会核对语音包的哈希）
                         room = pck_room(dst['l'])
-                        out = classic.rewrite_voice_pck(data_a, a, L, pk, log=notes.append, limit=room) if room else None
-                        if room is None:
+                        grow = self.allow_grow        # 实验开关：不限大小（最高采样率），放不下就加长文件
+                        out = (classic.rewrite_voice_pck(data_a, a, L, pk, log=notes.append, limit=None if grow else room)
+                               if room or grow else None)
+                        if room is None and not grow:
                             notes.append('语音：这个皮肤的语音包长度没法让游戏的校验通过，保留了二代原语音')
-                        fitted = fit_size('pck', out, dst['l']) if out else None
+                        prow = dst
+                        if grow and out and (room is None or len(out) > room):
+                            prow = dict(dst, l=pck_grow_len(len(out)))
+                            notes.append(f'语音：比原文件大（{prow["l"] >> 10} KB，原 {dst["l"] >> 10} KB），'
+                                         '直接写入更大的文件，音质不降')
+                        fitted = fit_size('pck', out, prow['l']) if out else None
                         if fitted is not None:
-                            fitted, why = forge_pck(fitted, len(out), dst)
+                            fitted, why = forge_pck(fitted, len(out), prow)
                             if fitted is None:
                                 notes.append(f'语音：{why}，保留了二代原语音')
                     # 语音放不下时 rewrite_voice_pck 已写明原因（保留原语音），不再算“放不进原文件”
@@ -3118,6 +3247,13 @@ class SkinSwapper:
         return out
 
     def _rewrite_master(self, mdata, swaps, classic_done=(), donors=(), frame_slots=None):
+        mod_labels = []        # Mod 自带的名字/字幕：在底子皮肤的之后再写，所以 Mod 有的优先
+        for x in swaps:
+            if str(x[1]).startswith(thirdmod.MOD_PREFIX):
+                labs = (thirdmod.load_mod(self.mods_dir, x[1]) or {}).get('labels') or {}
+                if labs:
+                    mod_labels.append((str(x[0]), x[2] if len(x) > 2 else None, labs))
+        swaps = self._mod_effective(swaps)
         mm = MasterMemory(mdata)
         lab = mm.table('MasterTextLabel')
         d = {r[0]: r for r in lab}
@@ -3162,6 +3298,39 @@ class SkinSwapper:
                         nr[1] = r[1]
                         d[ka] = nr
                         n += 1
+        for a, parts, labs in mod_labels:
+            for key, text in labs.items():
+                sid = thirdmod.label_sid(key)
+                if not sid or not wants(parts, 'home' if key.startswith(HOME_LABEL) else 'subtitle'):
+                    continue
+                ka = rep(key, sid, a)
+                if ka in d and str(d[ka][1]) != str(text):
+                    nr = list(d[ka])
+                    nr[1] = str(text)
+                    d[ka] = nr
+                    n += 1
+        # 卡面互换勾了「名字也换」：目标卡显示来源卡的原名（2026-12-06 用户要求）；「卡牌改名」里手动改的优先，在下面覆盖
+        self._face_names = 0
+        face_names = {}
+        if any(len(p) > 4 and p[4] for p in self.faces_effective()):
+            ocm = {r[0]: r for r in mm.original_table('CardMaster')}
+            olab = {r[0]: r[1] for r in mm.original_table('MasterTextLabel')}
+            for a, b, *rest in self.faces_effective():
+                if not (len(rest) > 2 and rest[2]):
+                    continue
+                ba, bb = (ocm.get(a) or [a, a])[1], (ocm.get(b) or [b, b])[1]
+                nb = olab.get(f'CN_{bb}') or olab.get(f'CN_{b}')
+                if nb and f'CN_{ba}' in d:
+                    face_names[str(ba)] = str(nb)
+        manual = {str(k) for k in (self.names or {})}
+        for cid, new_name in face_names.items():
+            key = f'CN_{cid}'
+            if cid not in manual and str(d[key][1]) != new_name:
+                nr = list(d[key])
+                nr[1] = new_name
+                d[key] = nr
+                n += 1
+                self._face_names += 1
         # 卡牌改名：游戏显示卡名读的是 MasterTextLabel['CN_<基础卡ID>']（同一基础卡的普通/闪/异画共用）
         for cid, new_name in (self.names or {}).items():
             key = f'CN_{cid}'
@@ -3314,7 +3483,7 @@ class SkinSwapper:
         """方案里要借用来源语音包的主页插画：{原插画 ID: 来源插画 ID}。"""
         rows = rows or self._rows()
         out = {}
-        for a, b, parts in swap_list(swaps):
+        for a, b, parts in self._mod_effective(swap_list(swaps), rows):
             if parts == SLEEVE_PARTS or str(b).startswith(thirdmod.MOD_PREFIX) or not wants(parts, 'home'):
                 continue
             hb = b if parts == ('home',) else (self._home_source(rows, b) or b)
@@ -3670,23 +3839,27 @@ class SkinSwapper:
         for sid, rs in groups.items():
             for r in rs:
                 c = cm.get(r[1])
-                if not c or c[5] != 0 or str(c[0])[0] != '1':   # 只列普通卡（FoilType 0、1 开头）
+                # 普通卡（1 开头）、衍生卡（9 开头：妖精、骑士……）、活动版（8 开头，和原卡同一组风格，下面并进去）；FoilType 0
+                # （2026-12-06 用户：「在卡牌风格里面看不到衍生卡，如骑士和妖精」——原来只收 1 开头的）
+                if not c or c[5] != 0 or str(c[0])[0] not in '189':
                     continue
                 ent = cards.setdefault(c[0], {'id': c[0], 'name': lab.get(f'CN_{c[0]}') or str(c[0]),
                                               'origTex': tex(c[2]), 'raw': []})
                 ent['raw'].append((sid, tex(r[2]), r[4] or 0, voice(c[2], r[2])))
-        # 同一组风格的卡并成一条（编号最小的那张为主）
+        # 同一组风格的卡并成一条（编号最小的那张为主；8 开头的活动版排最后，不当主条目）
         merged = {}
-        for cid in sorted(cards):
+        for cid in sorted(cards, key=lambda c: (str(c)[0] == '8', c)):
             e = cards[cid]
             key = tuple(sorted({x[0] for x in e['raw']}))
             if key in merged:
-                merged[key]['also'].append(e['name'])
+                m = merged[key]
+                if e['name'] != m['name'] and e['name'] not in m['also']:
+                    m['also'].append(e['name'])
                 continue
             e['also'] = []
             merged[key] = e
         out = []
-        for e in sorted(merged.values(), key=lambda x: x['id']):
+        for e in sorted(merged.values(), key=lambda x: (str(x['id'])[0] == '9', x['id'])):   # 衍生卡排在普通卡后面
             by_tex = {}
             for sid, t, frame, vo in sorted(e.pop('raw')):
                 st = by_tex.get(t)
@@ -3698,6 +3871,8 @@ class SkinSwapper:
                 if frame:
                     st['darkGold'] = True
             styles = sorted(by_tex.values(), key=lambda x: min(x['sids']))
+            if not styles:
+                continue
             for st in styles:
                 st['sid'] = min(st['sids'])          # 存进配置的是不带暗金框的那个（插画一样）
             for i, st in enumerate(styles):
@@ -3770,7 +3945,7 @@ class SkinSwapper:
     def _foil_faces(self, cm):
         """卡面互换里要用来源卡动态异画的组：[(目标卡, 异画卡 ID, 语音也换)]（来源卡没有异画的忽略）。"""
         out = []
-        for a, b, voice, foil in self.faces_effective():
+        for a, b, voice, foil, *_ in self.faces_effective():
             rb = cm.get(b)
             hp = cm.get(rb[8]) if foil and rb else None
             if hp and hp[5] == 2:
@@ -3854,7 +4029,7 @@ class SkinSwapper:
         crt = mm.table('CardResourceMaster')
         crm = {r[0]: r for r in crt}
         n = 0
-        for a, b, voice, foil in pairs:
+        for a, b, voice, foil, *_ in pairs:
             if foil and cm.get(cm.get(b, [0] * 9)[8], [0] * 6)[5] == 2:
                 continue                          # 用来源卡的动态异画：在 _rewrite_cards 里处理
             va, vb = self._face_variants(cm, a), self._face_variants(cm, b)
@@ -3884,7 +4059,7 @@ class SkinSwapper:
     def _fit_custom_card_bundle(self, data_a, img, fit, limit, centering, na, notes):
         """将用户图片重绘进目标卡面纹理包，若超长则自动按比例降分辨率或降色阶使其精确放进原文件大小。"""
         full = repaint_bundle_image(data_a, img, fit=fit, bits=0, scale=1.0, centering=centering)
-        fitted = fit_size('bundle', full, limit)
+        fitted = fit_size('bundle', full, limit, self.allow_grow)
         if fitted is not None:
             return fitted
         packed = len(full)
@@ -3966,7 +4141,7 @@ class SkinSwapper:
             cid_s, cname, fit, slot_label, na, dst, ipath, isha, centering = t
             key = hashlib.sha1('\0'.join([
                 FIT_CACHE_VER, 'customcard', na, dst['h'], str(dst['l']), isha, fit, repr(centering),
-            ]).encode()).hexdigest()
+            ] + (['grow'] if self.allow_grow else [])).encode()).hexdigest()
             hit = self._cache_get(key)
             if hit is not None:
                 return t, hit
@@ -4005,6 +4180,86 @@ class SkinSwapper:
                     done_cards[cid_s] = (cname, done_cards.get(cid_s, (cname, 0))[1] + 1)
         for cid_s, (cname, cnt) in done_cards.items():
             report.append(f'自定义卡面：{cname} 已替换 {cnt} 个贴图包')
+
+    STAGE_ASPECT = 740 / 416        # 场景投影按 FieldLow 预渲染图的宽高比构图（和 Atelier 一样）
+
+    def _stage_files(self, rows, files, groups, stats, report, progress=None, total=1):
+        """战场背景：两个对战场景（天空盒换成图片、其它渲染器关掉）+ 低画质用的两张 2D 预渲染图。"""
+        st = stagemod.norm_stages(self.stages)
+        if not st:
+            return
+        from PIL import Image
+        shader_ref = None
+        for sid_s, item in st.items():
+            sid = item['sid']
+            ipath = os.path.join(self.stages_dir, item['file'])
+            if not os.path.isfile(ipath):
+                report.append(f'战场背景 {sid} 号场地：图片文件不见了，请重新选一次图片')
+                continue
+            recipe = stagemod.norm_recipe(item)
+            names = [(f.format(sid), 'scene') for f in stagemod.SCENES] + [(f.format(sid), 'flat') for f in stagemod.FLATS]
+            names = [(n, k) for n, k in names if n in rows and self._file_ok(rows[n])]
+            if not names:
+                report.append(f'战场背景 {sid} 号场地：游戏里还没下载这个场地，跳过')
+                continue
+            if progress:
+                progress(max(0, total - 1), total, f'正在生成 {sid} 号场地的战场背景…')
+            img, cam, face_cache, done = None, None, {}, 0
+            for n, kind in names:
+                dst = rows[n]
+                key = hashlib.sha1('\0'.join([FIT_CACHE_VER, stagemod.VER, n, dst['h'], str(dst['l']), item['sha1'],
+                                              json.dumps(recipe, sort_keys=True), 'grow' if self.allow_grow else ''])
+                                   .encode()).hexdigest()
+                res = self._cache_get(key)
+                if res is None:
+                    notes = []
+                    try:
+                        data_a = self._read_orig(dst)
+                        if not data_a:
+                            raise RuntimeError('读不到原文件')
+                        if img is None:
+                            with Image.open(ipath) as im:
+                                img = im.convert('RGB')
+                        if kind == 'scene':
+                            if cam is None:
+                                cam = stagemod.camera(self._read_orig(rows[stagemod.CAMERA.format(sid)]))
+                            if shader_ref is None:
+                                shader_ref = stagemod.sky_shader(self._read_orig(rows[stagemod.SHADER]))
+                            src = stagemod.crop(img, self.STAGE_ASPECT, recipe)
+                            fitted = None
+                            for size in ((None,) if self.allow_grow else (2048, 1024)):
+                                out = stagemod.rebuild_scene(data_a, src, cam[0], cam[1], shader_ref, size,
+                                                             face_cache=face_cache)
+                                fitted = fit_size('bundle', out, dst['l'], self.allow_grow)
+                                if fitted is not None:
+                                    break
+                            if fitted is None:
+                                notes.append(f'战场背景 {sid} 号场地：{short(n)} 改完比原文件大，'
+                                             '要在设置里打开「允许写入比原文件大的文件」')
+                        else:
+                            t = next(o.read() for o in UnityPy.load(data_a).objects if o.type.name == 'Texture2D')
+                            src = stagemod.crop(img, t.m_Width / max(1, t.m_Height), recipe)
+                            fitted = self._fit_custom_card_bundle(data_a, src.convert('RGBA'), 'cover', dst['l'],
+                                                                  (0.5, 0.5), n, notes)
+                        if fitted is not None and len(fitted) > dst['l']:
+                            notes.append(f'战场背景 {sid} 号场地：{short(n)} 比原文件大'
+                                         f'（{len(fitted) >> 10} KB，原 {dst["l"] >> 10} KB），直接写入')
+                        res = (fitted, notes, {} if fitted is not None else {'too_big': 1})
+                        self._cache_put(key, res)
+                    except Exception as ex:
+                        import traceback
+                        print(f'[战场背景] {n} 失败：\n' + traceback.format_exc(), flush=True)
+                        res = (None, notes + [f'战场背景 {sid} 号场地：{short(n)} 失败（{ex}）'], {'failed': 1})
+                fitted, notes, add = res
+                report.extend(notes)
+                for sk, v in add.items():
+                    stats[sk] = stats.get(sk, 0) + v
+                if fitted is not None:
+                    files[dst['h']] = (n, xor_file(fitted, dst['e']))
+                    groups[dst['h']] = f'stage:{sid_s}'
+                    done += 1
+            if done:
+                report.append(f'战场背景：{sid} 号场地换成了自定义图片（{done} 个文件）')
 
     def _rewrite_cards(self, mm):
         """把 card_art 里的卡（普通版和闪卡版）显示成它的动态异画（卡面互换选了“异画”的，显示成来源卡的异画）：
@@ -4143,7 +4398,13 @@ class SkinSwapper:
                     return lz + b'\x00' * (size - len(lz))
                 base = len(lz)
         except Exception:
-            return None
+            if not self.allow_grow:
+                return None
+        if self.allow_grow:
+            # 实验开关：不缩纹理，直接写入更大的文件（原来的 LZ4 版本，游戏读得快）
+            report.append(f'{short(name)}：比原文件大（{len(out) >> 10} KB，原 {size >> 10} KB），'
+                          '直接写入更大的文件，画质不降')
+            return out
         has_bg = has_bg_texture(out)
         if has_bg and size >= base * 0.72:
             _check(cancel)
@@ -4270,7 +4531,12 @@ class SkinSwapper:
             return True, '工具更新了一代主战者的生成方式（赛马娘进化、待机动画等），需要重新替换一次'
         if self.logic_stale():
             return True, '工具更新了替换方式（修复了卡牌风格不生效等问题），需要重新替换一次'
-        for h, rec in self.state.get('files', {}).items():
+        files = self.state.get('files', {})
+        if self.allow_grow and not self.state.get('grow') and files:
+            return True, '工具改成放不下时直接写入更大的文件（画质更好），需要重新替换一次'
+        if not self.allow_grow and any(r.get('size') for r in files.values()):
+            return True, '关闭了「允许写入比原文件大的文件」，需要重新替换一次（压回原文件大小）'
+        for h, rec in files.items():
             p = self._path(h)
             try:
                 cur = gamefs.FS.read(p)

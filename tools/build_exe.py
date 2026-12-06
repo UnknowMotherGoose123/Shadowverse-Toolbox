@@ -69,6 +69,7 @@ def main():
         # 用不到的大块：选文件夹改用系统原生对话框（不要 tkinter）；不联网（不要 ssl/requests/加密库）；
         # 图片只用 PNG/WebP（不要 AVIF/ICC）；哈希不用 OpenSSL；fsspec 只用本地文件
         '--exclude-module', 'tkinter', '--exclude-module', '_tkinter', '--exclude-module', 'PIL.ImageTk',
+        '--exclude-module', 'cv2',             # 战场背景投影有纯 numpy 的插值，不带 OpenCV（约 50MB）
         '--exclude-module', 'ssl', '--exclude-module', '_ssl',
         '--exclude-module', 'requests', '--exclude-module', 'urllib3', '--exclude-module', 'certifi',
         '--exclude-module', 'chardet', '--exclude-module', 'charset_normalizer', '--exclude-module', 'idna',
