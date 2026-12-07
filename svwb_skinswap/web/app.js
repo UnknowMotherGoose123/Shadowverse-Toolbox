@@ -141,6 +141,8 @@ function onState(st) {
   renderBanners(st);
   const auto = $('#autoRescan');
   if (document.activeElement !== auto) auto.checked = !!st.options.autoRescan;
+  const diagSw = $('#diagBattle');
+  if (diagSw && document.activeElement !== diagSw) diagSw.checked = !!st.options.diagBattle;
   renderFps(st);
   renderIntl(st);
   renderWhatsNew(st);
@@ -229,6 +231,17 @@ function renderBanners(st) {
       : `检测到游戏把资源索引重置了（会要求重新下载约 ${m.needGb} GB），但没有找到可用的备份，只能在游戏里重新下载。`;
     $('#btnRestoreMeta').hidden = !m.canRestore;
     $('#btnRestoreMeta').disabled = !!run || !!st.task;
+  }
+  // 被别的 Mod 改过的主战者文件：一键从官方资源服务器下载原版写回游戏
+  const fo = st.foreign;
+  const showF = !!fo && S.foreignHidden !== fo.n;
+  $('#bannerForeign').hidden = !showF;
+  if (showF) {
+    const who = fo.skins.slice(0, 6).join('、') + (fo.skins.length > 6 ? ` 等 ${fo.skins.length} 位主战者` : '');
+    $('#foreignText').textContent = `检测到 ${fo.n} 个游戏文件被别的 Mod 改过（不是本工具改的）`
+      + (who ? `：${who}` : '') + (fo.master ? (who ? '，以及游戏主数据' : '：游戏主数据') : '')
+      + '。工具里已按原版显示，点「一键还原原版」可以从官方资源服务器下载原版写回游戏。';
+    $('#btnRestoreForeign').disabled = !!run || !!st.task;
   }
   const h = st.health;
   const showH = !!(h && h.need && st.plan.length && !st.dirty && !st.task) && S.healthHidden !== h.reason;
@@ -1006,12 +1019,14 @@ function setMStep(step) {
 }
 
 /* 手机上把某个区域滚到顶部方案栏下面 */
+/* 打开页面时聚焦搜索框：手机上不聚焦，不然一进页面就弹出键盘挡住半屏 */
+function softFocus(el) { if (el && !isPhone()) el.focus(); }
+
 function scrollToEl(el) {
   if (!el || !isPhone()) return;
   // 等这一轮重新渲染（换职业、刷新网格）完了再滚，不然位置会被布局变化打乱
   setTimeout(() => {
-    const bar = $('#mbar').getBoundingClientRect().height || 0;
-    window.scrollTo({ top: Math.max(0, window.scrollY + el.getBoundingClientRect().top - bar - 8), behavior: 'auto' });
+    window.scrollTo({ top: Math.max(0, window.scrollY + el.getBoundingClientRect().top - 8), behavior: 'auto' });
   }, 30);
 }
 
@@ -1289,7 +1304,7 @@ async function openCards() {
     try { S.cards = (await api('/api/cards')).cards; } catch (e) { fail(e); return; }
   }
   renderCards();
-  $('#cardSearch').focus();
+  softFocus($('#cardSearch'));
 }
 
 const QUIET_TIP = '打出这张卡时，异画专属的人物立绘登场演出。关掉后卡面异画照样显示，只是登场时放普通版的演出。'
@@ -1354,7 +1369,7 @@ async function openNames() {
     try { S.nameCards = (await api('/api/names')).cards; } catch (e) { fail(e); return; }
   }
   renderNames();
-  q.focus();
+  softFocus(q);
 }
 
 function renderNames() {
@@ -1395,7 +1410,7 @@ async function openStyles() {
     try { S.styleCards = (await api('/api/card_styles')).cards; } catch (e) { fail(e); return; }
   }
   renderStyles();
-  $('#styleSearch').focus();
+  softFocus($('#styleSearch'));
 }
 
 function renderStyles() {
@@ -1471,6 +1486,52 @@ function phoneLayout() {
   if (IN_APP) document.documentElement.classList.add('in-app');
 }
 
+/* 手机底部导航：常用的几页直接点；其余在「全部功能」面板（就是电脑上的左侧菜单）里，
+   当前页不在底栏上时，「全部功能」按钮显示成当前页的名字并点亮 */
+const MNAV_DIRECT = ['skin', 'classic', 'art', 'settings'];
+function renderMNav() {
+  const nav = $('#mnav');
+  if (!nav) return;
+  const t = S.tab === 'morph' ? 'avatar' : S.tab;
+  const direct = MNAV_DIRECT.includes(t) || t === 'plan';
+  nav.querySelectorAll('button').forEach((b) => {
+    const g = b.dataset.go;
+    b.classList.toggle('on', g === 'all' ? !direct : g === t);
+  });
+  const cur = document.querySelector(`#tabs .tab[data-tab="${t}"] .tab-label`);
+  $('#mnavAllText').textContent = !direct && cur ? cur.textContent : '全部功能';
+  // 提示点：底栏上的直接照抄；其余功能有提示的话点在「全部功能」上
+  const dot = (k) => { const d = document.querySelector(`#tabs .tab[data-tab="${k}"] .tab-dot`); return !!d && !d.hidden; };
+  let other = false;
+  document.querySelectorAll('#tabs .tab').forEach((b) => { if (!MNAV_DIRECT.includes(b.dataset.tab) && dot(b.dataset.tab)) other = true; });
+  nav.querySelectorAll('button').forEach((b) => {
+    const d = b.querySelector('.tab-dot');
+    if (d) d.hidden = b.dataset.go === 'all' ? !other : !dot(b.dataset.go);
+  });
+}
+function setMSheet(open) { $('#app').classList.toggle('msheet-open', !!open); if (open) setMMenu(false); }
+function setMMenu(open) { $('#app').classList.toggle('mmenu-open', !!open); if (open) setMSheet(false); }
+
+/* 手机返回键（安卓 App 调用）：先关面板 / 菜单 / 弹窗 / 日志，再退回上一步、上一页；都没有了返回 false，App 退到后台 */
+window.svBack = function () {
+  const app = $('#app');
+  if (app.classList.contains('mmenu-open')) { setMMenu(false); return true; }
+  if (app.classList.contains('msheet-open')) { setMSheet(false); return true; }
+  const ovs = [...document.querySelectorAll('.overlay')].filter((o) => !o.hidden);
+  if (ovs.length) {
+    const ov = ovs[ovs.length - 1];
+    const btn = [...ov.querySelectorAll('.dialog-actions button, button')].find((b) => !b.disabled && /^(取消|关闭|返回|知道了|稍后再说|以后再说|完成)$/.test(b.textContent.trim()));
+    if (btn) { btn.click(); return true; }
+    return true;            // 没有可关的按钮（比如正在处理）：吞掉返回键，不退出
+  }
+  if (!$('#logDrawer').hidden) { toggleLog(false); return true; }
+  if (S.tab === 'skin' && app.dataset.mstep === 'review') { setMStep('pick'); scrollToEl($('.browser')); return true; }
+  if (S.tab === 'plan') { setTab(S.prevTab || 'skin'); return true; }
+  if (S.tab === 'morph') { setTab('avatar'); return true; }
+  if (S.tab && S.tab !== 'skin') { setTab('skin'); window.scrollTo(0, 0); return true; }
+  return false;
+};
+
 function setTab(t) {
   if (!['skin', 'art', 'style', 'name', 'avatar', 'morph', 'face', 'customcard', 'home', 'sleeve', 'mods', 'classic', 'stage', 'settings', 'plan'].includes(t)) t = 'skin';
   if (t === 'plan' && S.tab && S.tab !== 'plan') S.prevTab = S.tab;      // 「返回」回到点开前的那一页
@@ -1483,6 +1544,7 @@ function setTab(t) {
   $('#pane-plan').hidden = t !== 'plan';
   $('#planSummary').classList.toggle('on', t === 'plan');
   $('#btnSettings').classList.toggle('on', t === 'settings');
+  renderMNav();
   if (t === 'settings') { renderSwatches(); loadProfiles(); }
   S.paneInit = !!(S.state && S.state.game.ok);
   if (S.paneInit) {
@@ -1766,7 +1828,7 @@ async function openHomes() {
     try { S.homes = (await api('/api/homes')).homes; } catch (e) { fail(e); return; }
   }
   renderHomes();
-  $('#homeSearch').focus();
+  softFocus($('#homeSearch'));
 }
 
 function homeVoice(id) { const h = (S.homes || []).find((x) => x.id === String(id)); return !!(h && h.voice); }
@@ -1852,7 +1914,7 @@ async function openSleeves() {
     try { S.sleeves = (await api('/api/sleeve_list')).sleeves; } catch (e) { fail(e); return; }
   }
   renderSleeves();
-  $('#sleeveSearch').focus();
+  softFocus($('#sleeveSearch'));
 }
 
 function renderSleeves() {
@@ -2833,9 +2895,9 @@ function bind() {
     setMStep('pick');
     scrollToEl($('.browser'));
   });
-  $('.mbar-text').addEventListener('click', () => {        // 点顶部方案栏：去确认页看方案
-    if ($('#app').dataset.tab !== 'skin') setTab('skin');
-    setMStep('review');
+  $('.mbar-text').addEventListener('click', () => {        // 点底部方案栏：去「替换方案」总览页（所有功能的改动、是否生效、全部还原）
+    if (S.tab === 'plan') { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    setTab('plan'); window.scrollTo(0, 0);
   });
   $('#cats').addEventListener('click', (e) => {
     const all = e.target.closest('.cats-all');
@@ -2954,6 +3016,20 @@ function bind() {
   $('#planBack').addEventListener('click', () => setTab(S.prevTab || 'skin'));
   $('#btnApply').addEventListener('click', doApply);
   $('#mbarApply').addEventListener('click', doApply);
+  // 一键还原原版：点两次确认（第一次变成「确定还原？」，5 秒内再点才执行）
+  $('#btnRestoreForeign').addEventListener('click', async () => {
+    const b = $('#btnRestoreForeign');
+    if (!b.dataset.armed) {
+      b.dataset.armed = '1';
+      b.textContent = '确定还原？再点一次';
+      setTimeout(() => { delete b.dataset.armed; b.textContent = '一键还原原版'; }, 5000);
+      return;
+    }
+    delete b.dataset.armed;
+    b.textContent = '一键还原原版';
+    try { onState(await api('/api/restore_foreign', {})); } catch (e) { fail(e); }
+  });
+  $('#bannerForeignX').addEventListener('click', () => { S.foreignHidden = S.state && S.state.foreign ? S.state.foreign.n : 0; $('#bannerForeign').hidden = true; });
   $('#btnRestoreMeta').addEventListener('click', async () => {
     try { onState(await api('/api/restore_meta', {})); } catch (e) { fail(e); }
   });
@@ -2965,7 +3041,28 @@ function bind() {
   $('#updGo').addEventListener('click', doInstall);
   $('#confirmNo').addEventListener('click', closeConfirm);
   $('#confirmYes').addEventListener('click', doRevert);
-  $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('.tab'); if (b) setTab(b.dataset.tab); });
+  $('#tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('.tab');
+    if (!b) return;
+    const was = S.tab;
+    setTab(b.dataset.tab);
+    if (isPhone()) { setMSheet(false); if (was !== S.tab) window.scrollTo(0, 0); }
+  });
+  $('#mnav').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const g = b.dataset.go;
+    if (g === 'all') { setMSheet(!$('#app').classList.contains('msheet-open')); return; }
+    setMSheet(false); setMMenu(false);
+    if (S.tab === g) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }       // 再点一次当前页：回到顶部
+    setTab(g); window.scrollTo(0, 0);
+  });
+  $('#msheetMask').addEventListener('click', () => setMSheet(false));
+  $('#btnMore').addEventListener('click', () => setMMenu(!$('#app').classList.contains('mmenu-open')));
+  $('#mmenuMask').addEventListener('click', () => setMMenu(false));
+  $('.top-actions').addEventListener('click', (e) => { if (e.target.closest('.btn')) setMMenu(false); });
+  // 各功能的提示点变化时，同步到底部导航
+  new MutationObserver(() => renderMNav()).observe($('#tabs'), { subtree: true, attributes: true, attributeFilter: ['hidden'] });
   $('#btnSettings').addEventListener('click', () => { setTab('settings'); window.scrollTo(0, 0); });
   $('#serverSeg').addEventListener('click', (e) => { const b = e.target.closest('button[data-kind]'); if (b) switchServer(b.dataset.kind); });
   $('#themeSeg').addEventListener('click', (e) => { const b = e.target.closest('button[data-theme]'); if (b) saveUI({ theme: b.dataset.theme }); });
@@ -3448,6 +3545,14 @@ function bind() {
     try {
       onState(await api('/api/options', { autoRescan: on }));
       toast('ok', on ? '已开启：启动时自动重新扫描' : '已关闭自动重新扫描', on ? '以后每次打开工具，发现游戏更新覆盖了替换或有新资源时会自动重新替换。' : '');
+    } catch (err) { e.target.checked = !on; fail(err); }
+  });
+  $('#diagBattle').addEventListener('change', async (e) => {
+    const on = e.target.checked;
+    try {
+      onState(await api('/api/options', { diagBattle: on }));
+      toast('ok', on ? '已开启诊断：记录开局被踢的原因' : '已关闭诊断',
+        on ? '点「一键替换」后生效。之后再遇到开局被踢回标题，关掉游戏后把日志发给开发者即可。' : '点「一键替换」后会把诊断补丁从游戏代码里去掉。');
     } catch (err) { e.target.checked = !on; fail(err); }
   });
   $('#btnLog').addEventListener('click', () => toggleLog());

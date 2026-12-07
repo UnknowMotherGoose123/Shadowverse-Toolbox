@@ -163,6 +163,62 @@ class _Asm:
         self.n_methods = rows[0x06]
         self.m_start, self.m_size, self.sidx = start[0x06], sizes[0x06], sidx
         self.f_start, self.f_size, self.bidx, self.n_fields = start[0x04], sizes[0x04], bidx, rows[0x04]
+        # TypeRef（0x01）和 MemberRef（0x0A）：按名字找外部方法/类型的令牌用（诊断补丁调 Debug.LogError）
+        if rows[0x07]:
+            raise HotfixError('元数据是未优化格式，不支持')
+        q = p
+        for tb, sz in ((0x08, 4 + sidx), (0x09, simple(0x02) + tdor)):
+            q += rows[tb] * sz
+        mrp = coded(3, (0x02, 0x01, 0x1A, 0x06, 0x1B))
+        self.tr = (start[0x01], sizes[0x01], rows[0x01], coded(2, (0x00, 0x1A, 0x23, 0x01)))
+        self.mr = (q, mrp + sidx + bidx, rows[0x0A], mrp)
+
+    def blob(self, idx):
+        """#Blob 堆里第 idx 处的数据。"""
+        if '#Blob' not in self.streams:
+            return b''
+        p = self.md + self.streams['#Blob'] + idx
+        b0 = self.raw[p]
+        if b0 & 0x80 == 0:
+            n, p = b0, p + 1
+        elif b0 & 0xC0 == 0x80:
+            n, p = ((b0 & 0x3F) << 8) | self.raw[p + 1], p + 2
+        else:
+            n, p = struct.unpack_from('>I', self.raw, p)[0] & 0x1FFFFFFF, p + 4
+        return bytes(self.raw[p:p + n])
+
+    def typeref(self, row):
+        """TypeRef 第 row 行：(命名空间, 名字)。"""
+        st, sz, _n, rs = self.tr
+        q = st + (row - 1) * sz + rs
+        rd = lambda pos: struct.unpack_from('<H' if self.sidx == 2 else '<I', self.raw, pos)[0]
+        return self.string(rd(q + self.sidx)), self.string(rd(q))
+
+    def typeref_tok(self, ns, name):
+        """外部类型 ns.name 的 TypeRef 令牌（0x01xxxxxx）；没有返回 None，有多个时取第一个。"""
+        for row in range(1, self.tr[2] + 1):
+            if self.typeref(row) == (ns, name):
+                return 0x01000000 | row
+        return None
+
+    def memberref_toks(self, ns, tname, name, sig=None):
+        """外部类型 ns.tname 上名为 name（签名为 sig）的成员引用令牌列表（0x0Axxxxxx）。"""
+        st, sz, n, csz = self.mr
+        rd = lambda pos, k: struct.unpack_from('<H' if k == 2 else '<I', self.raw, pos)[0]
+        out = []
+        for i in range(n):
+            q = st + i * sz
+            cls = rd(q, csz)
+            if cls & 7 != 1:                    # 只看父项是 TypeRef 的
+                continue
+            if self.string(rd(q + csz, self.sidx)) != name:
+                continue
+            if self.typeref(cls >> 3) != (ns, tname):
+                continue
+            if sig is not None and self.blob(rd(q + csz + self.sidx, self.bidx)) != sig:
+                continue
+            out.append(0x0A000000 | (i + 1))
+        return out
 
     def method(self, row):
         """MethodDef 第 row 行：(名字, RVA)。"""
@@ -744,9 +800,10 @@ def _pack_method_blob(maxs, lsig, code, eh=(), init_locals=True):
     return hdr + code + pad + eh_hdr + ebody
 
 
-def _rewrite_il(a, rva, insertions):
+def _rewrite_il(a, rva, insertions, extra_stack=0):
     """在指定原 IL 偏移处前插字节块，自动重算短/长分支、switch 与 EH 表，返回打包好的新方法体字节。
-    insertions: {orig_off: bytes_to_insert}（不能落在任何分支或 EH 的边界内部，也不能作为分支落地目标）。"""
+    insertions: {orig_off: bytes_to_insert}（不能落在任何分支或 EH 的边界内部，也不能作为分支落地目标）。
+    extra_stack：插入的代码比原来多用的求值栈深度（加到 maxstack 上）。"""
     m = _parse_method_blob(a, rva)
     insns = _decode_il(m['code'])
     ins_map = dict(insertions)
@@ -819,7 +876,7 @@ def _rewrite_il(a, rva, insertions):
         nhl = off_map[ho_ + hl] - nho
         nft = off_map[ft] if fl == 1 else ft
         new_eh.append((fl, nto, ntl, nho, nhl, nft))
-    return _pack_method_blob(m['maxs'], m['lsig'], bytes(out), new_eh, m.get('init_locals', True))
+    return _pack_method_blob(m['maxs'] + extra_stack, m['lsig'], bytes(out), new_eh, m.get('init_locals', True))
 
 
 def _find_unique_method(a, ns, tn, fn, pred=None):
@@ -1346,20 +1403,72 @@ def _evo_bodies(a, ids):
     return out
 
 
-def _evo_apply_raw(raw, ids):
-    """把一代进化补丁（名单 ids）写进明文 PE，返回 (新字节, 是否改了)。ids 为空就是去掉补丁。"""
+# ------------------------------------------------------------------ 诊断：记录开局被踢的原因
+# 「未能正常跳转至已开始的对战。请返回标题画面后重返对战。」（2026-12-06/07 用户两次被踢回标题）：
+# BattleTransitionSequence.StartDirectionAsync 里 try { await PrepareBattleStartAsync() } catch (Exception) { 弹这个框 }，
+# 异常被 `ldfld <>7__wrap2; castclass Exception; pop` 直接丢掉，日志里什么都没有。
+# 补丁：在那个 pop 前插入 `dup; call UnityEngine.Debug::LogError(object)`，把异常（类型、消息、调用栈）写进 Player.log，
+# 其它行为不变。新方法体和一代进化补丁放在同一块（最后一个节末尾、同一份尾部记录），摘除/校验/修复/还原都走那套逻辑。
+DIAG_TYPE_PREFIX = '<StartDirectionAsync>d__'
+DIAG_LOGERROR_SIG = b'\x00\x01\x01\x1c'       # void (object)
+
+
+def _diag_row(a):
+    """StartDirectionAsync 状态机 MoveNext 的 (MethodDef 行, 当前 RVA)；找不到或不唯一返回 None。"""
+    hits = []
+    for i, (_tns, tn, ml) in enumerate(a.types):
+        if not tn.startswith(DIAG_TYPE_PREFIX):
+            continue
+        hi = a.types[i + 1][2] if i + 1 < len(a.types) else a.n_methods + 1
+        for row in range(ml, hi):
+            nm, rva = a.method(row)
+            if nm == 'MoveNext' and rva:
+                hits.append((row, rva))
+    return hits[0] if len(hits) == 1 else None
+
+
+def _diag_bodies(a):
+    """诊断补丁的新方法体：[(MethodDef 行, 原 RVA, 新方法体)]。认不出代码抛 HotfixError。"""
+    hit = _diag_row(a)
+    if not hit:
+        raise HotfixError('找不到开局过场 StartDirectionAsync 的代码（游戏代码可能更新了）')
+    row, rva = hit
+    exc = a.typeref_tok('System', 'Exception')
+    logs = a.memberref_toks('UnityEngine', 'Debug', 'LogError', DIAG_LOGERROR_SIG)
+    if not exc or not logs:
+        raise HotfixError('找不到 System.Exception 或 Debug.LogError（游戏代码可能更新了）')
+    m = _parse_method_blob(a, rva)
+    ins = _decode_il(m['code'])
+    sites = [ins[j + 1][0] for j in range(len(ins) - 1)
+             if ins[j][1][0] == 0x74 and len(ins[j][1]) == 5 and struct.unpack_from('<I', ins[j][1], 1)[0] == exc
+             and ins[j + 1][1] == b'\x26']
+    if len(sites) != 1:
+        raise HotfixError(f'开局过场里吞异常的位置和预期不一样（找到 {len(sites)} 处，游戏代码可能更新了，或已经打过补丁）')
+    blob = _rewrite_il(a, rva, {sites[0]: b'\x25\x28' + struct.pack('<I', logs[0])}, extra_stack=1)
+    return [(row, rva, blob)]
+
+
+def _diag_in(a, info):
+    """尾部记录里有没有诊断补丁那一条。"""
+    hit = _diag_row(a)
+    return bool(info and hit and any(row == hit[0] for row, _o, _n in info['entries']))
+
+
+def _evo_apply_raw(raw, ids, diag=False):
+    """把一代进化补丁（名单 ids）和诊断补丁（diag）写进明文 PE，返回 (新字节, 是否改了)。都不要就是去掉补丁。"""
     norm = norm_evo_ids(ids)
     a = _Asm(bytearray(raw))
     cur = _evo_find_footer(a)
-    if cur and cur['ver'] == EVO_VER and cur['ids'] == norm and norm and _evo_entries_ok(a, cur):
+    if (cur and cur['ver'] == EVO_VER and cur['ids'] == norm and (norm or diag) and _diag_in(a, cur) == bool(diag)
+            and _evo_entries_ok(a, cur)):
         return bytes(raw), False
     changed = False
     if cur:
         raw, changed = _evo_unpatch_raw(raw)
         a = _Asm(bytearray(raw))
-    if not norm:
+    if not norm and not diag:
         return bytes(raw), changed
-    bodies = _evo_bodies(a, norm)
+    bodies = (_evo_bodies(a, norm) if norm else []) + (_diag_bodies(a) if diag else [])
     raw = bytearray(raw)
     _nm, hoff, vsz, va, rsz, rptr = a.sec_hdrs[-1]
     pe_end = rptr + rsz
@@ -1407,7 +1516,7 @@ def _evo_state(a):
             _evo_bodies(a, (1,))
             return {'evo': 'orig', 'evo_ids': []}
         return {'evo': 'patched' if _evo_entries_ok(a, info) else 'partial', 'evo_ids': list(info['ids']),
-                'evo_ver': info.get('ver', EVO_VER)}
+                'evo_ver': info.get('ver', EVO_VER), 'diag': _diag_in(a, info)}
     except HotfixError as ex:
         return {'evo': 'unknown', 'evo_ids': [], 'evo_why': str(ex)}
 
@@ -1652,11 +1761,12 @@ def status(data_dir):
     return out
 
 
-def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo_ids=(), opp_evo=False):
+def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo_ids=(), opp_evo=False, diag=False):
     """给所有副本打补丁（已打过的点跳过）。card：卡面异画；home：主页插画语音包；frame_gold：战场暗金框校验；
     foil_scenes：普卡显示为闪卡的生效场景（'battle'|'deck'|'collection' 的子集）；
     evo_ids：进化时卡牌放左上角（借豪华皮肤那组卡牌位置）的主战者皮肤编号（一代主战者用）。
     opp_evo：对手进化时主战者也出框、全屏播放进化动作（和我方一样），见 _opp_evo_point。
+    diag：诊断补丁，开局被踢回标题时把被吞掉的异常写进游戏日志，见 _diag_bodies。
     返回 (记录 {路径: [{'off', 'orig', 'new'} | {'foil': [...]}]}, 认不出的副本 [(路径, 原因)])。"""
     rec, bad, skipped = {}, [], []
     norm_foil = tuple(sc for sc in FOIL_SCENES if sc in set(foil_scenes or ()))
@@ -1711,7 +1821,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
             _write_at(p, [(off, new) for off, _, new in todo])
             items += [{'off': off, 'orig': orig.hex(), 'new': new.hex()} for off, orig, new in todo]
         # 一代进化补丁写在最后一个节的最外层：先摘掉，等闪卡处理完再按新名单打回去
-        need_evo_op = bool(norm_evo) or st.get('evo') in ('patched', 'partial')
+        need_evo_op = bool(norm_evo) or diag or st.get('evo') in ('patched', 'partial')
         if need_evo_op and st.get('evo') in ('patched', 'partial'):
             try:
                 stripped = _evo_strip(gamefs.FS.read(p))
@@ -1737,21 +1847,40 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                         items.append({'foil': list(norm_foil)})
                 except HotfixError as ex:
                     bad.append((p, str(ex)))
-        if norm_evo:
-            if st.get('evo') == 'unknown':
+        if norm_evo or diag:
+            ids_now = norm_evo
+            if norm_evo and st.get('evo') == 'unknown':
                 if stale:
                     skipped.append((p, _copy_ver(os.path.dirname(p)), st.get('evo_why') or '找不到进化卡牌位置的代码'))
                 else:
                     bad.append((p, st.get('evo_why') or '找不到进化卡牌位置的代码（游戏代码可能更新了）'))
-            else:
+                ids_now = ()
+            if ids_now or diag:
+                cur_raw = gamefs.FS.read(p)
+                plain = bytes(_plain(cur_raw))
+                diag_now = bool(diag)
                 try:
-                    cur_raw = gamefs.FS.read(p)
-                    new_plain, changed = _evo_apply_raw(bytes(_plain(cur_raw)), norm_evo)
-                    if changed:
-                        gamefs.FS.write_atomic(p, _encode_like(cur_raw, new_plain))
-                    items.append({'evo': list(norm_evo)})
+                    new_plain, changed = _evo_apply_raw(plain, ids_now, diag_now)
                 except HotfixError as ex:
-                    bad.append((p, str(ex)))
+                    new_plain, changed = plain, False
+                    if diag_now:
+                        # 诊断补丁认不出代码不能拖累一代进化补丁：去掉诊断再打一次
+                        why = f'诊断补丁没打上：{ex}'
+                        (skipped.append((p, _copy_ver(os.path.dirname(p)), why)) if stale else bad.append((p, why)))
+                        diag_now = False
+                        if ids_now:
+                            try:
+                                new_plain, changed = _evo_apply_raw(plain, ids_now, False)
+                            except HotfixError as ex2:
+                                bad.append((p, str(ex2)))
+                                ids_now = ()
+                    else:
+                        bad.append((p, str(ex)))
+                        ids_now = ()
+                if changed:
+                    gamefs.FS.write_atomic(p, _encode_like(cur_raw, new_plain))
+                if ids_now or diag_now:
+                    items.append({'evo': list(ids_now), 'diag': diag_now})
         if items:
             rec[p] = items
     return rec, bad, skipped

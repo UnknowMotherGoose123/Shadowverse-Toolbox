@@ -20,8 +20,8 @@ android {
         applicationId = "io.github.svtoolbox"
         minSdk = 24
         targetSdk = 36
-        versionCode = 11
-        versionName = "2.4.1"          // 和电脑版工具箱同一个版本号
+        versionCode = 12
+        versionName = "2.4.2"          // 和电脑版工具箱同一个版本号
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -94,6 +94,7 @@ val syncPcCode by tasks.registering(Sync::class) {
         include("data/classic_frames.zip")
         include("data/wb_fx.zip")
         include("data/packed_codebooks_aoTuV_603.bin")
+        include("data/native_master/**")      // 各服原版主数据（游戏里那份被别的 Mod 改过时用）
     }
     into(layout.buildDirectory.dir("pysrc/svwb_skinswap"))
 }

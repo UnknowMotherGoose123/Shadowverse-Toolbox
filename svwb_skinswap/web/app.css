@@ -1482,3 +1482,85 @@ img { user-select: none; -webkit-user-drag: none; }
 /* 方案列表（手机）：每组下面一整行放「一代进化动画」开关 */
 .plan-row .plan-evo { grid-column: 1 / -1; display: flex; padding: 2px 2px 0; }
 .plan-row .plan-evo .mini-switch { font-size: 12px; }
+
+/* ============================== 手机：底部导航 + 「全部功能」面板 + 顶栏「⋮」菜单（2026-12-07） ==============================
+   顶栏压成一行（图标、游戏目录、⋮）；功能入口和「应用」都放到屏幕下方，单手拇指够得着 */
+.mnav, .msheet-mask, .mmenu-mask, .msheet-grab { display: none; }
+@media (max-width: 720px) {
+  :root { --mnav-h: 58px; --mbar-h: 60px; --msafe: env(safe-area-inset-bottom, 0px); --mbottom: calc(var(--mnav-h) + var(--mbar-h) + var(--msafe)); }
+  .app { padding-bottom: var(--mbottom); }
+
+  /* 顶栏：一行 */
+  .topbar { flex-wrap: nowrap; gap: 8px; padding: 8px 10px; }
+  .dir-chip { flex: 1 1 0; min-width: 0; height: 38px; }
+  #btnMore { position: relative; flex: none; width: 42px; height: 38px; padding: 0; justify-content: center; }
+  #btnMore .ico { width: 20px; height: 20px; }
+  #btnMore .tab-dot { top: 6px; right: 6px; }
+  .app.mmenu-open #btnMore { color: var(--acc-text); border-color: rgba(var(--acc-rgb), .5); background: rgba(var(--acc-rgb), .1); }
+  /* 「⋮」下拉菜单：原来的顶栏按钮竖着排 */
+  .top-actions { display: none; position: fixed; top: 54px; right: 8px; left: auto; z-index: 62; width: auto; min-width: 190px; margin: 0;
+    flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 2px; padding: 6px; border-radius: 14px;
+    border: 1px solid var(--line2); background: var(--panel-solid); box-shadow: 0 16px 40px rgba(0, 0, 0, .45); }
+  .app.mmenu-open .top-actions { display: flex; }
+  .top-actions .btn { height: 46px; justify-content: flex-start; gap: 10px; padding: 0 14px; border: 0; border-radius: 10px; font-size: 14.5px; background: none; }
+  .top-actions .btn[hidden], #btnSettings { display: none !important; }
+  .top-actions .btn .count { margin-left: auto; }
+  .mmenu-mask { position: fixed; inset: 0; z-index: 61; background: transparent; }
+  .app.mmenu-open .mmenu-mask { display: block; }
+
+  /* 原来的横向标签 → 从底部弹出的「全部功能」面板 */
+  .side { position: fixed; left: 0; right: 0; bottom: 0; z-index: 58; width: auto; max-height: 82vh; overflow-y: auto;
+    padding: 8px 14px calc(var(--mnav-h) + var(--msafe) + 14px); border: 0; border-top: 1px solid var(--line2); border-radius: 18px 18px 0 0;
+    background: var(--panel-solid); box-shadow: 0 -16px 40px rgba(0, 0, 0, .4);
+    transform: translateY(105%); visibility: hidden; transition: transform .22s var(--ease), visibility 0s linear .22s; }
+  .app.msheet-open .side { transform: none; visibility: visible; transition: transform .22s var(--ease); }
+  .msheet-grab { display: block; width: 40px; height: 4px; margin: 2px auto 10px; border-radius: 2px; background: rgba(var(--fg-rgb), .22); }
+  .msheet-mask { position: fixed; inset: 0; z-index: 57; background: rgba(0, 0, 0, .5); opacity: 0; pointer-events: none; transition: opacity .2s; display: block; }
+  .app.msheet-open .msheet-mask { opacity: 1; pointer-events: auto; }
+  .side .tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; overflow: visible; border: 0; padding: 0; background: none; }
+  .app .side .side-sec { display: block !important; grid-column: 1 / -1; margin: 6px 2px 0; padding: 0; font-size: 12px; font-weight: 700; color: var(--text3); }
+  .side .tab { position: relative; flex-direction: column; justify-content: center; align-items: center; gap: 5px; height: 66px; padding: 6px 4px;
+    border-radius: 12px; border: 1px solid var(--line); background: rgba(var(--fg-rgb), .04); font-size: 12.5px; text-align: center; white-space: normal; line-height: 1.2; }
+  .side .tab .ico { display: block; width: 22px; height: 22px; opacity: .85; }
+  .app .side .tab.on { color: var(--gold-text); border-color: rgba(233, 185, 73, .6); background: rgba(233, 185, 73, .12); box-shadow: none; }
+  .app .side .tab.on .ico { opacity: 1; color: var(--gold-text); }
+  .side .tab-settings { display: none; }
+  .side .tab-dot { top: 8px; right: 8px; transform: none; }
+
+  /* 底部导航 */
+  .mnav { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 59; height: calc(var(--mnav-h) + var(--msafe)); padding-bottom: var(--msafe);
+    border-top: 1px solid var(--line); background: rgba(var(--bg-rgb), .97); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+  .mnav button { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    border: 0; background: none; color: var(--text3); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .mnav button span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 2px; }
+  .mnav .ico { width: 23px; height: 23px; }
+  .mnav button.on { color: var(--gold-text); }
+  .mnav button.on .ico { filter: drop-shadow(0 0 6px rgba(233, 185, 73, .45)); }
+  .mnav .tab-dot { top: 8px; right: auto; left: calc(50% + 9px); }
+
+  /* 替换方案 +「应用」：固定在底部导航上面 */
+  .mbar { position: fixed; left: 0; right: 0; top: auto; bottom: calc(var(--mnav-h) + var(--msafe)); z-index: 50; height: var(--mbar-h);
+    padding: 8px 12px; border-bottom: 0; border-top: 1px solid var(--line); }
+  .mbar .btn { height: 44px; padding: 0 20px; font-size: 15px; }
+
+  /* 其它贴底的东西让开两条栏 */
+  .logdrawer { bottom: calc(var(--mbottom) + 8px); height: 50vh; }
+  .toasts { bottom: calc(var(--mbottom) + 10px); }
+  .task-mini { bottom: calc(var(--mbottom) + 10px); }
+
+  /* 筛选标签：一行横滑，不占两行 */
+  .quickbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-right: -10px; padding-right: 10px; }
+  .quickbar::-webkit-scrollbar { display: none; }
+  .quickbar > * { flex: none; }
+  .qchip { height: 34px; }
+
+  :root .app .side { background: var(--panel-solid); }      /* 背景图片的半透明侧栏设置不影响这个面板 */
+  .overlay { z-index: 65; }                                   /* 弹窗盖住底部导航 */
+  /* 其它功能页下面不再重复一块「替换方案 / 一键替换」：底部方案栏就是它，点方案栏进确认页能看到完整方案和「全部还原」 */
+  .app:not([data-tab="skin"]):not([data-tab="plan"]) .stage { display: none; }
+  /* 方案总览里换皮的一行：名字给足宽度，「已生效」挪到第二行右边（和一代进化动画开关同一行） */
+  .pane-plan .plan-row { grid-template-columns: 40px minmax(0, 1fr) 14px 40px minmax(0, 1fr) 30px; gap: 6px 8px; }
+  .pane-plan .plan-row .pill { grid-row: 2; grid-column: 4 / -1; justify-self: end; }
+  .pane-plan .plan-row .plan-evo { grid-row: 2; grid-column: 1 / 4; align-self: center; }
+  .pane-plan .plan-row .rm { grid-column: 6; grid-row: 1; width: 30px; height: 30px; }
+}

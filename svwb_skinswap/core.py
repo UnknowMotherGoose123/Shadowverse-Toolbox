@@ -50,6 +50,8 @@ from . import stage as stagemod  # noqa: E402   战场背景替换
 UnityPy.config.FALLBACK_UNITY_VERSION = "2022.3.0f1"
 
 MASTER_NAME = 'Master/mastermemory.bytes'
+# 工具自带的各服原版主数据（lzma 压缩，按资源索引里的 xxh64 校验值命名），游戏里那份被别的 Mod 改过时用
+NATIVE_MASTER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'native_master')
 
 # 皮肤相关资源（名字里必须同时带有皮肤 ID）
 ASSET_PATTERNS = [re.compile(p) for p in (
@@ -804,6 +806,7 @@ class SkinSwapper:
         self.frame_gold_cards = []              # 暗金卡框：要显示官方暗金框的普通卡 ID（逐张选），见 darkframe
         self._gold_rows = 0
         self.foil_scenes = []                   # 普卡显示为闪卡的生效场景（'battle'|'deck'|'collection'）
+        self.diag_battle = False                # 诊断：开局被踢回标题时把被吞掉的异常写进游戏日志（国服，hotfix._diag_bodies）
         self.names = {}                         # 卡牌改名：{基础卡 ID: 新名字}，见 _rewrite_master
         # 乐园小人：[(槽位, 原来的模型名, 显示成的模型名)]，只改 master 表里对应行的模型名，
         # 让同一个装扮部件直接加载另一个已有模型；见 _rewrite_master / AVATAR_SLOTS
@@ -973,7 +976,64 @@ class SkinSwapper:
         if n == row['l']:
             return True
         rec = self.state.get('files', {}).get(row['h'])
-        return bool(rec and rec.get('size') and n == rec['size'])      # 本工具按实验开关写大的文件
+        if rec and rec.get('size') and n == rec['size']:
+            return True                                                  # 本工具按实验开关写大的文件
+        if n <= 0 or (rec and not rec.get('foreign')):
+            return False
+        return self._foreign_valid(row, n)                               # 别的 Mod 写进去的、大小不同但完整的文件
+
+    # ---- 别的 Mod 改过的文件（大小和索引对不上，但内容完整）----
+    # 游戏不核对文件大小，别的 Mod 工具常常直接写进更大/更小的文件（或者旧版本的主数据），
+    # 以前这里一律当成「没下载完」，主数据读不到就整个皮肤列表都出不来。现在先检查内容是否完整：
+    # 主数据能完整解析、资源包的 UnityFS 头里记的总大小和文件大小一致，就把它当成现在的底子来用。
+    def _foreign_check(self, row, raw):
+        """raw 是游戏里（或备份里）那份加密的文件；内容完整就返回解密后的数据，否则 None。"""
+        if not raw or len(raw) < 64:
+            return None
+        if row['n'] == MASTER_NAME:
+            try:
+                data = xor_file(raw, row['e'])
+                mm = MasterMemory(data)
+                hdr = mm.header
+                if not isinstance(hdr, dict) or len(hdr) < 10:
+                    return None
+                end = max(off + ln for off, ln in hdr.values())
+                if mm.base + end > len(data):
+                    return None                                  # 表的位置超出文件：不完整
+                mm.table('MasterTextLabel')                      # 试读一张大表，坏文件会在这里出错
+                return data
+            except Exception:
+                return None
+        if raw[:8] != b'UnityFS\0':
+            return None
+        try:
+            i = raw.index(b'\0', 12) + 1                           # 跳过版本号后面的两个字符串
+            i = raw.index(b'\0', i) + 1
+            total = struct.unpack('>q', raw[i:i + 8])[0]
+        except (ValueError, struct.error):
+            return None
+        return xor_file(raw, row['e']) if total == len(raw) else None
+
+    def _foreign_valid(self, row, size):
+        key = (row['h'], size)
+        cache = self.__dict__.setdefault('_foreign_cache', {})
+        if key not in cache:
+            try:
+                raw = gamefs.FS.read(self._path(row['h']))
+                cache[key] = len(raw) == size and self._foreign_check(row, raw) is not None
+            except OSError:
+                cache[key] = False
+            if cache[key]:
+                self._foreign_note(row)
+        return cache[key]
+
+    def _foreign_note(self, row):
+        seen = self.__dict__.setdefault('_foreign_seen', set())
+        if row['h'] in seen or row['n'] == MASTER_NAME:       # 主数据的提示在 _foreign_master_note
+            return
+        seen.add(row['h'])
+        if len(seen) <= 3:
+            self.log(f'资源 {row["n"]} 被别的 Mod 改过（大小和索引不同，但内容完整），按现在这份当作原版。', 'debug')
 
     def grown_status(self):
         """实验开关写入的更大文件现在的情况：(还在的个数, [被换回原版/被删的资源名])。
@@ -999,21 +1059,210 @@ class SkinSwapper:
     def _backup_path(self, h):
         return os.path.join(self.backup_dir, h)
 
+    # ---- 原版资源 ----
+    # 别的 Mod 工具常常直接改游戏缓存里的文件（主数据、主战者立绘、模型、语音……），游戏不核对，
+    # 工具读到的「原版」就成了 Mod 的内容：皮肤列表缺原版主战者、图是 Mod 的，替换也以 Mod 为底子。
+    # 资源索引（meta）里每个文件都记着内容哈希（文件名 h）和 xxh64 校验值（c 列），读原版时先核对，
+    # 对不上就依次找：工具缓存过的原版 → 工具自带的原版主数据 → 从官方资源服务器下载（remote.py），
+    # 核对无误才用。都拿不到时才退回读现有的那份（以前的做法）。
+    @staticmethod
+    def _verify(row, raw):
+        """raw（加密的原样文件）是不是索引里记的原版。"""
+        if raw is None or len(raw) != row['l']:
+            return False
+        if row['n'] != MASTER_NAME and content_name(raw) == row['h']:
+            return True                       # 大多数资源按内容 MD5 命名，比算 xxh64 快
+        return checksum(raw) == row['c']      # 语音、视频、主数据不按内容命名，用校验值
+
+    def _orig_cache_path(self, h):
+        return os.path.join(self.state_dir, 'orig_cache', h)
+
+    def _platform(self):
+        return 'Android' if '/android/data/' in self.persist.replace('\\', '/').lower() else 'Windows'
+
+    def _fetch_original(self, row):
+        """本地没有可信原版时：缓存 → 自带主数据 → 官方服务器。返回加密的原样文件或 None。"""
+        h = row['h']
+        cp = self._orig_cache_path(h)
+        try:
+            if os.path.getsize(cp) == row['l']:
+                with open(cp, 'rb') as fp:
+                    return fp.read()
+        except OSError:
+            pass
+        raw = None
+        if row['n'] == MASTER_NAME:
+            bundled = os.path.join(NATIVE_MASTER_DIR, f'{row["c"] & 0xFFFFFFFFFFFFFFFF:016x}.xz')
+            if os.path.exists(bundled):
+                try:
+                    import lzma
+                    raw = lzma.decompress(open(bundled, 'rb').read())
+                except Exception:
+                    raw = None
+                if not self._verify(row, raw):
+                    raw = None
+        if raw is None and not self.is_intl():
+            fails = self.__dict__.setdefault('_fetch_fails', {})
+            if time.time() - fails.get(h, 0) < 600:       # 刚下载失败过（没网等）：十分钟内不再试
+                return None
+            from . import remote
+            raw = remote.download(os.path.join(self.state_dir, 'remote'), self._platform(), h, row['l'])
+            if not self._verify(row, raw):
+                fails[h] = time.time()
+                if not self.__dict__.get('_fetch_fail_said'):
+                    self._fetch_fail_said = True
+                    self.log(f'从官方资源服务器取 {row["n"]} 的原版失败（没联网或服务器拒绝），先按游戏里现有的那份读取', 'warn')
+                return None
+        if raw is None:
+            return None
+        try:
+            os.makedirs(os.path.dirname(cp), exist_ok=True)
+            tmp = cp + f'.{threading.get_ident()}.tmp'
+            with open(tmp, 'wb') as fp:
+                fp.write(raw)
+            os.replace(tmp, cp)
+        except OSError:
+            pass
+        return raw
+
+    def _note_foreign_file(self, row, fetched):
+        if row['n'] == MASTER_NAME:
+            self._foreign_master_note(fetched)
+            return
+        seen = self.__dict__.setdefault('_foreign_files_seen', set())
+        if row['h'] in seen:
+            return
+        seen.add(row['h'])
+        if fetched:
+            n = len(seen)
+            if n == 1:
+                self.log(f'游戏里有资源被别的 Mod 改过（如 {row["n"]}），已从官方资源服务器取回原版来显示和替换'
+                         '（原版缓存在工具数据目录，游戏文件不动）', 'warn')
+            else:
+                self.log(f'取回原版：{row["n"]}', 'debug')
+
+    def _foreign_master_note(self, have_native):
+        if self.__dict__.get('_foreign_master_said') == have_native:
+            return
+        self._foreign_master_said = have_native
+        if have_native:
+            self.log('游戏主数据被别的 Mod 改过（和资源索引记的原版对不上），已改用原版主数据读取：'
+                     '皮肤列表、名字都按游戏原版显示，替换时也以原版为底子，别的 Mod 对主数据的改动不会带进来。', 'warn')
+        else:
+            self.log('游戏主数据被别的 Mod 改过，也没能取到原版（工具没带这个版本、官方服务器也没连上），只能按现在这份读取'
+                     '（皮肤列表以 Mod 改过的为准，原版主战者可能缺失）。联网后重新打开本工具即可。', 'warn')
+
+    # ---- 别的 Mod 改过的主战者：启动时检查，一键写回官方原版 ----
+    def foreign_scan(self, rows=None):
+        """被别的 Mod（不是本工具）改过的主战者资源和主数据：[(h, 资源名, 皮肤 ID 或 '')]。
+        逐个按内容哈希 / 校验值核对，结果按 (文件修改时间, 大小) 缓存在 verify_cache.json，
+        以后启动只核对变过的文件（电脑上第一次全量约 3.7GB、十来秒；手机第一次会慢一些）。"""
+        rows = rows or self._rows()
+        tracked = self.state.get('files', {})
+        by_id, _ = self._asset_index(rows)
+        targets = [(n, sid) for sid, ns in by_id.items() for n in ns] + [(MASTER_NAME, '')]
+        cpath = os.path.join(self.state_dir, f'verify_cache_{os.path.basename(self.backup_dir)}.json')
+        try:
+            with open(cpath, encoding='utf-8') as fp:
+                cache = json.load(fp)
+        except Exception:
+            cache = {}
+        out, seen, changed = [], set(), False
+        for name, sid in targets:
+            r = rows.get(name)
+            if not r or r['h'] in tracked or r['h'] in seen:
+                continue
+            seen.add(r['h'])
+            p = self._path(r['h'])
+            key = gamefs.FS.stat_key(p)
+            if not key:
+                continue
+            c = cache.get(r['h'])
+            if c and c[0] == key[0] and c[1] == key[1]:
+                ok = c[2]
+            else:
+                try:
+                    ok = self._verify(r, gamefs.FS.read(p))
+                except OSError:
+                    continue
+                cache[r['h']] = [key[0], key[1], ok]
+                changed = True
+            if not ok:
+                out.append((r['h'], name, sid))
+        if changed:
+            try:
+                tmp = cpath + '.tmp'
+                with open(tmp, 'w', encoding='utf-8') as fp:
+                    json.dump(cache, fp)
+                os.replace(tmp, cpath)
+            except OSError:
+                pass
+        return out
+
+    def restore_foreign(self, items=None, progress=None):
+        """把别的 Mod 改过的文件换回官方原版（核对无误才写）。返回 (写回个数, [失败的资源名])。
+        本工具自己改过的文件不在这里处理（那些由「全部还原」负责）。"""
+        with self._io_lock:
+            rows = self._rows()
+            items = self.foreign_scan(rows) if items is None else items
+            done, fail = 0, []
+            for i, (h, name, _sid) in enumerate(items):
+                if progress:
+                    progress(i, len(items), f'还原原版：{name}')
+                r = rows.get(name)
+                if not r or r['h'] != h or h in self.state.get('files', {}):
+                    continue
+                raw = self._fetch_original(r)
+                if raw is None:
+                    fail.append(name)
+                    continue
+                gamefs.FS.write_atomic(self._path(h), raw)
+                done += 1
+                try:
+                    os.remove(self._orig_cache_path(h))      # 游戏里已经是原版了，缓存的那份不用留
+                except OSError:
+                    pass
+            if progress:
+                progress(len(items), len(items), '完成')
+            for k in ('_master_cache', '_labels_cache', '_stale_cache', '_foreign_cache', '_foreign_seen',
+                      '_foreign_files_seen', '_foreign_master_said', '_rows_cache', '_asset_idx_cache'):
+                self.__dict__.pop(k, None)
+            return done, fail
+
     def _read_orig(self, row):
-        """读取资源的原始内容（被本工具改过的文件从备份读）。返回解密后的数据或 None。
-        备份用不了（丢了/大小不对）时，游戏里那份只要不是本工具写进去的，也算原版。"""
+        """读取资源的原版内容（解密后）。拿不到返回 None。见上面「原版资源」的说明。"""
         h = row['h']
         rec = self.state.get('files', {}).get(h)
         bp = self._backup_path(h)
-        if rec and os.path.exists(bp) and os.path.getsize(bp) == row['l']:
-            return xor_file(open(bp, 'rb').read(), row['e'])
+        braw = None
+        if rec and os.path.exists(bp):
+            braw = open(bp, 'rb').read()               # 本工具改过的文件：原版在备份里
+            if self._verify(row, braw):
+                return xor_file(braw, row['e'])
         p = self._path(h)
-        if gamefs.FS.getsize(p) != row['l']:
-            return None
-        raw = gamefs.FS.read(p)
-        if rec and sha1(raw) == rec.get('new'):
-            return None                         # 游戏里是本工具改过的版本，原版只在（已损坏的）备份里
-        return xor_file(raw, row['e'])
+        game = None
+        if gamefs.FS.getsize(p) >= 0:
+            game = gamefs.FS.read(p)
+            if rec and sha1(game) == rec.get('new'):
+                game = None                            # 游戏里是本工具写的版本
+            elif self._verify(row, game):
+                return xor_file(game, row['e'])
+        if game is None and braw is None:
+            return None                                # 没下载过、也没有备份：和以前一样当作缺失
+        raw = self._fetch_original(row)
+        self._note_foreign_file(row, raw is not None)
+        if raw is not None:
+            return xor_file(raw, row['e'])
+        # 拿不到原版：退回以前的做法，按现有的那份读
+        for cand in (braw, game):
+            if cand is None:
+                continue
+            if len(cand) == row['l']:
+                return xor_file(cand, row['e'])
+            data = self._foreign_check(row, cand)
+            if data is not None:
+                return data
+        return None
 
     def _read_master(self, rows=None):
         """读原版主数据；读不到时抛出说明原因和解决办法的 RuntimeError（界面会直接显示）。"""
@@ -1372,7 +1621,8 @@ class SkinSwapper:
                 continue
             os.makedirs(cache_dir, exist_ok=True)
             ext, fmt, opts = self._img_fmt()
-            out = os.path.join(cache_dir, f'{kind}_{sid}_{row["h"][:10]}.{ext}')
+            # _o：从「核对过的原版」导出（2026-12-07 起），以前按被别的 Mod 改过的文件导出的缓存不再用
+            out = os.path.join(cache_dir, f'{kind}_{sid}_{row["h"][:10]}_o.{ext}')
             if os.path.exists(out):
                 return out
             try:
@@ -1502,7 +1752,7 @@ class SkinSwapper:
             except OSError:
                 cur = None
             if cur is not None and sha1(cur) == rec['new'] and os.path.exists(bp):
-                gamefs.FS.copy_in(bp, p)
+                self._restore_file(h, rec, p, bp)
                 reverted += 1
             else:
                 skipped += 1
@@ -1525,6 +1775,7 @@ class SkinSwapper:
             pass
         self.state = {'engine': 'inplace', 'files': {}, 'applied': []}
         self._save_state()
+        self._say_restored_foreign()
         return reverted, skipped
 
     @property
@@ -1584,6 +1835,38 @@ class SkinSwapper:
                 return f'skin:{a}'
         return None
 
+    def _restore_file(self, h, rec, p, bp):
+        """把本工具改过的文件还原。备份通常就是原版，原样拷回；备份如果是别的 Mod 改过的底子
+        （替换前游戏里就被改过），改写核对过的原版（工具缓存 / 自带主数据 / 官方服务器），
+        这样还原后游戏里也是原版。取不到原版时仍拷回备份。"""
+        row = self._row_by_h(h, rec.get('name'))
+        if row is not None:
+            try:
+                with open(bp, 'rb') as fp:
+                    braw = fp.read()
+            except OSError:
+                braw = None
+            if braw is not None and not self._verify(row, braw):
+                orig = self._fetch_original(row)
+                if orig is not None:
+                    gamefs.FS.write_atomic(p, orig)
+                    self._restored_foreign = getattr(self, '_restored_foreign', 0) + 1
+                    return
+        gamefs.FS.copy_in(bp, p)
+
+    def _row_by_h(self, h, name=None):
+        rows = self._rows()
+        row = rows.get(name) if name else None
+        if row is not None and row['h'] == h:
+            return row
+        return next((r for r in rows.values() if r['h'] == h), None)
+
+    def _say_restored_foreign(self):
+        n = getattr(self, '_restored_foreign', 0)
+        if n:
+            self._restored_foreign = 0
+            self.log(f'还原时有 {n} 个文件替换前就被别的 Mod 改过，已改用官方原版写回游戏（游戏里恢复成原版，不再是 Mod 的样子）', 'warn')
+
     def _revert_files(self, hs):
         """把这些缓存文件原样拷回（被游戏更新过的不动）。返回拷回的个数。"""
         n = 0
@@ -1598,7 +1881,7 @@ class SkinSwapper:
             except OSError:
                 cur = None
             if cur is not None and sha1(cur) == rec['new'] and os.path.exists(bp):
-                gamefs.FS.copy_in(bp, p)
+                self._restore_file(h, rec, p, bp)
                 n += 1
             if os.path.exists(bp):
                 os.remove(bp)
@@ -1668,6 +1951,7 @@ class SkinSwapper:
                 else:
                     keep[h] = dict(rec, group=g) if g else dict(rec)
             self._revert_files(drop)
+            self._say_restored_foreign()
             if self.state.get('hotfix'):
                 self._code_patch().revert(self.state['hotfix'])
                 self.state['hotfix'] = {}
@@ -1807,7 +2091,9 @@ class SkinSwapper:
                 foil_scenes = ()
             has_master = MASTER_NAME in {n for n, _ in files.values()}
             evo_ids = self.evo1_ids(swaps, classic_done)
-            if ((card_code or home_voice or gold_code) and has_master) or foil_scenes or evo_ids:
+            diag = bool(self.diag_battle) and not self.is_intl()
+            diag_off = not diag and not self.is_intl() and self.diag_applied()     # 关掉后要把打过的诊断补丁摘掉
+            if ((card_code or home_voice or gold_code) and has_master) or foil_scenes or evo_ids or diag or diag_off:
                 # 卡面异画的人物动画按卡 ID 加载：改游戏代码让普通卡按主数据里的映射去找异画的动画；
                 # 主页插画的语音包按插画 ID 加载：同一张映射表，让没有语音的插画去加载来源插画的语音包；
                 # 暗金卡框：战场上只按 StyleId 查表改成带 CardId 校验，阻止未装备风格的普通卡变暗金框；
@@ -1820,6 +2106,7 @@ class SkinSwapper:
                     frame_gold=bool(gold_code and has_master),
                     foil_scenes=foil_scenes,
                     evo_ids=evo_ids,
+                    **({'diag': diag} if not self.is_intl() else {}),
                 )
                 for p, why in bad:
                     report.append(f'游戏代码：认不出 {p}（{why}），这份没改，卡面效果或主页语音可能不完整')
@@ -1840,6 +2127,8 @@ class SkinSwapper:
                         parts_desc.append(f'普卡显示为官方闪卡（仅生效于：{sc_txt}，不影响抽卡包）')
                     if evo_ids:
                         parts_desc.append(f'{len(evo_ids)} 个主战者使用一代进化动画（进化卡牌放左上角）')
+                    if diag:
+                        parts_desc.append('诊断：开局被踢回标题时把原因写进游戏日志')
                     report.append(f'游戏代码：已修改 {len(code_rec)} 份（{"；".join(parts_desc)}）')
                 if home_voice and has_master:
                     report.append(f'主页插画：{len(home_voice)} 张原本没有语音（{"、".join(home_voice)}），'
@@ -1870,13 +2159,17 @@ class SkinSwapper:
             self._park_done = park_done
             for h, (name, enc) in files.items():
                 p, bp = self._path(h), self._backup_path(h)
+                foreign = (self.state.get('files', {}).get(h) or {}).get('foreign', False)
                 if not os.path.exists(bp):
                     gamefs.FS.copy_out(p, bp)
+                    foreign = os.path.getsize(bp) != (rows.get(name) or {}).get('l', -1)    # 底子是别的 Mod 改过的
                     if self.mirror_dir:
                         with open(bp, 'rb') as fp:
                             self._mirror_put(h, fp.read())
                 gamefs.FS.write_atomic(p, enc)
                 written[h] = {'name': name, 'new': sha1(enc), 'group': 'master' if name == MASTER_NAME else groups.get(h)}
+                if foreign:
+                    written[h]['foreign'] = True
                 if len(enc) != (rows.get(name) or {}).get('l', len(enc)):
                     written[h]['size'] = len(enc)      # 实验开关写入的更大文件：记下实际大小，_file_ok 认它
         finally:
@@ -1913,6 +2206,7 @@ class SkinSwapper:
                               getattr(self, '_eff_stages', None) if only is not None else self.stages),
                           # 部分替换时没重做的一代主战者还是旧生成方式做的，版本号沿用之前的
                           'classic_algo': (prev.get('classic_algo', '') if kept else classic.ALGO_VER) if classic_done else '',
+                          'classic_ident': (prev.get('classic_ident', '') if kept else (self.classic_pack.ident if self.classic_pack else '')) if classic_done else '',
                           'sleeve1_algo': sleeve1.VER,
                           'lsm_cols': LSM_COLS_FIX,
                           'logic': APPLY_LOGIC, 'time': time.time()}
@@ -2571,6 +2865,16 @@ class SkinSwapper:
             if a in self.classic_evo1 and a.isdigit():
                 out.add(int(a))
         return sorted(out)
+
+    def diag_applied(self):
+        """游戏当前加载的那份代码里有没有诊断补丁：True/False；读不到返回 None。"""
+        try:
+            sts = hotfix.status(self.data_dir)
+            act = hotfix._active_copy([st['path'] for st in sts])
+            st = next((x for x in sts if x['path'] == act), None)
+            return None if st is None or st.get('evo') == 'unknown' and not st.get('diag') else bool(st.get('diag'))
+        except Exception:
+            return None
 
     def evo1_ids(self, swaps=(), pairs=None):
         """进化卡牌放左上角的全部皮肤编号：一代主战者（classic_evo1_ids）+ 二代换皮里打开了「一代进化动画」的目标皮肤。
@@ -4557,6 +4861,11 @@ class SkinSwapper:
                         return True, '游戏更新了代码文件，一代进化动画需要重新替换一次'
                 except Exception:
                     pass
+        if not self.is_intl():
+            have_diag = self.diag_applied()
+            if have_diag is not None and have_diag != bool(self.diag_battle):
+                return True, ('打开了「诊断：记录开局被踢的原因」，需要重新替换一次' if self.diag_battle
+                              else '关掉了「诊断：记录开局被踢的原因」，需要重新替换一次把诊断补丁去掉')
         if self.state.get('opp_evo') and not self.is_intl():
             # 2026-12-07 试过「对手进化也全屏」（hotfix._opp_evo_point，对手主战者出框全屏），用户实测有问题、要求改回游戏原版
             # （对手只在头像框里播）：打过的那次替换记录里有这个补丁点，重新替换时按记录还原、不再打
@@ -4570,6 +4879,8 @@ class SkinSwapper:
         if self.state.get('classic') and self.state.get('classic_algo') != classic.ALGO_VER:
             # 一代主战者的生成方式更新了（2026-12-01：换了新版工具后自动检查仍说「替换仍然有效」，游戏里还是旧效果）
             return True, '工具更新了一代主战者的生成方式（赛马娘进化、待机动画等），需要重新替换一次'
+        if self.state.get('classic') and self.classic_pack and self.state.get('classic_ident') != self.classic_pack.ident:
+            return True, '一代主战者数据包已更新，需要重新替换一次'
         if self.logic_stale():
             return True, '工具更新了替换方式（修复了卡牌风格不生效等问题），需要重新替换一次'
         files = self.state.get('files', {})

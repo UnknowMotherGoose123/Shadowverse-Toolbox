@@ -77,11 +77,13 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (web != null && web.canGoBack()) {
-            web.goBack();
-        } else {
-            moveTaskToBack(true);      // 不结束进程：后台的替换/预计算还在跑
-        }
+        if (web == null) { moveTaskToBack(true); return; }
+        // 先让网页处理（关面板/菜单/弹窗、退回上一步或上一页），网页说没有可退的了再退到后台
+        web.evaluateJavascript("(window.svBack && window.svBack()) ? 'y' : 'n'", v -> {
+            if (v != null && v.contains("y")) return;
+            if (web.canGoBack()) web.goBack();
+            else moveTaskToBack(true);      // 不结束进程：后台的替换/预计算还在跑
+        });
     }
 
     // ---------------------------------------------------------------- 准备页

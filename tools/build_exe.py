@@ -54,6 +54,8 @@ def main():
     build('Shadowverse-Toolbox', 'ShadowverseToolbox', 'run_skinswap.py', extra + [
         '--add-data', os.path.join(ROOT, 'svwb_skinswap', 'data', 'avatar_thumbs') + os.pathsep + 'svwb_skinswap/data/avatar_thumbs',
         '--add-data', os.path.join(ROOT, 'svwb_skinswap', 'web') + os.pathsep + 'svwb_skinswap/web',
+        # 各服原版主数据（游戏里那份被别的 Mod 改过时用，core.NATIVE_MASTER_DIR）
+        '--add-data', os.path.join(ROOT, 'svwb_skinswap', 'data', 'native_master') + os.pathsep + 'svwb_skinswap/data/native_master',
         '--collect-all', 'UnityPy',
         '--collect-all', 'texture2ddecoder',
         # etcpak / astc_encoder 只要模块本身；collect-all 会把 .iobj/.ipdb 调试文件（约 11MB）也打进去

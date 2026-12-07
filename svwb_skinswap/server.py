@@ -49,12 +49,12 @@ from . import hotfix_intl
 from .core import (
     SkinSwapper, detect_game_dirs, find_persistent, game_running,
     norm_faces, norm_styles, norm_parts, norm_custom_cards, custom_cards_sig, norm_foil_scenes,
-    FOIL_SCENE_LABELS, swap_list, swap_record, PART_KEYS, SLEEVE_PARTS,
+    FOIL_SCENE_LABELS, swap_list, swap_record, PART_KEYS, SLEEVE_PARTS, MASTER_NAME,
 )
 
 APP_ID = 'svwb-skinswap'
 APP_NAME = '影之诗工具箱'
-VERSION = '2.4.1'
+VERSION = '2.4.2'
 # 一代主战者（怀旧服）功能：发版默认隐藏入口；用户自用版需要打开（当前安装的 exe 里是 True）
 CLASSIC_ENABLED = True
 PREFERRED_PORT = 47321
@@ -190,6 +190,7 @@ class Backend:
         self.demo_applied = []
         self.health = None          # 最近一次检查：{'need': bool, 'reason': str, 'time': ts}
         self.meta_info = None       # 资源索引是否被游戏重置：{'broken','needGb','canRestore'}
+        self.foreign_info = None    # 被别的 Mod 改过的主战者文件（启动后后台核对）：{'n','skins','master'}，界面顶部提示 + 一键还原原版
         self.env_problem = None     # 运行环境的问题（组件没解压全、磁盘快满）：{'level','text'}，界面顶部提示
         self.last_seen = time.time()
         self.bye_at = None
@@ -544,7 +545,8 @@ class Backend:
                          'persist': self.sw.persist if self.sw else None,
                          'error': self.game_error, 'running': self.running,
                          'launcher': bool(self.launcher)},
-                'options': {'autoRescan': bool(self.cfg.get('auto_rescan', True))},
+                'options': {'autoRescan': bool(self.cfg.get('auto_rescan', True)),
+                            'diagBattle': bool(self.cfg.get('diag_battle', False))},
                 'ui': dict(self.cfg.get('ui') or {}, bg=self._bg_ver()),
                 'server': self.server_info(),
                 'plan': [self._plan_item(x) for x in swap_list(plan)],
@@ -613,6 +615,7 @@ class Backend:
                 'health': dict(self.health) if self.health else None,
                 'meta': dict(self.meta_info) if self.meta_info else None,
                 'envProblem': dict(self.env_problem) if self.env_problem else None,
+                'foreign': dict(self.foreign_info) if self.foreign_info else None,
                 'appUpdate': dict(self.app_update or {}, checking=self.app_update_checking, current=VERSION,
                                   canInstall=self.can_install()[0], installWhy=self.can_install()[1]),
                 'fps': dict(self.fps, want=self.cfg.get('fps120')) if self.fps else None,
@@ -645,6 +648,40 @@ class Backend:
         if changed and info.get('broken'):
             self.log(f'检测到游戏的资源索引被重置（游戏会要求重新下载约 {info.get("needGb", 0)} GB）。'
                      + ('缓存文件都还在，点顶部的“一键恢复”即可。' if info.get('canRestore') else '没有找到可用的备份。'), 'error')
+
+    def _set_foreign(self, found, skins=None):
+        names = {s['id']: s['name'] for s in (skins if skins is not None else self.skins)}
+        ids = []
+        for _h, _n, sid in found:
+            if sid and sid not in ids:
+                ids.append(sid)
+        master = any(n == MASTER_NAME for _h, n, _s in found)
+        info = {'n': len(found), 'master': master,
+                'skins': [f'{names.get(i, i)}(#{i})' for i in ids]} if found else None
+        with self.lock:
+            self.foreign_info = info
+        if info:
+            who = '、'.join(info['skins'][:12]) + ('…' if len(info['skins']) > 12 else '')
+            self.log(f'有 {len(found)} 个游戏文件被别的 Mod 改过（不是本工具改的）' + (f'，涉及主战者：{who}' if who else '')
+                     + ('，游戏主数据也被改过' if master else '') + '。工具里已按原版显示；点顶部的「一键还原原版」'
+                     '可以从官方资源服务器下载原版写回游戏。', 'warn')
+
+    def restore_foreign(self):
+        self._require_game()
+        self._require_idle()
+        sw = self.sw
+
+        def fn():
+            done, fail = sw.restore_foreign(progress=self._progress)
+            left = sw.foreign_scan()
+            self._set_foreign(left)
+            summary = f'已把 {done} 个被别的 Mod 改过的文件还原成官方原版'
+            if fail:
+                summary += f'，{len(fail)} 个没能下载到原版（检查网络后再试）'
+            self.log(summary, 'ok' if not fail else 'warn')
+            self._start_catalogue(False)
+            return summary, {}
+        return self._start_task('restore', '还原原版', fn)
 
     def restore_meta(self):
         self._require_game()
@@ -699,6 +736,7 @@ class Backend:
         sw.frame_gold_cards = self._frame_gold()
         sw.set_allow_grow(True)        # 2026-12-06 用户实测游戏不核对文件大小：放不下时一律直接写入更大的文件，不再提供开关
         sw.foil_scenes = norm_foil_scenes(self.cfg.get('foil_scenes'))
+        sw.diag_battle = bool(self.cfg.get('diag_battle', False))
         sw.names = {str(k): str(v) for k, v in (self.cfg.get('names') or {}).items()}
         sw.avatar = [tuple(x) for x in (self.cfg.get('avatar') or []) if len(x) == 3]
         sw.card_faces = norm_faces(self.cfg.get('card_faces'))
@@ -949,17 +987,14 @@ class Backend:
                     self.skins_ver += 1
                 n_ok = sum(1 for s in skins if s['downloaded'])
                 self.log(f'共 {len(skins)} 个主战者皮肤，其中 {n_ok} 个已下载到本地', 'info')
-                try:
-                    bad = sw.untracked_changes()
-                except Exception as ex:
-                    bad = []
-                    self.log(f'检查游戏文件是否被改过时出错：{ex}', 'debug')
-                if bad:
-                    names = {s['id']: s['name'] for s in skins}
-                    who = '、'.join(f'{names.get(sid, sid)}(#{sid})' for sid, _ in bad[:12]) + ('…' if len(bad) > 12 else '')
-                    self.log(f'有 {len(bad)} 个皮肤的游戏文件被改过、但本工具没有它们的备份：{who}。'
-                             '多半是之前替换过、没还原就卸载了旧版工具（旧版的备份随卸载删掉了），所以列表里会出现重复的图，'
-                             '「全部还原」也还原不了它们。请在游戏的设置里修复资源（或重新下载这些资源）后再用本工具。', 'warn')
+                if not getattr(self, 'demo', False) and hasattr(sw, 'foreign_scan') and not sw.is_intl():
+                    try:
+                        found = sw.foreign_scan()
+                    except Exception as ex:
+                        found = None
+                        self.log(f'检查游戏文件是否被别的 Mod 改过时出错：{ex}', 'debug')
+                    if found is not None and sw is self.sw:
+                        self._set_foreign(found, skins)
                 try:
                     kept, lost = sw.grown_status()
                 except Exception as ex:
@@ -2410,6 +2445,10 @@ class Backend:
         with self.lock:
             if 'autoRescan' in opts:
                 self.cfg['auto_rescan'] = bool(opts['autoRescan'])
+            if 'diagBattle' in opts:
+                self.cfg['diag_battle'] = bool(opts['diagBattle'])
+                if self.sw:
+                    self.sw.diag_battle = self.cfg['diag_battle']
             ui = opts.get('ui')
             if isinstance(ui, dict):
                 cur = dict(self.cfg.get('ui') or {})
@@ -3407,6 +3446,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.diag())
             if path == '/api/restore_meta':
                 return self._json(b.restore_meta())
+            if path == '/api/restore_foreign':
+                return self._json(b.restore_foreign())
             if path == '/api/open':
                 return self._json(b.open_path(body.get('what')))
             if path == '/api/quit':

@@ -61,6 +61,45 @@ def scan_game_dirs():
     return found
 
 
+def _last_played(game_dir):
+    """游戏资源索引 Persistent/meta 的修改时间（毫秒）：游戏每次启动、下载资源都会更新它，越新说明越近玩过。读不到返回 0。"""
+    from svwb_skinswap import core
+    try:
+        persist = core.find_persistent(game_dir)
+        for is_dir, _size, mtime, name in (glist(persist) or []) if persist else []:
+            if not is_dir and name == 'meta':
+                return mtime
+    except Exception:
+        pass
+    return 0
+
+
+def game_label(game_dir):
+    """游戏目录 → 给人看的名字：官服 / B 站服 / 其它包名，双开的加「（双开）」。"""
+    m = re.search(r'/storage/emulated/(\d+)/Android/data/([^/]+)', str(game_dir or ''))
+    if not m:
+        return str(game_dir or '')
+    pkg = m.group(2)
+    name = {PKG: '官服', PKG + '.bili': 'B 站服'}.get(pkg, pkg)
+    return name + ('' if m.group(1) == '0' else '（双开）')
+
+
+def pick_game_dir(dirs, saved=''):
+    """手机上有多个影之诗（官服、B 站服、双开）时用哪个，返回 (目录, 原因)：上次用的还在就继续用；
+    否则用最近玩过的（meta 最新）。2026-12-07：以前固定官服优先，装了 B 站服的人工具一直读没在玩的官服
+    （只有 109/127 个皮肤下载了，第三方 Mod 选目标时艾尔、相枛津等都找不到，替换也写进了没在玩的那个）。"""
+    if not dirs:
+        return None, ''
+    norm = lambda q: str(q or '').replace('\\', '/').rstrip('/')
+    for d in dirs:
+        if saved and norm(d) == norm(saved):
+            return d, '上次用的'
+    if len(dirs) == 1:
+        return dirs[0], ''
+    best = max(dirs, key=lambda d: (_last_played(d), -dirs.index(d)))
+    return best, '最近玩过的'
+
+
 def _patch(server, core, fps, data_dir):
     server.game_running = _running
     # 备份另存一份到游戏数据目录旁边（Android/data/<游戏包名>/svtoolbox_backup/）：卸载工具不会删，卸载游戏才跟着删
@@ -73,13 +112,17 @@ def _patch(server, core, fps, data_dir):
     B = server.Backend
     _orig_set = B.set_game_dir
 
-    def set_game_dir(self, path, *a, **k):
+    def set_game_dir(self, path, *a, auto_pick=False, **k):
         p = str(path).strip().strip('"')
         if p and GameFs.list(p) is not None and not core.find_persistent(p):
             raise server.ApiError('这个位置没有影之诗的游戏资源（应有 meta 文件和 dat 文件夹）。'
                                   '请先打开游戏、登录并等资源下载完，再回来点「重新扫描」')
         st = _orig_set(self, path, *a, **k)
         _current['pkg'] = _pkg_of(path)            # 检测“游戏是否在运行”看实际用的那个应用
+        # 只有用户在「游戏资源位置」里点选的才算「上次用的」；工具自动选的下次启动按最近玩过的重新选
+        if bool(self.cfg.get('game_dir_manual')) != (not auto_pick):
+            self.cfg['game_dir_manual'] = not auto_pick
+            self._save_cfg()
         return st
     B.set_game_dir = set_game_dir
     B.check_app_update = lambda self, auto=False: None
@@ -90,7 +133,8 @@ def _patch(server, core, fps, data_dir):
         dirs = scan_game_dirs()
         if not dirs:
             raise server.ApiError('手机上没有找到影之诗的游戏资源。请先打开游戏、登录并等资源下载完，再回来点「重新扫描」')
-        return {'path': dirs[0], 'state': self.set_game_dir(dirs[0], auto_check=False)}
+        pick, _why = pick_game_dir(dirs, self.cfg.get('game_dir') if self.cfg.get('game_dir_manual') else '')
+        return {'path': pick, 'state': self.set_game_dir(pick, auto_check=False, auto_pick=True)}
 
     def open_path(self, what):
         raise server.ApiError('手机版不能打开文件夹或网页，请在电脑上查看')
@@ -322,7 +366,12 @@ def start(data_dir):
         dirs = scan_game_dirs()
         if dirs:
             backend.log('自动找到影之诗：' + '、'.join(dirs), 'info')
-        backend.set_game_dir(dirs[0] if dirs else GAME_DIR, auto_check=True)
+        pick, why = pick_game_dir(dirs, backend.cfg.get('game_dir') if backend.cfg.get('game_dir_manual') else '')
+        if len(dirs) > 1:
+            others = '、'.join(game_label(d) for d in dirs if d != pick)
+            backend.log(f'这台手机装了 {len(dirs)} 个影之诗，现在用{why}「{game_label(pick)}」（另外还有：{others}）。'
+                        '要换成别的，点顶部的游戏目录，在「游戏资源位置」里点选', 'info')
+        backend.set_game_dir(pick or GAME_DIR, auto_check=True, auto_pick=True)
     except Exception as ex:
         backend.game_error = str(ex)
         backend.log(str(ex), 'error')

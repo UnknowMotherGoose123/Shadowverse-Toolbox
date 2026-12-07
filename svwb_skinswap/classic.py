@@ -10,7 +10,7 @@ import re
 import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.07-1'     # 生成算法有变化时改这里，让结果缓存失效（12-07：一代豪华进化在对手头像框里锁住运镜、头部居中）
+ALGO_VER = 'classic-2026.12.07-10'     # 生成算法有变化时改这里，让结果缓存失效（12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框））
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -244,11 +244,46 @@ def convert_skeleton(d, extra_skins=('JP', 'US')):
     return out
 
 
+def _flatten_single_atlas_page(atlas_text):
+    """把把同一张大贴图拆成多页头部的 Spine .atlas（如 3308 艾希连德凛克的 class_3308.png + class_3308_Multiply.png）
+    合并回唯一的第 1 页：二代只有一个同名材质，多页会让第 2 页区域丢材质且后续改 size: 只改到第 1 页导致 UV 错位。"""
+    lines = atlas_text.replace('\r\n', '\n').split('\n')
+    pages = [i for i, ln in enumerate(lines) if ln.strip().lower().endswith('.png')]
+    if len(pages) <= 1:
+        return atlas_text
+    sizes = []
+    for pi in pages:
+        sz = next((ln.split(':', 1)[1].replace(' ', '') for ln in lines[pi + 1:pi + 7] if ln.strip().lower().startswith('size:')), None)
+        sizes.append(sz)
+    if not sizes[0] or any(s != sizes[0] for s in sizes[1:]):
+        return atlas_text
+    out = []
+    i = 0
+    first_done = False
+    while i < len(lines):
+        ln = lines[i]
+        if ln.strip().lower().endswith('.png'):
+            if not first_done:
+                first_done = True
+                out.append(ln)
+                i += 1
+                continue
+            if out and not out[-1].strip():
+                out.pop()
+            i += 1
+            while i < len(lines) and (not lines[i].strip() or ':' in lines[i]) and not lines[i].startswith(' '):
+                i += 1
+            continue
+        out.append(ln)
+        i += 1
+    return '\n'.join(out)
+
+
 def rename_atlas_page(atlas_text, new_page, size=None):
-    """把 atlas 里唯一一页的图片名换成 new_page（二代按材质贴图名对页）。
+    """把 atlas 里唯一一页的图片名换成 new_page（二代按材质贴图名对页；若原图集带冗余同名页头则一并合并成单页）。
     size=(w, h)：同时把 size: 行改成实际贴图尺寸——经典包里有声明 8192 但贴图只有 4096 的旧包，
     声明与实际不一致时运行时按声明算 UV/绑定，会出紫块或错位（2026-12-03 用户反馈「放大变成一片紫色」）。"""
-    lines = atlas_text.replace('\r\n', '\n').split('\n')
+    lines = _flatten_single_atlas_page(atlas_text).replace('\r\n', '\n').split('\n')
     for i, ln in enumerate(lines):
         if ln.strip():
             if ln.strip().endswith('.png'):
@@ -453,6 +488,7 @@ def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None
             out[n] = hold_end(copy.deepcopy(src[a]), d['bones'][0]['name'])
     if kind == 'class' and 'idle' in src:
         d['_opp_lock'] = steady_opponent_evolve(d, out, src['idle'])
+        d['_opp_tail'] = opp_tail_info(d, out)          # 要在并进背景、特效之前记（它们不算人物）
     d['animations'] = out
     d['_place'] = (s, ox, oy)
     if bg is not None and kind == 'class':
@@ -591,6 +627,378 @@ def steady_opponent_evolve(d, anims, idle):
         _bridge_body_hidden(asl, body_slots, setup_att, dur)
         anims[n] = a
     return sorted(lock), hide
+
+
+# 对手进化（10_extra_b*）播完「卡一下」（2026-12-07 用户：所有一代主战者都有，对手进化时）。
+# 游戏的对手进化（反编译 View.bytes：BattleLeaderView.EvolutionMotionAsync）：播 10_extra_b*（不循环）→ 固定等 2.5 秒
+# （皮肤的 EvolveStagingParam 没开 UseAnimationFrameEnd 时）→ 等这个动作整段播完 → PlayIdleMotion(0)：混合时间 0，
+# 直接切回待机。一代的进化动作做完以后，整段动作还被并进来的二代进化特效、一代粒子、台词事件拉长（雪华 3301：人 3.33 秒
+# 做完，动作 4.25 秒），中间人物定在进化的最后一个姿势一动不动；播完再硬切回待机姿势 → 看着就是「卡一下再跳回去」。
+# 做法：人物部分（打包前就有的骨骼、插槽、网格形变、约束、绘制顺序）在一代动作结束后 OPP_TAIL_BLEND 秒内过渡到待机首帧，
+# 接着照播待机，播到待机循环的边界、并且不早于原来的动作结尾和游戏的 2.5 秒；游戏切回待机时正好接上待机开头，看不出切换。
+# 并进来的特效、一代背景（不是人物的插槽）在原来的结尾时刻回到初始状态（和以前切回待机时一样消失）。我方进化不动。
+OPP_TAIL_BLEND = 0.4
+OPP_TAIL_MIN_END = 2.6          # 游戏至少等 2.5 秒才切回待机：动作比这短，人也会定在最后一帧
+_BONE_DEFAULT = {'rotate': {'value': 0.0}, 'translate': {'x': 0.0, 'y': 0.0}, 'scale': {'x': 1.0, 'y': 1.0},
+                 'shear': {'x': 0.0, 'y': 0.0}, 'translatex': {'value': 0.0}, 'translatey': {'value': 0.0},
+                 'scalex': {'value': 1.0}, 'scaley': {'value': 1.0}, 'shearx': {'value': 0.0}, 'sheary': {'value': 0.0}}
+
+
+def opp_tail_info(d, anims):
+    """build_skeleton 里记下对手进化动作的人物部分：一代动作本身的时长、当时已有的骨骼/插槽/约束名字
+    （之后并进来的特效、背景不算人物）。没有对手进化动作返回 None。"""
+    ends = {n: _anim_duration(a) for n, a in anims.items() if n.startswith('10_extra_b') and a}
+    ends = {n: t for n, t in ends.items() if t > 1e-3}
+    if not ends:
+        return None
+    return {'end': ends, 'bones': [b['name'] for b in d.get('bones', [])], 'slots': [s['name'] for s in d.get('slots', [])],
+            'ik': [c['name'] for c in d.get('ik') or []], 'transform': [c['name'] for c in d.get('transform') or []]}
+
+
+def _kt(k):
+    return float(k.get('time', 0) or 0)
+
+
+def _shift_key(k, dt, voff=0.0):
+    """关键帧挪后 dt 秒。4.x 的贝塞尔曲线是绝对坐标：偶数位是时间（一起挪），奇数位是数值（旋转整圈偏移时一起加）。"""
+    nk = dict(k)
+    nk['time'] = round(_kt(k) + dt, 5)
+    c = k.get('curve')
+    if isinstance(c, list):
+        c = list(c)
+        for i in range(0, len(c) - 1, 2):
+            c[i] = round(c[i] + dt, 5)
+            if voff:
+                c[i + 1] = c[i + 1] + voff
+        nk['curve'] = c
+    if voff and isinstance(nk.get('value'), (int, float)):
+        nk['value'] = nk['value'] + voff
+    return nk
+
+
+def _push_key(out, k):
+    """追加关键帧；和上一帧同一时刻就替换上一帧（Spine 不要两个同时刻的关键帧）。"""
+    if out and _kt(k) <= _kt(out[-1]) + 1e-5:
+        out[-1] = k
+    else:
+        out.append(k)
+
+
+def _vals(k):
+    return {f: v for f, v in k.items() if f not in ('time', 'curve')}
+
+
+def _tail_timeline(etl, itl, default, t0, t1, L, loops, rot=False, hold=False):
+    """数值类时间轴（骨骼、颜色、约束、网格形变）：一代动作 t0 以前照旧 → t0 保持最后的值 → t1 到待机首帧 → 接 loops 遍待机。
+    hold：过渡期间一直保持最后的值，t1 才跳到待机（只带着淡出部件的骨骼：部件已经透明，跳了看不见）。"""
+    out = [dict(k) for k in (etl or []) if _kt(k) <= t0 + 1e-6]
+    if out:
+        out[-1] = {f: v for f, v in out[-1].items() if f != 'curve'}     # 后面接的是新加的过渡帧，原来的曲线不再适用
+        last = _vals(out[-1])
+    else:
+        last = dict(default)
+    ik = list(itl or [])
+    first = _vals(ik[0]) if ik and _kt(ik[0]) <= 1e-6 else dict(default)
+    off = 0.0
+    if rot:                                     # 旋转差整圈时按最近的走，别转一大圈（整圈不影响画面）
+        off = 360.0 * round((float(last.get('value', 0.0)) - float(first.get('value', 0.0))) / 360.0)
+    _push_key(out, {'time': round(t0, 5), **last})
+    if hold:
+        _push_key(out, {'time': round(t1 - 0.002, 5), **last})
+    if not ik or loops <= 0:
+        f2 = dict(first)
+        if off:
+            f2['value'] = float(f2.get('value', 0.0)) + off
+        _push_key(out, {'time': round(t1, 5), **f2})
+        return out
+    if _kt(ik[0]) > 1e-6:
+        _push_key(out, {'time': round(t1, 5), **{f: (v + off if f == 'value' and rot else v) for f, v in first.items()}})
+    for n in range(loops):
+        for k in ik:
+            _push_key(out, _shift_key(k, t1 + n * L, off))
+    return out
+
+
+def _tail_steps(etl, itl, first_default, t0, tm, t1, L, loops):
+    """阶跃类时间轴（插槽图片、绘制顺序）：过渡中点 tm 换成待机首帧的状态，再接 loops 遍待机。"""
+    out = [dict(k) for k in (etl or []) if _kt(k) <= t0 + 1e-6]
+    ik = list(itl or [])
+    if ik and _kt(ik[0]) <= 1e-6:
+        first = {f: v for f, v in ik[0].items() if f != 'time'}
+    else:
+        first = dict(first_default)
+    _push_key(out, {'time': round(tm, 5), **first})
+    for n in range(loops):
+        for k in ik:
+            _push_key(out, {**{f: v for f, v in k.items() if f != 'time'}, 'time': round(_kt(k) + t1 + n * L, 5)})
+    return out
+
+
+def _settled(etl, itl, default, t0):
+    """待机没有这条时间轴、一代动作结尾已经是初始值：保持就行，不用补关键帧（省掉进化里几百根不动的骨骼）。"""
+    if itl:
+        return False
+    ks = [k for k in (etl or []) if _kt(k) <= t0 + 1e-6]
+    last = _vals(ks[-1]) if ks else default
+    for f, dv in default.items():
+        v = last.get(f, dv)
+        if isinstance(dv, (int, float)) and not isinstance(dv, bool):
+            if not isinstance(v, (int, float)) or abs(float(v) - float(dv)) > 1e-4:
+                return False
+        elif v != dv:
+            return False
+    return all(f in default for f in last)
+
+
+def _bones_used(skel, slots, active=None):
+    """这些插槽的显示用到的骨骼：插槽骨骼和上级、加权网格（及包围盒、裁剪、路径）绑定的骨骼和上级，
+    再加上约束里被它们牵动的目标骨骼。active：起作用的约束名（None = 全算）；局部约束只看目标骨骼自己，不连上级。"""
+    bones = skel.get('bones') or []
+    names = [b['name'] for b in bones]
+    parent = {b['name']: b.get('parent') for b in bones}
+    slot_bone = {sl['name']: sl.get('bone') for sl in skel.get('slots') or []}
+    used = set()
+
+    def add(b):
+        while b and b not in used:
+            used.add(b)
+            b = parent.get(b)
+    for sn in slots:
+        add(slot_bone.get(sn))
+    for sk in skel.get('skins') or []:
+        for sn, atts in (sk.get('attachments') or {}).items():
+            if sn not in slots:
+                continue
+            for at in atts.values():
+                v = at.get('vertices')
+                if not v:
+                    continue
+                n = len(at.get('uvs') or []) // 2 if at.get('type', 'region') == 'mesh' else at.get('vertexCount', 0)
+                if len(v) == n * 2:
+                    continue                    # 不加权：只跟插槽骨骼走
+                i = 0
+                while i < len(v):
+                    c = int(v[i])
+                    for k in range(c):
+                        bi = int(v[i + 1 + 4 * k])
+                        if 0 <= bi < len(names):
+                            add(names[bi])
+                    i += 1 + 4 * c
+    for _ in range(3):                          # 约束：被约束的骨骼要用，目标骨骼也得用
+        for ck in ('ik', 'transform', 'path', 'physics'):
+            for c in skel.get(ck) or []:
+                if active is not None and c.get('name') not in active:
+                    continue
+                bs = c.get('bones') or ([c['bone']] if c.get('bone') else [])
+                if any(b in used for b in bs):
+                    if c.get('local'):
+                        used.add(c.get('target'))
+                    else:
+                        add(c.get('target'))
+                    for b in bs:
+                        add(b)
+    return used
+
+
+def _active_constraints(skel, anim, idle, t0):
+    """进化结尾（t0）和待机里混合值不全为 0 的约束（混合值全 0 的约束不起作用，比如进化后半段就关掉的腰带跟随）。"""
+    out = set()
+    for ck in ('ik', 'transform', 'path', 'physics'):
+        for c in skel.get(ck) or []:
+            nm = c.get('name')
+            if ck == 'ik':
+                fields = {'mix': 1}
+            elif ck == 'transform':
+                mx, msx = c.get('mixX', 1), c.get('mixScaleX', 1)
+                fields = {'mixRotate': c.get('mixRotate', 1), 'mixX': mx, 'mixY': c.get('mixY', mx), 'mixScaleX': msx,
+                          'mixScaleY': c.get('mixScaleY', msx), 'mixShearY': c.get('mixShearY', 1)}
+            else:
+                out.add(nm)                     # 路径、物理约束少见，按起作用算（宁可多动）
+                continue
+            setup = {f: c.get(f, v) for f, v in fields.items()}
+            if ck == 'ik':
+                setup = {'mix': c.get('mix', 1)}
+            et = ((anim.get(ck) or {}).get(nm)) or []
+            it = ((idle.get(ck) or {}).get(nm)) or []
+            ks = [k for k in et if _kt(k) <= t0 + 1e-6]
+            states = [dict(setup, **_vals(ks[-1])) if ks else setup] + [dict(setup, **_vals(k)) for k in it]
+            if not it:
+                states.append(setup)
+            if any(abs(float(st.get(f, 0) or 0)) > 1e-6 for st in states for f in fields):
+                out.add(nm)
+    return out
+
+
+def _state_at(tl, t, field, default):
+    """时间轴在 t 时刻（阶跃取值：最后一个不晚于 t 的关键帧）的 field；t 为 None 取 0 秒那一帧（第一帧不在 0 秒就是初始值）。"""
+    ks = list(tl or [])
+    if t is None:
+        return ks[0].get(field, default) if ks and _kt(ks[0]) <= 1e-6 else default
+    ks = [k for k in ks if _kt(k) <= t + 1e-6]
+    return ks[-1].get(field, default) if ks else default
+
+
+def _alpha_of(c):
+    c = str(c or 'ffffffff')
+    return int(c[6:8], 16) if len(c) >= 8 else 255
+
+
+def _tail_fade(etl, itl, setup_c, t0, t1, L, loops, out_):
+    """rgba 时间轴做淡出（out_=True：t0 → t1 透明度降到 0）或淡入（t0 透明 → t1 待机首帧的颜色），再接 loops 遍待机。"""
+    out = [dict(k) for k in (etl or []) if _kt(k) <= t0 + 1e-6]
+    if out:
+        out[-1] = {f: v for f, v in out[-1].items() if f != 'curve'}
+    ce = str(out[-1].get('color', setup_c)) if out else setup_c
+    ik = list(itl or [])
+    ci = str(ik[0].get('color', setup_c)) if ik and _kt(ik[0]) <= 1e-6 else setup_c
+    if out_:
+        _push_key(out, {'time': round(t0, 5), 'color': ce})
+        _push_key(out, {'time': round(t1 - 0.002, 5), 'color': ce[:6] + '00'})
+    else:
+        _push_key(out, {'time': round(t0, 5), 'color': ci[:6] + '00'})
+    if not ik or loops <= 0 or _kt(ik[0]) > 1e-6:
+        _push_key(out, {'time': round(t1, 5), 'color': ci})
+    for n in range(loops):
+        for k in ik:
+            _push_key(out, _shift_key(k, t1 + n * L))
+    return out
+
+
+def _slot_color_default(s, kind):
+    c = (s.get('color') or 'ffffffff').lower()
+    dk = (s.get('dark') or '000000').lower()
+    return {'rgba': {'color': c}, 'rgb': {'color': c[:6]}, 'alpha': {'value': int(c[6:8] or 'ff', 16) / 255.0},
+            'rgba2': {'light': c, 'dark': dk[:6]}, 'rgb2': {'light': c[:6], 'dark': dk[:6]}}.get(kind)
+
+
+def settle_opponent_evolve(skel):
+    """对手进化动作结尾接上待机（见上面的说明）。原地修改，返回处理的动作数。build_skeleton 记的 _opp_tail 用完就删。"""
+    import math
+    info = skel.pop('_opp_tail', None)
+    anims = skel.get('animations') or {}
+    idle = anims.get('00_idle')
+    if not info or not idle or any(s.get('name') == 'evolve' for s in skel.get('slots', [])):
+        return 0                                # 赛马娘这类渲染帧过场：uma_reshow 已经在结尾淡回待机
+    L = _anim_duration(idle)
+    body_b, body_s = set(info['bones']), set(info['slots'])
+    slot_of = {s['name']: s for s in skel.get('slots', [])}
+    cons = {k: {c['name']: c for c in skel.get(k) or [] if c['name'] in set(info.get(k) or [])} for k in ('ik', 'transform')}
+    done = 0
+    for name, t0 in info['end'].items():
+        a0 = anims.get(name)
+        if not a0:
+            continue
+        a = copy.deepcopy(a0)                   # 同一个一代动作可能被我方进化共用，拆开再改
+        d_orig = _anim_duration(a)
+        t1 = t0 + OPP_TAIL_BLEND
+        tm = t0 + OPP_TAIL_BLEND / 2
+        end_need = max(d_orig, OPP_TAIL_MIN_END)
+        loops = max(1, math.ceil((end_need - t1) / L - 1e-6)) if L > 1e-3 else 0
+        # 插槽先分类：只在进化造型里显示的部件（狐狸尾巴、进化后的袖子……）淡出、只在待机里显示的从透明淡入；
+        # 两边都显示、只是换了图（表情等）的在过渡中点换
+        asl, isl = a.setdefault('slots', {}), idle.get('slots') or {}
+        fades, shown = {}, set()                # shown：过渡期间或之后还看得见的部件
+        for sn in body_s:
+            et, it = asl.get(sn) or {}, isl.get(sn) or {}
+            s = slot_of.get(sn) or {}
+            setup_att, setup_c = s.get('attachment'), (s.get('color') or 'ffffffff').lower()
+            ea = _state_at(et.get('attachment'), t0, 'name', setup_att)
+            ia = _state_at(it.get('attachment'), None, 'name', setup_att)
+            ve = ea is not None and _alpha_of(_state_at(et.get('rgba'), t0, 'color', setup_c)) > 0
+            vi = ia is not None and _alpha_of(_state_at(it.get('rgba'), None, 'color', setup_c)) > 0
+            idle_any = any(k.get('name') is not None for k in it.get('attachment') or []) or ia is not None
+            idle_alpha = max([_alpha_of(_state_at(it.get('rgba'), None, 'color', setup_c))] +
+                             [_alpha_of(k.get('color')) for k in it.get('rgba') or []])
+            simple = (set(et) | set(it)) <= {'attachment', 'rgba'}
+            if simple and ea != ia and ve != vi:
+                fades[sn] = 'out' if ve else 'in'
+            if (idle_any and idle_alpha > 0) or (ve and fades.get(sn) != 'out') or not simple:
+                shown.add(sn)
+        # 骨骼：过渡到待机首帧；只带着淡出（或一直看不见）部件的骨骼原地不动，
+        # 不然部件会一边淡出一边甩回它在待机里的停放位置（雪华的狐狸形态部件停在一百多单位外）
+        keep_moving = _bones_used(skel, shown, _active_constraints(skel, a, idle, t0))
+        ab, ib = a.setdefault('bones', {}), idle.get('bones') or {}
+        for bn in body_b:
+            et, it = ab.get(bn) or {}, ib.get(bn) or {}
+            kinds = [k for k in set(et) | set(it) if k in _BONE_DEFAULT]
+            if not kinds:
+                continue
+            kinds = [k for k in kinds if not _settled(et.get(k), it.get(k), _BONE_DEFAULT[k], t0)]
+            if not kinds:
+                continue
+            nt = ab.setdefault(bn, {})
+            for kind in kinds:
+                nt[kind] = _tail_timeline(et.get(kind), it.get(kind), _BONE_DEFAULT[kind], t0, t1, L, loops,
+                                          rot=kind == 'rotate', hold=bn not in keep_moving)
+        # 插槽：按上面的分类淡入淡出 / 中点换图；颜色渐变
+        for sn in body_s:
+            et, it = asl.get(sn) or {}, isl.get(sn) or {}
+            kinds = set(et) | set(it)
+            if not kinds:
+                continue
+            s = slot_of.get(sn) or {}
+            nt = asl.setdefault(sn, {})
+            setup_att, setup_c = s.get('attachment'), (s.get('color') or 'ffffffff').lower()
+            fade = fades.get(sn)
+            if fade:
+                nt['attachment'] = _tail_steps(et.get('attachment'), it.get('attachment'), {'name': setup_att},
+                                               t0, t1 if fade == 'out' else t0, t1, L, loops)
+                nt['rgba'] = _tail_fade(et.get('rgba'), it.get('rgba'), setup_c, t0, t1, L, loops, fade == 'out')
+                continue
+            for kind in kinds:
+                if kind == 'attachment':
+                    if _settled(et.get(kind), it.get(kind), {'name': s.get('attachment')}, t0):
+                        continue
+                    nt[kind] = _tail_steps(et.get(kind), it.get(kind), {'name': s.get('attachment')}, t0, tm, t1, L, loops)
+                elif _slot_color_default(s, kind) is not None:
+                    if _settled(et.get(kind), it.get(kind), _slot_color_default(s, kind), t0):
+                        continue
+                    nt[kind] = _tail_timeline(et.get(kind), it.get(kind), _slot_color_default(s, kind), t0, t1, L, loops)
+        # 并进来的特效、背景：原来的结尾时刻回到初始图片（以前这一刻切回待机，它们就消失了）
+        for sn, tl in asl.items():
+            if sn in body_s or not (tl or {}).get('attachment'):
+                continue
+            att = tl['attachment']
+            setup = (slot_of.get(sn) or {}).get('attachment')
+            if _kt(att[-1]) < d_orig - 1e-6 and att[-1].get('name') != setup:
+                att.append({'time': round(d_orig, 5), 'name': setup})
+        # 网格形变
+        ad, idf = a.setdefault('attachments', {}), idle.get('attachments') or {}
+        keys = set()
+        for src_ in (ad, idf):
+            for skn, ss in src_.items():
+                for sn, aa in ss.items():
+                    if sn in body_s:
+                        for an, tt in aa.items():
+                            if 'deform' in tt:
+                                keys.add((skn, sn, an))
+        for skn, sn, an in keys:
+            e = ((ad.get(skn) or {}).get(sn) or {}).get(an) or {}
+            i = ((idf.get(skn) or {}).get(sn) or {}).get(an) or {}
+            ad.setdefault(skn, {}).setdefault(sn, {}).setdefault(an, {})['deform'] = \
+                _tail_timeline(e.get('deform'), i.get('deform'), {}, t0, t1, L, loops)
+        if not ad:
+            a.pop('attachments', None)
+        # 约束
+        for ck, defs in cons.items():
+            at_, it_ = a.get(ck) or {}, idle.get(ck) or {}
+            for cn, c in defs.items():
+                if cn not in at_ and cn not in it_:
+                    continue
+                if ck == 'ik':
+                    dflt = {'mix': c.get('mix', 1), 'softness': c.get('softness', 0), 'bendPositive': c.get('bendPositive', True),
+                            'compress': c.get('compress', False), 'stretch': c.get('stretch', False)}
+                else:
+                    mx, msx = c.get('mixX', 1), c.get('mixScaleX', 1)
+                    dflt = {'mixRotate': c.get('mixRotate', 1), 'mixX': mx, 'mixY': c.get('mixY', mx), 'mixScaleX': msx,
+                            'mixScaleY': c.get('mixScaleY', msx), 'mixShearY': c.get('mixShearY', 1)}
+                a.setdefault(ck, {})[cn] = _tail_timeline(at_.get(cn), it_.get(cn), dflt, t0, t1, L, loops)
+        # 绘制顺序
+        if a.get('drawOrder') or idle.get('drawOrder'):
+            a['drawOrder'] = _tail_steps(a.get('drawOrder'), idle.get('drawOrder'), {}, t0, tm, t1, L, loops)
+        anims[name] = a
+        done += 1
+    return done
 
 
 HOLD_SECONDS = 3600.0
@@ -779,6 +1187,9 @@ def hide_background(d, keep_bg=False):
 FACE_HEAD = (0.0, 0.25, 0.98)
 FACE_MIN_SCORE = 0.7      # 相关度低于这个不信（多半框到了别处）
 FACE_MAX_RATIO = 2.5      # 原头部框比脸框大这么多倍以上：多半是脸框框小了（2005 只框到嘴、3204 的龙框到胸口）
+# 例外：脸框贴着头部框顶部（脸顶离头部框顶不到这么多个脸高），是头部框被垂下来的长发撑大了，脸框是对的
+# （2026-12-07 1602 蒂欧涅：头部框连长发高 580、脸框 162，按头部框中心摆，脸被推出头像框，框里只剩身体）
+FACE_TOP_GAP = 0.6
 
 
 def face_head(face, head=None):
@@ -787,7 +1198,9 @@ def face_head(face, head=None):
         return None
     h = face[3] - face[1]
     if head and head[3] > head[1] and (head[3] - head[1]) / h > FACE_MAX_RATIO:
-        return None
+        at_top = (head[3] - face[3]) <= FACE_TOP_GAP * h and head[0] <= (face[0] + face[2]) / 2 <= head[2]
+        if not at_top:
+            return None
     dx, dy, k = FACE_HEAD
     cx, cy, hh = (face[0] + face[2]) / 2 + dx * h, (face[1] + face[3]) / 2 + dy * h, k * h
     w = (face[2] - face[0]) * k
@@ -1236,7 +1649,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         raise ValueError(f'找不到 {base} 的图集或贴图')
     sv1_src = json.loads(pack.read(leader['files']['skel']).decode('utf-8-sig'))
     chibi = kind == 'vs' and is_chibi(leader, pack)
-    page_text_src = pack.read(leader['files']['atlas']).decode('utf-8-sig')
+    page_text_src = _flatten_single_atlas_page(pack.read(leader['files']['atlas']).decode('utf-8-sig'))
     img_src = pack.image(leader['files']['tex'])
     wb_bytes = _script_bytes(d_sk)
 
@@ -1301,12 +1714,14 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
             cur_img, cur_page = merge_bg_page(cur_img, page_text, bgd[2], bgd[1], max_h=16384 if hq else 7808)
         else:
             cur_page = page_text
-        cutin = kind == 'class' and leader.get('static') and static_cutin(cur_skel, cur_img, cur_page, wide_bg=wide_bg, center=cutin_center)
+        cutin = kind == 'class' and leader.get('static') and static_cutin(
+            cur_skel, cur_img, cur_page, wide_bg=wide_bg, center=cutin_center,
+            cutin_scale=UMA_CUTIN_SCALE if str(leader.get('id') or '') in UMA_IDS else None)
         cutin_box = cur_skel.pop('_cutin_box', None)
         if cutin:
             cur_img = cutin
-        if kind == 'class' and not bg_n and not cutin:
-            # 一代自己有进化背景（神殿等）时不再叠二代那个皮肤的进化特效（别人的火焰、光效和一代的背景不搭）
+        if kind == 'class' and not bg_n and not cutin and sum(1 for s_ in cur_skel.get('slots', []) if s_['name'].startswith('EF')) < 120:
+            # 一代自己有进化背景（神殿等）或自带完整全屏进化特效（如 3308 艾希连德凛克 128 个 EF_ 槽位）时不再叠二代那个皮肤的进化特效
             fx = wb_fx_for(wb_bytes)
             if fx:
                 try:
@@ -1321,6 +1736,10 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
                 except Exception as ex:
                     print(f'[一代主战者] 一代粒子特效移植失败：{ex!r}', flush=True)
         cur_sk_obj.m_Name = base + '.json'
+        if kind == 'class':
+            settle_opponent_evolve(cur_skel)
+            if str(leader.get('id') or '') in UMA_IDS:
+                uma_result_scale(cur_skel)
         uma_reshow(cur_skel)
         uma_front(cur_skel)
         sk_bytes = dumps(cur_skel)
@@ -2626,10 +3045,28 @@ def classic_idle(leader, pack=None):
     return (meta, frames, emotes, hi, sp) if frames else None
 
 
-def _tight_crop_frames(fs, rect, pad=2):
-    """按每帧非透明像素（A>8）逐帧紧致裁边，并换算每帧在 1024 立绘坐标中的精确 [x0,y0,x1,y1]。"""
+def _tight_crop_frames(fs, rect, pad=2, uniform=False):
+    """按非透明像素（A>8）裁边，并换算每帧在 1024 立绘坐标中的精确 [x0,y0,x1,y1]。
+    uniform=True 时整段共用所有帧的并集包围盒（消除 60fps 待机逐帧裁边宽高跳变引起的亚像素抖动）。"""
     rx0, ry0, rx1, ry1 = rect
     out_fs, out_rects = [], []
+    if uniform and fs:
+        fw, fh = fs[0].size
+        ub = None
+        for fr in fs:
+            bb = fr.getchannel('A').point(lambda v: 255 if v > 8 else 0).getbbox()
+            if bb:
+                ub = bb if ub is None else (min(ub[0], bb[0]), min(ub[1], bb[1]), max(ub[2], bb[2]), max(ub[3], bb[3]))
+        if not ub:
+            ub = (0, 0, min(4, fw), min(4, fh))
+        else:
+            ub = (max(0, ub[0] - pad), max(0, ub[1] - pad), min(fw, ub[2] + pad), min(fh, ub[3] + pad))
+        kx, ky = (rx1 - rx0) / fw, (ry1 - ry0) / fh
+        ur = (rx0 + ub[0] * kx, ry0 + ub[1] * ky, rx0 + ub[2] * kx, ry0 + ub[3] * ky)
+        for fr in fs:
+            out_fs.append(fr.crop(ub))
+            out_rects.append(ur)
+        return out_fs, out_rects
     for fr in fs:
         fw, fh = fr.size
         bb = fr.getchannel('A').point(lambda v: 255 if v > 8 else 0).getbbox()
@@ -2680,7 +3117,7 @@ def static_idle(sv1, leader, img, atlas_text, kind='class', budget=None, pack=No
     s_idle = frames[0].width / (idle_rect[2] - idle_rect[0]) if frames else 1.0
     idle_rects = []
     if frames:
-        frames, idle_rects = _tight_crop_frames(frames, idle_rect)
+        frames, idle_rects = _tight_crop_frames(frames, idle_rect, uniform=True)
     names = [f'{IDLE_SLOT}_{i:03d}' for i in range(len(frames))]
     evo_bg = meta.get('_evo_bg') if kind == 'class' else None
     drop_evolve = kind != 'class'
@@ -2737,8 +3174,8 @@ def static_idle(sv1, leader, img, atlas_text, kind='class', budget=None, pack=No
         room = max(room - a_sp * k_sp * k_sp, 1.0)
     aoth = aev + aeb + sum(sum(fr.width * fr.height for fr in fs) * k * k for fs, k in groups)
     ahi = (sum(fr.width * fr.height for fr in hi) * k_hi * k_hi) if hi else 0.0
-    # 预算充足时保留全部 15fps 表情帧；若放不下会导致分辨率降到 0.92 以下，则抽帧到 10fps（每 3 帧去 1 帧）优先保清析度
-    if emotes and (not hq or aoth + ahi > room * 1.18):
+    # 高画质(hq)模式保留完整表情帧（避免10fps/7.5fps卡顿）；仅非hq或极端爆面积时抽帧到 10fps
+    if emotes and (not hq or aoth + ahi > room * 6.0):
         meta = dict(meta, emotes={c: dict(e) for c, e in meta['emotes'].items()})
         for idx_c, c in enumerate(list(emotes)):
             fs, rects_c, e = emotes[c], emo_rects[c], meta['emotes'][c]
@@ -2770,19 +3207,20 @@ def static_idle(sv1, leader, img, atlas_text, kind='class', budget=None, pack=No
     if frames and emotes and f < 0.99:
         a_idle = sum(fr.width * fr.height for fr in frames) * (groups[0][1] ** 2)
         a_emo = max(1.0, aoth - aev - aeb - a_idle)
-        f_idle = min(1.0, f * 1.15)
+        f_idle = min(1.0, f * 1.20)
         rem_emo = max(0.09 * a_emo, (aoth - aev - aeb) * f * f - a_idle * f_idle * f_idle)
         f = max(0.3, min(1.0, (rem_emo / a_emo) ** 0.5))
+    align_m = _atlas_align(img, atlas_text)
     forced_w = None
     while True:
-        tiles = [(nm, _scaled(fr, groups[0][1] * f_idle)) for nm, fr in zip(names, frames)]
+        tiles = [(nm, _scaled(fr, groups[0][1] * f_idle, align=align_m)) for nm, fr in zip(names, frames)]
         if sp:
             tiles.append(('uma_all', _scaled(sp[1], k_sp)))   # 骨骼动画的贴图（网格的贴图坐标相对区域，缩放不影响）
         for (c, fs), (_fs, k) in zip(emotes.items(), groups[1:]):
-            tiles += [(f'emo_{c}_{i:03d}', _scaled(fr, k * f)) for i, fr in enumerate(fs)]
+            tiles += [(f'emo_{c}_{i:03d}', _scaled(fr, k * f, align=align_m)) for i, fr in enumerate(fs)]
         if evo_bg:
             tiles += [(f'evolve_{i:03d}', fr) for i, fr in enumerate(evo_bg)]
-        tiles += [(f'{EVOHI_SLOT}_{i:03d}', _scaled(fr, k_hi * fe, sharpen=True)) for i, fr in enumerate(hi)]
+        tiles += [(f'{EVOHI_SLOT}_{i:03d}', _scaled(fr, k_hi * fe, sharpen=True, align=align_m)) for i, fr in enumerate(hi)]
         keep = max(0.4, min(0.6, f)) if hi else max(0.5, min(1.0, f))
         area = a0 + (aev / (0.36 if hi else 1.0)) * keep * keep + sum(t.width * t.height for _n, t in tiles)
         width = forced_w or (16384 if area * 1.1 > 8192 * 15000 else 8192 if area * 1.1 > 4096 * 15000 else None)
@@ -3032,6 +3470,61 @@ def uma_reshow(skel):
     return n
 
 
+UMA_RESULT_SCALE = 1.58
+UMA_RESULT_BOTTOM = -305.0
+
+
+def uma_result_scale(skel, scale=UMA_RESULT_SCALE, y_bot=UMA_RESULT_BOTTOM):
+    """仅赛马娘结算动画（11_result_* / 12_result_*）：战斗框下半身在腰部淡出，结算大图里会显得矮半截；
+    按实际用到的 idle3d 帧世界坐标统一放大并把淡出底边对齐到结算屏幕下沿（y_bot），不影响待机和其它主战者。"""
+    bones = skel.get('bones') or []
+    if not bones:
+        return 0
+    root = bones[0]
+    rn = root.get('name')
+    if not rn:
+        return 0
+    skins = skel.get('skins') or []
+    default = next((s for s in skins if s.get('name') == 'default'), None) if isinstance(skins, list) else None
+    idle_atts = ((default or {}).get('attachments') or {}).get(IDLE_SLOT)
+    if not idle_atts:
+        return 0
+    res_anims = [(an, a) for an, a in (skel.get('animations') or {}).items()
+                 if an.startswith(('11_result_', '12_result_'))]
+    if not res_anims:
+        return 0
+    used = []
+    for _an, a in res_anims:
+        for k in ((a.get('slots') or {}).get(IDLE_SLOT) or {}).get('attachment') or []:
+            nm = k.get('name')
+            if nm and nm in idle_atts:
+                used.append(idle_atts[nm])
+    if not used:
+        used = [next(iter(idle_atts.values()))]
+    ax_c = (min(u['x'] - u['width'] / 2 for u in used) + max(u['x'] + u['width'] / 2 for u in used)) / 2
+    ay_bot = min(u['y'] - u['height'] / 2 for u in used)
+    tx = round((1.0 - scale) * ax_c, 3)
+    ty = round(y_bot - float(root.get('y', 0)) - scale * ay_bot, 3)
+    s_val = round(scale, 4)
+    n = 0
+    for _an, a in res_anims:
+        bt = a.setdefault('bones', {}).setdefault(rn, {})
+        if 'translate' in bt:
+            for k in bt['translate']:
+                k['x'] = round(k.get('x', 0) + tx, 3)
+                k['y'] = round(k.get('y', 0) + ty, 3)
+        else:
+            bt['translate'] = [{'time': 0, 'x': tx, 'y': ty}]
+        if 'scale' in bt:
+            for k in bt['scale']:
+                k['x'] = round(k.get('x', 1) * s_val, 4)
+                k['y'] = round(k.get('y', 1) * s_val, 4)
+        else:
+            bt['scale'] = [{'time': 0, 'x': s_val, 'y': s_val}]
+        n += 1
+    return n
+
+
 def _merge_spine(sv1, sk, bx0, by0, w, h):
     """骨骼动画版（Spine 3.8 dict：骨骼 b0…、插槽/附件 p…、网格 path=all、坐标 x = 立绘像素 x − 512、y = 1024 − 像素 y）
     并进赛马娘静态骨骼 sv1（原地修改）：骨骼挂在新的 uma 骨骼下（换算到 sv1 的坐标：官方立绘裁切框左上角 = (−w/2, h)），
@@ -3148,10 +3641,26 @@ DEFAULT_BUDGET = 6 << 20   # 不知道目标包多大时按 6MB 算
 PX_PER_BYTE = {'class': 2.22, 'vs': 4.5}   # 1 级 mip 下原生 BC7+LZMA 压缩后每字节约能放的像素（预留 JSON 与彩图空间，保证稳进 fmt=25）
 
 
-def _scaled(im, k, sharpen=False):
+def _atlas_align(img, atlas_text):
+    """贴图相对图集声明尺寸更精细时的对齐粒度 m（如 2× 贴图需偶数像素，避免 round(w * ax) 裁掉/拉伸 1px）。"""
+    m = re.search(r'size:\s*(\d+)\s*,\s*(\d+)', atlas_text.replace('\r\n', '\n'))
+    if not m or img.width <= 0 or img.height <= 0:
+        return 1
+    ax, ay = float(m.group(1)) / img.width, float(m.group(2)) / img.height
+    if ax <= 0 or ay <= 0:
+        return 1
+    return max(1, round(1 / min(ax, ay)))
+
+
+def _scaled(im, k, sharpen=False, align=1):
     from PIL import Image, ImageFilter
-    if k < 0.98:
-        im = im.resize((max(4, round(im.width * k)), max(4, round(im.height * k))), Image.LANCZOS)
+    w, h = im.size
+    if k < 0.98 or (align > 1 and (w % align or h % align)):
+        sc = min(1.0, k)
+        tw = max(4, align, round(w * sc / align) * align)
+        th = max(4, align, round(h * sc / align) * align)
+        if (tw, th) != (w, h):
+            im = im.resize((tw, th), Image.LANCZOS)
     if sharpen:
         r_, g_, b_, a_ = im.split()
         shp = Image.merge('RGB', (r_, g_, b_)).filter(ImageFilter.UnsharpMask(radius=0.8, percent=45, threshold=4))
@@ -3464,6 +3973,7 @@ def _repack_static(img, atlas_text, extra, drop_evolve=False, evolve_keep=None, 
 # 按立绘大小放在人物位置上，战场上就冒出一个小方块（2026-12-01 用户：「赛马娘主战者进化还是有问题」）。
 # 放大到 CUTIN_SCALE 倍（大约占屏幕中间一半多），四边羽化淡出，不再叠二代目标皮肤的进化特效。
 CUTIN_SCALE = 1.65
+UMA_CUTIN_SCALE = 1.32         # 仅赛马娘（UMA_IDS）己方进化缩到 1.32；其余静态主战者保持 1.65 不变
 CUTIN_CENTER = (0.0, 680.0)    # 己方战斗画面中心在二代战斗模型坐标里的位置（屏幕下沿 y≈0、上沿≈1370）
 OPP_CUTIN_SCALE = 1.15
 OPP_CUTIN_CENTER = (0.0, 220.0)  # 对手（10_extra_b*）进化的居中位置：对齐对手待机头身高度，不向下掉也不飞出屏幕顶部
@@ -3490,7 +4000,7 @@ def _cutin_curve(t0, t1, t2, t3, v_hold, v_rest=1.0, steps=5):
     return ks
 
 
-def static_cutin(skel, img, atlas_text, wide_bg=False, center=None):
+def static_cutin(skel, img, atlas_text, wide_bg=False, center=None, cutin_scale=None):
     """用专用 cutin/cutin_bg 骨骼驱动进化过场动画（10_extra_a* 己方居中放大；10_extra_b* 对手就地居中缩放不飞出屏幕）
     并羽化进化帧四边。返回改好的贴图（PIL），没有进化帧返回 None。skel 原地修改。"""
     import numpy as np
@@ -3532,7 +4042,12 @@ def static_cutin(skel, img, atlas_text, wide_bg=False, center=None):
         return None
 
     has_idle3d = bool((((default_sk or {}).get('attachments') or {}).get(IDLE_SLOT) or {}).get(f'{IDLE_SLOT}_000'))
+    use_scale = cutin_scale if cutin_scale is not None else (UMA_CUTIN_SCALE if has_idle3d else CUTIN_SCALE)
     anims = skel.get('animations') or {}
+    idle_tl = ((anims.get('00_idle') or anims.get('idle') or {}).get('slots') or {}).get(IDLE_SLOT, {}).get('attachment') or []
+    idle_seq = [k_['name'] for k_ in idle_tl if k_.get('name')]
+    idle_loop = idle_seq[:-1] if len(idle_seq) > 2 and idle_seq[-1] == idle_seq[0] else idle_seq
+    idle_dt = (float(idle_tl[-1]['time']) / max(1, len(idle_loop))) if (len(idle_tl) > 1 and idle_loop) else (1.0 / 30.0)
     for an_name in list(anims):
         if not an_name.startswith('10_extra'):
             continue
@@ -3550,8 +4065,8 @@ def static_cutin(skel, img, atlas_text, wide_bg=False, center=None):
         is_opp = an_name.startswith('10_extra_b')
         tx = (OPP_CUTIN_CENTER[0] - wx0) if is_opp else (cx - wx0)
         ty = (OPP_CUTIN_CENTER[1] - wy0) if is_opp else (cy - wy0)
-        sc = OPP_CUTIN_SCALE if is_opp else CUTIN_SCALE
-        bg_sx, bg_sy = ((1.45, 1.04) if is_opp else (1.85, 1.08)) if wide_bg else (1.0, 1.0)
+        sc = OPP_CUTIN_SCALE if is_opp else use_scale
+        bg_sx, bg_sy = ((1.45, 1.04) if is_opp else (round(1.85 * CUTIN_SCALE / sc, 2), round(1.08 * CUTIN_SCALE / sc, 2))) if wide_bg else (1.0, 1.0)
         ab = a.setdefault('bones', {})
         ab['cutin'] = {
             'translate': [{'time': t_, 'x': round(x_, 2), 'y': round(y_, 2)}
@@ -3566,8 +4081,19 @@ def static_cutin(skel, img, atlas_text, wide_bg=False, center=None):
             }
         if has_idle3d and dur > UMA_RESHOW:
             asl = a.setdefault('slots', {})
-            asl[IDLE_SLOT] = {'attachment': [{'time': 0, 'name': None},
-                                             {'time': round(dur - UMA_RESHOW, 4), 'name': f'{IDLE_SLOT}_000'}]}
+            t_show = dur - UMA_RESHOW
+            if len(idle_loop) > 2:
+                # 结尾 UMA_RESHOW 秒按待机周期倒推接入循环尾部，在 dur 时刻正好无缝落回 idle3d_000（避免进化结束静态卡顿）
+                k_steps = max(1, min(len(idle_loop) - 1, round(UMA_RESHOW / max(idle_dt, 1e-3))))
+                n_loop = len(idle_loop)
+                ks_id = [{'time': 0, 'name': None}]
+                for j_s in range(k_steps):
+                    nm_id = idle_loop[(n_loop - k_steps + j_s) % n_loop]
+                    ks_id.append({'time': round(t_show + j_s * (UMA_RESHOW / k_steps), 4), 'name': nm_id})
+                ks_id.append({'time': round(dur, 4), 'name': idle_loop[0]})
+            else:
+                ks_id = [{'time': 0, 'name': None}, {'time': round(t_show, 4), 'name': f'{IDLE_SLOT}_000'}]
+            asl[IDLE_SLOT] = {'attachment': ks_id}
             asl['body'] = {'attachment': [{'time': 0, 'name': None}]}
 
     skel['_cutin_box'] = (0.0, 0.0, base_w)
