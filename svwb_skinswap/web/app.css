@@ -1507,6 +1507,9 @@ img { user-select: none; -webkit-user-drag: none; }
   .top-actions .btn .count { margin-left: auto; }
   .mmenu-mask { position: fixed; inset: 0; z-index: 61; background: transparent; }
   .app.mmenu-open .mmenu-mask { display: block; }
+  /* 顶栏自己是一个层级（position: relative; z-index: 5），菜单在它里面，层级再高也盖不过外面的遮罩（61）：
+     菜单打开时把整个顶栏提到遮罩上面，不然手指点到的是遮罩，菜单一点就关、按钮没反应（2026-12-08 用户反馈） */
+  .app.mmenu-open .topbar { z-index: 63; }
 
   /* 原来的横向标签 → 从底部弹出的「全部功能」面板 */
   .side { position: fixed; left: 0; right: 0; bottom: 0; z-index: 58; width: auto; max-height: 82vh; overflow-y: auto;

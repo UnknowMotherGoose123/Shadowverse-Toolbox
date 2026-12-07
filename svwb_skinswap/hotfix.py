@@ -272,7 +272,7 @@ class _Asm:
 HAND_TYPE_PREFIX = '<SetSpineObjectAsync>d__'      # 手牌 HandCardView.SetSpineObjectAsync 的状态机
 
 
-def _points(a):
+def _points(a, used_secs=None):
     """所有补丁点：([(名字, 偏移, 原版字节或 None, 补丁字节, 当前字节)], cursor_va)；认不出抛 HotfixError。
     1. CardUtils.ConvertStarterFullArtToNormalFullArt（场上、收藏、卡牌详情）：整个函数体改成调用 ConvertStarterToCardIdInt；
     2. 手牌 SetSpineObjectAsync 里 `if (IsStarterCard(id)) id = ConvertStarterToCardIdInt(id)`：
@@ -320,7 +320,7 @@ def _points(a):
         raise HotfixError(f'手牌那段代码找到 {len(found)} 处，和预期不一样（游戏代码可能更新了）')
     off, orig, cur = found[0]
     out.append(('手牌人物动画', off, orig, b'\x26\x00', cur))
-    prem_pts, end_va = _premium_points(a, ms, callee, 0)
+    prem_pts, end_va = _premium_points(a, ms, callee, 0, used_secs=used_secs)
     out += prem_pts
     return out, end_va
 
@@ -332,7 +332,7 @@ RES_BY_CARD_STYLE = 'TryFindCardStyleResourceByCardIdAndStyleId'
 STYLE_GUARD = b'\x02\x16\x30\x05\x03\x14\x51\x16\x2a'   # if (styleId <= 0) { res = null; return false; }
 
 
-def _gold_frame_points(a, cursor_va=0):
+def _gold_frame_points(a, cursor_va=0, used_secs=None):
     """暗金卡框战场修复：
     1. FieldCardViewBase.UpdateCardFrame 原来调用 TryFindCardStyleMasterByStyleId(styleId)（只按 StyleId 查，
        开启暗金卡框往 CardStyleResource 补了 StyleId=0/-1 行之后，战场上所有未装备风格的非暗金随从/护符全部变暗金框）；
@@ -430,18 +430,29 @@ def _gold_frame_points(a, cursor_va=0):
         m_new_il = STYLE_GUARD + mbody[:-6] + b'\x2a'
         m_new_blob = bytes([(len(m_new_il) << 2) | 2]) + m_new_il
         try:
-            m_body_rva, m_blob_off, cur_end = _alloc_cave(a, cur_end, len(m_new_blob))
+            try:
+                m_body_rva, m_blob_off, cur_end = _alloc_cave(a, cur_end, len(m_new_blob))
+                m_sec_hoff, m_sec_vsz, m_new_vsz = hoff, orig_vsz, max(orig_vsz, cur_end)
+            except HotfixError:
+                al = _alloc_cave_any(a, len(m_new_blob), used_secs)
+                if not al:
+                    raise
+                m_body_rva, m_blob_off, m_sec_hoff, m_new_vsz = al
+                m_sec_vsz = struct.unpack_from('<I', a.raw, m_sec_hoff + 8)[0]
             m_cur_blob = bytes(a.raw[m_blob_off:m_blob_off + len(m_new_blob)])
             if m_cur_blob in (b'\x00' * len(m_new_blob), m_new_blob):
+                if used_secs is not None:
+                    used_secs[m_sec_hoff] = max(used_secs.get(m_sec_hoff, 0), m_new_vsz)
+                m_cur_vsz = struct.unpack_from('<I', a.raw, m_sec_hoff + 8)[0]
+                m_new_vsz = max(m_new_vsz, m_sec_vsz)
                 pts.append(('StyleId 哨兵拦截：新函数', m_blob_off,
                             None if m_cur_blob == m_new_blob else b'\x00' * len(m_new_blob), m_new_blob, m_cur_blob))
                 pts.append(('StyleId 哨兵拦截：函数入口', m_rva_off,
                             struct.pack('<I', mbs_rva), struct.pack('<I', m_body_rva),
                             struct.pack('<I', struct.unpack_from('<I', a.raw, m_rva_off)[0])))
-                new_vsz = max(orig_vsz, cur_end)
-                pts.append(('暗金卡框补丁：代码段长度', hoff + 8,
-                            None if cur_vsz >= new_vsz else struct.pack('<I', orig_vsz),
-                            struct.pack('<I', new_vsz), struct.pack('<I', cur_vsz)))
+                pts.append(('暗金卡框补丁：代码段长度', m_sec_hoff + 8,
+                            None if m_cur_vsz >= m_new_vsz else struct.pack('<I', m_sec_vsz),
+                            struct.pack('<I', m_new_vsz), struct.pack('<I', m_cur_vsz)))
         except HotfixError:
             pass
     return pts, cur_end
@@ -460,18 +471,19 @@ def _text_sec(a):
 
 
 def _alloc_cave(a, cursor_va, size):
-    """在 .text 节末尾找一块 4 字节对齐的空余（>= size 字节），返回 (body_rva, body_off, new_cursor_va)。"""
+    """在 .text 节末尾找一块 4 字节对齐、内容全 0 的空余（>= size 字节），返回 (body_rva, body_off, new_cursor_va)。
+    只确认在 rsz 内不够：部分版本在 vsz..rsz 之间有非零填充字节，必须跳过或回退到其它节。"""
     text = _text_sec(a)
     if not text:
         raise HotfixError('找不到代码段')
     _nm, _hoff, vsz, va, rsz, rptr = text
-    start_va = max(vsz, cursor_va)
-    body_rva = va + (start_va + 3) // 4 * 4
-    end = body_rva - va + size
-    if end > rsz:
-        raise HotfixError('代码段末尾没有空余放新的函数')
-    body_off = rptr + body_rva - va
-    return body_rva, body_off, end
+    start = (max(vsz, cursor_va) + 3) // 4 * 4
+    while start + size <= rsz:
+        body_off = rptr + start
+        if not any(a.raw[body_off:body_off + size]):
+            return va + start, body_off, start + size
+        start += 4
+    raise HotfixError('代码段末尾没有空余放新的函数')
 
 
 def _sec_of_rva(a, rva):
@@ -482,9 +494,10 @@ def _sec_of_rva(a, rva):
     return None
 
 
-def _alloc_cave_any(a, size):
+def _alloc_cave_any(a, size, used_secs=None):
     """在 .text 之外的节的 raw 尾部空隙里放新 IL（抬高该节 VirtualSize 让它被映射进内存）。
-    新版游戏 .text 末尾已经填满，_alloc_cave 用不了，只能借 .rsrc 这类节的尾部 padding。
+    新版游戏 .text 末尾已经填满（或填充非零），_alloc_cave 用不了，只能借 .rsrc 这类节的尾部 padding。
+    used_secs：{节头偏移: 已占用的 VirtualSize}，同一轮里多个补丁一起申请时不互相覆盖。
     返回 (body_rva, body_off, 节头偏移, 新 VirtualSize)；找不到返回 None。"""
     secs = sorted(a.sec_hdrs, key=lambda s: s[3])
     for i, (nm, hoff, vsz, va, rsz, rptr) in enumerate(secs):
@@ -492,17 +505,17 @@ def _alloc_cave_any(a, size):
             continue
         nxt = secs[i + 1][3] if i + 1 < len(secs) else va + max(vsz, rsz)
         span = min(rsz, nxt - va)                     # 这一节能装进内存的最大字节
-        body = (vsz + 3) // 4 * 4
-        if body + size > span:
-            continue
-        body_off = rptr + body
-        if any(a.raw[body_off:body_off + size]):
-            continue
-        return va + body, body_off, hoff, body + size
+        base_vsz = max(vsz, (used_secs or {}).get(hoff, 0))
+        body = (base_vsz + 3) // 4 * 4
+        while body + size <= span:
+            body_off = rptr + body
+            if not any(a.raw[body_off:body_off + size]):
+                return va + body, body_off, hoff, body + size
+            body += 4
     return None
 
 
-def _premium_points(a, ms, callee, cursor_va=0):
+def _premium_points(a, ms, callee, cursor_va=0, used_secs=None):
     """高级异画判断：IsHighPremiumCard(id) 改成先 id = ConvertStarterToCardIdInt(id) 再按原逻辑判断。
     为什么：卡面异画原来靠把普通卡/闪卡的 FoilType 改成 2 让游戏走异画显示，但 FoilType 也决定能不能合成
     （CardListDataSet.SelectCraftEntries：FoilType 非 0 的卡要先拥有才列进合成），没有这张卡就合成不了。
@@ -544,7 +557,7 @@ def _premium_points(a, ms, callee, cursor_va=0):
             body_rva, body_off, end = _alloc_cave(a, cursor_va, len(new_body))
             sec_hoff, sec_vsz, new_vsz = hoff, vsz, max(vsz, end)
         except HotfixError:
-            al = _alloc_cave_any(a, len(new_body))
+            al = _alloc_cave_any(a, len(new_body), used_secs)
             if not al:
                 raise
             body_rva, body_off, sec_hoff, new_vsz = al
@@ -553,13 +566,15 @@ def _premium_points(a, ms, callee, cursor_va=0):
     if not mine and cur_body not in (b'\x00' * len(new_body), new_body):
         raise HotfixError('准备放新函数的空位已被占用')
     new_vsz = max(new_vsz, sec_vsz)
+    if used_secs is not None:
+        used_secs[sec_hoff] = max(used_secs.get(sec_hoff, 0), new_vsz)
     cur_vsz = struct.unpack_from('<I', a.raw, sec_hoff + 8)[0]
     pts = [('高级异画判断：新函数', body_off, None if cur_body == new_body else b'\x00' * len(new_body), new_body, cur_body),
            ('高级异画判断：代码段长度', sec_hoff + 8, None if cur_vsz >= new_vsz else struct.pack('<I', sec_vsz),
             struct.pack('<I', new_vsz), struct.pack('<I', cur_vsz)),
            ('高级异画判断：函数入口', rva_off, None if mine else struct.pack('<I', orig_rva),
             struct.pack('<I', body_rva), struct.pack('<I', cur_rva))]
-    return pts, (new_vsz if sec_hoff != hoff else max(vsz, cursor_va))
+    return pts, (new_vsz if sec_hoff == hoff else max(vsz, cursor_va))
 
 
 import re  # noqa: E402
@@ -673,17 +688,23 @@ def _premium_fix_edits(a, unpatch=False):
                     edits.append((rva_off, struct.pack('<I', orig)))
                     edits.append((off - 1, b'\x00' * (n + 1)))
     edits += _moved_gold_fix_edits(a, unpatch=unpatch)
-    if unpatch and text and edits:
-        _name, hoff, vsz, va, _rsz, rptr = text
-        buf = bytearray(a.raw[rptr:rptr + vsz])
-        for o, data in edits:
-            if rptr <= o < rptr + vsz:
-                buf[o - rptr:o - rptr + len(data)] = data
-        end = len(buf)
-        while end > 0 and buf[end - 1] == 0:
-            end -= 1
-        if end < vsz:
-            edits.append((hoff + 8, struct.pack('<I', end)))
+    if unpatch and edits:
+        for nm, hoff, vsz, _va, _rsz, rptr in a.sec_hdrs:
+            if nm == '.reloc' or vsz <= 0:
+                continue
+            buf = bytearray(a.raw[rptr:rptr + vsz])
+            touched = False
+            for o, data in edits:
+                if rptr <= o < rptr + vsz:
+                    buf[o - rptr:o - rptr + len(data)] = data
+                    touched = True
+            if not touched:
+                continue
+            end = len(buf)
+            while end > 0 and buf[end - 1] == 0:
+                end -= 1
+            if end < vsz:
+                edits.append((hoff + 8, struct.pack('<I', end)))
     return edits
 
 
@@ -1666,8 +1687,9 @@ def analyze(raw):
     a = _Asm(_plain(raw))
     out = {}
     end_va = 0
+    used_secs = {}
     try:
-        pts, end_va = _points(a)
+        pts, end_va = _points(a, used_secs=used_secs)
         out.update(state=_state(pts), points=[(off, orig, new) for _, off, orig, new, _ in pts])
     except HotfixError as ex:
         out.update(state='unknown', why=str(ex), points=[])
@@ -1678,7 +1700,7 @@ def analyze(raw):
     else:
         out.update(home='unknown', home_point=None)
     try:
-        gpts, _end_va2 = _gold_frame_points(a, end_va)
+        gpts, _end_va2 = _gold_frame_points(a, end_va, used_secs=used_secs)
         out.update(frame_gold=_state(gpts), frame_gold_points=[(off, orig, new) for _, off, orig, new, _ in gpts])
     except HotfixError as ex:
         out.update(frame_gold='unknown', frame_gold_why=str(ex), frame_gold_points=[])
@@ -1804,7 +1826,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
             else:
                 # 若此次未同时打 card 补丁，需按当前文件的实时结尾重算新函数落点（避免用 analyze 时预留给 card 的 end_va）
                 if not card and st.get('state') == 'orig':
-                    gpts, _ = _gold_frame_points(_Asm(_plain(gamefs.FS.read(p))), 0)
+                    gpts, _ = _gold_frame_points(_Asm(_plain(gamefs.FS.read(p))), 0, used_secs={})
                     todo += [(off, orig, new) for _, off, orig, new, _ in gpts if orig is not None]
                 else:
                     todo += [(off, orig, new) for off, orig, new in st.get('frame_gold_points') or [] if orig is not None]

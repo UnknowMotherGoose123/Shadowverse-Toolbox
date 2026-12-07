@@ -2602,6 +2602,11 @@ function renderVersion(st) {
     S.verManual = false;
     const where = isPhone() ? '点右上角「⋮」里的「检查更新」' : '点左上角的版本号';
     if (u.newer) toast('warn', `发现新版本 v${u.latest}`, u.canInstall ? `${where}即可自动更新${u.mode === 'patch' ? '（只需下载几 MB 的更新包）' : ''}。` : `${where}打开下载页。`, 8000);
+    // 手机上入口藏在「⋮」菜单里不好找：能一键安装时直接弹出更新窗口（每个版本只弹一次）
+    if (u.newer && u.canInstall && isPhone() && !S.updating && localStorage.getItem('svAutoUpd') !== u.latest) {
+      localStorage.setItem('svAutoUpd', u.latest);
+      openUpdate();
+    }
     else if (manual && u.error) toast('err', '检查新版本失败', u.error, 6500);
     else if (manual) toast('ok', '已是最新版本', `当前 ${cur}，${u.sourceName || 'GitHub'} 上是 v${u.latest}。`);
   }
@@ -3045,7 +3050,16 @@ function bind() {
   $('#btnRevert').addEventListener('click', openConfirm);
   $('#newsOk').addEventListener('click', closeWhatsNew);
   $('#updLater').addEventListener('click', closeUpdate);
-  $('#updPage').addEventListener('click', () => { closeUpdate(); api('/api/open', { what: 'release' }).catch(fail); });
+  $('#updPage').addEventListener('click', () => {
+    closeUpdate();
+    // 手机版 App：后台打不开网页，交给安卓系统的浏览器（App 只放行本仓库的地址）
+    const u = (S.state && S.state.appUpdate) || {};
+    if (window.SvApp && window.SvApp.openUrl) {
+      if (!window.SvApp.openUrl(u.url || 'https://github.com/UnknowMotherGoose123/Shadowverse-Toolbox/releases')) toast('err', '打不开浏览器');
+      return;
+    }
+    api('/api/open', { what: 'release' }).catch(fail);
+  });
   $('#updGo').addEventListener('click', doInstall);
   $('#confirmNo').addEventListener('click', closeConfirm);
   $('#confirmYes').addEventListener('click', doRevert);

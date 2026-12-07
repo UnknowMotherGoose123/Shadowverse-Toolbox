@@ -2136,21 +2136,26 @@ class SkinSwapper:
                     self.log(f'游戏代码：旧版本副本 {".".join(map(str, ver)) if ver else "?"} 当前游戏不会加载，'
                              f'已跳过（{why}）')
                 if code_rec:
+                    all_items = [it for its in code_rec.values() for it in (its if isinstance(its, list) else [its])]
+                    wrote_il = any(isinstance(it, dict) and 'off' in it for it in all_items)
+                    wrote_foil = any(isinstance(it, dict) and 'foil' in it for it in all_items)
+                    wrote_evo = any(isinstance(it, dict) and 'evo' in it for it in all_items)
                     parts_desc = []
-                    if card_code and has_master:
+                    if card_code and has_master and (not bad or wrote_il):
                         parts_desc.append('让普通卡也加载异画的人物动画')
-                    if home_voice and has_master:
+                    if home_voice and has_master and (not bad or wrote_il):
                         parts_desc.append('让没有语音的主页插画加载来源插画的语音')
-                    if gold_code and has_master:
+                    if gold_code and has_master and (not bad or wrote_il):
                         parts_desc.append('修复战场非暗金卡误变暗金边框')
-                    if foil_scenes:
+                    if foil_scenes and wrote_foil:
                         sc_txt = '、'.join(FOIL_SCENE_LABELS.get(s, s) for s in foil_scenes)
                         parts_desc.append(f'普卡显示为官方闪卡（仅生效于：{sc_txt}，不影响抽卡包）')
-                    if evo_ids:
+                    if evo_ids and wrote_evo:
                         parts_desc.append(f'{len(evo_ids)} 个主战者使用一代进化动画（进化卡牌放左上角）')
-                    if diag:
+                    if diag and wrote_evo:
                         parts_desc.append('诊断：开局被踢回标题时把原因写进游戏日志')
-                    report.append(f'游戏代码：已修改 {len(code_rec)} 份（{"；".join(parts_desc)}）')
+                    if parts_desc:
+                        report.append(f'游戏代码：已修改 {len(code_rec)} 份（{"；".join(parts_desc)}）')
                 if home_voice and has_master:
                     report.append(f'主页插画：{len(home_voice)} 张原本没有语音（{"、".join(home_voice)}），'
                                   f'已改成直接播放来源插画的语音和台词')
