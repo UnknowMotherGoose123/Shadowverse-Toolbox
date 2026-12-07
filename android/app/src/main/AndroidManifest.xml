@@ -31,6 +31,14 @@
             </intent-filter>
         </activity>
 
+        <!-- 热更新包装好后重启 App（独立进程，见 RestartActivity.java） -->
+        <activity
+            android:name=".RestartActivity"
+            android:exported="false"
+            android:process=":restart"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" />
+
         <!-- Shizuku：用来以 shell 身份读写 Android/data 下的游戏文件 -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

@@ -1,6 +1,8 @@
 """检查 GitHub 上有没有新版本、取更新说明、下载新版本的 exe。
 
 联网用 Windows 自带的 WinHTTP（ctypes 调用）：不需要把 OpenSSL 打进 exe，走系统的证书和代理设置。
+手机版（不是 Windows）用 Python 自带的 urllib。
+热更新包（…-patch-r<运行环境>.zip，见 hotpatch.py）也从这里检查和下载。
 只发 GET，请求里不带任何个人信息。下载只接受本仓库 Releases 里的文件，下完按大小和 SHA-256 校验
 （GitHub 给的校验值，或发布说明末尾的 “SHA256 (文件名): …” 一行）。
 """
@@ -10,7 +12,10 @@ import json
 import os
 import re
 from contextlib import contextmanager
-from ctypes import wintypes
+try:
+    from ctypes import wintypes
+except Exception:           # 手机版
+    wintypes = None
 
 REPO = 'UnknowMotherGoose123/Shadowverse-Toolbox'
 REPO_URL = f'https://github.com/{REPO}'
@@ -20,7 +25,7 @@ OLD_DOWNLOAD_PREFIX = 'https://github.com/UnknowMotherGoose123/SVWB-Skintool/rel
 
 _API_LATEST = f'https://api.github.com/repos/{REPO}/releases/latest'
 _API_LIST = f'https://api.github.com/repos/{REPO}/releases?per_page=30'
-_RAW_SERVER = f'https://raw.githubusercontent.com/{REPO}/main/svwb_skinswap/server.py'
+_RAW_SERVER = f'https://raw.githubusercontent.com/{REPO}/main/svwb_skinswap/version.py'
 
 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY = 4     # Win 8.1+：自动用系统代理
 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY = 0
@@ -29,6 +34,8 @@ WINHTTP_QUERY_STATUS_CODE = 19
 WINHTTP_QUERY_CONTENT_LENGTH = 5
 WINHTTP_QUERY_FLAG_NUMBER = 0x20000000
 MAX_EXE = 300 << 20                         # 新版 exe 最大 300MB（现在约 45MB）
+MAX_PATCH = 64 << 20                        # 热更新包最大 64MB（现在几 MB）
+_PATCH_NAME = re.compile(r'-patch-r(\d+)\.zip$', re.I)
 _SHA_LINE = re.compile(r'SHA256\s*\(([^)\r\n]+)\)\s*[:：]\s*([0-9a-fA-F]{64})')
 
 
@@ -71,6 +78,10 @@ def _request(url, user_agent, accept='*/*', timeout_ms=8000):
     m = re.match(r'^https://([^/]+)(/.*)?$', url)
     if not m:
         raise UpdateError('只支持 https 地址')
+    if os.name != 'nt':
+        with _request_urllib(url, user_agent, accept, timeout_ms) as res:
+            yield res
+        return
     host, path = m.group(1), m.group(2) or '/'
     w = _winhttp()
     s = w.WinHttpOpen(user_agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0) \
@@ -105,6 +116,35 @@ def _request(url, user_agent, accept='*/*', timeout_ms=8000):
         for h in (r, c, s):
             if h:
                 w.WinHttpCloseHandle(h)
+
+
+@contextmanager
+def _request_urllib(url, user_agent, accept, timeout_ms):
+    """非 Windows（手机版）：urllib 版的 _request。"""
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url, headers={'User-Agent': user_agent, 'Accept': accept})
+    try:
+        r = urllib.request.urlopen(req, timeout=max(1, timeout_ms / 1000))
+    except urllib.error.HTTPError as ex:
+        r = ex
+    except Exception as ex:
+        raise UpdateError(f'网络请求失败（{ex}）')
+    try:
+        status = getattr(r, 'status', None) or r.getcode()
+        length = r.headers.get('Content-Length')
+
+        def read():
+            try:
+                return r.read(256 << 10)
+            except Exception as ex:
+                raise UpdateError(f'读取失败（{ex}）')
+        yield read, status, int(length) if length and length.isdigit() else None
+    finally:
+        try:
+            r.close()
+        except Exception:
+            pass
 
 
 def http_get(url, user_agent, accept='*/*', timeout_ms=8000, limit=2 << 20):
@@ -156,6 +196,19 @@ def _exe_asset(assets):
     return next((a for a in assets or [] if str(a.get('name', '')).lower().endswith('.exe')), None) or {}
 
 
+def _patch_asset(assets):
+    """热更新包附件：{'download', 'name', 'size', 'sha256', 'runtime'} 或 None。"""
+    for a in assets or []:
+        m = _PATCH_NAME.search(str(a.get('name') or ''))
+        if not m:
+            continue
+        digest = str(a.get('digest') or '')
+        return {'download': a.get('browser_download_url'), 'name': a.get('name'), 'size': a.get('size') or 0,
+                'sha256': digest[7:].lower() if digest.lower().startswith('sha256:') else '',
+                'runtime': int(m.group(1))}
+    return None
+
+
 def _from_github(d):
     tag = str(d.get('tag_name') or '')
     a = _exe_asset(d.get('assets'))
@@ -163,7 +216,8 @@ def _from_github(d):
     return {'tag': tag, 'latest': tag.lstrip('vV'), 'url': d.get('html_url') or RELEASES_URL,
             'download': a.get('browser_download_url'), 'name': a.get('name') or '', 'size': a.get('size') or 0,
             'sha256': digest[7:].lower() if digest.lower().startswith('sha256:') else _sha_from_notes(d.get('body'), a.get('name')),
-            'body': d.get('body') or '', 'published': d.get('published_at'), 'source': 'github', 'sourceName': 'GitHub'}
+            'body': d.get('body') or '', 'published': d.get('published_at'), 'source': 'github', 'sourceName': 'GitHub',
+            'patch': _patch_asset(d.get('assets'))}
 
 
 
@@ -221,7 +275,7 @@ def _allowed(url):
     return url.lower().endswith('.exe') and url.startswith((DOWNLOAD_PREFIX, OLD_DOWNLOAD_PREFIX))
 
 
-def _download_one(url, info, dest, user_agent, progress):
+def _download_one(url, info, dest, user_agent, progress, limit=MAX_EXE, check_exe=True):
     want = int(info.get('size') or 0)
     sha = hashlib.sha256()
     done = 0
@@ -230,7 +284,7 @@ def _download_one(url, info, dest, user_agent, progress):
             if status != 200:
                 raise UpdateError(f'返回 {status}')
             total = want or length or 0
-            if total > MAX_EXE:
+            if total > limit:
                 raise UpdateError('文件大小不对')
             with open(dest, 'wb') as fp:
                 while True:
@@ -238,7 +292,7 @@ def _download_one(url, info, dest, user_agent, progress):
                     if not chunk:
                         break
                     done += len(chunk)
-                    if done > MAX_EXE or (total and done > total):
+                    if done > limit or (total and done > total):
                         raise UpdateError('文件比预期大')
                     fp.write(chunk)
                     sha.update(chunk)
@@ -248,11 +302,12 @@ def _download_one(url, info, dest, user_agent, progress):
             raise UpdateError(f'下载不完整（{done} / {want} 字节）')
         if info.get('sha256') and sha.hexdigest() != info['sha256']:
             raise UpdateError('校验不通过（SHA-256 不一致）')
-        with open(dest, 'rb') as fp:
-            head = fp.read(4096)
-        pe = int.from_bytes(head[0x3C:0x40], 'little') if len(head) >= 0x40 else 0
-        if head[:2] != b'MZ' or head[pe:pe + 4] != b'PE\0\0':
-            raise UpdateError('不是有效的 exe 文件')
+        if check_exe:
+            with open(dest, 'rb') as fp:
+                head = fp.read(4096)
+            pe = int.from_bytes(head[0x3C:0x40], 'little') if len(head) >= 0x40 else 0
+            if head[:2] != b'MZ' or head[pe:pe + 4] != b'PE\0\0':
+                raise UpdateError('不是有效的 exe 文件')
         return done
     except BaseException:
         try:
@@ -272,3 +327,17 @@ def download_exe(info, dest, user_agent, progress=None):
         return _download_one(url, info, dest, user_agent, progress)
     except UpdateError as ex:
         raise UpdateError(f'下载失败（{ex.args[0]}），请重试或打开更新页面手动下载')
+
+
+def download_patch(info, dest, user_agent, progress=None):
+    """下载热更新包（check() 结果里的 info['patch']），校验大小和 SHA-256（必须有 GitHub 给的校验值）。"""
+    p = info.get('patch') or {}
+    url = str(p.get('download') or '')
+    if not (url.lower().endswith('.zip') and url.startswith(DOWNLOAD_PREFIX)):
+        raise UpdateError('这个版本没有可用的更新包')
+    if not p.get('sha256'):
+        raise UpdateError('更新包没有校验值，不能自动安装')
+    try:
+        return _download_one(url, p, dest, user_agent, progress, limit=MAX_PATCH, check_exe=False)
+    except UpdateError as ex:
+        raise UpdateError(f'下载更新包失败（{ex.args[0]}）')

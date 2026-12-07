@@ -1564,3 +1564,6 @@ img { user-select: none; -webkit-user-drag: none; }
   .pane-plan .plan-row .plan-evo { grid-row: 2; grid-column: 1 / 4; align-self: center; }
   .pane-plan .plan-row .rm { grid-column: 6; grid-row: 1; width: 30px; height: 30px; }
 }
+
+/* 被别的 Mod 改过的皮肤：卡片名字下面的「Mod」小标记（2026-12-07） */
+.skin .mod-tag { flex: none; display: inline-block; padding: 0 5px; border-radius: 5px; font-size: 10px; font-weight: 800; line-height: 16px; color: #1a1205; background: var(--gold); }

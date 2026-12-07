@@ -240,7 +240,7 @@ function renderBanners(st) {
     const who = fo.skins.slice(0, 6).join('、') + (fo.skins.length > 6 ? ` 等 ${fo.skins.length} 位主战者` : '');
     $('#foreignText').textContent = `检测到 ${fo.n} 个游戏文件被别的 Mod 改过（不是本工具改的）`
       + (who ? `：${who}` : '') + (fo.master ? (who ? '，以及游戏主数据' : '：游戏主数据') : '')
-      + '。工具里已按原版显示，点「一键还原原版」可以从官方资源服务器下载原版写回游戏。';
+      + '。列表和替换都按 Mod 的版本来（卡片上标了「Mod」）；想换回原版可以点「一键还原原版」，从官方资源服务器下载原版写回游戏。';
     $('#btnRestoreForeign').disabled = !!run || !!st.task;
   }
   const h = st.health;
@@ -362,9 +362,9 @@ function renderGrid() {
     else if (S.b === s.id) tag = '<span class="tag tag-b">换成</span>';
     else if (!s.downloaded) tag = '<span class="tag tag-dl">未下载</span>';
     else if (inPlan.has(s.id)) tag = '<span class="tag tag-plan">方案中</span>';
-    b.innerHTML = `<img class="thumb" loading="lazy" decoding="async" alt="" src="/img/thumb/${s.id}">` +
+    b.innerHTML = `<img class="thumb" loading="lazy" decoding="async" alt="" src="/img/thumb/${s.id}${s.mod ? '?mod=1' : ''}">` +
       `<span class="shade"></span><span class="feats">${feats.join('')}</span>${tag}` +
-      `<span class="info"><span class="nm">${esc(s.name)}</span><span class="sub"><span class="cl">${esc(s.clsName)}</span><span class="id">#${s.id}</span></span></span>`;
+      `<span class="info"><span class="nm">${esc(s.name)}</span>${s.mod ? '<span class="mod-tag" title="游戏里这个皮肤的文件被别的 Mod 改过，显示的是 Mod 的版本">Mod</span>' : ''}<span class="sub"><span class="cl">${esc(s.clsName)}</span><span class="id">#${s.id}</span></span></span>`;
     const img = b.firstChild;
     img.addEventListener('error', () => {
       const ph = document.createElement('span');
@@ -2587,6 +2587,8 @@ function renderVersion(st) {
   chip.className = 'ver-chip' + (cls ? ' ' + cls : '');
   $('#verText').textContent = text;
   chip.title = title;
+  const up = $('#btnUpdatePhoneText');
+  if (up) up.textContent = u.newer ? `更新到 v${u.latest}` : u.checking ? '检查更新中…' : `检查更新（v${st.app.version}）`;
   const sv = $('#sideVer');
   if (sv) {
     sv.className = 'side-ver' + (cls ? ' ' + cls : '');
@@ -2598,7 +2600,8 @@ function renderVersion(st) {
     const manual = S.verManual;
     S.verSeen = u.time;
     S.verManual = false;
-    if (u.newer) toast('warn', `发现新版本 v${u.latest}`, u.canInstall ? '点左上角的版本号即可自动更新。' : '点左上角的版本号打开下载页。', 8000);
+    const where = isPhone() ? '点右上角「⋮」里的「检查更新」' : '点左上角的版本号';
+    if (u.newer) toast('warn', `发现新版本 v${u.latest}`, u.canInstall ? `${where}即可自动更新${u.mode === 'patch' ? '（只需下载几 MB 的更新包）' : ''}。` : `${where}打开下载页。`, 8000);
     else if (manual && u.error) toast('err', '检查新版本失败', u.error, 6500);
     else if (manual) toast('ok', '已是最新版本', `当前 ${cur}，${u.sourceName || 'GitHub'} 上是 v${u.latest}。`);
   }
@@ -2618,10 +2621,15 @@ async function onVersionClick() {
 function openUpdate() {
   const u = (S.state && S.state.appUpdate) || {};
   $('#updTitle').textContent = `更新到 v${u.latest}？`;
-  const mb = u.size ? `（约 ${(u.size / 1048576).toFixed(0)} MB）` : '';
-  $('#updText').textContent = u.canInstall
-    ? `当前 v${u.current}。会从 ${u.sourceName || 'GitHub'} 下载新版本${mb}，校验通过后自动替换并重新打开工具，替换方案和设置都会保留。`
-    : `当前 v${u.current}。${u.installWhy || '没法自动更新'}，请打开更新页面手动下载。`;
+  const patch = u.mode === 'patch';
+  const sz = patch ? (u.patch && u.patch.size) : u.size;
+  const mb = sz ? `（约 ${(sz / 1048576).toFixed(patch ? 1 : 0)} MB）` : '';
+  const reopen = u.phone ? '自动重启 App' : '自动重新打开工具';
+  $('#updText').textContent = !u.canInstall
+    ? `当前 v${u.current}。${u.installWhy || '没法自动更新'}，请打开更新页面手动下载。`
+    : patch
+      ? `当前 v${u.current}。只需从 ${u.sourceName || 'GitHub'} 下载更新包${mb}（只更新程序代码，不用重新下载安装包），校验通过后${reopen}，替换方案和设置都会保留。`
+      : `当前 v${u.current}。会从 ${u.sourceName || 'GitHub'} 下载新版本${mb}，校验通过后自动替换并重新打开工具，替换方案和设置都会保留。`;
   $('#updNotes').hidden = !u.notes;
   $('#updNotes').textContent = u.notes || '';
   $('#updGo').hidden = !u.canInstall;
@@ -3180,6 +3188,7 @@ function bind() {
     $('#sleeveGrid').scrollTop = top;
   });
   $('#btnDiag').addEventListener('click', openDiag);
+  $('#btnUpdatePhone').addEventListener('click', onVersionClick);
   $('#diagClose').addEventListener('click', () => { $('#diagOverlay').hidden = true; });
   $('#diagCopy').addEventListener('click', () => {
     const t = $('#diagText').textContent;

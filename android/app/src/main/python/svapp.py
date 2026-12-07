@@ -4,7 +4,8 @@
 - 游戏文件读写：经 Shizuku 文件服务（svfs.ShizukuFS）；
 - 游戏是否在运行：Shizuku 以 shell 身份执行 pidof；
 - 游戏目录：自动扫描 Android/data 下的影之诗（国服 com.netease.yzs 优先，也认其它包名和双开用户），不用选；
-- 不检查/下载电脑版 exe 的更新，不弹电脑版的更新公告，不打开资源管理器。
+- 不下载电脑版 exe；新版本有热更新包（只更新 Python 代码和网页，见 svwb_skinswap/hotpatch.py）时可以一键更新，
+  装好后重启 App；需要完整安装包的更新只提示去 GitHub 下载新 APK。不打开资源管理器。
 """
 import os
 import re
@@ -125,8 +126,8 @@ def _patch(server, core, fps, data_dir):
             self._save_cfg()
         return st
     B.set_game_dir = set_game_dir
-    B.check_app_update = lambda self, auto=False: None
-    B._init_whats_new = lambda self: None
+    B.is_phone = lambda self: True
+    B._restart_for_patch = _restart_app
 
     def browse(self):
         """手机上没有选文件夹的对话框：重新扫描，用找到的第一个。"""
@@ -139,8 +140,13 @@ def _patch(server, core, fps, data_dir):
     def open_path(self, what):
         raise server.ApiError('手机版不能打开文件夹或网页，请在电脑上查看')
 
+    _orig_can = B.can_install
+
     def can_install(self):
-        return False, '手机版不能自动更新，请装新版 APK'
+        ok, why = _orig_can(self)
+        if ok and self.update_mode() != 'patch':
+            return False, '这次更新需要安装新版 APK（到 GitHub 的发布页下载）'
+        return ok, why
 
     def _scan_phone_packs(ext):
         """经 Shizuku 扫描手机下载与常见网盘目录里的 .svpack / .svsleeve，按修改时间倒序返回 [(路径, 大小)]。"""
@@ -304,6 +310,18 @@ def _patch(server, core, fps, data_dir):
     B.import_sleeve1 = import_sleeve1
 
 
+def _restart_app(_backend=None):
+    """装好热更新包后重启 App（Java 那边开一个独立进程的过渡页面，等本进程退出后重新打开主界面）。"""
+    import time
+    time.sleep(1.5)                          # 让界面先收到「正在重新打开」
+    try:
+        from java import jclass
+        jclass('io.github.svtoolbox.MainActivity').restartApp()
+    except Exception as ex:
+        if _started.get('backend'):
+            _started['backend'].log(f'自动重启失败（{ex}），请从最近任务里划掉 App 再打开，更新才会生效', 'warn')
+
+
 def _phone_web(src, data_dir):
     """把网页复制一份，说明文字里的“电脑”改成“手机”（竖屏排版由 app.css 里的窄屏规则负责）。"""
     import shutil
@@ -338,7 +356,14 @@ def start(data_dir):
     svfs.install()
     import svwebp
     webp_fallback = svwebp.install()     # Pillow 读不了 WebP 时交给安卓系统解码（一代数据包、赛马娘数据都是 WebP）
-    from svwb_skinswap import core, fps, server
+    try:
+        from svwb_skinswap import core, fps, server
+    except Exception as ex:
+        if not os.environ.get('SVWB_PATCH_VERSION'):
+            raise
+        from svwb_skinswap import hotpatch      # 热更新包的代码加载失败：退回 App 自带的
+        hotpatch.fallback(f'v{os.environ.get("SVWB_PATCH_VERSION")} 加载失败：{ex!r}'[:300])
+        from svwb_skinswap import core, fps, server
     os.makedirs(data_dir, exist_ok=True)
     _patch(server, core, fps, data_dir)
 
@@ -353,6 +378,8 @@ def start(data_dir):
     server.Handler.web_dir = _phone_web(os.path.join(server.resource_dir(), 'web'), data_dir)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     backend.log(f'{server.APP_NAME} 手机版已启动（工具核心 v{server.VERSION}）', 'info')
+    if hasattr(server, 'log_hotpatch'):
+        server.log_hotpatch(backend)
     # 环境自检（2026-12-05 加）：日志里有这一行就说明是修好 numpy / WebP 之后的 App
     try:
         import numpy

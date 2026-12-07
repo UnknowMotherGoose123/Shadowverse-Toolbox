@@ -170,7 +170,10 @@ def plain_meta(meta_path, state_dir, cache_dir):
     st = os.stat(meta_path)
     sig = hashlib.sha1(f'{st.st_mtime_ns}|{st.st_size}|'.encode() + key).hexdigest()
     os.makedirs(cache_dir, exist_ok=True)
-    out = os.path.join(cache_dir, CACHE_NAME)
+    # 每个游戏目录各用一份副本：同时装了两份国际服（Steam 两个库、Epic）时，切换 / 同时加载不会互相覆盖
+    # （2026-12-08 用户日志：E:\SteamLibrary 和 D:\Steam 各一份国际服，共用一个副本会读串）
+    tag = hashlib.md5(os.path.normcase(os.path.abspath(meta_path)).encode('utf-8')).hexdigest()[:10]
+    out = os.path.join(cache_dir, f'{CACHE_NAME}.{tag}')
     sig_file = out + '.sig'
     try:
         with open(sig_file, encoding='ascii') as fp:

@@ -459,21 +459,94 @@ def _android_pkg(game_dir):
     return m.group(1) if m else None
 
 
-def apk_hotfix_version(game_dir):
-    """手机版：游戏安装包（APK）里自带的热更新代码版本（assets/Hotfix/Release/version_android.txt）。读不到返回 None。"""
+APK_HOTFIX = 'assets/Hotfix/Release/'
+
+
+def _apk_path(game_dir):
+    """手机版：游戏安装包（base.apk）的路径，读不到返回 None。"""
     pkg = _android_pkg(game_dir)
     if not pkg:
         return None
     try:
-        import zipfile
         from java import jclass
         app = jclass('com.chaquo.python.Python').getPlatform().getApplication()
-        src = str(app.getPackageManager().getApplicationInfo(pkg, 0).sourceDir)
+        return str(app.getPackageManager().getApplicationInfo(pkg, 0).sourceDir)
+    except Exception:
+        return None
+
+
+def apk_hotfix_version(game_dir):
+    """手机版：游戏安装包（APK）里自带的热更新代码版本（assets/Hotfix/Release/version_android.txt）。读不到返回 None。"""
+    src = _apk_path(game_dir)
+    if not src:
+        return None
+    try:
+        import zipfile
         with zipfile.ZipFile(src) as z:
-            txt = z.read('assets/Hotfix/Release/' + ANDROID_VER).decode('utf-8-sig').strip()
+            txt = z.read(APK_HOTFIX + ANDROID_VER).decode('utf-8-sig').strip()
         return tuple(int(x) for x in txt.split('.'))
     except Exception:
         return None
+
+
+def is_phone_dir(game_dir):
+    return bool(_android_pkg(game_dir))
+
+
+def android_seed(game_dir, log=print):
+    """手机版：游戏没下载过热更新（刚装的新版安装包自带的就是最新代码）时，files/Hotfix/Android/Release 不存在，
+    120 帧、卡面异画这些代码补丁没地方打（2026-12-08 vivo 重装 11.10.15 后 120 帧失效、异画卡变黑）。
+    从游戏安装包里把自带的热更新代码原样复制一份过去（版本号相同，游戏照常用安装包里的；
+    打补丁后 android_sync_version 把版本号加一，游戏才改用这份）。返回 True 表示新建了。"""
+    if not is_phone_dir(game_dir) or is_android(game_dir):
+        return False
+    src = _apk_path(game_dir)
+    if not src:
+        raise PatchError('读不到游戏安装包，没法准备热更新代码')
+    import zipfile
+    dst = os.path.join(game_dir, ANDROID_REL)
+    with zipfile.ZipFile(src) as z:
+        names = [n for n in z.namelist() if n.startswith(APK_HOTFIX) and not n.endswith('/')]
+        if APK_HOTFIX + 'Application.bytes' not in names or APK_HOTFIX + ANDROID_VER not in names:
+            raise PatchError('游戏安装包里没找到热更新代码（assets/Hotfix/Release）')
+        # 版本号文件最后写：中途失败的话游戏看到的还是「没有补丁目录」或版本相同，照常用安装包里的
+        for n in sorted(names, key=lambda n: n.endswith(ANDROID_VER)):
+            out = os.path.join(dst, *n[len(APK_HOTFIX):].split('/'))
+            gamefs.FS.makedirs(os.path.dirname(out))
+            _write(out, z.read(n))
+    log(f'手机上还没有游戏下载的热更新代码，已从游戏安装包复制一份（{len(names)} 个文件）用来打补丁')
+    return True
+
+
+def android_differs(game_dir):
+    """手机版：files/Hotfix/Android/Release 里的代码和安装包自带的有没有不一样（打过补丁，或者是游戏下载的新版）。"""
+    src = _apk_path(game_dir)
+    if not src or not is_android(game_dir):
+        return False
+    import zipfile
+    base = os.path.join(game_dir, ANDROID_REL)
+    with zipfile.ZipFile(src) as z:
+        for n in z.namelist():
+            if not (n.startswith(APK_HOTFIX) and n.endswith('.bytes')):
+                continue
+            p = os.path.join(base, *n[len(APK_HOTFIX):].split('/'))
+            try:
+                if gamefs.FS.read(p) != z.read(n):
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def android_sync_version(game_dir, log=print):
+    """手机版：代码和安装包自带的不一样（打了 120 帧 / 异画 / 乐园小人等补丁）就保证版本号比安装包新，
+    游戏才会加载这份；全都和安装包一样了，就把工具改过的版本号改回去。"""
+    if not is_android(game_dir):
+        return False
+    copies = hotfix_copies(game_dir)
+    if android_differs(game_dir):
+        return any(_android_bump(c, log) for c in copies)
+    return _android_unbump(copies, log)
 
 
 def _bumped(v):
@@ -632,6 +705,10 @@ def _copy_state(c):
 
 def status(game_dir):
     """{'state': 游戏实际加载的那份的状态, 'version': 它的版本, 'copies': [...], 'can_on', 'can_off', 'error'}"""
+    if is_phone_dir(game_dir) and not is_android(game_dir):
+        # 手机上还没有热更新代码目录（游戏没下载过热更新）：游戏用的是安装包自带的原版 60 帧，开启时再从安装包复制
+        return {'state': '60', 'version': ver_str(apk_hotfix_version(game_dir)), 'error': None, 'copies': [],
+                'can_on': True, 'can_off': False, 'phone': True, 'need_cap': False}
     copies = hotfix_copies(game_dir)
     for c in copies:
         c['state'], c['files'], c['error'] = _copy_state(c)
@@ -716,6 +793,7 @@ def _label(c):
 
 
 def enable_120(game_dir, log=print):
+    android_seed(game_dir, log)
     copies = hotfix_copies(game_dir)
     man = _load_manifest()
     plan = []
@@ -807,7 +885,10 @@ def restore_60(game_dir, log=print):
                        else '没有备份记录，按补丁反向改回')
                 log(f'[{_label(c)}] {n}：已改回 60 帧（{why}）')
             changed += 1
-    changed += _android_unbump(copies, log)
+    if _android_bump_record(copies) is not None and android_differs(game_dir):
+        log('[热更新] 卡面异画等其它代码补丁还在，版本号保持（游戏继续加载这份代码）')
+    else:
+        changed += _android_unbump(copies, log)
     if not changed:
         log('所有副本都已经是原版')
     return changed

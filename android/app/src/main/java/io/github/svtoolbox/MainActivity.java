@@ -50,9 +50,26 @@ public class MainActivity extends Activity {
     };
     private final Shizuku.OnBinderReceivedListener binderListener = () -> ui.post(this::refresh);
 
+    private static volatile MainActivity current;
+
+    /** 热更新包装好后由 Python（svapp._restart_app）调用：开独立进程的 RestartActivity，本进程退出，它再把主界面打开。 */
+    public static void restartApp() {
+        MainActivity a = current;
+        if (a == null) return;
+        a.runOnUiThread(() -> {
+            Intent i = new Intent(a, RestartActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            i.putExtra(RestartActivity.EXTRA_PID, android.os.Process.myPid());
+            a.startActivity(i);
+            a.finishAffinity();
+            Runtime.getRuntime().exit(0);
+        });
+    }
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        current = this;
         if (!Python.isStarted()) Python.start(new AndroidPlatform(this));
         Python.getInstance().getModule("svboot").callAttr("setup", getExternalFilesDir(null).getAbsolutePath());
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

@@ -1,0 +1,265 @@
+"""热更新：不用重新下载整个 exe / APK，只更新工具的 Python 代码和网页。
+
+更新包（GitHub Release 里的 Shadowverse-Toolbox-v<版本>-patch-r<运行环境>.zip，tools/build_patch.py 生成）：
+    patch.json                  {"version", "runtime", "data": {相对路径: sha256}}
+    svwb_skinswap/*.py, web/**  代码和网页（小的数据文件也直接放进来）
+大的数据文件（data/*.zip、native/*.dll 等）不放进更新包，只在 patch.json 里记哈希，
+安装时从外壳（exe / APK）自带的那份核对后复制过去。
+
+「运行环境」SHELL_RUNTIME：外壳提供的东西（第三方库、原生组件、大数据文件、手机版的 svapp/Java 代码）
+变了就加一。更新包要求的运行环境比外壳的新，就只能下载完整安装包。
+
+启动（外壳里的 run_skinswap.py / 手机版 svboot.py 调 activate）：
+    数据目录/hotpatch/current.json → {"version", "dir", "runtime"}
+    版本比外壳自带的新、运行环境够用 → 把 svwb_skinswap 包改成从更新包加载（sys.meta_path 最前面加一个查找器）。
+    新代码连续两次没能正常启动（boot.json 计数，服务起来后 boot_ok 清掉）→ 停用这个更新包，用外壳自带的。
+
+注意：这个文件本身在外壳里的那份才负责「加载」；更新包里的同名文件只负责「下载安装下一个更新包」。
+"""
+import hashlib
+import importlib.machinery
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import zipfile
+
+SHELL_RUNTIME = 1
+PKG = 'svwb_skinswap'
+MAX_TRIES = 2
+
+
+class NeedFullUpdate(Exception):
+    """这次更新改了外壳里的东西（库、大数据文件……），只能下载完整安装包。"""
+
+
+def parse_version(v):
+    nums = re.findall(r'\d+', str(v or ''))
+    return tuple(int(x) for x in nums[:4]) if nums else ()
+
+
+def shell_runtime():
+    """外壳的运行环境编号（更新包里的代码读这个，而不是自己文件里的 SHELL_RUNTIME）。"""
+    try:
+        return int(os.environ.get('SVWB_SHELL_RUNTIME') or SHELL_RUNTIME)
+    except ValueError:
+        return SHELL_RUNTIME
+
+
+def root_dir():
+    return os.environ.get('SVWB_HOTPATCH_ROOT') or ''
+
+
+def builtin_dir():
+    """外壳自带的 svwb_skinswap 文件夹（exe 解压出来的 / 手机 App 解压出来的 / 源码）。"""
+    return os.environ.get('SVWB_BUILTIN_DIR') or os.path.dirname(os.path.abspath(__file__))
+
+
+def active_version():
+    return os.environ.get('SVWB_PATCH_VERSION') or ''
+
+
+def _read_json(p):
+    try:
+        with open(p, encoding='utf-8') as fp:
+            return json.load(fp)
+    except Exception:
+        return None
+
+
+def _write_json(p, obj):
+    tmp = p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fp:
+        json.dump(obj, fp, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+
+
+class _Finder:
+    """让 svwb_skinswap 及其子模块从更新包的文件夹加载（放在 sys.meta_path 最前面，优先于 exe 里打包的）。
+    更新包里没有的模块返回 None，交给后面的查找器（用外壳自带的）。"""
+
+    def __init__(self, base):
+        self.base = base                       # 更新包解压后的文件夹（里面有 svwb_skinswap/）
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname != PKG and not fullname.startswith(PKG + '.'):
+            return None
+        parts = fullname.split('.')
+        where = os.path.join(self.base, *parts[:-1])
+        return importlib.machinery.PathFinder.find_spec(fullname, [where])
+
+    def invalidate_caches(self):
+        pass
+
+
+def _purge():
+    for k in list(sys.modules):
+        if k == PKG or k.startswith(PKG + '.'):
+            del sys.modules[k]
+
+
+def activate(root, count=True):
+    """外壳启动时调用：符合条件就改成从更新包加载代码。返回生效的版本号或 ''。
+    count=False：多进程的子进程（跟着主进程用同一份代码，不计启动次数）。"""
+    os.environ['SVWB_HOTPATCH_ROOT'] = root
+    os.environ['SVWB_SHELL_RUNTIME'] = str(SHELL_RUNTIME)
+    here = os.path.dirname(os.path.abspath(__file__))
+    os.environ.setdefault('SVWB_BUILTIN_DIR', here)
+    try:
+        from .version import VERSION as builtin_ver
+    except Exception:
+        builtin_ver = ''
+    os.environ['SVWB_BUILTIN_VERSION'] = builtin_ver
+    cur = _read_json(os.path.join(root, 'current.json')) or {}
+    ver, sub = str(cur.get('version') or ''), str(cur.get('dir') or '')
+    base = os.path.join(root, sub) if sub and not re.search(r'[\\/]|\.\.', sub) else ''
+    if not ver or not base or not os.path.isfile(os.path.join(base, PKG, 'server.py')):
+        return ''
+    if int(cur.get('runtime') or 99) > SHELL_RUNTIME:
+        return ''
+    if parse_version(ver) <= parse_version(builtin_ver):
+        return ''                              # 已经装了更新的完整版本，更新包用不上了
+    if count:
+        boot = os.path.join(root, 'boot.json')
+        b = _read_json(boot) or {}
+        tries = int(b.get('tries') or 0) if b.get('version') == ver else 0
+        if tries >= MAX_TRIES:
+            disable(f'v{ver} 连续 {tries} 次没能正常启动')
+            return ''
+        try:
+            _write_json(boot, {'version': ver, 'tries': tries + 1, 'time': int(time.time())})
+        except OSError:
+            pass
+    _purge()
+    sys.meta_path.insert(0, _Finder(base))
+    importlib.invalidate_caches()
+    os.environ['SVWB_PATCH_VERSION'] = ver
+    return ver
+
+
+def fallback(why=''):
+    """更新包里的代码导入失败：停用它，换回外壳自带的（调用方接着重新 import 即可）。"""
+    sys.meta_path[:] = [f for f in sys.meta_path if not isinstance(f, _Finder) and type(f).__name__ != '_Finder']
+    _purge()
+    importlib.invalidate_caches()
+    os.environ.pop('SVWB_PATCH_VERSION', None)
+    disable(why or '代码加载失败')
+
+
+def disable(why):
+    root = root_dir()
+    if not root:
+        return
+    p = os.path.join(root, 'current.json')
+    cur = _read_json(p)
+    if cur:
+        cur['disabled'] = why
+        try:
+            _write_json(os.path.join(root, 'disabled.json'), cur)
+            os.remove(p)
+        except OSError:
+            pass
+    try:
+        os.remove(os.path.join(root, 'boot.json'))
+    except OSError:
+        pass
+
+
+def boot_ok():
+    """服务正常起来了：清掉启动计数。"""
+    root = root_dir()
+    if root:
+        try:
+            os.remove(os.path.join(root, 'boot.json'))
+        except OSError:
+            pass
+
+
+def last_disabled():
+    """上次被自动停用的更新包（给日志用）：{'version', 'disabled'} 或 None，读完删掉。"""
+    root = root_dir()
+    p = os.path.join(root, 'disabled.json') if root else ''
+    d = _read_json(p) if p else None
+    if d:
+        try:
+            os.rename(p, p + '.seen')
+        except OSError:
+            pass
+    return d
+
+
+# ------------------------------------------------------------------ 安装
+def _sha256_file(p):
+    h = hashlib.sha256()
+    with open(p, 'rb') as fp:
+        for chunk in iter(lambda: fp.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def install(zip_path):
+    """安装下载好、已校验过 SHA-256 的更新包。返回版本号；需要完整安装包时抛 NeedFullUpdate。"""
+    root = root_dir()
+    if not root:
+        raise RuntimeError('没有热更新目录')
+    os.makedirs(root, exist_ok=True)
+    with zipfile.ZipFile(zip_path) as z:
+        man = json.loads(z.read('patch.json').decode('utf-8'))
+        ver = str(man.get('version') or '')
+        if not re.fullmatch(r'\d+(\.\d+){1,3}', ver):
+            raise RuntimeError('更新包里的版本号不对')
+        if int(man.get('runtime') or 99) > shell_runtime():
+            raise NeedFullUpdate('这次更新需要新的运行环境')
+        names = z.namelist()
+        if f'{PKG}/server.py' not in names or f'{PKG}/version.py' not in names:
+            raise RuntimeError('更新包不完整')
+        if f"VERSION = '{ver}'" not in z.read(f'{PKG}/version.py').decode('utf-8'):
+            raise RuntimeError('更新包的版本号和代码对不上')
+        sub = f'v{ver}'
+        tmp = os.path.join(root, sub + '.tmp')
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp)
+        real_tmp = os.path.realpath(tmp)
+        for n in names:
+            if n.endswith('/') or n == 'patch.json':
+                continue
+            dst = os.path.realpath(os.path.join(tmp, n))
+            if not dst.startswith(real_tmp + os.sep) or not n.startswith(PKG + '/'):
+                raise RuntimeError(f'更新包里有不该有的路径：{n}')
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with z.open(n) as src, open(dst, 'wb') as fp:
+                shutil.copyfileobj(src, fp)
+    # 大数据文件：从外壳自带的那份核对后复制（外壳没有的跳过：手机版本来就不带的那几个）
+    src_pkg = builtin_dir()
+    for rel, sha in (man.get('data') or {}).items():
+        if '..' in rel or rel.startswith(('/', '\\')):
+            continue
+        src = os.path.join(src_pkg, rel)
+        dst = os.path.join(tmp, PKG, rel)
+        if os.path.exists(dst) or not os.path.isfile(src):
+            continue
+        if _sha256_file(src) != sha:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise NeedFullUpdate(f'这次更新改了数据文件 {rel}')
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copyfile(src, dst)
+    final = os.path.join(root, sub)
+    shutil.rmtree(final, ignore_errors=True)
+    os.replace(tmp, final)
+    _write_json(os.path.join(root, 'current.json'),
+                {'version': ver, 'dir': sub, 'runtime': int(man.get('runtime') or 1), 'time': int(time.time())})
+    try:
+        os.remove(os.path.join(root, 'boot.json'))
+    except OSError:
+        pass
+    # 旧的更新包删掉（正在运行的那份留着，下次启动后再删）
+    keep = {sub, f'v{active_version()}' if active_version() else ''}
+    for d in os.listdir(root):
+        if d.startswith('v') and d not in keep and os.path.isdir(os.path.join(root, d)):
+            shutil.rmtree(os.path.join(root, d), ignore_errors=True)
+    return ver

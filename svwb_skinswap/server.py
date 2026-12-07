@@ -26,6 +26,7 @@ from . import sleeve1
 from . import thirdmod
 from . import stage as stagemod
 from . import gamefs
+from . import hotpatch
 
 
 def _exe_stamp():
@@ -54,7 +55,7 @@ from .core import (
 
 APP_ID = 'svwb-skinswap'
 APP_NAME = '影之诗工具箱'
-VERSION = '2.4.2'
+from .version import VERSION  # noqa: E402  版本号只在 version.py 里改
 # 一代主战者（怀旧服）功能：发版默认隐藏入口；用户自用版需要打开（当前安装的 exe 里是 True）
 CLASSIC_ENABLED = True
 PREFERRED_PORT = 47321
@@ -72,9 +73,13 @@ STATIC_TYPES = {
 
 # ======================================================================= paths
 def resource_dir():
+    # 热更新：代码从更新包加载时，网页也用更新包里的（和代码在同一个文件夹）
+    here = os.path.dirname(os.path.abspath(__file__))
+    if os.path.isdir(os.path.join(here, 'web')):
+        return here
     if getattr(sys, 'frozen', False):
         return os.path.join(sys._MEIPASS, 'svwb_skinswap')
-    return os.path.dirname(os.path.abspath(__file__))
+    return here
 
 
 def app_dir():
@@ -209,6 +214,7 @@ class Backend:
         except Exception:
             self.launcher = None
         self.whats_new = None       # 刚升级过：这次要弹出的更新公告
+        self._patch_need_full = ''  # 更新包装不上（需要完整安装包）的版本号：之后改走完整更新
         if not demo and os.name == 'nt':
             threading.Thread(target=self._check_env, daemon=True).start()
         threading.Thread(target=self._watch_game, daemon=True).start()
@@ -617,7 +623,8 @@ class Backend:
                 'envProblem': dict(self.env_problem) if self.env_problem else None,
                 'foreign': dict(self.foreign_info) if self.foreign_info else None,
                 'appUpdate': dict(self.app_update or {}, checking=self.app_update_checking, current=VERSION,
-                                  canInstall=self.can_install()[0], installWhy=self.can_install()[1]),
+                                  canInstall=self.can_install()[0], installWhy=self.can_install()[1],
+                                  mode=self.update_mode(), phone=self.is_phone()),
                 'fps': dict(self.fps, want=self.cfg.get('fps120')) if self.fps else None,
                 'intl': self.intl_info(),
                 'whatsNew': dict(self.whats_new) if self.whats_new else None,
@@ -649,32 +656,49 @@ class Backend:
             self.log(f'检测到游戏的资源索引被重置（游戏会要求重新下载约 {info.get("needGb", 0)} GB）。'
                      + ('缓存文件都还在，点顶部的“一键恢复”即可。' if info.get('canRestore') else '没有找到可用的备份。'), 'error')
 
-    def _set_foreign(self, found, skins=None):
+    def _set_foreign(self, found, skins=None, sw=None):
+        sw = sw or self.sw
+        if sw is not self.sw:
+            return                                    # 扫描期间换了目录：结果作废
         names = {s['id']: s['name'] for s in (skins if skins is not None else self.skins)}
         ids = []
         for _h, _n, sid in found:
             if sid and sid not in ids:
                 ids.append(sid)
         master = any(n == MASTER_NAME for _h, n, _s in found)
-        info = {'n': len(found), 'master': master,
+        info = {'n': len(found), 'master': master, 'dir': getattr(sw, 'persist', ''),
                 'skins': [f'{names.get(i, i)}(#{i})' for i in ids]} if found else None
+        mod_ids = set(ids)
         with self.lock:
             self.foreign_info = info
+            changed = False
+            for s in self.skins:                      # 列表卡片上的「Mod」标记
+                m = s['id'] in mod_ids
+                if bool(s.get('mod')) != m:
+                    s['mod'] = m
+                    changed = True
+            if changed:
+                self.skins_ver += 1
         if info:
             who = '、'.join(info['skins'][:12]) + ('…' if len(info['skins']) > 12 else '')
             self.log(f'有 {len(found)} 个游戏文件被别的 Mod 改过（不是本工具改的）' + (f'，涉及主战者：{who}' if who else '')
-                     + ('，游戏主数据也被改过' if master else '') + '。工具里已按原版显示；点顶部的「一键还原原版」'
-                     '可以从官方资源服务器下载原版写回游戏。', 'warn')
+                     + ('，游戏主数据也被改过' if master else '') + '。列表和替换按 Mod 的版本来（卡片上标了「Mod」）；'
+                     '想换回原版可以点顶部的「一键还原原版」，从官方资源服务器下载原版写回游戏。', 'warn')
 
     def restore_foreign(self):
         self._require_game()
         self._require_idle()
         sw = self.sw
+        if sw.is_intl():
+            raise ApiError('国际服暂时不支持一键还原原版（下载不到国际服的原版文件）')
+        fi = self.foreign_info or {}
+        if fi.get('dir') and fi['dir'] != sw.persist:
+            raise ApiError('提示是上一个游戏目录的，请等这个目录检查完再点')
 
         def fn():
             done, fail = sw.restore_foreign(progress=self._progress)
             left = sw.foreign_scan()
-            self._set_foreign(left)
+            self._set_foreign(left, sw=sw)
             summary = f'已把 {done} 个被别的 Mod 改过的文件还原成官方原版'
             if fail:
                 summary += f'，{len(fail)} 个没能下载到原版（检查网络后再试）'
@@ -716,6 +740,7 @@ class Backend:
             self.sw = sw
             self.game_error = None
             self.health = None
+            self.foreign_info = None       # 「被别的 Mod 改过」的提示属于上一个目录，换目录就清掉（重新扫描后再出）
             self.cfg['game_dir'] = path
             kind = game_kind(path)
             if kind:
@@ -994,7 +1019,7 @@ class Backend:
                         found = None
                         self.log(f'检查游戏文件是否被别的 Mod 改过时出错：{ex}', 'debug')
                     if found is not None and sw is self.sw:
-                        self._set_foreign(found, skins)
+                        self._set_foreign(found, skins, sw)
                 try:
                     kept, lost = sw.grown_status()
                 except Exception as ex:
@@ -3096,11 +3121,30 @@ class Backend:
         threading.Thread(target=run, daemon=True).start()
         return self.state()
 
+    def is_phone(self):
+        return False                            # 手机版（svapp.py）改成 True
+
+    def update_mode(self):
+        """这次更新怎么装：'patch'（只下载热更新包，几 MB）/ 'full'（下载完整 exe）/ ''。"""
+        info = self.app_update or {}
+        if not info.get('newer'):
+            return ''
+        p = info.get('patch') or {}
+        if (p.get('sha256') and p.get('download') and hotpatch.root_dir()
+                and int(p.get('runtime') or 99) <= hotpatch.shell_runtime() and not self._patch_failed(info)):
+            return 'patch'
+        return 'full'
+
+    def _patch_failed(self, info):
+        return bool(self._patch_need_full) and self._patch_need_full == info.get('latest')
+
     def can_install(self):
         """能不能一键更新：返回 (能否, 不能的原因)。"""
         info = self.app_update or {}
         if not info.get('newer'):
             return False, '已是最新版本'
+        if self.update_mode() == 'patch':
+            return True, ''
         if not getattr(sys, 'frozen', False):
             return False, '从源码运行时不能自动更新'
         if not info.get('download'):
@@ -3108,10 +3152,13 @@ class Backend:
         return True, ''
 
     def install_update(self):
-        """下载新版 exe → 校验 → 旧 exe 改名成 .old（运行中的 exe 不能覆盖，但能改名）→ 新 exe 放到原来的名字 → 重启。"""
+        """下载新版 exe → 校验 → 旧 exe 改名成 .old（运行中的 exe 不能覆盖，但能改名）→ 新 exe 放到原来的名字 → 重启。
+        有热更新包、外壳也够用时，只下载更新包（hotpatch.py），装好后重启。"""
         ok, why = self.can_install()
         if not ok:
             raise ApiError(why)
+        if self.update_mode() == 'patch':
+            return self._install_patch()
         exe = sys.executable
         folder = os.path.dirname(exe)
         if not _writable(folder):
@@ -3145,6 +3192,47 @@ class Backend:
             return f'已更新到 v{ver}，正在重新打开…', {'restart': True, 'version': ver}
 
         return self._start_task('update', '更新工具', fn)
+
+    def _install_patch(self):
+        info = dict(self.app_update)
+        ver = info['latest']
+        p = info['patch']
+        self.log(f'开始下载新版本 v{ver} 的更新包（{(p.get("size") or 0) / 1048576:.1f} MB，只更新程序代码）', 'info')
+
+        def prog(done, total):
+            mb = done / 1048576
+            self._progress(done, total, f'{mb:.1f} / {total / 1048576:.1f} MB' if total else f'{mb:.1f} MB')
+
+        def fn():
+            root = hotpatch.root_dir()
+            os.makedirs(root, exist_ok=True)
+            tmp = os.path.join(root, 'download.zip')
+            updates.download_patch(info, tmp, f'Shadowverse-Toolbox/{VERSION}', prog)
+            self._progress(1, 1, '下载完成，正在安装…')
+            try:
+                hotpatch.install(tmp)
+            except hotpatch.NeedFullUpdate as ex:
+                with self.lock:
+                    self._patch_need_full = ver
+                more = '请到 GitHub 下载新版 APK 安装' if self.is_phone() else '请再点一次「更新」下载完整安装包'
+                raise RuntimeError(f'{ex}，这次没法只更新代码。{more}')
+            finally:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            self.log(f'已安装 v{ver} 的更新包（校验通过），正在重新打开工具…', 'ok')
+            threading.Thread(target=self._restart_for_patch, daemon=True).start()
+            return f'已更新到 v{ver}，正在重新打开…', {'restart': True, 'version': ver}
+
+        return self._start_task('update', '更新工具', fn)
+
+    def _restart_for_patch(self):
+        """装好更新包后重启：电脑版重新打开同一个 exe（启动时加载更新包），手机版由 svapp 换成重启 App。"""
+        if getattr(sys, 'frozen', False):
+            self._restart(sys.executable)
+        else:
+            self.log('从源码运行：请手动重新启动工具让更新生效', 'warn')
 
     def _restart(self, exe):
         """关掉本进程的 HTTP 服务（让出端口），启动新版 exe，然后退出。界面窗口会自己连上新版并刷新。"""
@@ -3758,6 +3846,22 @@ def relaunch_with_alt_tmp(argv=None):
         return False
 
 
+def log_hotpatch(backend):
+    """服务起来了：清掉热更新的启动计数，日志里说明用的是哪份代码（电脑版、手机版共用）。"""
+    try:
+        from . import hotpatch
+        hotpatch.boot_ok()
+        if hotpatch.active_version():
+            backend.log(f'代码来自热更新包 v{hotpatch.active_version()}'
+                        f'（安装包自带 v{os.environ.get("SVWB_BUILTIN_VERSION") or "?"}）', 'debug')
+        bad = hotpatch.last_disabled()
+        if bad:
+            backend.log(f'热更新包 v{bad.get("version")} 没能正常运行（{bad.get("disabled")}），已改用安装包自带的版本。'
+                        '可以重新检查更新，或下载完整安装包', 'warn')
+    except Exception as ex:
+        backend.log(f'热更新状态检查失败：{ex!r}', 'debug')
+
+
 def cleanup_old_exe():
     """删掉自动更新留下的旧版本（xxx.exe.old）和没下完的文件。旧进程可能还没完全退出，多试几次。"""
     exe = sys.executable
@@ -4014,6 +4118,7 @@ def main(argv=None):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     url = f'http://127.0.0.1:{port}/'
     backend.log(f'{APP_NAME} v{VERSION} 已启动' + ('（演示模式：不会写入游戏文件）' if args.demo else ''), 'info')
+    log_hotpatch(backend)
     if os.environ.get('SVWB_ALT_TMP'):
         backend.log(f'C 盘空间不够或组件没解压完整，这次把临时文件放到了 {os.environ["SVWB_ALT_TMP"]}（自动选的空间够的盘）', 'warn')
 
