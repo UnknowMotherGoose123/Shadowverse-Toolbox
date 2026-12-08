@@ -3091,7 +3091,7 @@ class SkinSwapper:
         pk = self.classic_pack
         donor_models = donor_models or {}
         frame_slots = frame_slots or {}
-        evo_voice_ok = {}                # {A: 语音包由一代生成}（双形态语音，只记有进化形态语音的主战者，见下面）
+        evo_voice_ok = self._classic_evo_vo = {}   # {A: 语音包由一代生成}（双形态语音，只记有进化形态语音的主战者，见下面）
         lsm = self._lsm()
         # 借用 Type=2 边框槽位时，顺便把通用普通战损背景图（100000_bg）拷过去以免露出原槽位联动背景
         bg100k = None
@@ -3396,7 +3396,8 @@ class SkinSwapper:
             return str(sid)
 
     # 二代台词标签 → 一代表情编号
-    CLASSIC_LABELS = {'hello': 1, 'thanks': 2, 'sorry': 3, 'good': 4, 'shock': 5, 'think': 6, 'excite': 8,
+    # good ↔ 一代 3 号、sorry ↔ 4 号：和 classic.VOICE_MAP 的 05_1/06_1 一致（照官方怀旧皮肤，见那里的说明）
+    CLASSIC_LABELS = {'hello': 1, 'thanks': 2, 'sorry': 4, 'good': 3, 'shock': 5, 'think': 6, 'excite': 8,
                       'lose1': 15, 'lose2': 16, 'extra1': 17, 'extra2': 18, 'extra3': 19}
 
     def _classic_labels(self, d, classic_done):
@@ -3427,6 +3428,50 @@ class SkinSwapper:
                 t = txt.get(str(eid)) or {}
                 put(f'ET_{lab}_{a}', t.get('chs') or t.get('cht') or t.get('jpn') or '')
                 put(f'ET_{lab}_{a}_ENG', t.get('eng') or t.get('jpn') or '')
+        return n
+
+    def _classic_evo_labels(self, d, classic_done):
+        """进化后字幕（2026-12-08，圣辉女剑士）：hotfix 的 OnEmote 补丁在主战者进化后把查字幕的皮肤 ID 加上
+        hotfix.ZEVO_LABEL_OFFSET，这里给有「进化后立绘」的一代主战者写好那组标签：先把最终的 ET_*_<A> 全部照抄一份
+        （普通换皮、Mod 写的也跟着走），语音包由一代生成时，有进化形态的那几句换成进化形态台词。返回改了几条。
+        要在所有台词标签都写完之后调用。"""
+        pk = self.classic_pack
+        if not pk or not classic_done or self.is_intl():
+            return 0
+        off = hotfix.ZEVO_LABEL_OFFSET
+        evo_ok = getattr(self, '_classic_evo_vo', None) or {}
+        yielded = getattr(self, '_classic_yield', None) or {}
+        n = 0
+        for x in classic_done:
+            a = str(x[0])
+            L = pk.leaders.get(str(x[1]))
+            if not L or not classic.has_evolved_look(L) or not a.isdigit():
+                continue
+            b = str(int(a) + off)
+            pat = re.compile(rf'^(ET_.+_){re.escape(a)}(_ENG)?$')
+            for key in [k for k in d if pat.match(k)]:
+                m = pat.match(key)
+                nk = f'{m.group(1)}{b}{m.group(2) or ""}'
+                r = list(d[key])
+                r[0] = nk
+                if nk not in d or list(d[nk]) != r:
+                    d[nk] = r
+                    n += 1
+            # 语音包让给普通换皮的（evo_ok 为 False）进化后播的还是普通语音，字幕就照抄普通的
+            if not evo_ok.get(a, 'voice' not in (yielded.get(a) or ())):
+                continue
+            tx = classic.evo_texts(L)
+            for lab, eid in self.CLASSIC_LABELS.items():
+                t = tx.get(str(eid))
+                if not t:
+                    continue
+                for key, val in ((f'ET_{lab}_{b}', t.get('chs') or t.get('cht') or t.get('jpn') or ''),
+                                 (f'ET_{lab}_{b}_ENG', t.get('eng') or t.get('jpn') or '')):
+                    if key in d and d[key][1] != val:
+                        r = list(d[key])
+                        r[1] = val
+                        d[key] = r
+                        n += 1
         return n
 
     # 乐园（3D 小人）可替换的部位槽位：槽位键、界面标签、对应的 master 表
@@ -3857,6 +3902,7 @@ class SkinSwapper:
                 nr[1] = str(new_name)
                 d[key] = nr
                 n += 1
+        n += self._classic_evo_labels(d, classic_done)
         if n:
             newlab = [d[k] for k in sorted(d, key=lambda s: s.encode('utf-16-be'))]
             mm.set_table('MasterTextLabel', newlab, high=True)
@@ -5095,7 +5141,7 @@ class SkinSwapper:
             # （刚加的功能，或游戏更新把代码文件换掉了）→ 进化后还是进化前的样子
             if self.state.get('classic') and self.classic_zevo_wanted(self.state.get('classic')) \
                     and self.zevo_applied() is False:
-                return True, '一代主战者进化后换立绘（圣辉女剑士进化后面罩抬起）需要改游戏代码，需要重新替换一次'
+                return True, '一代主战者进化后换立绘和字幕（圣辉女剑士进化后面罩抬起、字幕换成进化形态台词）需要改游戏代码，需要重新替换一次'
         if self.state.get('opp_evo') and not self.is_intl():
             # 2026-12-07 试过「对手进化也全屏」（hotfix._opp_evo_point，对手主战者出框全屏），用户实测有问题、要求改回游戏原版
             # （对手只在头像框里播）：打过的那次替换记录里有这个补丁点，重新替换时按记录还原、不再打

@@ -10,7 +10,7 @@ import re
 import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.08-6'     # 生成算法有变化时改这里，让结果缓存失效（12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
+ALGO_VER = 'classic-2026.12.08-7'     # 生成算法有变化时改这里，让结果缓存失效（12-08-7 称赞/道歉照官方怀旧皮肤对到一代 3/4 号（语音、动作、字幕一起换）；12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -477,7 +477,7 @@ def anim_source(wb_name, have, emote=None):
                 return name
     rules = [('idle_1p', 'idle'), ('idle_2p', 'idle'), ('00_idle', 'idle'), ('01_damage', 'damage'),
              ('02_lose_1', 'negative_2'), ('02_lose', 'negative'), ('03_hello', 'greet'), ('04_thanks', 'positive'),
-             ('05_good', 'positive_2'), ('06_sorry', 'negative'), ('07_shock', 'shock'), ('08_think', 'think'),
+             ('05_good', 'negative'), ('06_sorry', 'positive_2'), ('07_shock', 'shock'), ('08_think', 'think'),
              ('09_excite', 'extra_2'), ('10_extra', 'extra'), ('11_result_win_loop', 'idle'), ('11_result_win', 'positive_2'),
              ('12_result_lose', 'negative_2')]
     for pre, src in rules:
@@ -5776,7 +5776,11 @@ def frame_image_for(asset_name: str, cid: str):
 VOICE_MAP = {
     '01_1': [20], '01_2': [21, 20], '01_3': [22, 20], '01_4': [23, 21], '01_5': [24, 22],
     '02_1': [15], '02_2': [16, 15],
-    '03_1': [1], '04_1': [2], '05_1': [4], '06_1': [3], '07_1': [5], '08_1': [6], '09_1': [8],
+    # 称赞（05）↔ 一代 3 号「謝罪」、道歉（06）↔ 一代 4 号「賞賛」：照游戏官方的怀旧皮肤（100001 烈焰·琉璃、100002 叮当天使、
+    # 100003 路西法、100012 巴巴洛丝都是一代原声），它们的 05_1/06_1 语音时长分别等于一代 3、4 号，ET_good/ET_sorry 字幕也是一代 3、4 号
+    # 的台词。以前按名字对成 05→4、06→3，放在怀旧皮肤上时字幕和官方对调；游戏主数据被换回官方时字幕和语音也对不上
+    # （2026-12-08 用户：「巴巴洛丝主战者语音字幕不对」）。动作（anim_source）也按这里取，三样一起换
+    '03_1': [1], '04_1': [2], '05_1': [3], '06_1': [4], '07_1': [5], '08_1': [6], '09_1': [8],
     '10_1': [17], '10_2': [18, 17], '10_3': [19, 17],
     # 胜利（11_result_win）：一代的胜利台词没写进台词表（没有文字），是 14 号语音（用户确认巴巴洛丝的胜利台词是「真不愧是我」；
     # 圣辉女剑士 3917 的写法「普通:进化」里 14 号和败北/投降一样两种形态都有，12、13 号只有普通形态 → 14 号是进化后也会说的胜利）。
@@ -5794,7 +5798,8 @@ VOICE_MAP = {
 # AudioManager.GetIDFromString(名字) 算出 Wwise ID 直接播（语音组 2 不走任何名单，也不按编号重拼）。
 # 所以：语音包银行里加新事件 Play_dx_btl_<ID>_NN_k_evol（复制出新的动作和声音对象，声音挂在原声音同一个混音器下，媒体换成进化形态），
 # 进化后版本动作（*_evol，见 add_evolved_variants）里的语音事件改名成 1_JP/dx_btl_<ID>_NN_k_evol_jpn（inject_wb_events）。
-# 字幕做不到：BattleEmoteNotification.GetEmoteText 按表情类型拼 ET_<类型>_<皮肤ID> 查文字，和进化与否无关（要改游戏代码）。
+# 字幕：BattleEmoteNotification.GetEmoteText 按表情类型拼 ET_<类型>_<皮肤ID> 查文字，和进化与否无关。hotfix 的 OnEmote 补丁
+# 进化后把皮肤 ID 加上 ZEVO_LABEL_OFFSET 再查，core._classic_evo_labels 写那组标签（进化形态文字用 evo_texts）。
 EVO_VOICE_ZIP = 'classic_evo_voice.zip'
 _EVO_VOICE_INDEX = None
 
@@ -5848,6 +5853,15 @@ def evo_voices(leader):
     have = leader.get('voices') or {}
     return {eid: x['file'] for eid, x in ent.items()
             if dual.get(eid) and x.get('voice_id') == dual[eid] and str(have.get(eid) or '').lower().endswith('.acb')}
+
+
+def evo_texts(leader):
+    """{表情编号(str): {chs, cht, jpn, …}}：evo_voices 里那几句的进化形态台词文字（进化后字幕，core._classic_evo_labels 用）。"""
+    ev = evo_voices(leader)
+    if not ev:
+        return {}
+    tx = (_evo_voice_index().get(str(leader.get('id'))) or {}).get('text') or {}
+    return {e: tx[e] for e in ev if tx.get(e)}
 
 
 def evo_voice_keys(leader):

@@ -1760,13 +1760,113 @@ def _zevo_bodies(a):
     chk1 = b'\x09\x72' + ev + b'\x6f' + T(contains[0]) + b'\x2d' + bytes([len(chk2)])        # cur.Contains("10_extra") 是 → DO
     snippet = chk1 + chk2 + do
     blob = _rewrite_il(a, rva, {sites[0]: snippet}, extra_stack=1)
-    return [(row, rva, blob)]
+    out = [(row, rva, blob)]
+    em = _zemote_body(a, contains[0], strs[ZEVO_SUFFIX])
+    if em:
+        out.append(em)
+    return out
+
+
+# 进化后字幕（2026-12-08 用户：「圣辉女剑士进化后的字幕有问题」）：双形态语音进化后播进化形态台词，字幕却还是普通形态的。
+# 字幕是 BattleView.OnEmote 里 ShowEmoteText(位置, 表情类型, 皮肤ID) → BattleEmoteNotification.GetEmoteText 按
+# "ET_{类型}_{皮肤ID}" 查的，和进化与否无关。改 OnEmote：取到皮肤 ID（stloc.0 我方 / stloc.1 对方）之后插入
+#     if (XxxLeaderView._spineObject != null && _spineObject.GetCurrentAnimationName().Contains("_evol")) 皮肤ID += ZEVO_LABEL_OFFSET;
+# 进化后主战者一直播 *_evol 动作（见上面 PlayAnimationMix 补丁；OnEmote 先调 PlayEmoteMotion，待机也是 00_idle_evol），
+# 所以和语音的进化形态同步。这个皮肤 ID 只用来查字幕；工具给装了进化后立绘的一代主战者写好 ET_*_<皮肤ID + 偏移>
+# （core._classic_evo_labels）。别的主战者骨骼里没有 *_evol 动作，行为完全不变。认不出 OnEmote 就只打立绘那半。
+ZEMOTE_TYPE = ('Wizard2.View', 'BattleView')
+ZEMOTE_METHOD = 'OnEmote'
+ZEVO_LABEL_OFFSET = 1000000000      # 进化后字幕的皮肤 ID 偏移（core 写标签时用同一个值）
+
+
+def _zemote_row(a):
+    """BattleView.OnEmote 的 (MethodDef 行, 当前 RVA)；找不到或不唯一返回 None。"""
+    hits = [(r, rva) for r, (nm, rva) in a.methods_of(*ZEMOTE_TYPE).items() if nm == ZEMOTE_METHOD and rva]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _zemote_body(a, contains_tok, evol_tok):
+    """进化后字幕补丁的 (MethodDef 行, 原 RVA, 新方法体)；认不出代码（游戏更新了、已经打过）返回 None。"""
+    hit = _zemote_row(a)
+    if not hit:
+        return None
+    row, rva = hit
+    try:
+        m = _parse_method_blob(a, rva)
+        ins = _decode_il(m['code'])
+    except HotfixError:
+        return None
+    if m['is_tiny'] or m['eh']:
+        return None
+    names = {}
+    for x in ins:
+        if x[1][:1] in (b'\x28', b'\x6f') and len(x[1]) == 5:
+            tok = struct.unpack_from('<I', x[1], 1)[0]
+            if tok >> 24 == 0x06:
+                names[tok] = a.method(tok & 0xFFFFFF)[0]
+    by_name = {v: k for k, v in names.items()}
+    views = (by_name.get('get_AllyLeaderView'), by_name.get('get_OppoLeaderView'))
+    skin = by_name.get('get_LeaderSkinId')
+    lv = a.methods_of('Wizard2.View', 'BattleLeaderView')
+    sp = a.methods_of(*ZEVO_TYPE)
+    idle = [rv for _r, (nm, rv) in lv.items() if nm == 'get_IsIdleMotion' and rv]
+    gcan = [r for r, (nm, rv) in sp.items() if nm == 'GetCurrentAnimationName' and rv]
+    if not (all(views) and skin and len(idle) == 1 and len(gcan) == 1):
+        return None
+    # BattleLeaderView._spineObject：从 get_IsIdleMotion 开头的 ldarg.0; ldfld 取字段令牌，核对名字
+    try:
+        ii = _decode_il(_parse_method_blob(a, idle[0])['code'])
+    except HotfixError:
+        return None
+    if len(ii) < 2 or ii[0][1] != b'\x02' or ii[1][1][:1] != b'\x7b':
+        return None
+    fld = struct.unpack_from('<I', ii[1][1], 1)[0]
+    if fld >> 24 != 0x04 or a.field(fld & 0xFFFFFF)[0] != '_spineObject':
+        return None
+    T = lambda t: struct.pack('<I', t)                                       # noqa: E731
+    # 认原代码：call get_XxxLeaderView … callvirt get_LeaderSkinId; stloc.k，我方 k=0、对方 k=1，各一处
+    sites = {}
+    view_of = None
+    for j, x in enumerate(ins):
+        if x[1][:1] == b'\x28' and len(x[1]) == 5 and struct.unpack_from('<I', x[1], 1)[0] in views:
+            view_of = struct.unpack_from('<I', x[1], 1)[0]
+        if (x[1] == b'\x6f' + T(skin) and j + 2 < len(ins) and ins[j + 1][1] in (b'\x0a', b'\x0b')
+                and view_of is not None):
+            k = ins[j + 1][1][0] - 0x0a
+            if (k == 0) != (view_of == views[0]) or k in sites:
+                return None
+            sites[k] = (ins[j + 2][0], view_of)
+    if sorted(sites) != [0, 1] or any(x[1] == b'\x72' + T(evol_tok) for x in ins):
+        return None
+    patches = {}
+    for k, (off, view) in sites.items():
+        body = bytes([0x06 + k]) + b'\x20' + T(ZEVO_LABEL_OFFSET) + b'\x58' + bytes([0x0a + k])   # 皮肤ID += 偏移
+        chk = (b'\x6f' + T(0x06000000 | gcan[0]) + b'\x72' + T(evol_tok)                          # .GetCurrentAnimationName()
+               + b'\x6f' + T(contains_tok) + b'\x2c' + bytes([len(body)]))                         # .Contains("_evol") 否 → SKIP
+        pre = (b'\x02\x28' + T(view) + b'\x7b' + T(fld)                                          # this.XxxLeaderView._spineObject
+               + b'\x25\x2d\x03\x26\x2b' + bytes([len(chk + body)]))                               # null → pop; SKIP
+        patches[off] = pre + chk + body
+    try:
+        return row, rva, _rewrite_il(a, rva, patches, extra_stack=2)
+    except HotfixError:
+        return None
 
 
 def _zevo_in(a, info):
-    """尾部记录里有没有「进化后立绘」补丁那一条。"""
+    """尾部记录里有没有「进化后立绘」补丁那一条（游戏代码认得出 OnEmote 时，进化后字幕那条也要在）。"""
     hit = _zevo_row(a)
-    return bool(info and hit and any(row == hit[0] for row, _o, _n in info['entries']))
+    if not (info and hit):
+        return False
+    rows = {row for row, _o, _n in info['entries']}
+    if hit[0] not in rows:
+        return False
+    em = _zemote_row(a)
+    if not em or em[0] in rows:
+        return True
+    # 旧版补丁只有立绘那条：认得出 OnEmote 原代码就算没打全（要重打）；认不出就是本来打不上，不算缺
+    contains = a.memberref_toks('System', 'String', 'Contains', b'\x20\x01\x02\x0e')
+    strs = _us_tokens(a, (ZEVO_SUFFIX,))
+    return not (contains and strs and _zemote_body(a, contains[0], strs[ZEVO_SUFFIX]))
 
 
 def _evo_apply_raw(raw, ids, diag=False, zevo=False):
