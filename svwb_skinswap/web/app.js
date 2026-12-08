@@ -1980,11 +1980,12 @@ function renderClassicBar(st) {
   const pk = st.classic && st.classic.pack;
   if (!pk) sum.textContent = '把怀旧服（初代）的主战者放进二代使用（先导入数据包）';
   else if (!sel.length && !done.length) sum.textContent = `数据包里有 ${pk.count} 个一代主战者`;
+  else if (pairKey(sel) === pairKey(done) && !classicAdjSame(st)) sum.innerHTML = `<span class="on">${sel.length} 个</span> · 位置调整有改动，点「一键替换」生效`;
   else if (pairKey(sel) === pairKey(done)) sum.innerHTML = `<span class="on">${sel.length} 个已生效</span>`;
   else if (!sel.length) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原样';
   else sum.innerHTML = `<span class="on">已选 ${sel.length} 个</span> · 点「一键替换」生效`;
   $('#btnClassic').disabled = !st.game.ok || !!st.task;
-  $('#dotClassic').hidden = pairKey(sel) === pairKey(done);
+  $('#dotClassic').hidden = pairKey(sel) === pairKey(done) && classicAdjSame(st);    // 位置调整改了也标红点（2026-12-08）
   if (S.tab === 'classic' && S.classicPackSeen !== JSON.stringify(pk)) openClassic();
 }
 
@@ -2033,6 +2034,7 @@ async function openClassic() {
   const cls = [...new Map(S.classic.map((L) => [L.cls, L.clsName])).entries()].sort((a, b) => a[0] - b[0]);
   sel.innerHTML = '<option value="">全部职业</option>' + cls.map(([c, n]) => `<option value="${c}">${esc(n)}</option>`).join('');
   renderClassic();
+  setClassicPage(S.classicPage || 'pick');            // 重新打开时停在上次的分页（位置调整 2026-12-08）
 }
 
 function renderClassic() {
@@ -2124,6 +2126,176 @@ function renderClassic() {
 
 async function saveClassic() {
   try { onState(await api('/api/classic/plan', { pairs: S.classicSel })); } catch (e) { fail(e); }
+}
+
+/* ---- 一代主战者「位置调整」分页（2026-12-08 用户：「在一代主战者的那个页面加一个分页面，可以自己调主战者的入场立绘和
+   主战者头像在框内位置，并且要提供预览图」）。每位一代主战者、战斗头像框 / 入场立绘各一套：左右、上下（单位 = 头高，
+   上为正）、大小（倍数，以头为中心）。后端 classic.place_params 按同样的数值摆骨骼，预览图 /api/classic/preview 现画。 */
+const ADJ_KINDS = [
+  { k: 'class', name: '战斗头像框', sub: '对战里的主战者头像（黄圈内能看到）' },
+  { k: 'vs', name: '入场立绘', sub: '匹配 / 对战开场的大立绘（黄线右边和上边看不到）' },
+];
+const ADJ_ROWS = [
+  { f: 'x', label: '左右', min: -2, max: 2, nmin: -3, nmax: 3, tip: '正数往右、负数往左，单位是二代皮肤的头高' },
+  { f: 'y', label: '上下', min: -2, max: 2, nmin: -3, nmax: 3, tip: '正数往上、负数往下，单位是二代皮肤的头高' },
+  { f: 's', label: '大小', min: 0.5, max: 2, nmin: 0.3, nmax: 3, tip: '缩放倍数，以头部为中心放大缩小（1 = 自动摆放的大小）' },
+];
+function adjVal(v) { return { x: +(v && v.x) || 0, y: +(v && v.y) || 0, s: v && v.s != null && isFinite(+v.s) ? +v.s : 1 }; }
+function adjIsDef(v) { return Math.abs(v.x) < 5e-4 && Math.abs(v.y) < 5e-4 && Math.abs(v.s - 1) < 5e-4; }
+function adjSaved(cid) { return (((S.state || {}).classic || {}).adjust || {})[cid] || {}; }
+function adjApplied(cid) { return (((S.state || {}).classic || {}).adjustApplied || {})[cid] || {}; }
+function classicAdjSame(st) {
+  // 方案里用到的一代主战者：保存的调整和已替换进游戏的一样（不一样时一代页标红点）
+  const c = (st && st.classic) || {};
+  const used = new Set(classicPlan(st).map((p) => p.source));
+  const pick = (m) => JSON.stringify(Object.keys(m || {}).filter((k) => used.has(k)).sort().map((k) => [k, m[k]]));
+  return pick(c.adjust) === pick(c.adjustApplied);
+}
+
+function setClassicPage(p) {
+  S.classicPage = p;
+  $('#classicBody').classList.toggle('adj-mode', p === 'adj');
+  document.querySelectorAll('#classicSeg [data-cpage]').forEach((b) => b.classList.toggle('on', b.dataset.cpage === p));
+  const pk = S.state && S.state.classic && S.state.classic.pack;
+  $('#classicClear').hidden = !pk || p === 'adj';
+  if (p === 'adj') {
+    if (!S.classicAdjId) {                  // 默认选已替换的第一位，没有就选方案里的第一位
+      const first = ((((S.state || {}).classic || {}).applied) || []).concat(S.classicSel || [])
+        .map((x) => x.source).find((id) => (S.classicById || {})[id]);
+      if (first) classicAdjSelect(first);
+    }
+    renderClassicAdjGrid();
+    renderClassicAdjPanel(false);
+  }
+}
+
+function classicAdjSelect(cid) {
+  classicAdjFlush();
+  S.classicAdjId = cid;
+  const sv = adjSaved(cid);
+  S.classicAdjVal = { class: adjVal(sv.class), vs: adjVal(sv.vs) };
+  renderClassicAdjPanel(true);
+}
+
+function renderClassicAdjGrid() {
+  const grid = $('#classicAdjGrid');
+  if (!grid) return;
+  const q = $('#classicAdjSearch').value.trim();
+  const onlyUsed = $('#classicAdjUsed').checked;
+  const used = new Set((S.classicSel || []).map((p) => p.source));
+  // 已经替换进游戏的排最前、标「已替换」，可以直接点选（2026-12-08 用户：「位置调整要能主动选择已经替换的主战者」）
+  const onSkin = {};
+  for (const p of (((S.state || {}).classic || {}).applied || [])) (onSkin[p.source] = onSkin[p.source] || []).push(p.target);
+  const done = (id) => !!onSkin[id];
+  const adj = ((S.state || {}).classic || {}).adjust || {};
+  let list = (S.classic || []).filter((L) => (!onlyUsed || used.has(L.id) || done(L.id)) && (!q || L.name.includes(q) || L.nameJp.includes(q) || L.id.includes(q)));
+  list = list.filter((L) => done(L.id)).concat(list.filter((L) => !done(L.id) && used.has(L.id)), list.filter((L) => !done(L.id) && !used.has(L.id)));
+  const where = (id) => done(id) ? ' · 已替换在 ' + onSkin[id].map(wbName).join('、') + ' 上' : '';
+  const top = grid.scrollTop;
+  grid.innerHTML = list.length ? list.map((L) => `<button type="button" class="home-tile${S.classicAdjId === L.id ? ' is-b' : ''}" data-id="${L.id}" title="${esc(L.name + ' · ' + L.clsName + where(L.id) + (used.has(L.id) ? ' · 在方案里' : '') + (adj[L.id] ? ' · 调整过位置' : ''))}">
+      <img src="/classic/head/${L.id}.webp" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${done(L.id) ? '<i class="face-mark frame-ok">已替换</i>' : adj[L.id] ? '<i class="face-mark frame-ok">已调整</i>' : used.has(L.id) ? '<i class="face-mark">方案中</i>' : ''}<span>${esc(L.name)}</span></button>`).join('')
+    : `<div class="plan-empty">${onlyUsed ? '还没有替换过一代主战者、方案里也没有，先到「选择主战者」里加入，或取消「只看已替换和方案里的」' : '没有找到这个主战者'}</div>`;
+  grid.scrollTop = top;
+  $('#classicAdjCount').textContent = `一代主战者 ${list.length} 个（已替换 ${Object.keys(onSkin).length} 个，方案里 ${used.size} 个）`;
+}
+
+function classicAdjStateText(cid) {
+  if (S.classicAdjTimer) return '正在保存…';
+  const used = (S.classicSel || []).some((p) => p.source === cid);
+  const saved = adjSaved(cid), applied = adjApplied(cid);
+  const any = Object.keys(saved).length > 0;
+  if (!used) return any ? '已保存。这位不在方案里：到「选择主战者」里加入方案后，替换时才会用上' : '这位不在方案里：调好后到「选择主战者」里加入方案';
+  if (JSON.stringify(saved) === JSON.stringify(applied)) return any ? '调整已生效' : '自动摆放（没有调整）';
+  return '已保存 · 点「一键替换」生效';
+}
+
+function renderClassicAdjPanel(rebuild) {
+  const cid = S.classicAdjId;
+  const L = cid && (S.classicById || {})[cid];
+  const av = $('#classicAdjAv');
+  if (!L) {
+    $('#classicAdjName').textContent = '先在下面选一位一代主战者';
+    $('#classicAdjState').textContent = '方案里在用的排在最前面';
+    av.hidden = true;
+    $('#classicAdjCards').innerHTML = '';
+    return;
+  }
+  $('#classicAdjName').textContent = `${L.name} · ${L.clsName}`;
+  $('#classicAdjState').textContent = classicAdjStateText(cid);
+  if (av.getAttribute('src') !== `/classic/head/${cid}.webp`) { av.hidden = false; av.onerror = () => { av.hidden = true; }; av.src = `/classic/head/${cid}.webp`; }
+  if (!rebuild && $('#classicAdjCards').dataset.cid === cid) return;
+  const noBase = !(L.imgs || []).includes('base');
+  $('#classicAdjCards').dataset.cid = cid;
+  $('#classicAdjCards').innerHTML = ADJ_KINDS.map((K) => {
+    const v = S.classicAdjVal[K.k];
+    return `<div class="adj-card" data-kind="${K.k}">
+      <div class="adj-title">${K.name}<small>${K.sub}</small></div>
+      <div class="adj-pv">${noBase ? '<div class="adj-empty">这位没有全身立绘，无法预览（调整照样生效）</div>' : '<img alt="预览">'}</div>
+      ${ADJ_ROWS.map((R) => `<div class="adj-row" title="${esc(R.tip)}"><span>${R.label}</span>
+        <input type="range" data-f="${R.f}" min="${R.min}" max="${R.max}" step="0.01" value="${v[R.f]}">
+        <input type="number" data-f="${R.f}" min="${R.nmin}" max="${R.nmax}" step="0.01" value="${v[R.f].toFixed(2)}"></div>`).join('')}
+      <div class="adj-acts"><span class="adj-hint"></span><button type="button" class="btn btn-ghost btn-sm" data-adj-reset>恢复默认</button></div>
+    </div>`;
+  }).join('');
+  ADJ_KINDS.forEach((K) => { classicAdjSync(K.k); classicAdjPreview(K.k, 0); });
+}
+
+function classicAdjSync(kind) {
+  // 滑块、数字、提示跟着当前值走（不重建控件，拖动时不丢焦点）
+  const card = document.querySelector(`#classicAdjCards .adj-card[data-kind="${kind}"]`);
+  if (!card) return;
+  const v = S.classicAdjVal[kind];
+  card.querySelectorAll('input[data-f]').forEach((el) => {
+    if (document.activeElement === el && el.type === 'number') return;
+    el.value = el.type === 'number' ? v[el.dataset.f].toFixed(2) : v[el.dataset.f];
+  });
+  card.querySelector('.adj-hint').textContent = adjIsDef(v) ? '自动摆放' : '已调整';
+}
+
+function classicAdjPreview(kind, delay = 140) {
+  S.classicAdjPv = S.classicAdjPv || {};
+  clearTimeout(S.classicAdjPv[kind]);
+  S.classicAdjPv[kind] = setTimeout(() => {
+    const cid = S.classicAdjId;
+    const card = document.querySelector(`#classicAdjCards .adj-card[data-kind="${kind}"]`);
+    const img = card && card.querySelector('.adj-pv img');
+    if (!img || !cid) return;
+    const v = S.classicAdjVal[kind];
+    const made = encodeURIComponent((((S.state || {}).classic || {}).pack || {}).made || '');
+    const url = `/api/classic/preview?id=${cid}&kind=${kind}&x=${v.x.toFixed(3)}&y=${v.y.toFixed(3)}&s=${v.s.toFixed(3)}&p=${made}`;
+    if (img.getAttribute('src') === url) return;
+    const box = img.parentNode;
+    box.classList.add('loading');
+    img.onload = () => box.classList.remove('loading');
+    img.onerror = () => { box.classList.remove('loading'); box.innerHTML = '<div class="adj-empty">预览生成失败（调整照样生效）</div>'; };
+    img.src = url;
+  }, delay);
+}
+
+function classicAdjChanged(kind) {
+  classicAdjSync(kind);
+  classicAdjPreview(kind);
+  clearTimeout(S.classicAdjTimer);
+  const cid = S.classicAdjId, val = JSON.parse(JSON.stringify(S.classicAdjVal));
+  S.classicAdjPending = { cid, val };
+  S.classicAdjTimer = setTimeout(() => classicAdjFlush(), 500);
+  $('#classicAdjState').textContent = '正在保存…';
+}
+
+async function classicAdjFlush() {
+  // 把还没保存的调整立刻存下（切换主战者、离开分页时也调用）
+  const p = S.classicAdjPending;
+  clearTimeout(S.classicAdjTimer);
+  S.classicAdjTimer = null;
+  S.classicAdjPending = null;
+  if (!p) return;
+  try {
+    onState(await api('/api/classic/adjust', { id: p.cid, adjust: p.val }));
+  } catch (e) { fail(e); }
+  if (S.classicPage === 'adj') {
+    renderClassicAdjGrid();
+    if (S.classicAdjId) $('#classicAdjState').textContent = classicAdjStateText(S.classicAdjId);
+  }
 }
 
 /* ------------------------------------------------------------------ 卡面互换 */
@@ -2600,7 +2772,7 @@ function renderVersion(st) {
     const manual = S.verManual;
     S.verSeen = u.time;
     S.verManual = false;
-    const where = isPhone() ? '点右上角「⋮」里的「检查更新」' : '点左上角的版本号';
+    const where = isPhone() ? '点右上角「⋮」里的「检查更新」' : '点左下角的版本号';
     if (u.newer) toast('warn', `发现新版本 v${u.latest}`, u.canInstall ? `${where}即可自动更新${u.mode === 'patch' ? '（只需下载几 MB 的更新包）' : ''}。` : `${where}打开下载页。`, 8000);
     // 手机上入口藏在「⋮」菜单里不好找：能一键安装时直接弹出更新窗口（每个版本只弹一次）
     if (u.newer && u.canInstall && isPhone() && !S.updating && localStorage.getItem('svAutoUpd') !== u.latest) {
@@ -2645,6 +2817,80 @@ function closeUpdate() { if (!S.updating) $('#updOverlay').hidden = true; }
 async function doInstall() {
   $('#updOverlay').hidden = true;
   try { onState(await api('/api/app_update/install', {})); } catch (e) { fail(e); }
+}
+
+/* ------------------------------------------------------------------ 从本地文件安装更新包
+   2026-12-08 用户：「以后你出的更新包要可以直接从文件夹拖到工具窗口范围内，拖进来之后直接加载更新」。
+   拖进窗口或点「从文件安装更新包」→ 把 zip 原样 POST 给后台（server.install_patch_file 检查版本/完整性），
+   装好后和在线更新一样由任务结果触发 showRestarting，等新版本起来自动刷新。 */
+const PATCH_MAX = 64 * 1048576;          // 和 server.Handler.UPLOAD_MAX 一致
+async function installPatchFile(f) {
+  if (!f) return;
+  if (!/\.zip$/i.test(f.name || '')) {
+    toast('warn', '这不是更新包', `更新包是 Shadowverse-Toolbox-v…-patch-r….zip，「${f.name}」不是。`, 7000);
+    return;
+  }
+  if (f.size > PATCH_MAX) {
+    toast('warn', '这不是更新包', `「${f.name}」有 ${(f.size / 1048576).toFixed(0)} MB，更新包只有几 MB。`, 7000);
+    return;
+  }
+  if (S.state && S.state.task) { toast('warn', '请稍候', `正在执行：${S.state.task.label}，完成后再装更新包`); return; }
+  const t = toast('info', '正在检查更新包…', f.name, 20000);
+  try {
+    const buf = await f.arrayBuffer().catch(() => { throw new Error('读取文件失败'); });
+    let res;
+    try {
+      res = await fetch('/api/app_update/install_file', {
+        method: 'POST', body: buf,
+        headers: { 'Content-Type': 'application/zip', 'X-File-Name': encodeURIComponent(f.name) },
+      });
+    } catch (e) { throw new Error('无法连接到工具后台，请确认程序仍在运行'); }
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* 非 JSON */ }
+    if (!res.ok) throw new Error((data && data.error) || `请求失败（${res.status}）`);
+    onState(data);                       // 后台开始安装：结果（成功→正在重新打开 / 失败原因）走任务结果提示
+  } catch (e) {
+    toast('err', '没有安装更新包', e.message || String(e), 9000);
+  } finally { if (t) t.remove(); }
+}
+function initPatchDrop() {
+  const mask = $('#dropMask');
+  let depth = 0;
+  const hasFiles = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  // 拖着的时候拿不到文件名，只能看类型：Windows 上 zip 是 application/x-zip-compressed，有时是空的（交给后台再判断）
+  const looksZip = (e) => {
+    const it = Array.from((e.dataTransfer && e.dataTransfer.items) || []).filter((x) => x.kind === 'file');
+    return it.length <= 1 && it.every((x) => !x.type || /zip|octet-stream/i.test(x.type));
+  };
+  const show = (on, e) => {
+    if (!on) { mask.hidden = true; return; }
+    const ok = looksZip(e);
+    mask.classList.toggle('bad', !ok);
+    $('#dropMaskText').textContent = ok ? '松开安装更新包' : '这里只能拖入工具的更新包';
+    $('#dropMaskSub').textContent = ok ? 'Shadowverse-Toolbox-v…-patch-r….zip，装好后自动重新打开' : '一次拖一个 .zip 更新包';
+    mask.hidden = false;
+  };
+  // 整个窗口都接：dragover/drop 必须 preventDefault，不然浏览器会直接打开/下载这个文件
+  window.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; show(true, e); });
+  window.addEventListener('dragover', (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  window.addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) show(false); });
+  window.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0; show(false);
+    const fs = Array.from(e.dataTransfer.files || []);
+    if (fs.length !== 1) { toast('warn', '一次只能拖一个更新包', '请只拖 Shadowverse-Toolbox-v…-patch-r….zip 这一个文件。', 6000); return; }
+    installPatchFile(fs[0]);
+  });
+  const pick = () => $('#patchFile').click();
+  $('#btnPatchFile').addEventListener('click', pick);
+  $('#btnPatchFilePhone').addEventListener('click', pick);
+  // 设置页里单独一个（2026-12-08 用户：「手机版拖不进去，所以得在设置里加一个单独的导入更新包按钮」）
+  $('#btnPatchFileSet').addEventListener('click', pick);
+  $('#patchFile').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0]; e.target.value = '';
+    if (f) installPatchFile(f);
+  });
 }
 function renderWhatsNew(st) {
   const w = st.whatsNew;
@@ -3061,6 +3307,7 @@ function bind() {
     api('/api/open', { what: 'release' }).catch(fail);
   });
   $('#updGo').addEventListener('click', doInstall);
+  initPatchDrop();
   $('#confirmNo').addEventListener('click', closeConfirm);
   $('#confirmYes').addEventListener('click', doRevert);
   $('#tabs').addEventListener('click', (e) => {
@@ -3226,6 +3473,41 @@ function bind() {
     try { onState(await api('/api/classic/remove_patch', { path: pt.path })); } catch (err) { fail(err); }
   });
   $('#classicClear').addEventListener('click', () => { S.classicSel = []; renderClassic(); saveClassic(); });
+  // 「位置调整」分页（2026-12-08）
+  $('#classicSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cpage]');
+    if (!b) return;
+    if (b.dataset.cpage !== 'adj') classicAdjFlush();
+    setClassicPage(b.dataset.cpage);
+  });
+  $('#classicAdjSearch').addEventListener('input', renderClassicAdjGrid);
+  $('#classicAdjUsed').addEventListener('change', renderClassicAdjGrid);
+  $('#classicAdjGrid').addEventListener('click', (e) => {
+    const t = e.target.closest('.home-tile');
+    if (!t) return;
+    classicAdjSelect(t.dataset.id);
+    renderClassicAdjGrid();
+    const panel = document.querySelector('.classic-adj-panel');
+    if (panel && panel.scrollIntoView && window.innerWidth <= 720) panel.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  });
+  $('#classicAdjCards').addEventListener('input', (e) => {
+    const el = e.target.closest('input[data-f]');
+    const card = el && el.closest('.adj-card');
+    if (!card || !S.classicAdjVal) return;
+    const kind = card.dataset.kind, f = el.dataset.f;
+    let x = parseFloat(el.value);
+    if (!isFinite(x)) return;                       // 数字框正在输入（比如只打了个负号）
+    x = Math.min(+el.max, Math.max(+el.min, x));
+    S.classicAdjVal[kind][f] = Math.round(x * 1000) / 1000;
+    classicAdjChanged(kind);
+  });
+  $('#classicAdjCards').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-adj-reset]');
+    const card = b && b.closest('.adj-card');
+    if (!card || !S.classicAdjVal) return;
+    S.classicAdjVal[card.dataset.kind] = { x: 0, y: 0, s: 1 };
+    classicAdjChanged(card.dataset.kind);
+  });
   $('#classicSearch').addEventListener('input', renderClassic);
   $('#classicWantFrame').addEventListener('change', (e) => {
     const pk = S.classicPick;

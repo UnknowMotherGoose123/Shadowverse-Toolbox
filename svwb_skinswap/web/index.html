@@ -98,6 +98,7 @@
       <button class="btn btn-ghost only-phone" id="btnHelp" type="button"><svg class="ico"><use href="#i-help"/></svg>使用说明</button>
       <button class="btn btn-ghost only-phone" id="btnDiag" type="button"><svg class="ico"><use href="#i-info"/></svg>诊断</button>
       <button class="btn btn-ghost only-phone" id="btnUpdatePhone" type="button"><svg class="ico"><use href="#i-refresh"/></svg><span id="btnUpdatePhoneText">检查更新</span></button>
+      <button class="btn btn-ghost only-phone" id="btnPatchFilePhone" type="button"><svg class="ico"><use href="#i-folder"/></svg>从文件安装更新包</button>
       <button class="btn btn-ghost only-phone" id="btnSettings" type="button"><svg class="ico"><use href="#i-gear"/></svg>设置</button>
     </div>
   </header>
@@ -124,6 +125,7 @@
       <button class="tab tab-settings" type="button" data-tab="settings"><svg class="ico"><use href="#i-sliders"/></svg><span class="tab-label">设置</span></button>
     </nav>
     <button class="side-ver" id="sideVer" type="button" title="检查 GitHub 上有没有新版本"><span class="ver-dot"></span><span id="sideVerText">v—</span></button>
+    <button class="side-ver side-patch" id="btnPatchFile" type="button" title="从文件安装更新包：选一个 Shadowverse-Toolbox-v…-patch-r….zip；也可以直接把它拖进工具窗口"><svg class="ico"><use href="#i-folder"/></svg><span class="side-patch-text">从文件安装更新包…</span></button>
   </aside>
   <div class="content">
   <!-- 手机竖屏：顶部固定显示当前替换方案和「应用」按钮（电脑上不显示） -->
@@ -230,6 +232,14 @@
     <section class="pane pane-settings" id="pane-settings" hidden aria-label="设置">
       <div class="settings-scroll">
         <h2 class="settings-title">设置</h2>
+
+        <div class="set-card">
+          <h3><svg class="ico"><use href="#i-refresh"/></svg>更新</h3>
+          <div class="set-row">
+            <div class="set-text"><b>导入更新包</b><small>选一个作者发的更新包（Shadowverse-Toolbox-v…-patch-r….zip）直接安装，装好后工具自动重开。电脑上也可以把它直接拖进工具窗口</small></div>
+            <button class="btn btn-sm btn-ghost" id="btnPatchFileSet" type="button"><svg class="ico"><use href="#i-folder"/></svg>选择更新包…</button>
+          </div>
+        </div>
 
         <div class="set-card">
           <h3><svg class="ico"><use href="#i-palette"/></svg>外观</h3>
@@ -456,8 +466,7 @@
         <button class="btn btn-danger-ghost" id="btnRevert" type="button"><svg class="ico"><use href="#i-undo"/></svg>全部还原</button>
         <button class="btn btn-ghost btn-sm stage-pick" id="btnPick" type="button" title="列出所有替换，只替换勾选的几项（其它的保持现在游戏里的样子，比一键替换快）"><svg class="ico"><use href="#i-check"/></svg>只替换选中的…</button>
         <p class="fineprint">只在你的电脑上生效，对手看到的仍是你实际装备的皮肤。替换或还原前请先完全退出游戏。</p>
-        <div class="ver-row"><span>当前版本</span><button id="verChip" class="ver-chip" type="button" title="检查 GitHub 上有没有新版本"><span class="ver-dot"></span><span id="verText">v—</span></button></div>
-      </div>
+        <div class="ver-row"><span>当前版本</span><button id="verChip" class="ver-chip" type="button" title="检查 GitHub 上有没有新版本"><span class="ver-dot"></span><span id="verText">v—</span></button></div>      </div>
 
     </aside>
   </main>
@@ -565,6 +574,10 @@
   </div>
 
   <!-- ================= 工具更新 ================= -->
+  <!-- 更新包拖进窗口直接安装（2026-12-08）：拖着文件经过窗口时盖一层提示 -->
+  <input type="file" id="patchFile" accept=".zip,application/zip,application/x-zip-compressed" hidden>
+  <div class="drop-mask" id="dropMask" hidden><div class="drop-box"><svg class="ico"><use href="#i-refresh"/></svg><b id="dropMaskText">松开安装更新包</b><span id="dropMaskSub">Shadowverse-Toolbox-v…-patch-r….zip</span></div></div>
+
   <div class="overlay" id="updOverlay" hidden>
     <div class="dialog dialog-update" role="dialog" aria-modal="true" aria-labelledby="updTitle">
       <div class="upd-icon"><svg class="ico"><use href="#i-refresh"/></svg></div>
@@ -966,6 +979,11 @@
       </div>
       <div class="classic-patches" id="classicPatches" hidden></div>
       <div id="classicBody" hidden>
+        <!-- 2026-12-08 用户：「在一代主战者的那个页面加一个分页面，可以自己调主战者的入场立绘和主战者头像在框内位置，并且要提供预览图」 -->
+        <div class="seg classic-seg" id="classicSeg" role="tablist" aria-label="一代主战者分页">
+          <button type="button" class="on" data-cpage="pick">选择主战者</button>
+          <button type="button" data-cpage="adj">位置调整</button>
+        </div>
         <div class="pick-card classic-pick">
           <div class="home-pick pick-row">
             <button type="button" class="home-slot pslot" id="classicSlotA" data-slot="a">
@@ -989,6 +1007,22 @@
           <span class="card-count" id="classicCount"></span>
         </div>
         <div class="home-grid classic-grid" id="classicGrid"></div>
+        <div class="classic-adj" id="classicAdj">
+          <div class="pick-card classic-adj-panel">
+            <div class="classic-adj-head">
+              <img alt="" class="cav" id="classicAdjAv" hidden>
+              <div><b id="classicAdjName">先在下面选一位一代主战者</b><small id="classicAdjState"></small></div>
+            </div>
+            <div class="classic-adj-cards" id="classicAdjCards"></div>
+            <div class="pp-note">预览用一代全身立绘按脸的位置换算，姿势和手里的道具可能和游戏里的待机动作略有不同，头的位置和大小以预览为准。黄线：头像框可见范围 / 入场立绘的画面上沿和右侧裁切线（右边不显示），虚线：屏幕中线，红框：二代皮肤头部的标准位置。改动自动保存，点「一键替换」生效。</div>
+          </div>
+          <div class="card-tools">
+            <input id="classicAdjSearch" type="text" placeholder="搜索名字 / 编号" spellcheck="false">
+            <label class="sleeve-anim-only"><input type="checkbox" id="classicAdjUsed"> 只看已替换和方案里的</label>
+            <span class="card-count" id="classicAdjCount"></span>
+          </div>
+          <div class="home-grid classic-grid classic-sv1" id="classicAdjGrid"></div>
+        </div>
       </div>
       <div class="dialog-actions">
         <button class="btn btn-ghost" id="classicClear" type="button">全部清空</button>

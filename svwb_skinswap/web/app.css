@@ -1228,6 +1228,35 @@ img { user-select: none; -webkit-user-drag: none; }
 .dialog-classic .pg-head { margin-bottom: 14px; }
 .classic-long { margin-top: -4px; }
 .dialog-classic .pick-card { margin-bottom: 12px; }
+/* 一代主战者「位置调整」分页（2026-12-08）：#classicBody.adj-mode 时只显示分页按钮和调整面板 */
+.classic-seg { margin-bottom: 12px; }
+#classicBody.adj-mode > :not(.classic-seg):not(.classic-adj) { display: none !important; }
+#classicBody:not(.adj-mode) > .classic-adj { display: none; }
+.classic-adj-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.classic-adj-head .cav { width: 40px; height: 40px; border-radius: 8px; object-fit: cover; background: rgba(0, 0, 0, .25); flex: none; }
+.classic-adj-head b { display: block; font-size: 15px; }
+.classic-adj-head small { display: block; color: var(--text2); font-size: 12.5px; margin-top: 2px; }
+.classic-adj-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.adj-card { border: 1px solid var(--line2); border-radius: 10px; padding: 10px; background: rgba(var(--fg-rgb), .02); min-width: 0; }
+.adj-card .adj-title { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; font-weight: 600; font-size: 13.5px; }
+.adj-card .adj-title small { color: var(--text2); font-weight: 400; font-size: 12px; }
+.adj-pv { position: relative; display: flex; justify-content: center; align-items: center; background: #34363e; border-radius: 8px; overflow: hidden; }
+.adj-pv img { display: block; width: 100%; height: auto; max-height: 340px; object-fit: contain; }
+.adj-pv.loading img { opacity: .6; }
+.adj-pv .adj-empty { padding: 40px 10px; color: var(--text2); font-size: 13px; }
+.adj-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) 64px; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--text2); }
+.adj-row input[type="range"] { width: 100%; accent-color: var(--violet); }
+.adj-row input[type="number"] { width: 64px; height: 28px; padding: 0 4px; border-radius: 6px; border: 1px solid var(--line2); background: var(--bg2); color: var(--text); font-size: 12.5px; text-align: right; }
+.adj-acts { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--text2); }
+.classic-adj .classic-adj-panel { margin-bottom: 12px; }
+#classicAdjGrid .home-tile.is-b { border-color: var(--violet); box-shadow: 0 0 0 1px var(--violet); }
+@media (max-width: 720px) {
+  .classic-adj-cards { grid-template-columns: 1fr; }
+  .adj-pv img { max-height: 300px; }
+  .adj-row { grid-template-columns: 34px minmax(0, 1fr) 58px; }
+  .adj-row input[type="range"] { height: 28px; }      /* 手指好拖 */
+  .adj-row input[type="number"] { width: 58px; }
+}
 .linkish { border: 0; background: none; padding: 4px 0; color: var(--text2); font-size: 13px; }
 .linkish:hover { color: var(--text); text-decoration: underline; }
 
@@ -1570,3 +1599,17 @@ img { user-select: none; -webkit-user-drag: none; }
 
 /* 被别的 Mod 改过的皮肤：卡片名字下面的「Mod」小标记（2026-12-07） */
 .skin .mod-tag { flex: none; display: inline-block; padding: 0 5px; border-radius: 5px; font-size: 10px; font-weight: 800; line-height: 16px; color: #1a1205; background: var(--gold); }
+
+/* 更新包拖进窗口：拖着文件经过时的整窗提示（2026-12-08）。pointer-events:none 让拖放事件照常落到页面上 */
+.drop-mask { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: 24px; pointer-events: none; background: rgba(var(--bg-rgb), .78); backdrop-filter: blur(6px); }
+.drop-mask[hidden] { display: none; }
+.drop-mask .drop-box { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 34px 48px; border: 2px dashed var(--gold); border-radius: 18px; text-align: center; }
+.drop-mask .drop-box .ico { width: 34px; height: 34px; color: var(--gold); }
+.drop-mask .drop-box b { font-size: 18px; }
+.drop-mask .drop-box span { font-size: 12px; color: var(--text3); }
+.drop-mask.bad .drop-box { border-color: var(--text3); }
+.drop-mask.bad .drop-box .ico { color: var(--text3); }
+/* 侧栏版本号下面的「从文件安装更新包…」（沿用 .side-ver 的样式，手机上跟着隐藏，手机用「⋮」菜单里的按钮） */
+.side-ver.side-patch { margin-top: 2px; padding-top: 6px; border-top: 0; }
+.side-ver.side-patch .ico { width: 14px; height: 14px; flex: none; }
+@media (min-width: 721px) and (max-width: 1180px) { .side-patch-text { display: none; } }

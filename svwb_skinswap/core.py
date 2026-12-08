@@ -250,6 +250,7 @@ FRAME_TYPE_ONLY = 2
 FRAME_ASSET = re.compile(r'^(UI/LeaderSkinFrame/utx_base_btl_(leader|evo_frame)_\d+(_|$)|'
                          r'Battle/Textures/LeaderSkin/Mask/utx_encampment_mask_\d+$)')
 FRAME_PARTS = ('battle_ui', 'evo_point')
+_UI_TPL_LOCK = threading.Lock()     # SkinSwapper._ui_frame_template（选择界面默认边框模板）在生成线程里求，加锁只求一次
 
 # 替换逻辑的版本：改法变了就加一，已替换过的方案会被提示/自动重新替换
 #   2：战斗边框/立绘摆放（只比主数据）
@@ -823,6 +824,9 @@ class SkinSwapper:
         self.classic_frames = True              # 一代主战者要不要连边框一起换（2026-12-04 用户要开关）
         # 每一组单独选：这些目标皮肤上的一代主战者不要边框（2026-12-04 用户：有边框的一代主战者可以选要不要边框）
         self.classic_noframe = set()
+        # 一代主战者位置调整：{一代 ID: {'class': {'x','y','s'}, 'vs': {...}}}，只存调过的（2026-12-08 用户：「可以自己调
+        # 主战者的入场立绘和主战者头像在框内位置」），见 classic.place_params
+        self.classic_adjust = {}
         # 每一组单独选：这些目标皮肤上的一代主战者进化时卡牌照二代原样放中间；其余放左上角（2026-12-05 用户要开关）
         self.classic_evo1 = set()
         self.swap_evo1 = set()      # 二代换皮里打开了「一代进化动画」的目标皮肤（按我装备的那个皮肤编号）
@@ -2109,12 +2113,16 @@ class SkinSwapper:
                 foil_scenes = ()
             has_master = MASTER_NAME in {n for n, _ in files.values()}
             evo_ids = self.evo1_ids(swaps, classic_done)
+            # 一代主战者「进化后立绘」（圣辉女剑士进化后面罩抬起，2026-12-08）：装了这种一代主战者才改游戏代码
+            zevo = self.classic_zevo_wanted(classic_done)
             diag = bool(self.diag_battle) and not self.is_intl()
             diag_off = not diag and not self.is_intl() and self.diag_applied()     # 关掉后要把打过的诊断补丁摘掉
-            want_code = ((card_code or home_voice or gold_code) and has_master) or foil_scenes or evo_ids or diag
+            want_code = ((card_code or home_voice or gold_code) and has_master) or foil_scenes or evo_ids or diag or zevo
             if want_code or (not self.is_intl() and self.park_rules()):
                 self._phone_seed(report)
-            if want_code or diag_off:
+            # 上次打过「进化后立绘」补丁、这次不要了（那位一代主战者换下来了）：也要走一遍把它摘掉
+            zevo_off = not zevo and not self.is_intl() and bool(self.state.get('classic_zevo'))
+            if want_code or diag_off or zevo_off:
                 # 卡面异画的人物动画按卡 ID 加载：改游戏代码让普通卡按主数据里的映射去找异画的动画；
                 # 主页插画的语音包按插画 ID 加载：同一张映射表，让没有语音的插画去加载来源插画的语音包；
                 # 暗金卡框：战场上只按 StyleId 查表改成带 CardId 校验，阻止未装备风格的普通卡变暗金框；
@@ -2127,7 +2135,7 @@ class SkinSwapper:
                     frame_gold=bool(gold_code and has_master),
                     foil_scenes=foil_scenes,
                     evo_ids=evo_ids,
-                    **({'diag': diag} if not self.is_intl() else {}),
+                    **({'diag': diag, 'zevo': zevo} if not self.is_intl() else {}),
                 )
                 for p, why in bad:
                     report.append(f'游戏代码：认不出 {p}（{why}），这份没改，卡面效果或主页语音可能不完整')
@@ -2152,6 +2160,8 @@ class SkinSwapper:
                         parts_desc.append(f'普卡显示为官方闪卡（仅生效于：{sc_txt}，不影响抽卡包）')
                     if evo_ids and wrote_evo:
                         parts_desc.append(f'{len(evo_ids)} 个主战者使用一代进化动画（进化卡牌放左上角）')
+                    if zevo and any(isinstance(it, dict) and it.get('zevo') for it in all_items):
+                        parts_desc.append('一代主战者进化后换成进化后的立绘')
                     if diag and wrote_evo:
                         parts_desc.append('诊断：开局被踢回标题时把原因写进游戏日志')
                     if parts_desc:
@@ -2217,6 +2227,7 @@ class SkinSwapper:
                           'hotfix': code_rec,
                           'foil_scenes': foil_scenes if code_rec else [],
                           'classic_evo1': evo_ids if code_rec else [],
+                          'classic_zevo': bool(zevo and code_rec),
                           'frame_gold': bool(self.frame_gold),
                           'frame_gold_cards': sorted(int(c) for c in self.frame_gold_cards),
                           'names': {str(k): str(v) for k, v in (self.names or {}).items()},
@@ -2227,6 +2238,10 @@ class SkinSwapper:
                           'classic': [list(x) for x in classic_done],
                           'classic_frames': bool(self.classic_frames),
                           'classic_noframe': self.classic_noframe_effective(classic_done),
+                          # 部分替换时没重做的（kept）还是上次的调整值
+                          'classic_adjust': {**{c: v for c, v in (prev.get('classic_adjust') or {}).items()
+                                                if c in {str(x[1]) for x in kept}},
+                                             **self.classic_adjust_effective([x for x in classic_done if x not in kept])},
                           'custom_cards': norm_custom_cards(
                               getattr(self, '_eff_custom_cards', None) if only is not None else self.custom_cards),
                           'stages': stagemod.norm_stages(
@@ -2881,6 +2896,26 @@ class SkinSwapper:
         pairs = self.classic if pairs is None else pairs
         return sorted({str(x[0]) for x in (pairs or []) if str(x[0]) in self.classic_noframe})
 
+    def classic_adjust_for(self, cid, kind):
+        """一代主战者 cid 在 kind（'class' 战斗模型 / 'vs' 入场立绘）上的位置调整，没调过返回 None（2026-12-08）。"""
+        return classic.norm_adjust(((self.classic_adjust or {}).get(str(cid)) or {}).get(kind))
+
+    def classic_adjust_effective(self, pairs=None):
+        """方案里用到的一代主战者的位置调整 {一代 ID: {kind: 调整}}（只含调过的），存进状态、判断要不要重新替换用。"""
+        pairs = self.classic if pairs is None else pairs
+        out = {}
+        for x in pairs or []:
+            cid = str(x[1])
+            one = {k: self.classic_adjust_for(cid, k) for k in ('class', 'vs')}
+            one = {k: v for k, v in one.items() if v}
+            if one:
+                out[cid] = one
+        return out
+
+    def applied_adjust(self):
+        """已经替换进游戏的一代主战者位置调整（旧版状态没有这一项 = 都没调过）。"""
+        return dict(self.state.get('classic_adjust') or {})
+
     def classic_evo1_ids(self, pairs=None):
         """进化时卡牌放左上角（游戏代码补丁 hotfix.evo）的目标皮肤编号：方案里打开了「一代进化动画」的一代主战者（默认关闭）。国际服没有这个补丁。"""
         if self.is_intl():
@@ -2892,6 +2927,30 @@ class SkinSwapper:
             if a in self.classic_evo1 and a.isdigit():
                 out.add(int(a))
         return sorted(out)
+
+    def classic_zevo_wanted(self, pairs=None):
+        """要不要打「一代主战者进化后立绘」代码补丁（hotfix._zevo_bodies，2026-12-08）：装的一代主战者里有台词表标了
+        is_evolve_skin=1 的（圣辉女剑士 3917：进化后面罩抬起来）。pairs = [(目标皮肤, 一代 ID)]；国际服没有这个补丁。"""
+        if self.is_intl():
+            return False
+        pairs = self.classic if pairs is None else pairs
+        if not pairs:
+            return False
+        try:
+            pk = self.classic_pack
+            return any(classic.has_evolved_look(pk.leaders.get(str(x[1]))) for x in pairs if len(x) > 1)
+        except Exception:
+            return False
+
+    def zevo_applied(self):
+        """游戏当前加载的那份代码里有没有「进化后立绘」补丁：True/False；读不到返回 None。"""
+        try:
+            sts = hotfix.status(self.data_dir)
+            act = hotfix._active_copy([st['path'] for st in sts])
+            st = next((x for x in sts if x['path'] == act), None)
+            return None if st is None or st.get('evo') == 'unknown' else bool(st.get('zevo'))
+        except Exception:
+            return None
 
     def diag_applied(self):
         """游戏当前加载的那份代码里有没有诊断补丁：True/False；读不到返回 None。"""
@@ -2922,6 +2981,46 @@ class SkinSwapper:
         if 'classic_evo1' not in st:
             return None
         return sorted(int(x) for x in st.get('classic_evo1') or [])
+
+    UI_FRAME_ASSETS = {'medal': 'UI/ClassChar/utx_btn_leader_skin_{}', 'icon': 'UI/ClassChar/utx_btn_class_leader_{}'}
+
+    def _ui_frame_template(self, rows, kind):
+        """二代默认的选择界面边框（kind='medal' 圆章盾形金框 / 'icon' 方形细金框）：取游戏里十几个普通皮肤
+        （SkinType 不是 1/2、BaseSkinId 为 0）的原版图（_read_orig，本工具改过的读备份），逐像素求共同部分，
+        见 classic.ui_frame_template。按主数据缓存；求不出返回 None。会在生成线程里调用，加锁。"""
+        mrow = rows.get(MASTER_NAME)
+        ck = (kind, mrow['h'] if mrow else '')
+        with _UI_TPL_LOCK:
+            cache = self.__dict__.setdefault('_ui_tpl_cache', {})
+            if ck in cache:
+                return cache[ck]
+            ims = []
+            try:
+                lsm = self._lsm(rows)
+                ids = sorted((sid for sid, r in lsm.items()
+                              if len(r) > 9 and r[6] not in SPECIAL_FRAME_TYPES and not r[9] and str(sid).isdigit()),
+                             key=int)
+                for sid in ids:
+                    if len(ims) >= 15:
+                        break
+                    row = rows.get(self.UI_FRAME_ASSETS[kind].format(sid))
+                    if row is None or not self._file_ok(row):
+                        continue
+                    try:
+                        raw = self._read_orig(row)
+                        env = UnityPy.load(raw) if raw else None
+                        tex = next((o for o in env.objects if o.type.name == 'Texture2D'), None) if env else None
+                        if tex is not None:
+                            ims.append(tex.read().image.convert('RGBA'))
+                    except Exception:
+                        continue
+                tpl = classic.ui_frame_template(ims)
+            except Exception:
+                tpl = None
+            if tpl is None:
+                self.log(f'选择界面边框：没求出二代默认{"圆章" if kind == "medal" else "方形头像"}边框（普通皮肤的图 {len(ims)} 张），一代主战者按旧画法')
+            cache[ck] = tpl
+            return tpl
 
     def classic_frame_targets(self, rows=None):
         """能挂一代重绘边框的二代皮肤：有专属边框（SkinType 1/2）、边框 ID 就是自己（BaseSkinId 为 0 或等于自己）、
@@ -2983,6 +3082,15 @@ class SkinSwapper:
             nm = classic.leader_name(L)
             names = sorted(n for n in rows if is_skin_asset(n, a))
             fid = frame_slots.get(a)
+            # 对战里会不会显示一代边框（_rewrite_master：挂了边框槽位，且普通换皮没在这个目标上设战斗界面/进化点/进化演出）
+            # → 选择界面圆章画同一套一代边框（frame_key），否则画二代默认框
+            medal_fk = (classic.frame_key(cid) if fid and fid != '100000' and not (
+                set((getattr(self, '_classic_yield', None) or {}).get(a, ())) & {'battle_ui', 'evo_point', 'evolve'})
+                else '')
+            if medal_fk == 'default':
+                # 没有专属边框（只用一代通用框）的一代主战者：选择界面用游戏默认边框
+                # （2026-12-08 用户：「替换后的主战者有自己的专属边框用专属的，没有的就用游戏默认边框」）
+                medal_fk = ''
             if fid:
                 extra = []
                 for fn in (f'UI/LeaderSkinFrame/utx_base_btl_leader_{fid}',
@@ -3035,6 +3143,21 @@ class SkinSwapper:
                     if mk_f:
                         kind = 'image'
                         mk_override = mk_f
+                elif na in (f'UI/ClassChar/utx_btn_leader_skin_{a}', f'UI/ClassChar/utx_btn_class_leader_{a}'):
+                    # 选择主战者 / 换皮肤列表里的圆章和方形头像（边框画在图里）：圆章在对战里挂一代边框时
+                    # （跟 _rewrite_master 改 SkinType 的条件一样）画同一套一代边框，否则二代默认框；方形头像一律二代默认框。
+                    # 新画法画不出来（比如游戏里普通皮肤太少、求不出默认框）就按旧画法
+                    kind = 'image'
+                    if 'leader_skin' in na:
+                        mk_new = classic.medal_maker(L, pk, medal_fk or None,
+                                                     lambda _r=rows: self._ui_frame_template(_r, 'medal'))
+                    else:
+                        mk_new = classic.class_icon_maker(L, pk, lambda _r=rows: self._ui_frame_template(_r, 'icon'))
+                    mk_old = classic.image_for(na, L, pk)
+
+                    def mk_override(tex, w, h, _n=mk_new, _o=mk_old):
+                        im = _n(tex, w, h)
+                        return im if im is not None or _o is None else _o(tex, w, h)
                 elif na.startswith(IMAGE_PREFIXES) and classic.image_for(na, L, pk):
                     kind = 'image'
                 if not kind:
@@ -3052,7 +3175,16 @@ class SkinSwapper:
                         donor = ''
                 key = hashlib.sha1('\0'.join([FIT_CACHE_VER, 'classic', classic.ALGO_VER, pk.ident, cid, a, na,
                                               dst['h'], str(dst['l']), donor, sha1(base) if base else '']
-                                             + (['grow-hq2'] if self.allow_grow else [])).encode()).hexdigest()
+                                             + (['grow-hq2'] if self.allow_grow else [])
+                                             # 位置调整（2026-12-08）：调过才进键，没调过的键和以前一样、旧缓存照用
+                                             + ([f'adj:{json.dumps(self.classic_adjust_for(cid, kind), sort_keys=True)}']
+                                                if kind in ('class', 'vs') and self.classic_adjust_for(cid, kind)
+                                                else [])
+                                             # 选择界面圆章/方形头像的边框（2026-12-08）：画法版本 + 用一代边框还是二代默认框
+                                             + ([f'{classic.UI_FRAME_VER}:{medal_fk if "leader_skin" in na else "icon"}']
+                                                if na in (f'UI/ClassChar/utx_btn_leader_skin_{a}',
+                                                          f'UI/ClassChar/utx_btn_class_leader_{a}')
+                                                else [])).encode()).hexdigest()
                 idx = len(jobs)
                 jobs.append((cid, nm, a, na, dst, kind, mk_override, base, head, key))
                 seq.append(('item', idx, None))
@@ -3075,7 +3207,7 @@ class SkinSwapper:
                     if kind in ('class', 'vs'):
                         out = classic.rewrite_spine_bundle(data_a, kind, L, pk, head,
                                                          budget=dst['l'] * (4 if self.allow_grow else 1),
-                                                         hq=self.allow_grow)
+                                                         hq=self.allow_grow, adjust=self.classic_adjust_for(cid, kind))
                         fitted = self._fit_bundle(out, dst['l'], na, notes, None, 0, 1)
                     elif kind == 'image':
                         # 放不进原文件时逐级退让：先降分辨率（显示大小不变），再降颜色精度
@@ -4866,6 +4998,8 @@ class SkinSwapper:
             return True, '工具更新了一代卡背的生成方式（修复动态卡背的黑斑和点卡背时游戏崩溃），需要重新替换一次'
         if self.state.get('classic') and self.applied_noframe() != self.classic_noframe_effective(self.state.get('classic')):
             return True, '一代主战者「带不带边框」的选择有变化'
+        if self.state.get('classic') and self.applied_adjust() != self.classic_adjust_effective(self.state.get('classic')):
+            return True, '一代主战者的位置调整有变化'
         if (self.is_intl() and (self.state.get('classic') or self.state.get('applied'))
                 and (self.state.get('lsm_cols') or 0) < LSM_COLS_FIX):
             return True, '工具修复了国际服读错主战者皮肤数据的问题（专属边框、豪华进化、一代边框会出错），需要重新替换一次'
@@ -4893,6 +5027,11 @@ class SkinSwapper:
             if have_diag is not None and have_diag != bool(self.diag_battle):
                 return True, ('打开了「诊断：记录开局被踢的原因」，需要重新替换一次' if self.diag_battle
                               else '关掉了「诊断：记录开局被踢的原因」，需要重新替换一次把诊断补丁去掉')
+            # 一代「进化后立绘」（2026-12-08）：装着圣辉女剑士这类一代主战者，游戏当前那份代码里却没有补丁
+            # （刚加的功能，或游戏更新把代码文件换掉了）→ 进化后还是进化前的样子
+            if self.state.get('classic') and self.classic_zevo_wanted(self.state.get('classic')) \
+                    and self.zevo_applied() is False:
+                return True, '一代主战者进化后换立绘（圣辉女剑士进化后面罩抬起）需要改游戏代码，需要重新替换一次'
         if self.state.get('opp_evo') and not self.is_intl():
             # 2026-12-07 试过「对手进化也全屏」（hotfix._opp_evo_point，对手主战者出框全屏），用户实测有问题、要求改回游戏原版
             # （对手只在头像框里播）：打过的那次替换记录里有这个补丁点，重新替换时按记录还原、不再打

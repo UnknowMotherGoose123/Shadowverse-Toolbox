@@ -578,6 +578,8 @@ class Backend:
                           or bool(self._classic_applied() and self.sw and not self.demo
                                   and self.sw.applied_noframe()
                                   != sorted(set(self._classic_noframe()) & {a for a, _c in self._classic_plan()}))
+                          or bool(self._classic_applied() and self.sw and not self.demo
+                                  and self.sw.applied_adjust() != self.sw.classic_adjust_effective(self._classic_plan()))
                           or bool(self.sw and not self.demo
                                   and (self.sw.applied_evo1() or []) != self.sw.evo1_ids(eng, self._classic_plan()))
                           or bool(self.sw and not self.demo and self.sw.logic_stale())),
@@ -873,7 +875,8 @@ class Backend:
     # ------------------------------------------------------------ 配置方案（保存/载入替换方案和设置）
     PROFILE_KEYS = ('swaps', 'home_swaps', 'sleeves', 'card_art', 'card_quiet', 'card_style', 'card_style_keepvoice',
                     'card_style_voice', 'card_faces', 'classic', 'fps120', 'auto_rescan', 'ui',
-                    'frame_gold_cards', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_evo1', 'swap_evo1')
+                    'frame_gold_cards', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_evo1', 'swap_evo1',
+                    'classic_adjust')
 
     def _profiles_path(self):
         return os.path.join(self.data_dir, 'profiles.json')
@@ -2002,6 +2005,50 @@ class Backend:
             return [a for a, _c in self._classic_plan()]
         return []
 
+    def _classic_adjust(self):
+        """一代主战者位置调整 {一代 ID: {'class'/'vs': {'x','y','s'}}}，只含调过的（2026-12-08 用户要「位置调整」分页）。"""
+        out = {}
+        for cid, one in (self.cfg.get('classic_adjust') or {}).items():
+            if not isinstance(one, dict):
+                continue
+            v = {k: classic.norm_adjust(one.get(k)) for k in ('class', 'vs')}
+            v = {k: x for k, x in v.items() if x}
+            if v:
+                out[str(cid)] = v
+        return out
+
+    def set_classic_adjust(self, cid, adj):
+        """保存一位一代主战者的位置调整（adj = {'class': {...}, 'vs': {...}}，缺的一项或默认值 = 不调整）。点「替换」生效。"""
+        pk = self._classic_pack()
+        cid = str(cid or '')
+        if not pk or cid not in pk.leaders:
+            raise ApiError('没有这位一代主战者')
+        if not isinstance(adj, dict):
+            raise ApiError('调整值格式不对')
+        v = {k: classic.norm_adjust(adj.get(k)) for k in ('class', 'vs')}
+        v = {k: x for k, x in v.items() if x}
+        with self.lock:
+            cur = self._classic_adjust()
+            if v:
+                cur[cid] = v
+            else:
+                cur.pop(cid, None)
+            if cur:
+                self.cfg['classic_adjust'] = cur
+            else:
+                self.cfg.pop('classic_adjust', None)       # 全部恢复默认就不留这一项（配置方案「当前」比较才对得上旧方案）
+            self._save_cfg()
+        self._sync_classic(self.sw)
+        return self.state()
+
+    def classic_preview(self, cid, kind, adj):
+        """位置调整预览图（JPEG 字节），adj 为 None = 自动摆放。没有立绘返回 None。"""
+        pk = self._classic_pack()
+        L = pk.leaders.get(str(cid)) if pk else None
+        if not L or kind not in ('class', 'vs'):
+            return None
+        return classic.preview_image(L, pk, kind, adj)
+
     def _swap_evo1(self):
         """二代换皮里打开了「一代进化动画」（进化卡牌放左上角）的目标皮肤，默认关闭（2026-12-05）。"""
         return [str(x) for x in self.cfg.get('swap_evo1') or []]
@@ -2036,6 +2083,7 @@ class Backend:
         sw.classic = self._classic_plan()
         sw.classic_frames = True                 # 全局开关不用了，改成每一组单独选（classic_noframe）
         sw.classic_noframe = set(self._classic_noframe())
+        sw.classic_adjust = self._classic_adjust()
         sw.classic_evo1 = set(self._classic_evo1())
         sw.swap_evo1 = set(self._swap_evo1())
         sw.sleeve1 = self._sleeve1_pack()
@@ -2160,6 +2208,8 @@ class Backend:
                 'applied': [{'target': a, 'source': c, 'frame': a not in nf_done,
                              'evo1': bool(e1_done is not None and a in e1_done)} for a, c in self._classic_applied()],
                 'evoSupported': not intl,
+                'adjust': self._classic_adjust(),
+                'adjustApplied': self.sw.applied_adjust() if self.sw and not self.demo else {},
                 'importing': bool(self.task and self.task.get('kind') == 'import')}
 
     def classic_payload(self):
@@ -3207,25 +3257,84 @@ class Backend:
             root = hotpatch.root_dir()
             os.makedirs(root, exist_ok=True)
             tmp = os.path.join(root, 'download.zip')
-            updates.download_patch(info, tmp, f'Shadowverse-Toolbox/{VERSION}', prog)
-            self._progress(1, 1, '下载完成，正在安装…')
             try:
-                hotpatch.install(tmp)
-            except hotpatch.NeedFullUpdate as ex:
-                with self.lock:
-                    self._patch_need_full = ver
-                more = '请到 GitHub 下载新版 APK 安装' if self.is_phone() else '请再点一次「更新」下载完整安装包'
-                raise RuntimeError(f'{ex}，这次没法只更新代码。{more}')
-            finally:
+                updates.download_patch(info, tmp, f'Shadowverse-Toolbox/{VERSION}', prog)
+            except BaseException:
                 try:
                     os.remove(tmp)
                 except OSError:
                     pass
-            self.log(f'已安装 v{ver} 的更新包（校验通过），正在重新打开工具…', 'ok')
-            threading.Thread(target=self._restart_for_patch, daemon=True).start()
-            return f'已更新到 v{ver}，正在重新打开…', {'restart': True, 'version': ver}
+                raise
+            self._progress(1, 1, '下载完成，正在安装…')
+            return self._finish_patch(tmp, ver)
 
         return self._start_task('update', '更新工具', fn)
+
+    def _finish_patch(self, tmp, ver, local=False):
+        """装更新包并重启（在线下载的和本地拖进来的共用，在任务线程里调用；tmp 装完删掉）。"""
+        try:
+            hotpatch.install(tmp)
+        except hotpatch.NeedFullUpdate as ex:
+            with self.lock:
+                self._patch_need_full = ver
+            more = ('请到 GitHub 下载新版 APK 安装' if self.is_phone()
+                    else '请下载完整安装包（exe）' if local else '请再点一次「更新」下载完整安装包')
+            raise RuntimeError(f'{ex}，这次没法只更新代码。{more}')
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        self.log(f'已{"从本地文件" if local else ""}安装 v{ver} 的更新包（校验通过），正在重新打开工具…', 'ok')
+        threading.Thread(target=self._restart_for_patch, daemon=True).start()
+        return f'已更新到 v{ver}，正在重新打开…', {'restart': True, 'version': ver}
+
+    def install_patch_file(self, data, name=''):
+        """从本地文件安装更新包（把 zip 拖进工具窗口 / 点「从文件安装更新包」）。
+        2026-12-08 用户：「以后你出的更新包要可以直接从文件夹拖到工具窗口范围内，拖进来之后直接加载更新」。
+        先检查（是不是更新包、有没有损坏、版本是不是比现在的新、外壳的运行环境够不够），
+        不行就直接报中文原因；行就和在线更新一样走 _finish_patch（hotpatch.install + 重启）。"""
+        root = hotpatch.root_dir()
+        if not root:
+            raise ApiError('从源码运行时不能安装更新包（只有 exe 和手机 App 支持）')
+        if not data:
+            raise ApiError('没有收到文件内容')
+        import tempfile
+        shown = f'「{name}」' if name else '这个文件'
+        os.makedirs(root, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix='local-', suffix='.zip', dir=root)
+        with os.fdopen(fd, 'wb') as fp:
+            fp.write(data)
+        started = False
+        try:
+            try:
+                man = hotpatch.inspect(tmp)
+            except Exception as ex:
+                raise ApiError(f'{shown}不是能用的更新包：{ex}')
+            ver = str(man['version'])
+            pv, cv = hotpatch.parse_version(ver), hotpatch.parse_version(VERSION)
+            if pv < cv:
+                raise ApiError(f'{shown}是 v{ver} 的更新包，比现在用的 v{VERSION} 旧，不能装回去'
+                               f'（想退回旧版本请下载那个版本的完整安装包）')
+            if pv == cv:
+                raise ApiError(f'现在用的就是 v{VERSION}，不用再装这个更新包')
+            pending = hotpatch.installed_version()
+            if pending and pending != VERSION and hotpatch.parse_version(pending) >= pv:
+                raise ApiError(f'已经装好了 v{pending} 的更新包（重新打开工具后生效），{shown}是 v{ver}，不用再装')
+            if man['runtime'] > hotpatch.shell_runtime():
+                more = '请到 GitHub 下载新版 APK 安装' if self.is_phone() else '请下载完整安装包（exe）'
+                raise ApiError(f'v{ver} 的更新包需要新的运行环境（r{man["runtime"]}，现在的程序是 r{hotpatch.shell_runtime()}），'
+                               f'没法只更新代码。{more}')
+            self.log(f'从本地文件安装更新包 v{ver}（{name or "未命名"}，{len(data) / 1048576:.1f} MB，当前 v{VERSION}）', 'info')
+            st = self._start_task('update', '更新工具', lambda: self._finish_patch(tmp, ver, local=True))
+            started = True
+            return st
+        finally:
+            if not started:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
     def _restart_for_patch(self):
         """装好更新包后重启：电脑版重新打开同一个 exe（启动时加载更新包），手机版由 svapp 换成重启 App。"""
@@ -3304,6 +3413,36 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             raise ApiError('请求格式错误')
 
+    UPLOAD_MAX = 64 << 20          # 更新包约 4 MB，留足余量；再大的肯定不是更新包
+
+    def _upload(self):
+        """读二进制上传（拖进窗口的更新包，2026-12-08）。这个接口能装代码，所以只收本机界面发来的：
+        Content-Type 必须是 zip/二进制（别的网站发不了这种跨站请求，浏览器会先预检，而本服务不回应预检），
+        带 Origin 时必须是 127.0.0.1 / localhost（防止别的网页借 DNS 重绑定冒充本机）。"""
+        ctype = (self.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+        origin = self.headers.get('Origin') or ''
+        host = urllib.parse.urlsplit(origin).hostname if origin else '127.0.0.1'      # Origin: null 也不收
+        try:
+            n = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > self.UPLOAD_MAX:
+            self.close_connection = True         # 请求体没读，这个连接不能再复用
+            raise ApiError(f'文件太大（{n / 1048576:.0f} MB），不是更新包（更新包只有几 MB）', 413)
+        buf, left = bytearray(), n               # 先读完再判断：不读完就回错误，对方还在发送时会被重置连接、看不到原因
+        while left > 0:
+            chunk = self.rfile.read(min(left, 1 << 20))
+            if not chunk:
+                self.close_connection = True
+                raise ApiError('文件没有传完整，请重试')
+            buf += chunk
+            left -= len(chunk)
+        if ctype not in ('application/zip', 'application/x-zip-compressed', 'application/octet-stream'):
+            raise ApiError('请求格式错误', 415)
+        if host not in ('127.0.0.1', 'localhost', '::1'):
+            raise ApiError('只能从工具自己的窗口安装更新包', 403)
+        return bytes(buf)
+
     def _touch(self):
         self.backend.last_seen = time.time()
         self.backend.bye_at = None          # 页面刷新时会先发 bye 再重新连上，连上了就不算关闭
@@ -3368,6 +3507,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({'dirs': b.detect()})
                 if path == '/api/classic':
                     return self._json(b.classic_payload())
+                if path == '/api/classic/preview':
+                    # 位置调整预览（2026-12-08）：?id=一代ID&kind=class|vs&x=&y=&s=，界面拖滑块时防抖请求
+                    q1 = lambda k, d='': (qs.get(k) or [d])[0]
+                    data = b.classic_preview(q1('id'), q1('kind'), {'x': q1('x', '0'), 'y': q1('y', '0'), 's': q1('s', '1')})
+                    if data is None:
+                        return self._send(404, b'', 'image/jpeg', {'Cache-Control': 'no-store'})
+                    return self._send(200, data, 'image/jpeg', {'Cache-Control': 'max-age=3600'})
                 if path == '/api/mods':
                     return self._json(b.mods_payload())
                 raise ApiError('未知接口', 404)
@@ -3458,6 +3604,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/bye':
                 b.bye_at = time.time()
                 return self._json({'ok': True})
+            if path == '/api/app_update/install_file':          # 请求体是更新包 zip 本身，不是 JSON
+                name = urllib.parse.unquote(self.headers.get('X-File-Name') or '')[:200]
+                return self._json(b.install_patch_file(self._upload(), os.path.basename(name.replace('\\', '/'))))
             body = self._body()
             if path == '/api/dir':
                 return self._json(b.set_game_dir(body.get('path', ''), auto_check=False))
@@ -3485,6 +3634,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.remove_classic_patch(body.get('path')))
             if path == '/api/classic/plan':
                 return self._json(b.set_classic(body.get('pairs')))
+            if path == '/api/classic/adjust':
+                return self._json(b.set_classic_adjust(body.get('id'), body.get('adjust') or {}))
             if path == '/api/swap_evo':
                 return self._json(b.set_swap_evo(body.get('target'), bool(body.get('on'))))
             if path == '/api/classic/frames':

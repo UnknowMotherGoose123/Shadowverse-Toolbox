@@ -10,7 +10,7 @@ import re
 import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.07-10'     # 生成算法有变化时改这里，让结果缓存失效（12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框））
+ALGO_VER = 'classic-2026.12.08-3'     # 生成算法有变化时改这里，让结果缓存失效（12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等））
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -452,12 +452,35 @@ def anim_source(wb_name, have, emote=None):
     return 'idle' if 'idle' in have else (next(iter(have), None))
 
 
-def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None, max_top=None, emote=None, bg=None):
-    """一代 3.8 骨骼 → 摆放到二代位置、动作按二代名字准备好的 4.2 骨骼（dict）。
-    head：一代待机首帧的头部框 [x0, y0, x1, y1]（打包时算好的）；kind：'class' 或 'vs'；wb_anims：目标骨骼的全部动作名。
-    body + max_top：全身框的顶（耳朵、头发）摆放后不能高过 max_top，高了整体往下挪（Q 版在匹配界面用）。"""
-    d = convert_skeleton(sv1_json if isinstance(sv1_json, dict) else json.loads(sv1_json), skins)
-    hide_background(d, keep_bg=kind == 'class')
+# 用户手动微调摆放（2026-12-08 用户：「在一代主战者的那个页面加一个分页面，可以自己调主战者的入场立绘和主战者头像
+# 在框内位置，并且要提供预览图」）。每位一代主战者、class / vs 各一套：x、y 是偏移（单位 = 该界面的标准头高
+# FRAMES[kind][1]，y 向上为正），s 是缩放倍数（以自动摆好后的头部中心为原点）。默认值 = 不调整，生成结果和以前逐字节一样。
+ADJ_KEYS = ('x', 'y', 's')
+ADJ_LIMITS = {'x': (-3.0, 3.0), 'y': (-3.0, 3.0), 's': (0.3, 3.0)}
+
+
+def norm_adjust(a):
+    """一套调整值 {'x','y','s'} → 规整后的 dict（限幅、保留 3 位小数）；等于默认（不调整）或不合法返回 None。"""
+    if not isinstance(a, dict):
+        return None
+    out = {}
+    for k in ADJ_KEYS:
+        try:
+            v = float(a.get(k, 1.0 if k == 's' else 0.0))
+        except (TypeError, ValueError):
+            v = 1.0 if k == 's' else 0.0
+        if v != v:                                  # NaN
+            v = 1.0 if k == 's' else 0.0
+        lo, hi = ADJ_LIMITS[k]
+        out[k] = round(min(hi, max(lo, v)), 3)
+    if out['x'] == 0 and out['y'] == 0 and out['s'] == 1:
+        return None
+    return out
+
+
+def place_params(head, kind, body=None, max_top=None, adjust=None):
+    """一代骨骼摆放到二代位置的 (s, ox, oy)：二代坐标 = s × 一代坐标 + (ox, oy)。build_skeleton 和位置调整预览共用。
+    adjust：norm_adjust 的结果（None = 不调整，算式和以前完全一样）。"""
     (cx, cy), hh = FRAMES[kind]
     s, ox, oy = 1.0, 0.0, 0.0
     if head and head[3] > head[1]:
@@ -466,6 +489,105 @@ def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None
         oy = cy - s * (head[1] + head[3]) / 2
         if body and max_top is not None and s * body[3] + oy > max_top:
             oy -= s * body[3] + oy - max_top
+    adj = norm_adjust(adjust)
+    if adj:
+        # 以自动摆好后的头部中心为原点缩放，再平移（Q 版限高照旧先做，用户再在它基础上调）
+        if head and head[3] > head[1]:
+            hx, hy = s * (head[0] + head[2]) / 2 + ox, s * (head[1] + head[3]) / 2 + oy
+        else:
+            hx, hy = cx, cy
+        k = adj['s']
+        s, ox, oy = s * k, hx + k * (ox - hx) + adj['x'] * hh, hy + k * (oy - hy) + adj['y'] * hh
+    return s, ox, oy
+
+
+# 一代「进化后立绘」（2026-12-08 用户：「圣辉女剑士在一代里有两套立绘，进化后头盔面罩是抬起来的；
+# 现在换进二代后，进化后还是进化前的样子」）。一代 is_evolve_skin=1 的主战者（数据包里只有 3917）骨骼里另有一整套
+# 进化后动作 z_idle、z_damage……，一代客户端进化后改播 z_ 那套。二代游戏没有「进化后换动作/换皮肤」的机制
+# （LeaderSkinSpineObject 写死播 00_idle 等名字，只在加载时按语言 SetSkin），而 Spine 切动作时上一个动作关键帧过的插槽
+# 会回到初始姿势，靠「插槽保持上一个状态」也留不住。做法：
+# ① 生成时给每个二代动作 N 再生成一份进化后版本 N + EVOLVED_SUFFIX（用一代 z_ 动作），并加一个同名的空皮肤当登记；
+# ② 游戏代码补丁（hotfix._zevo_bodies，国服才有）改 LeaderSkinSpineObject.PlayAnimationMix：当前正在播的动作名含
+#    「10_extra」（刚进化）或已经是进化后版本时，要播的 N 换成 N + EVOLVED_SUFFIX（骨骼里登记了这个皮肤才换）。
+# 状态就存在「当前动作名」里，一局里进化过一次之后一直是进化后的样子；别的主战者骨骼里没有登记，行为完全不变。
+# 后缀必须是游戏代码里现成的字符串常量（补丁加不了新字符串）：'_evol'。
+EVOLVED_SUFFIX = '_evol'
+
+
+def evolved_base(name):
+    """进化后版本的动作名 → 原来的二代动作名；不是进化后版本返回 None。"""
+    return name[:-len(EVOLVED_SUFFIX)] if name and name.endswith(EVOLVED_SUFFIX) else None
+
+
+def has_evolved_look(leader):
+    """一代主战者有没有「进化后立绘」（台词表里的 is_evolve_skin）。只是元数据判断，骨骼里没有 z_idle 时生成照旧。"""
+    return str(((leader or {}).get('battle') or {}).get('is_evolve_skin') or '').strip() == '1'
+
+
+def add_evolved_variants(d, src, out, src_of):
+    """给战斗模型的每个二代动作（进化 10_extra_* 除外）加进化后版本（见上面 EVOLVED_SUFFIX 的说明）。
+    src：一代全部动作；out：已按二代名字准备好的动作（原地加）；src_of：二代名 → 用的一代动作名。
+    一代没有 z_idle 就什么都不做（返回 0），生成结果和以前完全一样。
+    进化动作 10_extra_*：一开始就是进化后样子的（圣辉女剑士 extra_1_b/c）不用另做；一开始是进化前样子的（extra_1_a，
+    面罩先放下再抬起）另做一份进化后版本，借同一侧下一个「一开始就是进化后样子」的进化动作——游戏按「第几次进化 % 3」
+    挑 10_extra_a1~a3（反编译 EvolveVfx.Run：ManualEvoCount % 3 + 1，SkinType==3 的皮肤每次都是 a1），
+    第 4 次（或豪华皮肤第 2 次起）进化又播 a1，不换的话面罩会先放下再抬起，闪回进化前的样子（2026-12-08）。"""
+    if 'z_idle' not in src:
+        return 0
+    root = d['bones'][0]['name']
+    setup = {s['name']: s.get('attachment') for s in d.get('slots') or []}
+
+    def first(an):                        # 一代动作 0 秒时各插槽显示的图
+        f = dict(setup)
+        for sn, tl in ((src.get(an) or {}).get('slots') or {}).items():
+            k = _first_frame((tl or {}).get('attachment'))
+            if k is not None:
+                f[sn] = k.get('name')
+        return f
+    f_pre, f_post = first('idle'), first('z_idle')
+    diff = [sn for sn in setup if f_pre.get(sn) != f_post.get(sn)]     # 进化前后待机首帧不一样的插槽（面罩、眼睛）
+
+    def starts_evolved(an):
+        f = first(an)
+        return sum(f.get(x) == f_post.get(x) for x in diff) > sum(f.get(x) == f_pre.get(x) for x in diff)
+    added = []
+    for n in list(out):
+        a = src_of.get(n)
+        if not a or evolved_base(n) is not None:
+            continue                      # 空动作不管
+        if n.startswith('10_extra'):
+            m = re.match(r'^10_extra_([ab])(\d+)$', n)
+            if not m or 'idle' not in src or not diff or starts_evolved(a):
+                continue
+            k = int(m.group(2))
+            sib = sorted((x for x in out if re.match(rf'^10_extra_{m.group(1)}\d+$', x) and x != n and src_of.get(x)),
+                         key=lambda x: (int(x[10:]) - k) % 100)                 # 同一侧、编号往后数
+            alt = next((src_of[x] for x in sib if starts_evolved(src_of[x])), None)
+            if alt:
+                out[n + EVOLVED_SUFFIX] = src[alt]
+                src_of[n + EVOLVED_SUFFIX] = alt          # merge_bg 按它并一代背景
+                added.append(n + EVOLVED_SUFFIX)
+            continue
+        z = 'z_' + a if 'z_' + a in src else 'z_idle'     # 一代没有进化后版本的动作用进化后待机顶上，不露出进化前的样子
+        za = src[z]
+        if a != 'idle' and n.lower().endswith('_loop'):
+            za = hold_end(copy.deepcopy(za), root)         # 和普通版本一样：结算循环动作播一遍停住
+        out[n + EVOLVED_SUFFIX] = za
+        added.append(n + EVOLVED_SUFFIX)
+    have = {s.get('name') for s in d.get('skins') or []}
+    d.setdefault('skins', []).extend({'name': n, 'attachments': {}} for n in added if n not in have)
+    return len(added)
+
+
+def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None, max_top=None, emote=None, bg=None,
+                   adjust=None):
+    """一代 3.8 骨骼 → 摆放到二代位置、动作按二代名字准备好的 4.2 骨骼（dict）。
+    head：一代待机首帧的头部框 [x0, y0, x1, y1]（打包时算好的）；kind：'class' 或 'vs'；wb_anims：目标骨骼的全部动作名。
+    body + max_top：全身框的顶（耳朵、头发）摆放后不能高过 max_top，高了整体往下挪（Q 版在匹配界面用）。
+    adjust：用户的位置调整 {'x','y','s'}（见 place_params），None = 不调整。"""
+    d = convert_skeleton(sv1_json if isinstance(sv1_json, dict) else json.loads(sv1_json), skins)
+    hide_background(d, keep_bg=kind == 'class')
+    s, ox, oy = place_params(head, kind, body, max_top, adjust)
     # 缩放直接乘进数值（和 Spine 运行库读 JSON 时的 scale 一样）：不能靠外层骨骼的缩放，
     # 设了「不继承缩放」的骨骼（比如乌萨奇的脸）会无视它，脸就比身体大一倍、把身体挡住。
     scale_skeleton(d, s)
@@ -486,6 +608,8 @@ def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None
             # 结算的 12_result_lose_loop 二代是循环播放的；一代的失败动作是一段完整的表演，循环起来就是一遍遍重做
             # （2026-12-01 用户反馈「结算会循环播放战败动画」）→ 播一遍后停在最后一帧
             out[n] = hold_end(copy.deepcopy(src[a]), d['bones'][0]['name'])
+    if kind == 'class':
+        add_evolved_variants(d, src, out, src_of)        # 一代「进化后立绘」（2026-12-08，只有带 z_ 动作的主战者）
     if kind == 'class' and 'idle' in src:
         d['_opp_lock'] = steady_opponent_evolve(d, out, src['idle'])
         d['_opp_tail'] = opp_tail_info(d, out)          # 要在并进背景、特效之前记（它们不算人物）
@@ -503,13 +627,18 @@ def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None
 # （2026-12-07 用户截图：「对手的进化动画看不到人像」）。对手那几个动作里把头部往上、带着几乎整个人的骨骼换成
 # 待机动作的时间轴，头部就一直在待机时框中心的位置（用户：「以头部为正中心播放」），手臂、头发、表情照常播进化动作。
 OPP_EVO_LOCK_SHARE = 0.95       # 带着人物根下几乎全部插槽的头部上级骨骼才算「整体运镜」，躯干、脖子这类局部骨骼不锁
+SWAP_WINDOW = 0.034             # 藏起和显示相差 1 帧（30 帧/秒）以内算同一时刻
+SWAP_SHARE = 0.5                # 同时显示出来的人物部件 ≥ 藏起来的一半 → 换身体，不是特写
+EMPTY_SHARE = 0.35              # 藏起来以后人物部件剩不到这么多才算「框里空了」（璐米欧儿特写剩 2%；璐契儿 3328 剩 49%，
+                                # 剩下的本身就是完整的一个人，按一半算会误判成特写，把藏起的那套也保持住 → 两层）
+REAPPEAR_SHARE = 0.3           # 保持段里又新显示出这么多（相对藏之前的人物部件数）→ 人物回来了，停止保持
 
 
 def _first_frame(tl):
     return tl[0] if tl and float(tl[0].get('time', 0) or 0) == 0 else None
 
 
-def _bridge_body_hidden(asl, body_slots, setup_att, dur):
+def _bridge_body_hidden(asl, body_slots, setup_att, dur, idle_vis=None, person_extra=None, head_slots=()):
     """进化特写段：一代豪华进化会在同一时刻把人物的部件全部切成「无图片」（换成全屏特写），对手头像框里就只剩背景。
     找出这种「大量人物部件同时被藏起来」的时间段，段内这些部件保持藏起来之前的图片。眨眼、换表情这类零散切换不动。
     只管动作中间开始的段：0 秒那一批是「这套动作不用的另一套部件」（另一版尾巴、手臂），最后一刻是收尾，
@@ -518,25 +647,101 @@ def _bridge_body_hidden(asl, body_slots, setup_att, dur):
     返回保持显示的插槽数。"""
     def tm(k):
         return round(float(k.get('time', 0) or 0), 4)
-    off_t, on_t = {}, {}
+    off_t = {}
+    times = set()
     for sn in body_slots:
         for k in (asl.get(sn) or {}).get('attachment') or []:
-            (off_t if k.get('name') is None else on_t)[tm(k)] = (off_t if k.get('name') is None else on_t).get(tm(k), 0) + 1
+            times.add(tm(k))
+            if k.get('name') is None:
+                off_t[tm(k)] = off_t.get(tm(k), 0) + 1
+    times = sorted(times)
     need = max(3, 0.3 * len(body_slots))
-    starts = sorted(t for t, c in off_t.items() if c >= need and 0 < t < dur - 1e-3)
+
+    # 数「框里还有多少人物」时，人物根外面、待机时显示的部件也算（巴妮 2602、贞德 3307：进化时换上的那套身体挂在
+    # 人物根外面，只数人物根下面会以为框空了，把原来那套也保持住 → 两层）；真正保持的仍然只有人物根下的部件
+    person = list(dict.fromkeys(list(body_slots) + sorted(person_extra if person_extra is not None else (idle_vis or ()))))
+    body_set = set(body_slots)
+
+    def shown(t, strict=False):
+        """t 时刻显示着的人物部件（strict：只算 t 之前的关键帧，即「刚要藏起来之前」）。"""
+        out = set()
+        for sn in person:
+            att = setup_att.get(sn)
+            for k in (asl.get(sn) or {}).get('attachment') or []:
+                kt = tm(k)
+                if kt < t or (not strict and kt <= t):
+                    att = k.get('name')
+            if att:
+                out.add(sn)
+        return out
+    # 2026-12-08 用户：「进化动画被错误的播放了两层」（卡缇亚 3906：0.1 秒普通身体换成 ex_ 进化身体、1.3 秒换回，
+    # 以前把这种「换一套身体」也当特写，藏起来的那套一直保持显示，和换上的那套叠成两个人；全量排查 71 位一代主战者有这个问题）。
+    # 现在按实际显示状态判断：
+    # ① 特写（藏起来以后人物部件剩不到一半）：保持藏起来的那套，显示的部件一恢复到一半以上就停，不会一直叠到动作结束；
+    # ② 换身体（同时换上了另一套）：换上的那套比藏起来的那套更像待机时的样子（idle_vis，如 1.3 秒换回普通身体）→ 不管；
+    #    反过来是从普通身体换成进化身体（卡缇亚 0.1 秒）：一代这段是全屏运镜，进化身体在对手头像框外面，框里会空一秒多
+    #    → 对手版保持普通身体、这段时间藏起换上的进化身体，等普通身体回来。框里始终只有一个人。
+    #    idle_vis 为 None（调用方没给待机信息）时换身体一律不管。
     n = 0
-    for t0 in starts:
-        t1 = min((t for t, c in on_t.items() if t > t0 and c >= need), default=float('inf'))
-        for sn in body_slots:
+    for t0 in sorted(t for t, c in off_t.items() if c >= need and 0 < t < dur - 1e-3):
+        was = shown(t0, strict=True)
+        hidden = (was - shown(t0)) & body_set
+        if len(hidden) < need:
+            continue
+        after = shown(t0 + SWAP_WINDOW)
+        # 段内又换上一批新部件（佩可莉姆 1002：1.0 秒换成画面外的一套、1.53 秒再换成画面里的一套）→ 人物回到画面了，
+        # 保持到这里为止，之后照原动作播（2026-12-08 用户核验：「1002、2605、3328 还有两层」）
+        t_new = next((t for t in times if t > t0 + SWAP_WINDOW and len(shown(t) - after) >= REAPPEAR_SHARE * len(was)),
+                     float('inf'))
+        suppress = set()
+        if len(after) >= EMPTY_SHARE * len(was):
+            new_in = after - was
+            if (idle_vis is None or len(new_in) < need
+                    or len(hidden & idle_vis) <= len(new_in & idle_vis)):
+                continue
+            if any(h in was and h in after for h in head_slots):
+                continue      # 头没换、接着用在新身体上（巴妮 2602）：保留普通身体头会跟着新身体走开 → 错位，照原动作播
+            suppress = new_in
+            # 只保持普通身体（待机里显示的部件）：藏起来的那批里还夹着前一段用的另一套进化部件（巴妮 2602 的 ex01_*、
+            # 贞德 3307 的 EX1_*），一起保持就是普通身体 + 进化部件叠在一起（2026-12-08 用户核验：「2602 头部错位」「3307」）
+            hidden = hidden & idle_vis
+            # 普通身体回来一半以上 → 保持到这里为止
+            t1 = next((t for t in times if t > t0 + SWAP_WINDOW
+                       and len(shown(t) & hidden) >= SWAP_SHARE * len(hidden)), float('inf'))
+        else:
+            # 原来那套回来、或者换上了另一套，人物部件恢复到一半以上 → 保持到这里为止
+            t1 = next((t for t in times if t > t0 + SWAP_WINDOW and len(shown(t)) >= SWAP_SHARE * len(was)),
+                      float('inf'))
+        t1 = min(t1, t_new)
+        for sn in sorted(suppress):
+            tl = (asl.get(sn) or {}).get('attachment') or []
+            back = None
+            for k in tl:                              # 段结束时它本来该是什么样
+                if tm(k) <= t1:
+                    back = k.get('name')
+            keep = [k for k in tl if not (t0 <= tm(k) < t1)]
+            keep.append({'time': t0, 'name': None})
+            if t1 != float('inf') and not any(tm(k) == round(t1, 4) for k in keep):
+                keep.append({'time': t1, 'name': back})
+            keep.sort(key=tm)
+            asl.setdefault(sn, {})['attachment'] = keep
+        for sn in sorted(hidden):
             tl = (asl.get(sn) or {}).get('attachment')
             if not tl or not any(tm(k) == t0 and k.get('name') is None for k in tl):
                 continue
-            before = [k for k in tl if tm(k) < t0]
-            prev = before[-1].get('name') if before else setup_att.get(sn)
+            ks = [k for k in tl if tm(k) < t0]
+            prev = ks[-1].get('name') if ks else setup_att.get(sn)
             if prev is None:
                 continue                          # 本来就没显示
+            back = None
+            for k in tl:                              # 保持段结束时原动作里它该是什么样（多半是还藏着）
+                if tm(k) <= t1:
+                    back = k.get('name')
             keep = [k for k in tl if not (t0 <= tm(k) < t1)]
             keep.append({'time': t0, 'name': prev})
+            if t1 != float('inf') and not any(tm(k) == round(t1, 4) for k in keep):
+                # 不补这一帧，它会一直显示到自己的下一个关键帧，和换上的那套叠成两层（璐契儿 3328：保持到 2.43 秒）
+                keep.append({'time': t1, 'name': back})
             keep.sort(key=tm)
             asl[sn]['attachment'] = keep
             n += 1
@@ -597,14 +802,49 @@ def steady_opponent_evolve(d, anims, idle):
         if k is not None:
             col = k.get('color') or k.get('light') or col
         return not (isinstance(col, str) and len(col) >= 8 and col[6:8].lower() == '00')
-    hide = sorted(s['name'] for s in slots
-                  if not (body_roots & set(chain(s.get('bone'))))
-                  and not _BG_RE.search(s['name']) and not _BG_RE.search(s.get('bone') or '')
-                  and not idle_visible(s))
+    setup_att = {s['name']: s.get('attachment') for s in slots}
+    # 人物的头：只认人物根下面、待机时显示的那个（普通的头）。卡缇亚的蝙蝠 ex_bat_head_1 也叫 head、挂在人物根外面；
+    # 她的进化身体 ex_head 和蝙蝠一起出现，但那时普通的头是藏着的 → 蝙蝠照旧当特写藏掉
+    head_slots = [s['name'] for s in slots if (_HEAD_RE.search(s['name']) or _HEAD_RE.search(s.get('bone') or ''))
+                  and body_roots & set(chain(s.get('bone'))) and idle_visible(s)]
+
+    idle_body = [s['name'] for s in slots if body_roots & set(chain(s.get('bone')))
+                 and idle_visible(s) and s['name'] not in head_slots]
+
+    def with_head(sn):
+        """这个插槽是不是「顶替普通身体、接在普通的头上」的一整套身体（巴妮 2602 的 ex02_*：进化时普通身体藏起来，
+        换上挂在人物根外面的这套，头还是原来的头）：和普通的头同时显示、并且当时普通身体大半藏着。
+        露米欧儿那种全屏特写（头都不在）、卡缇亚的蝙蝠 / 希耶提的 Ga_* / 娜哈特的箱子这类和普通身体一起出现的同伴，都不算。"""
+        for n in names:
+            asl0 = anims[n].get('slots') or {}
+
+            def on(x, t):
+                att = setup_att.get(x)
+                for k in (asl0.get(x) or {}).get('attachment') or []:
+                    if float(k.get('time', 0) or 0) <= t + 1e-6:
+                        att = k.get('name')
+                return bool(att)
+            ts = {0.0} | {float(k.get('time', 0) or 0) for x in [sn] + head_slots + idle_body
+                          for k in (asl0.get(x) or {}).get('attachment') or []}
+            for t in ts:
+                if (on(sn, t) and any(on(h, t) for h in head_slots)
+                        and sum(on(x, t) for x in idle_body) < SWAP_SHARE * max(1, len(idle_body))):
+                    return True
+        return False
+    outside = [s for s in slots
+               if not (body_roots & set(chain(s.get('bone'))))
+               and not _BG_RE.search(s['name']) and not _BG_RE.search(s.get('bone') or '')
+               and not idle_visible(s)]
+    # 2026-12-08 用户核验「2602 头部错位」：以前人物根外面的这些一律藏掉，巴妮进化时换上的那套身体也被藏了，
+    # 只剩共用的头跟着那套身体的姿势动，和保持住的普通身体错开。和头一起显示过的不藏，按原动作播
+    body_extra = {s['name'] for s in outside if with_head(s['name'])}
+    hide = sorted(s['name'] for s in outside if s['name'] not in body_extra)
     if not lock and not hide:
         return [], []
     body_slots = [s['name'] for s in slots if body_roots & set(chain(s.get('bone')))]
-    setup_att = {s['name']: s.get('attachment') for s in slots}
+    idle_vis = {s['name'] for s in slots if idle_visible(s)               # 背景不算人物（特写时背景还在，会被当成框里有人）
+                and not _BG_RE.search(s['name']) and not _BG_RE.search(s.get('bone') or '')}
+    person_extra = idle_vis | body_extra
     idle_b = idle.get('bones') or {}
     for n in names:
         a = copy.deepcopy(anims[n])
@@ -624,7 +864,7 @@ def steady_opponent_evolve(d, anims, idle):
         asl = a.setdefault('slots', {})
         for sn in hide:
             asl[sn] = {'attachment': [{'time': 0, 'name': None}]}
-        _bridge_body_hidden(asl, body_slots, setup_att, dur)
+        _bridge_body_hidden(asl, body_slots, setup_att, dur, idle_vis, person_extra, head_slots)
         anims[n] = a
     return sorted(lock), hide
 
@@ -876,7 +1116,8 @@ def settle_opponent_evolve(skel):
     import math
     info = skel.pop('_opp_tail', None)
     anims = skel.get('animations') or {}
-    idle = anims.get('00_idle')
+    # 有「进化后立绘」的（2026-12-08）：对手进化完游戏切去播的是进化后待机（hotfix._zevo_bodies），结尾就接它
+    idle = anims.get('00_idle' + EVOLVED_SUFFIX) or anims.get('00_idle')
     if not info or not idle or any(s.get('name') == 'evolve' for s in skel.get('slots', [])):
         return 0                                # 赛马娘这类渲染帧过场：uma_reshow 已经在结尾淡回待机
     L = _anim_duration(idle)
@@ -1423,6 +1664,144 @@ def add_vs_clip(d, x_max=VS_CLIP_X):
     return True
 
 
+# ------------------------------------------------------------------ 位置调整预览（2026-12-08）
+# 预览不跑 Spine（电脑版打包后、手机版都没有 Spine 运行库）：一代全身立绘 base 和骨骼待机首帧是同一套画，
+# 立绘里的脸框（leader['face']，立绘像素）和骨骼里的脸框（leader['frame']['face']，骨骼单位、y 向上）都是用同一张
+# 脸部特写找出来的 → 两个脸框对上就得到「立绘像素 → 一代骨骼坐标」的等比换算，再按 place_params 摆到二代坐标里画出来。
+# 显示区域（二代骨骼坐标）：
+#   class：对战头像框，可见区域约是圆心 (0, 220 − 0.35×135)、半径 1.9×135 的圆（离线渲染对照用的参考圈）；
+#   vs：入场立绘，画面上沿约 y=1030，x > VS_CLIP_X 被裁掉不画，屏幕中线约 x=420。
+PREVIEW_VIEW = {'class': (-300.0, -127.25, 300.0, 472.75), 'vs': (-480.0, 20.0, 660.0, 1060.0)}   # x0, y0, x1, y1
+PREVIEW_SIZE = {'class': (360, 360), 'vs': (456, 416)}
+PREVIEW_SRC_MAX = 1024          # 立绘缓存缩到这么大（4096 的高清立绘每次都解码太慢）
+CLASS_RING = ((0.0, 220.0 - 0.35 * 135.0), 1.9 * 135.0)
+VS_SCREEN_TOP = 1030.0
+VS_MIDLINE = 420.0
+
+
+def _preview_source(leader, pack):
+    """(缩小的立绘 RGBA, a, bx, by, 近似?)：骨骼 x = a × 缓存像素 x + bx，骨骼 y = −a × 缓存像素 y + by。
+    结果缓存在 pack 上（最多 12 位）。没有立绘或找不到脸返回 None。"""
+    with _ADJ_PV_LOCK:                  # 界面拖滑块时会并发请求，同一位只解码一次立绘
+        return _preview_source_locked(leader, pack)
+
+
+_ADJ_PV_LOCK = threading.Lock()
+
+
+def _preview_source_locked(leader, pack):
+    import collections
+    from PIL import Image
+    cache = getattr(pack, '_adj_pv', None)
+    if cache is None:
+        cache = pack._adj_pv = collections.OrderedDict()
+    key = str(leader['id'])
+    if key in cache:
+        cache.move_to_end(key)
+        return cache[key]
+    res = None
+    files = leader.get('files') or {}
+    pf = leader_face(leader, pack) if 'base' in files else None
+    if pf and pf[3] > pf[1]:
+        f = (leader.get('frame') or {})
+        sf = f.get('face')
+        approx = False
+        if not (sf and len(sf) >= 5 and sf[4] >= FACE_MIN_SCORE and sf[3] > sf[1]):
+            # 骨骼里没找到可信的脸：按摆放用的头部框反推脸框（FACE_HEAD 的逆运算），只是近似
+            hd = placement_head(leader, pack)
+            if not hd or hd[3] <= hd[1]:
+                hd = None
+            if hd:
+                dx, dy, k = FACE_HEAD
+                fh = (hd[3] - hd[1]) / k
+                fcx, fcy = (hd[0] + hd[2]) / 2 - dx * fh, (hd[1] + hd[3]) / 2 - dy * fh
+                sf = [fcx - fh / 2, fcy - fh / 2, fcx + fh / 2, fcy + fh / 2]
+                approx = True
+            else:
+                sf = None
+        if sf:
+            im = pack.image(files['base'])
+            z = min(1.0, PREVIEW_SRC_MAX / max(im.size))
+            if z < 1:
+                im = im.resize((max(1, round(im.width * z)), max(1, round(im.height * z))), Image.LANCZOS)
+            a = (sf[3] - sf[1]) / ((pf[3] - pf[1]) * z)
+            pcx, pcy = (pf[0] + pf[2]) / 2 * z, (pf[1] + pf[3]) / 2 * z
+            scx, scy = (sf[0] + sf[2]) / 2, (sf[1] + sf[3]) / 2
+            res = (im, a, scx - a * pcx, scy + a * pcy, approx)
+    cache[key] = res
+    while len(cache) > 12:
+        cache.popitem(last=False)
+    return res
+
+
+def preview_place(leader, pack, kind, adjust=None):
+    """预览和真实生成用同一套摆放参数 (s, ox, oy)（rewrite_spine_bundle 里 build_skeleton 的参数照抄）。"""
+    chibi = kind == 'vs' and is_chibi(leader, pack)
+    return place_params(placement_head(leader, pack), kind,
+                        (leader.get('frame') or {}).get('body') if chibi else None, VS_TOP if chibi else None, adjust)
+
+
+def preview_image(leader, pack, kind, adjust=None, fmt='JPEG'):
+    """位置调整预览图（字节）：按 adjust 摆好的一代立绘 + 参考框线。没有立绘返回 None。"""
+    import io as _io
+    from PIL import Image, ImageDraw
+    if kind not in PREVIEW_VIEW:
+        raise ValueError(kind)
+    src = _preview_source(leader, pack)
+    if not src:
+        return None
+    im, a, bx, by, approx = src
+    s, ox, oy = preview_place(leader, pack, kind, adjust)
+    x0, y0, x1, y1 = PREVIEW_VIEW[kind]
+    W, H = PREVIEW_SIZE[kind]
+    ppu = W / (x1 - x0)
+    # 输出像素 (u, v) → 缓存立绘像素：u = (s·(a·px + bx) + ox − x0)·ppu，v = (y1 − s·(−a·py + by) − oy)·ppu
+    zk = s * a * ppu
+    if zk <= 1e-9:
+        return None
+    cu = (s * bx + ox - x0) * ppu
+    cv = (y1 - s * by - oy) * ppu
+    layer = im.transform((W, H), Image.AFFINE, (1 / zk, 0, -cu / zk, 0, 1 / zk, -cv / zk), resample=Image.BICUBIC)
+    U = lambda x: (x - x0) * ppu
+    V = lambda y: (y1 - y) * ppu
+    bg = Image.new('RGBA', (W, H), (52, 54, 62, 255))
+    dim = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    dd = ImageDraw.Draw(dim)
+    if kind == 'class':
+        (ccx, ccy), r = CLASS_RING
+        # 框外压暗：画一个全图半透明黑，再在圆内挖空
+        mask = Image.new('L', (W, H), 150)
+        ImageDraw.Draw(mask).ellipse([U(ccx - r), V(ccy + r), U(ccx + r), V(ccy - r)], fill=0)
+        dim = Image.new('RGBA', (W, H), (10, 10, 14, 255))
+        dim.putalpha(mask)
+    else:
+        cut = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(cut).rectangle([U(VS_CLIP_X), 0, W, H], fill=(255, 255, 255, 255))
+        layer = Image.composite(Image.new('RGBA', (W, H), (0, 0, 0, 0)), layer, cut.split()[3])   # 裁剪区外游戏里不画
+        dd.rectangle([0, 0, W, V(VS_SCREEN_TOP)], fill=(10, 10, 14, 150))                      # 画面上沿外
+        dd.rectangle([U(VS_CLIP_X), 0, W, H], fill=(10, 10, 14, 110))
+    out = Image.alpha_composite(bg, layer)
+    out = Image.alpha_composite(out, dim)
+    d = ImageDraw.Draw(out)
+    (hcx, hcy), hh = FRAMES[kind]
+    if kind == 'class':
+        (ccx, ccy), r = CLASS_RING
+        d.ellipse([U(ccx - r), V(ccy + r), U(ccx + r), V(ccy - r)], outline=(255, 214, 90, 255), width=2)
+    else:
+        d.line([U(VS_CLIP_X), 0, U(VS_CLIP_X), H], fill=(255, 214, 90, 255), width=2)
+        d.line([0, V(VS_SCREEN_TOP), W, V(VS_SCREEN_TOP)], fill=(255, 214, 90, 255), width=2)
+        for yy in range(0, H, 12):                                                   # 屏幕中线（虚线）
+            d.line([U(VS_MIDLINE), yy, U(VS_MIDLINE), yy + 6], fill=(170, 170, 190, 200), width=1)
+    # 标准头部位置（自动摆放把头放在这里；红框 = 二代普通皮肤的头部大小）
+    d.rectangle([U(hcx - hh * 0.45), V(hcy + hh / 2), U(hcx + hh * 0.45), V(hcy - hh / 2)], outline=(255, 80, 80, 200), width=1)
+    buf = _io.BytesIO()
+    if fmt.upper() == 'PNG':
+        out.save(buf, 'PNG')
+    else:
+        out.convert('RGB').save(buf, 'JPEG', quality=86)
+    return buf.getvalue()
+
+
 def skeleton_names_of(skel_bytes):
     """二代模型里原骨骼（二进制 .skel，个别是 JSON）的动作名，读不了返回 []。"""
     try:
@@ -1627,9 +2006,10 @@ def refit_to_chain(d, kind, chain):
     return r, tx, ty
 
 
-def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=False):
+def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=False, adjust=None):
     """二代 Spine 预制体包（class_* 战斗模型 / vs_* 对战立绘）：骨骼换成一代的（转 4.2 JSON），图集、贴图跟着换。
-    包里的对象、名字、引用关系都不动，只改这三样的内容（骨骼文本资源的名字去掉 .skel，游戏就按 JSON 读）。"""
+    包里的对象、名字、引用关系都不动，只改这三样的内容（骨骼文本资源的名字去掉 .skel，游戏就按 JSON 读）。
+    adjust：用户在「位置调整」里设的这一界面（kind）的偏移/缩放（2026-12-08），None = 自动摆放。"""
     import UnityPy
     env = UnityPy.load(data_a)
     tas = [o for o in env.objects if o.type.name == 'TextAsset']
@@ -1665,7 +2045,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         bgd = classic_bg(leader) if kind == 'class' else None
         cur_sk = build_skeleton(cur_sv1, placement_head(leader, pack), kind, names,
                                 body=(leader.get('frame') or {}).get('body') if chibi else None, max_top=VS_TOP if chibi else None,
-                                emote=leader.get('emote'), bg=bgd[0] if bgd else None)
+                                emote=leader.get('emote'), bg=bgd[0] if bgd else None, adjust=adjust)
         cur_bgn = cur_sk.pop('_bg_slots', 0)
         cur_place = cur_sk.pop('_place', (1.0, 0.0, 0.0))
         fit = refit_to_chain(cur_sk, kind, spine_chain(env, o_sk))
@@ -4217,7 +4597,12 @@ def graft_fx(d, fx, wb_img, img, atlas_text, prefix='wbfx', max_h=8192):
     from PIL import Image
     anims = d.get('animations') or {}
     alias = fx.get('alias') or {}
-    use = {n: fx['anims'][alias.get(n, n)] for n in anims if alias.get(n, n) in fx['anims']}
+
+    def fx_key(n):
+        k = alias.get(n, n)
+        b = evolved_base(n) if k not in fx['anims'] else None
+        return alias.get(b, b) if b else k        # 进化后版本（10_extra_a1_evol 等，2026-12-08）用原名的二代特效
+    use = {n: fx['anims'][fx_key(n)] for n in anims if fx_key(n) in fx['anims']}
     if not use or not fx.get('slots'):
         return img, atlas_text, 0
     atts = fx['atts']
@@ -4764,7 +5149,8 @@ def inject_wb_events(skel, wb_skel, zero_evo=False):
             a = anims[an] = copy.deepcopy(a)
         seen.add(id(a))
         a.pop('events', None)
-        wb = per.get(an) or []
+        # 进化后版本（N_evol，2026-12-08）播的是同一句二代语音：按原名找事件
+        wb = per.get(an) or per.get(evolved_base(an) or '') or []
         if not wb:
             continue
         dur = _anim_duration(a)
@@ -5008,6 +5394,142 @@ def image_for(asset_name, leader, pack):
     if '/HeroEmblem/' in n:                            # 自走棋的玩家头像（圆形大头）
         return maker(by_face('emblem', 0.3, 0.05))
     return None
+
+
+# ------------------------------------------------------------------ 主战者选择界面的边框（2026-12-08）
+# 用户：「在选择主战者界面，如果替换后的主战者有自己的专属边框用专属的，没有的就用游戏默认边框」。
+# 游戏（View.dll BtnLeaderSkinChoice.GetSprite / DeckEditUtil.GetLeaderSkinPath）选主战者、换皮肤列表直接显示
+# UI/ClassChar/utx_btn_leader_skin_{id}（580×580 圆章）和 utx_btn_class_leader_{id}（200×200 方形头像），
+# 边框是画在这两张图里的，不按 SkinType 另加：豪华/专属边框皮肤的圆章画的是它的战斗边框（≈战斗边框 ×1.02，
+# 中心 (290,291)），普通皮肤是同一个金色盾形默认框；方形头像所有二代皮肤都是同一个细金框。
+# 一代主战者以前圆章只画了人物（没有边框）、方形头像用一代自带的一代框。现在：
+#   圆章：对战里显示一代边框（挂上边框槽位）→ 画同一张一代边框；否则 → 二代默认盾形框（从游戏里普通皮肤的圆章求出来）
+#   方形头像：二代没有专属方形框，一律用二代默认细金框
+UI_FRAME_VER = 'uiframe-1'          # 这两种图的画法变了改这里（进生成缓存键）
+MEDAL_FRAME_SCALE = 1.02            # 圆章里的边框 ≈ 战斗边框（500×480）× 1.02，中心 (290, 291)（量了 15 个专属边框皮肤）
+MEDAL_FRAME_CENTER = (290 / 580, 291 / 580)
+
+
+def ui_frame_template(images):
+    """从多张同尺寸、同一个默认边框的二代图（普通皮肤的圆章 / 方形头像）求出边框层：
+    逐像素取中位数，各图之间几乎不变的像素就是边框（人物和背景每张都不一样）。
+    返回 (边框 RGBA, 外形 L)；外形 = 整个图标的不透明范围（窗口 + 边框）。图太少返回 None。"""
+    import numpy as np
+    from PIL import Image
+    ims = [im.convert('RGBA') for im in images if im is not None]
+    if len(ims) < 5:
+        return None
+    size = max({im.size for im in ims}, key=lambda s: sum(1 for im in ims if im.size == s))
+    arr = np.stack([np.asarray(im, np.float32) for im in ims if im.size == size])
+    if len(arr) < 5:
+        return None
+    med = np.median(arr, axis=0)
+    dev = np.median(np.abs(arr - med), axis=0)[..., :3].max(-1)
+    w = np.clip((24.0 - dev) / 16.0, 0.0, 1.0) * (med[..., 3] / 255.0)       # 软过渡，边框和人物交界不生硬
+    frame = med.copy()
+    frame[..., 3] = 255.0 * w
+    if (w > 0.5).sum() < 0.01 * w.size:
+        return None                                       # 没找到共同的边框（游戏改版了？）→ 按旧画法
+    return (Image.fromarray(np.clip(frame, 0, 255).astype(np.uint8), 'RGBA'),
+            Image.fromarray(np.clip(med[..., 3], 0, 255).astype(np.uint8), 'L'))
+
+
+def _medal_bg(head, size):
+    """圆章背景：取一代头像（自带背景）上面两个角的颜色做径向渐变（中间亮、四周暗），跟二代圆章的底色风格接近。"""
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(head.convert('RGB'), np.float32)
+    H, W = a.shape[:2]
+    m, p = max(1, int(W * 0.08)), max(2, int(W * 0.16))
+    col = np.median(np.concatenate([a[m:m + p, m:m + p].reshape(-1, 3),
+                                    a[m:m + p, W - m - p:W - m].reshape(-1, 3)]), axis=0)
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
+    r = np.hypot(xx - size * 0.5, yy - size * 0.42) / (size * 0.62)
+    k = np.clip(1.25 - 0.65 * r, 0.45, 1.25)[..., None]
+    return Image.fromarray(np.clip(col * k, 0, 255).astype(np.uint8), 'RGB').convert('RGBA')
+
+
+MEDAL_FACE = (0.5, 0.36, 0.2)       # 圆章里脸框的位置/大小（照二代圆章：脸在中间偏上，露出上半身）
+
+
+def medal_maker(leader, pack, fk=None, template=None):
+    """一代主战者的选择界面圆章（utx_btn_leader_skin_*）画笔：人物 + 边框。
+    fk：一代边框键（frame_key 的结果，对战里也挂这套一代边框时给）→ 画 data/classic_frames.zip 里同一张边框；
+    否则用 template（二代默认盾形框，ui_frame_template 的结果，或返回它的函数）。两样都拿不到返回 None（按旧画法）。"""
+    f = leader['files']
+
+    def mk(tex, w, h):
+        import numpy as np
+        from PIL import Image
+        try:
+            S = 580
+            if fk:
+                fr_im = _read_frame_asset(f'leader/{fk}.png') or _read_frame_asset('leader/default.png')
+                mask = _read_frame_asset('mask.png')
+                if fr_im is None or mask is None:
+                    return None
+                s = MEDAL_FRAME_SCALE
+                fw, fh = round(fr_im.width * s), round(fr_im.height * s)
+                x0, y0 = round(S * MEDAL_FRAME_CENTER[0] - fw / 2), round(S * MEDAL_FRAME_CENTER[1] - fh / 2)
+                frame = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+                frame.paste(fr_im.resize((fw, fh), Image.LANCZOS), (x0, y0))
+                shape = Image.new('L', (S, S), 0)
+                shape.paste(mask.getchannel('A').resize((fw, fh), Image.LANCZOS), (x0, y0))
+                shape = Image.fromarray(np.maximum(np.asarray(shape), np.asarray(frame.getchannel('A'))), 'L')
+            else:
+                tpl = template() if callable(template) else template
+                if not tpl:
+                    return None
+                frame, shape = tpl
+                if frame.size != (S, S):
+                    frame, shape = frame.resize((S, S), Image.LANCZOS), shape.resize((S, S), Image.LANCZOS)
+            head = pack.image(f['head']) if 'head' in f else None
+            art = _medal_bg(head, S) if head is not None else Image.new('RGBA', (S, S), (40, 40, 40, 255))
+            if 'base' in f:
+                base = pack.image(f['base'])
+                face = None if is_chibi(leader, pack) else leader_face(leader, pack)
+                fig = face_crop(base, face, (S, S), MEDAL_FACE) if face else portrait_crop(base, (S, S), 0.75, 0.03)
+            else:
+                fig = contain(pack.image(f['profile']) if 'profile' in f else head, (S, S))
+            art.alpha_composite(fig.convert('RGBA'))
+            a = np.asarray(art).copy()
+            a[..., 3] = (a[..., 3].astype(np.float32) * np.asarray(shape, np.float32) / 255.0).astype(np.uint8)
+            out = Image.fromarray(a, 'RGBA')
+            out.alpha_composite(frame)
+            return out if (w, h) == (S, S) else out.resize((w, h), Image.LANCZOS)
+        except Exception:
+            return None
+    return mk
+
+
+def class_icon_maker(leader, pack, template):
+    """一代主战者的方形头像（utx_btn_class_leader_*）画笔：一代头像去掉一代自带的框，套二代默认细金框。
+    template：ui_frame_template 的结果（或返回它的函数）；拿不到返回 None（按旧画法，保留一代框）。"""
+    f = leader['files']
+
+    def mk(tex, w, h):
+        import numpy as np
+        from PIL import Image
+        try:
+            tpl = template() if callable(template) else template
+            if not tpl or 'head' not in f:
+                return None
+            frame, shape = tpl
+            S = frame.size
+            head = pack.image(f['head'])
+            ins = round(head.width * 0.085)            # 一代头像四周的一代框（缺角处最宽约 22/256）
+            inner = head.crop((ins, ins, head.width - ins, head.height - ins))
+            bb = shape.point(lambda v: 255 if v > 128 else 0).getbbox() or (0, 0) + S
+            art = Image.new('RGBA', S, (0, 0, 0, 0))
+            art.paste(cover(inner, (bb[2] - bb[0], bb[3] - bb[1])), bb[:2])
+            a = np.asarray(art).copy()
+            a[..., 3] = (a[..., 3].astype(np.float32) * np.asarray(shape, np.float32) / 255.0).astype(np.uint8)
+            out = Image.fromarray(a, 'RGBA')
+            out.alpha_composite(frame)
+            return out if out.size == (w, h) else out.resize((w, h), Image.LANCZOS)
+        except Exception:
+            return None
+    return mk
 
 
 # ------------------------------------------------------------------ 一代主战者战斗边框 & 进化点边框

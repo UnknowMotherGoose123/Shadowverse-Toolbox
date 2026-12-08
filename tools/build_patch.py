@@ -39,22 +39,28 @@ def main():
         p = os.path.join(PKG, rel)
         if os.path.isfile(p):
             data[rel] = sha256(p)
-    man = {'version': VERSION, 'runtime': SHELL_RUNTIME, 'data': data}
-    n = 0
+    # 先列出要放进包的文件，把每个的 SHA-256 写进 patch.json 的 files（2026-12-08：更新包可以直接拖进工具窗口安装，
+    # 本地文件没有 GitHub 给的整包 SHA-256，安装前靠这份清单逐个核对；旧外壳不认 files，会忽略）
+    items = []
+    for dirpath, dirnames, filenames in os.walk(PKG):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        for f in sorted(filenames):
+            p = os.path.join(dirpath, f)
+            rel = os.path.relpath(p, PKG).replace(os.sep, '/')
+            if rel in BIG or rel in SKIP_FILES or f.endswith(('.pyc', '.pyo')):
+                continue
+            top = rel.split('/')[0]
+            if not (rel.endswith('.py') and '/' not in rel) and top not in ('web', 'data'):
+                continue                        # 只要包里的 .py、网页和数据（native/ 下的原生组件随外壳）
+            with open(p, 'rb') as fp:           # 读一次：算哈希和写进包的是同一份内容
+                items.append((zipfile.ZipInfo.from_file(p, 'svwb_skinswap/' + rel), fp.read()))
+    man = {'version': VERSION, 'runtime': SHELL_RUNTIME, 'data': data,
+           'files': {zi.filename: hashlib.sha256(b).hexdigest() for zi, b in items}}
+    n = len(items)
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.writestr('patch.json', json.dumps(man, ensure_ascii=False, indent=1))
-        for dirpath, dirnames, filenames in os.walk(PKG):
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
-            for f in sorted(filenames):
-                p = os.path.join(dirpath, f)
-                rel = os.path.relpath(p, PKG).replace(os.sep, '/')
-                if rel in BIG or rel in SKIP_FILES or f.endswith(('.pyc', '.pyo')):
-                    continue
-                top = rel.split('/')[0]
-                if not (rel.endswith('.py') and '/' not in rel) and top not in ('web', 'data'):
-                    continue                    # 只要包里的 .py、网页和数据（native/ 下的原生组件随外壳）
-                z.write(p, 'svwb_skinswap/' + rel)
-                n += 1
+        for zi, b in items:
+            z.writestr(zi, b, zipfile.ZIP_DEFLATED, 9)
     print(f'完成：{out}（{n} 个文件，{os.path.getsize(out) / 1048576:.1f} MB，运行环境 r{SHELL_RUNTIME}，'
           f'外壳提供 {len(data)} 个大文件）')
 

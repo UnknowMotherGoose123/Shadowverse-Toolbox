@@ -1,7 +1,8 @@
 """热更新：不用重新下载整个 exe / APK，只更新工具的 Python 代码和网页。
 
 更新包（GitHub Release 里的 Shadowverse-Toolbox-v<版本>-patch-r<运行环境>.zip，tools/build_patch.py 生成）：
-    patch.json                  {"version", "runtime", "data": {相对路径: sha256}}
+    patch.json                  {"version", "runtime", "data": {相对路径: sha256},
+                                 "files": {包内路径: sha256}（2026-12-08 起，本地拖进来安装时逐个核对；旧包没有）}
     svwb_skinswap/*.py, web/**  代码和网页（小的数据文件也直接放进来）
 大的数据文件（data/*.zip、native/*.dll 等）不放进更新包，只在 patch.json 里记哈希，
 安装时从外壳（exe / APK）自带的那份核对后复制过去。
@@ -25,6 +26,7 @@ import shutil
 import sys
 import time
 import zipfile
+import zlib
 
 SHELL_RUNTIME = 1
 PKG = 'svwb_skinswap'
@@ -199,11 +201,80 @@ def _sha256_file(p):
     return h.hexdigest()
 
 
+def installed_version():
+    """数据目录里装好、下次启动会用的更新包版本（current.json；装了还没重启时和 active_version 不同）。"""
+    root = root_dir()
+    cur = _read_json(os.path.join(root, 'current.json')) if root else None
+    return str((cur or {}).get('version') or '')
+
+
+def inspect(zip_path):
+    """只检查、不安装：确认是工具的更新包、没损坏，返回 patch.json 的内容（version / runtime / data / files）。
+    2026-12-08 用户：「以后你出的更新包要可以直接从文件夹拖到工具窗口范围内，拖进来之后直接加载更新」——
+    本地文件没有 GitHub 给的 SHA-256 可对，只能靠包里 patch.json 自己记的每个文件的 SHA-256
+    （tools/build_patch.py 2026-12-08 起写进 files）；更早的包没有 files，就退一步靠 zip 自带的 CRC 检查。
+    运行环境（runtime）够不够由调用方判断（install 里抛 NeedFullUpdate，界面上给不同的说法）。"""
+    try:
+        z = zipfile.ZipFile(zip_path)
+    except (zipfile.BadZipFile, OSError):
+        raise RuntimeError('不是有效的 zip 文件（可能没下载完整）')
+    try:
+        with z:
+            try:
+                man = json.loads(z.read('patch.json').decode('utf-8'))
+            except KeyError:
+                raise RuntimeError('里面没有 patch.json，不是工具的更新包（更新包的名字是 Shadowverse-Toolbox-v…-patch-r….zip）')
+            except ValueError:
+                raise RuntimeError('更新包里的 patch.json 格式不对')
+            if not isinstance(man, dict):
+                raise RuntimeError('更新包里的 patch.json 格式不对')
+            ver = str(man.get('version') or '')
+            if not re.fullmatch(r'\d+(\.\d+){1,3}', ver):
+                raise RuntimeError('更新包里的版本号不对')
+            try:
+                man['runtime'] = int(man.get('runtime') or 99)
+            except (TypeError, ValueError):
+                raise RuntimeError('更新包里的运行环境编号不对')
+            names = [n for n in z.namelist() if not n.endswith('/') and n != 'patch.json']
+            odd = [n for n in names if not n.startswith(PKG + '/') or '..' in n.split('/') or '\\' in n]
+            if odd:
+                raise RuntimeError(f'更新包里有不该有的路径：{odd[0]}')
+            if f'{PKG}/server.py' not in names or f'{PKG}/version.py' not in names:
+                raise RuntimeError('更新包不完整（缺少程序代码）')
+            if f"VERSION = '{ver}'" not in z.read(f'{PKG}/version.py').decode('utf-8', 'replace'):
+                raise RuntimeError('更新包的版本号和代码对不上')
+            files = man.get('files')
+            if files:
+                if not isinstance(files, dict):
+                    raise RuntimeError('更新包里的文件清单格式不对')
+                missing = [n for n in files if n not in names]
+                extra = [n for n in names if n not in files]
+                if missing:
+                    raise RuntimeError(f'更新包缺了 {len(missing)} 个文件（例如 {missing[0]}），请重新下载')
+                if extra:
+                    raise RuntimeError(f'更新包里多了清单上没有的文件（例如 {extra[0]}），可能被改过，请重新下载')
+                for n in names:
+                    h = hashlib.sha256()
+                    with z.open(n) as fp:
+                        for chunk in iter(lambda: fp.read(1 << 20), b''):
+                            h.update(chunk)
+                    if h.hexdigest() != str(files[n]).lower():
+                        raise RuntimeError(f'更新包里的 {n} 校验不对（文件损坏或被改过），请重新下载')
+            else:
+                bad = z.testzip()
+                if bad:
+                    raise RuntimeError(f'更新包里的 {bad} 已损坏，请重新下载')
+    except (zipfile.BadZipFile, zlib.error, EOFError):
+        raise RuntimeError('更新包已损坏（可能没下载完整），请重新下载')
+    return man
+
+
 def install(zip_path):
     """安装下载好、已校验过 SHA-256 的更新包。返回版本号；需要完整安装包时抛 NeedFullUpdate。"""
     root = root_dir()
     if not root:
         raise RuntimeError('没有热更新目录')
+    inspect(zip_path)                          # 包里带每个文件的 SHA-256 时再逐个核对一遍（2026-12-08）
     os.makedirs(root, exist_ok=True)
     with zipfile.ZipFile(zip_path) as z:
         man = json.loads(z.read('patch.json').decode('utf-8'))
