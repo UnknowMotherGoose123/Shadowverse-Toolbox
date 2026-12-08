@@ -10,7 +10,7 @@ import re
 import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.08-3'     # 生成算法有变化时改这里，让结果缓存失效（12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等））
+ALGO_VER = 'classic-2026.12.08-4'     # 生成算法有变化时改这里，让结果缓存失效（12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -230,6 +230,16 @@ def convert_skeleton(d, extra_skins=('JP', 'US')):
     for n in extra_skins:
         if n not in have:
             skins.append({'name': n, 'attachments': copy.deepcopy(face.get('attachments', {})) if face else {}})
+    if face and extra_skins:
+        # default 里也放一份：游戏对编号带 10000 的怀旧皮肤和 1105、100012 用 SetSkin("default")（spine.leader_skin_mode），
+        # 只补 JP/US 时放在这些皮肤上的一代主战者没有脸（2026-12-08 用户：「伊莉丝的 1P 脸都没了」，一代伊莉丝 7 的脸只在 skin_01）。
+        # 同一插槽同名的以 skin_01 为准，和 JP 皮肤（先找 JP、找不到再找 default）显示的一样
+        dflt = next((s for s in skins if s['name'] == 'default'), None)
+        if dflt is None:
+            dflt = {'name': 'default', 'attachments': {}}
+            skins.insert(0, dflt)
+        for sn, atts in (face.get('attachments') or {}).items():
+            dflt.setdefault('attachments', {}).setdefault(sn, {}).update(copy.deepcopy(atts))
     out['skins'] = skins
     if d.get('events'):
         out['events'] = d['events']
@@ -241,6 +251,9 @@ def convert_skeleton(d, extra_skins=('JP', 'US')):
                 for n in extra_skins:
                     if n not in have:
                         att[n] = copy.deepcopy(att['skin_01'])
+                if extra_skins:                   # default 也合并一份（同上）
+                    for sn, v in att['skin_01'].items():
+                        att.setdefault('default', {}).setdefault(sn, {}).update(copy.deepcopy(v))
     return out
 
 

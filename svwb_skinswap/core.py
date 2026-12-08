@@ -390,6 +390,10 @@ def game_running():
             low = name.lower()
             if low == own or '换皮' in name or '工具' in name or 'skinswap' in low or 'toolbox' in low:
                 continue          # 本工具自己（Shadowverse-Toolbox / 旧名“影之诗WB换皮工具”）、独立的“影之诗WB帧率工具”
+            if '制作器' in name or 'mod' in low or 'maker' in low:
+                # 「影之诗Mod制作器.exe」等配套小工具（2026-12-08：开着 Mod 制作器时被当成游戏在运行，
+                # 120 帧开关、替换、还原全被拦住，用户以为「PC 的 120 帧功能失效了」）
+                continue
             if low.startswith(skip):
                 continue          # Unity 崩溃报告/错误上报进程，游戏退出后可能还挂一会儿
             if '影之诗' in name or 'shadowverse' in low:
