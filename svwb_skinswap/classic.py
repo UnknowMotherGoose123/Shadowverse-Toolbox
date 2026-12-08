@@ -10,7 +10,7 @@ import re
 import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.08-5'     # 生成算法有变化时改这里，让结果缓存失效（12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
+ALGO_VER = 'classic-2026.12.08-6'     # 生成算法有变化时改这里，让结果缓存失效（12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -1336,6 +1336,17 @@ def scale_skeleton(d, s):
     """4.2 骨骼 JSON 里所有长度类数值乘 s，等同 Spine 运行库读 JSON 时设 scale（SkeletonJson.scale）。"""
     if abs(s - 1) < 1e-9:
         return
+    # 同一个对象只乘一次：一代一个动作常对应好几个二代动作（受伤 01_damage_1～5、00_idle 和 11_result_win_loop……），
+    # 生成时这些名字指向同一个动作对象（进化后版本、动作表也会共用附件和关键帧）。按名字逐个乘会把共用的动作乘好几遍
+    # ——只在骨骼要二次换算（refit_to_chain，比如放在怀旧巴巴洛丝 100012 上，×1.875）时才露出来：受伤动作被乘了 5 遍，
+    # 2.5D 转脸的眼睛、帽子、头发各自跑开（2026-12-08 用户：「一代巴巴洛丝受击时会扭曲」）
+    seen = set()
+
+    def once(o):
+        if id(o) in seen:
+            return False
+        seen.add(id(o))
+        return True
     sk = d.get('skeleton', {})
     for k in ('x', 'y', 'width', 'height'):
         if k in sk:
@@ -1362,6 +1373,8 @@ def scale_skeleton(d, s):
     for skin in d.get('skins', []):
         for slot in skin.get('attachments', {}).values():
             for att in slot.values():
+                if not once(att):
+                    continue
                 t = att.get('type', 'region')
                 if t in ('region', 'point'):
                     for k in ('x', 'y'):
@@ -1376,14 +1389,20 @@ def scale_skeleton(d, s):
                 if t == 'path' and 'lengths' in att:
                     att['lengths'] = [x * s for x in att['lengths']]
     for a in d.get('animations', {}).values():
+        if not once(a):
+            continue
         for b in a.get('bones', {}).values():
             for nk in b.get('translate', []):
+                if not once(nk):
+                    continue
                 for k in ('x', 'y'):
                     if k in nk:
                         nk[k] *= s
                 _scale_curve(nk, s, (0, 1), 2)
         for keys in a.get('ik', {}).values():
             for nk in keys:
+                if not once(nk):
+                    continue
                 if 'softness' in nk:
                     nk['softness'] *= s
                 _scale_curve(nk, s, (1,), 2)
@@ -1393,6 +1412,8 @@ def scale_skeleton(d, s):
                 if not on:
                     continue
                 for nk in tls.get(tn, []):
+                    if not once(nk):
+                        continue
                     if 'value' in nk:
                         nk['value'] *= s
                     _scale_curve(nk, s, (0,), 1)
@@ -1400,6 +1421,8 @@ def scale_skeleton(d, s):
             for atts in slots.values():
                 for tl in atts.values():
                     for nk in tl.get('deform', []):
+                        if not once(nk):
+                            continue
                         if 'vertices' in nk:
                             nk['vertices'] = [x * s for x in nk['vertices']]
 
