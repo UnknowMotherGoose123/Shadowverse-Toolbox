@@ -710,8 +710,22 @@ def _premium_fix_edits(a, unpatch=False):
 
 # ------------------------------------------------------------------ 普卡显示为闪卡（按场景生效）
 FOIL_SCENES = ('battle', 'deck', 'collection')
-FOIL_MAGIC_BEG = b'SVWBFOIL1'
-FOIL_MAGIC_END = b'LIOWBVS1'
+# 第 2 版（2026-12-08）补了两个漏掉的地方，认到第 1 版就重打：
+#  1) 战斗：用户反馈「当使用天斧深渊复制随从的时候，复制出来的随从卡卡面是动态的但是卡名不是金色的」。
+#     手牌数值变化（复制出来的卡改了费用/攻防）时 SetStatusHandVfx.Run 会先 HandCardView.SetName（把卡名颜色重置成普通白字），
+#     再 SetPremium(卡的原 ID) —— 普通卡就是白字；卡面贴图不重载所以还是动态的。补：这里的 SetPremium 前也换成闪卡 ID。
+#  2) 牌组：用户反馈「启用官方全闪卡的功能勾选查看和编辑卡组的那个选项的时候实际上没效果」。
+#     游戏更新后牌组编辑 / 牌组列表 / 查看牌组 / 卡牌一览都改用 2D 卡（Card2DView，经 DeckEditCard2DHolderCreator 或
+#     Card2DCreator 创建），旧的 3D 牌组卡（DeckEditCardHolder）已经没人调用，DeckEditCardCreator 只剩奖励图标在用。
+#     2D 卡的卡面由 Card2DView.SetTextureAsync 按传入的卡 ID 加载，第 1 版没补；卡名金字在 DeckEditCard2DHolderCreator 里补了，
+#     但随后 DeckEditCard2DHolder.SetCard → SetCardColor → Card2DView.SetGrayScale(false) 又按 view.CardId 的 FoilType
+#     重新决定金字（普通卡 → 关掉），所以看起来完全没效果。补：Card2DView.SetPremium / SetGrayScale 的卡名判断、
+#     SetTextureAsync 的卡面 ID 都换成闪卡 ID。view.CardId 本身不改（牌组增减、持有数都按它算），只改显示。
+#     注意：2D 卡是牌组编辑、卡牌一览等界面共用的，没有办法再按界面细分。
+FOIL_MAGIC_BEG = b'SVWBFOIL2'
+FOIL_MAGIC_END = b'LIOWBVS2'
+FOIL_MAGICS = ((b'SVWBFOIL1', b'LIOWBVS1', 1), (FOIL_MAGIC_BEG, FOIL_MAGIC_END, 2))
+FOIL_VER = 2
 
 _IL_ARG_ONE = {
     0x0E: 1, 0x0F: 1, 0x10: 1, 0x11: 1, 0x12: 1, 0x13: 1, 0x1F: 1,
@@ -918,13 +932,20 @@ def _all_method_toks(a, ns, tn, fn):
     return {0x06000000 | r for r, (nm, _rva) in a.methods_of(ns, tn).items() if nm == fn}
 
 
-def _find_set_premium_insertions(a, rva, set_prem_tok):
-    """HandCardViewCreator / DeckEdit / CardDetail 里调用 HandCardView.SetPremium 前压栈 cardId 后的插入点。"""
+def _find_set_premium_insertions(a, rva, set_prem_tok, getter_toks=()):
+    """HandCardViewCreator / DeckEdit / CardDetail 里调用 HandCardView.SetPremium 前压栈 cardId 后的插入点。
+    getter_toks：第二个参数（bool）也可以是「ldloc/ldarg 视图; callvirt get_IsLowQuality」两条指令压的（SetStatusHandVfx，2026-12-08）。"""
     off, n = a.code(rva)
     insns = _decode_il(bytes(a.raw[off:off + n]))
     pts = []
     for idx, (o, b, _, _) in enumerate(insns):
         if b[0] in (0x28, 0x6F) and struct.unpack_from('<I', b, 1)[0] == set_prem_tok:
+            prev = insns[idx - 1][1] if idx >= 1 else b''
+            if (getter_toks and idx >= 3 and len(prev) == 5 and prev[0] in (0x28, 0x6F)
+                    and struct.unpack_from('<I', prev, 1)[0] in getter_toks
+                    and insns[idx - 2][1][0] in (0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0E, 0x11)):
+                pts.append(insns[idx - 2][0])
+                continue
             if idx < 2 or insns[idx - 1][1][0] not in (0x06, 0x07, 0x08, 0x09, 0x0E, 0x16, 0x17):
                 raise HotfixError('SetPremium 调用参数栈与预期不一致')
             pts.append(insns[idx - 1][0])
@@ -952,6 +973,121 @@ def _find_after_card_id_load(a, rva, target_call_toks, nth_unsafe=1):
     if not pts:
         raise HotfixError('找不到 SetTexture 调用点')
     return pts
+
+
+def _sm_movenexts(a, prefix):
+    """编译器生成的 async 状态机（类型名以 prefix 开头，如 '<Run>d__'）的 MoveNext：[(行号, RVA, IL 字节)]。"""
+    out = []
+    for i, (_tns, tnm, ml) in enumerate(a.types):
+        if not tnm.startswith(prefix):
+            continue
+        hi = a.types[i + 1][2] if i + 1 < len(a.types) else a.n_methods + 1
+        for r in range(ml, hi):
+            nm, rva = a.method(r)
+            if nm == 'MoveNext' and rva:
+                o, n = a.code(rva)
+                out.append((r, rva, bytes(a.raw[o:o + n])))
+    return out
+
+
+def _calls_any(code, toks):
+    pats = [struct.pack('<I', t) for t in toks]
+    return any(bytes([op]) + p in code for p in pats for op in (0x28, 0x6F))
+
+
+def _tok_name(a, tok):
+    """方法令牌（MethodDef 0x06 / MemberRef 0x0A）的方法名；其它返回 ''。"""
+    if tok >> 24 == 0x06:
+        return a.method(tok & 0xFFFFFF)[0] if 1 <= (tok & 0xFFFFFF) <= a.n_methods else ''
+    if tok >> 24 != 0x0A:
+        return ''
+    st, sz, n, csz = a.mr
+    row = tok & 0xFFFFFF
+    if not 1 <= row <= n:
+        return ''
+    q = st + (row - 1) * sz + csz
+    return a.string(struct.unpack_from('<H' if a.sidx == 2 else '<I', a.raw, q)[0])
+
+
+def _foil_status_hand_point(a):
+    """（2026-12-08）战斗中手牌数值变化特效 SetStatusHandVfx.Run 的状态机：先 HandCardView.SetName（卡名颜色重置成普通），
+    再 SetPremium(Target.CardId, view.IsLowQuality)。复制出来的卡改了费用/攻防就会走这里，闪卡金字被刷掉。
+    返回 (行号, RVA, {插入点: 无})；插入点是压完 cardId、压 view 之前。"""
+    hcv_sp = _method_tok(a, TYPE_NS, 'HandCardView', 'SetPremium')
+    cost = _all_method_toks(a, TYPE_NS, 'HandCardView', 'SetCost')
+    lowq = _all_method_toks(a, TYPE_NS, 'HandCardView', 'get_IsLowQuality')
+    if not cost or not lowq:
+        raise HotfixError('找不到 HandCardView.SetCost / get_IsLowQuality')
+    hits = [(r, rva) for r, rva, code in _sm_movenexts(a, '<Run>d__')
+            if _calls_any(code, (hcv_sp,)) and _calls_any(code, cost)]
+    if len(hits) != 1:
+        raise HotfixError(f'找不到唯一的手牌数值变化特效 SetStatusHandVfx.Run（找到 {len(hits)} 个）')
+    r, rva = hits[0]
+    return r, rva, _find_set_premium_insertions(a, rva, hcv_sp, getter_toks=lowq)
+
+
+def _foil_c2d_grayscale_points(a):
+    """（2026-12-08）Card2DView.SetGrayScale(false) 末尾按 view.CardId 的 FoilType 重新决定卡名金字：
+    `CardMaster.TryFindByCardId(this.CardId.UnsafeGetValue(), out m)` —— 在 UnsafeGetValue 之后插入换成闪卡 ID。
+    只影响这一处卡名渐变的判断，view.CardId 不变。返回 (行号, RVA, [插入点])。"""
+    row, rva = _find_unique_method(a, TYPE_NS, 'Card2DView', 'SetGrayScale')
+    getid = _all_method_toks(a, TYPE_NS, 'Card2DView', 'get_CardId')
+    o, n = a.code(rva)
+    ins = _decode_il(bytes(a.raw[o:o + n]))
+    pts = []
+    for j in range(len(ins) - 5):
+        b0, b1, b2, b3, b4 = (ins[j + k][1] for k in range(5))
+        if not (len(b0) == 5 and b0[0] in (0x28, 0x6F) and struct.unpack_from('<I', b0, 1)[0] in getid):
+            continue
+        # get_CardId; stloc(.s) X; ldloca(.s) X; call UnsafeGetValue; ldloca(.s) Y; callvirt TryFindByCardId
+        is_stloc = b1[0] in (0x0A, 0x0B, 0x0C, 0x0D, 0x13) or b1[:2] == b'\xFE\x0E'
+        is_ldloca = lambda x: x[0] == 0x12 or x[:2] == b'\xFE\x0D'
+        if not (is_stloc and is_ldloca(b2)):
+            continue
+        if not (len(b3) == 5 and b3[0] == 0x28
+                and _tok_name(a, struct.unpack_from('<I', b3, 1)[0]) == 'UnsafeGetValue'):
+            continue
+        b5 = ins[j + 5][1]
+        if not (is_ldloca(b4) and len(b5) == 5 and b5[0] in (0x28, 0x6F)
+                and _tok_name(a, struct.unpack_from('<I', b5, 1)[0]) == 'TryFindByCardId'):
+            continue
+        pts.append(ins[j + 4][0])
+    if len(pts) != 1:
+        raise HotfixError(f'Card2DView.SetGrayScale 结构与预期不一致（找到 {len(pts)} 处卡名判断）')
+    return row, rva, pts
+
+
+def _foil_c2d_texture_points(a):
+    """（2026-12-08）2D 卡（牌组编辑 / 牌组列表 / 查看牌组 / 卡牌一览）加载卡面：Card2DView.SetTextureAsync(anchor, int cardIdOriginal, …)
+    的状态机里 `<cardId>5__N = cardIdOriginal`，之后 IsHighPremiumCard / GetCardMaterialPathByVariant / 正面图都按它取。
+    在每次读 cardIdOriginal 之后插入换成闪卡 ID。返回 (行号, RVA, [插入点])。"""
+    _row, stub_rva = _find_unique_method(a, TYPE_NS, 'Card2DView', 'SetTextureAsync')
+    so, sn = a.code(stub_rva)
+    ftoks = set()
+    for _o, b, _k, _t in _decode_il(bytes(a.raw[so:so + sn])):
+        if b[0] == 0x7D and len(b) == 5:
+            tok = struct.unpack_from('<I', b, 1)[0]
+            if tok >> 24 == 0x04 and a.field(tok & 0xFFFFFF)[0] == 'cardIdOriginal':
+                ftoks.add(tok)
+    if len(ftoks) != 1:
+        raise HotfixError('Card2DView.SetTextureAsync 里找不到 cardIdOriginal 参数')
+    ftok = ftoks.pop()
+    mv = _method_tok(a, TYPE_NS, TYPE_NAME, 'GetCardMaterialPathByVariant')
+    hits = []
+    for r, rva, code in _sm_movenexts(a, '<SetTextureAsync>d__'):
+        if b'\x7B' + struct.pack('<I', ftok) in code and _calls_any(code, (mv,)):
+            hits.append((r, rva, code))
+    if len(hits) != 1:
+        raise HotfixError(f'找不到唯一的 Card2DView.SetTextureAsync 状态机（找到 {len(hits)} 个）')
+    r, rva, code = hits[0]
+    ins = _decode_il(code)
+    # 只改存进 <cardId>5__N 的那一次（后面还有一次是拼出错日志用的，不动）
+    pts = [ins[j + 1][0] for j, (_o, b, _k, _t) in enumerate(ins[:-1])
+           if b[0] == 0x7B and struct.unpack_from('<I', b, 1)[0] == ftok and ins[j + 1][1][0] == 0x7D
+           and a.field(struct.unpack_from('<I', ins[j + 1][1], 1)[0] & 0xFFFFFF)[0].startswith('<cardId>')]
+    if len(pts) != 1:
+        raise HotfixError(f'Card2DView.SetTextureAsync 状态机结构与预期不一致（找到 {len(pts)} 处）')
+    return r, rva, pts
 
 
 def _build_gp_body(a):
@@ -986,9 +1122,19 @@ def _build_gp_body(a):
 
 def _find_foil_footer(a):
     """若当前 View.bytes 已打过普卡闪卡补丁，解析写入在 .reloc 末尾区域的元信息：
-    返回 {'blob_off', 'blob_len', 'scene_mask', 'entries': [(row, orig_rva, new_rva)], 'at_sec_end': bool} 或 None。"""
+    返回 {'blob_off', 'blob_len', 'scene_mask', 'entries': [(row, orig_rva, new_rva)], 'at_sec_end': bool, 'ver'} 或 None。
+    第 1 版、第 2 版（2026-12-08）的魔数都认，用来升级和还原。"""
     if not a.sec_hdrs:
         return None
+    for beg, end, ver in FOIL_MAGICS:
+        info = _find_foil_footer_one(a, beg, end)
+        if info:
+            info['ver'] = ver
+            return info
+    return None
+
+
+def _find_foil_footer_one(a, FOIL_MAGIC_BEG, FOIL_MAGIC_END):
     _nm, _hoff, vsz, _va, rsz, rptr = a.sec_hdrs[-1]
     seg_end = rptr + min(len(a.raw) - rptr, max(vsz, rsz))
     # 常见情况 1：刚写完还没开 120 帧，或者先开 120 帧后打的补丁 -> 尾标签正好落在 rptr + vsz 处
@@ -1073,7 +1219,8 @@ def _foil_apply_raw(raw, scenes):
     norm = tuple(sc for sc in FOIL_SCENES if sc in set(scenes or ()))
     a = _Asm(raw)
     cur_info = _find_foil_footer(a)
-    if cur_info and tuple(_foil_scenes_from_mask(cur_info['scene_mask'])) == norm:
+    if (cur_info and cur_info.get('ver') == FOIL_VER
+            and tuple(_foil_scenes_from_mask(cur_info['scene_mask'])) == norm):
         # 校验当前所有记录的 MethodDef RVA 是否依然完好指向新函数
         ok = all(struct.unpack_from('<I', a.raw, a.m_start + (row - 1) * a.m_size)[0] == new_rva
                  and _body_ok(a, new_rva) for row, _o, new_rva in cur_info['entries'])
@@ -1092,6 +1239,17 @@ def _foil_apply_raw(raw, scenes):
 
     new_bodies = [(gp_row, gp_rva, gp_blob)]
     sel = set(norm)
+    # 按方法汇总插入点，最后每个方法只改写一次（2026-12-08：牌组和收藏都要改 Card2DView 的同几个方法，不能各打一份）
+    plan = {}
+
+    def add(row, rva, pts):
+        cur = plan.setdefault(row, (rva, {}))
+        if cur[0] != rva:
+            raise HotfixError('同一个方法的 RVA 前后不一致')
+        for off, data in pts.items():
+            if cur[1].get(off, data) != data:
+                raise HotfixError('同一处补丁点插入内容冲突')
+            cur[1][off] = data
 
     if 'battle' in sel:
         # 1) BattleViewUtil::GetTextureCardId(int? cardId, bool isNormalCard)
@@ -1109,7 +1267,7 @@ def _foil_apply_raw(raw, scenes):
             for row, (nm, rva) in a.methods_of(TYPE_NS, 'HandCardViewCreator').items():
                 if nm == mname and rva:
                     ins = _find_set_premium_insertions(a, rva, hcv_sp)
-                    new_bodies.append((row, rva, _rewrite_il(a, rva, {p: call_gp for p in ins})))
+                    add(row, rva, {p: call_gp for p in ins})
         # 3) ShowDeckCardVfx::.ctor：己方牌堆闪卡数置为 40，触发局内最高档全金卡组落牌 & 牌堆常驻金光环特效
         sd_row, sd_rva = _find_unique_method(a, TYPE_NS, 'ShowDeckCardVfx', '.ctor')
         ally_ud_tok = _method_tok(a, TYPE_NS, 'BattleView', 'get_AllyUserData')
@@ -1121,24 +1279,42 @@ def _foil_apply_raw(raw, scenes):
                 or sd_ins[ally_hits[0] + 1][1][0] != 0x7B or sd_ins[ally_hits[0] + 2][1][0] != 0x7D):
             raise HotfixError('ShowDeckCardVfx..ctor 结构与预期不一致')
         stfld_off = sd_ins[ally_hits[0] + 2][0]
-        new_bodies.append((sd_row, sd_rva, _rewrite_il(a, sd_rva, {stfld_off: b'\x26\x1F\x28'})))  # pop; ldc.i4.s 40
+        add(sd_row, sd_rva, {stfld_off: b'\x26\x1F\x28'})  # pop; ldc.i4.s 40
+        # 4) SetStatusHandVfx.Run（2026-12-08）：手牌数值变化时 SetName 把卡名重置成白字后再 SetPremium(原 ID)，
+        #    复制出来的卡（天斧深渊等）一改费用/攻防金字就没了 —— 这里的 SetPremium 也换成闪卡 ID
+        st_row, st_rva, st_pts = _foil_status_hand_point(a)
+        add(st_row, st_rva, {p: call_gp for p in st_pts})
+
+    def add_c2d_name():
+        # Card2DView::SetPremium(int cardId) -> arg.1（2D 卡初始化时定卡名金字）
+        c2_row, c2_rva = _find_unique_method(a, TYPE_NS, 'Card2DView', 'SetPremium')
+        add(c2_row, c2_rva, {0: b'\x03' + call_gp + b'\x10\x01'})
+        # Card2DView::SetGrayScale(false) 按 view.CardId 的 FoilType 重新决定金字（2026-12-08）
+        gs_row, gs_rva, gs_pts = _foil_c2d_grayscale_points(a)
+        add(gs_row, gs_rva, {p: call_gp for p in gs_pts})
 
     if 'deck' in sel:
         hcv_sp = _method_tok(a, TYPE_NS, 'HandCardView', 'SetPremium')
         hcv_st = _all_method_toks(a, TYPE_NS, 'HandCardView', 'SetTexture') | _all_method_toks(a, TYPE_NS, 'HandCardView', 'SetTextureAsync')
         c2_sp = _method_tok(a, TYPE_NS, 'Card2DView', 'SetPremium')
+        # 1)、2) 是旧版游戏的 3D 牌组卡。2026-12-08 查：DeckEditCardHolder 已经没有任何地方调用，DeckEditCardCreator.Create
+        #    只剩奖励图标（RewardIconCard）在用；保留不动（不影响，也省得已打的人行为变化），牌组界面实际靠下面 3)~5)。
         # 1) DeckEditCardCreator::Create（包含 HandCardView.SetPremium 的大预览重载）
         dc_row, dc_rva = _find_unique_method(
             a, TYPE_NS, 'DeckEditCardCreator', 'Create',
             lambda _r, rva: struct.pack('<I', hcv_sp) in bytes(a.raw[a.code(rva)[0]:a.code(rva)[0] + a.code(rva)[1]]))
         dc_pts = {p: call_gp for p in (_find_set_premium_insertions(a, dc_rva, hcv_sp)
                                        + _find_after_card_id_load(a, dc_rva, hcv_st, nth_unsafe=2))}
-        new_bodies.append((dc_row, dc_rva, _rewrite_il(a, dc_rva, dc_pts)))
+        add(dc_row, dc_rva, dc_pts)
         # 2) DeckEditCardHolder::SetCardStyle
         dh_row, dh_rva = _find_unique_method(a, TYPE_NS, 'DeckEditCardHolder', 'SetCardStyle')
         dh_pts = {p: call_gp for p in (_find_set_premium_insertions(a, dh_rva, hcv_sp)
                                        + _find_after_card_id_load(a, dh_rva, hcv_st, nth_unsafe=2))}
-        new_bodies.append((dh_row, dh_rva, _rewrite_il(a, dh_rva, dh_pts)))
+        add(dh_row, dh_rva, dh_pts)
+        # 4) 2D 卡卡名金字（Card2DView.SetPremium / SetGrayScale），5) 2D 卡卡面（Card2DView.SetTextureAsync 状态机）（2026-12-08）
+        add_c2d_name()
+        tx_row, tx_rva, tx_pts = _foil_c2d_texture_points(a)
+        add(tx_row, tx_rva, {p: call_gp for p in tx_pts})
         # 3) DeckEditCard2DHolderCreator::GetOrCreateHandCard & Initialize
         for fn in ('GetOrCreateHandCard', 'Initialize'):
             r2d, rva2d = _find_unique_method(a, TYPE_NS, 'DeckEditCard2DHolderCreator', fn)
@@ -1148,23 +1324,22 @@ def _foil_apply_raw(raw, scenes):
                     if b[0] in (0x28, 0x6F) and struct.unpack_from('<I', b, 1)[0] == c2_sp}
             if not pts2:
                 raise HotfixError(f'DeckEditCard2DHolderCreator.{fn} 中找不到 Card2DView.SetPremium')
-            new_bodies.append((r2d, rva2d, _rewrite_il(a, rva2d, pts2)))
+            add(r2d, rva2d, pts2)
 
     if 'collection' in sel:
         # 1) CardUtils::GetCardMaterialPathByVariant(int cardId, ...) -> arg.0
         mv_row, mv_rva = _find_unique_method(a, TYPE_NS, TYPE_NAME, 'GetCardMaterialPathByVariant')
-        new_bodies.append((mv_row, mv_rva, _rewrite_il(a, mv_rva, {0: b'\x02' + call_gp + b'\x10\x00'})))
-        # 2) Card2DView::SetPremium(int cardId) -> arg.1
-        c2_row, c2_rva = _find_unique_method(a, TYPE_NS, 'Card2DView', 'SetPremium')
-        new_bodies.append((c2_row, c2_rva, _rewrite_il(a, c2_rva, {0: b'\x03' + call_gp + b'\x10\x01'})))
+        add(mv_row, mv_rva, {0: b'\x02' + call_gp + b'\x10\x00'})
+        # 2) Card2DView::SetPremium(int cardId) -> arg.1；以及 SetGrayScale 重新判断金字那处（2026-12-08，同牌组）
+        add_c2d_name()
         # 3) CardDetailScreenDescPanel::SetCardInfo(int cardId, ...) -> arg.1
         sd_row, sd_rva = _find_unique_method(a, TYPE_NS, 'CardDetailScreenDescPanel', 'SetCardInfo')
-        new_bodies.append((sd_row, sd_rva, _rewrite_il(a, sd_rva, {0: b'\x03' + call_gp + b'\x10\x01'})))
+        add(sd_row, sd_rva, {0: b'\x03' + call_gp + b'\x10\x01'})
         # 4) CardDetailCardView::ChangeEvolve
         hcv_st = _all_method_toks(a, TYPE_NS, 'HandCardView', 'SetTexture')
         ce_row, ce_rva = _find_unique_method(a, TYPE_NS, 'CardDetailCardView', 'ChangeEvolve')
         ce_pts = {p: call_gp for p in _find_after_card_id_load(a, ce_rva, hcv_st, nth_unsafe=2)}
-        new_bodies.append((ce_row, ce_rva, _rewrite_il(a, ce_rva, ce_pts)))
+        add(ce_row, ce_rva, ce_pts)
         # 5) CardDetailCardView::<SetCardAsync>d__N::MoveNext（有 EH 表，包含 HandCardView.SetPremium）
         hcv_sp = _method_tok(a, TYPE_NS, 'HandCardView', 'SetPremium')
         hcv_sp_pat = struct.pack('<I', hcv_sp)
@@ -1185,7 +1360,13 @@ def _foil_apply_raw(raw, scenes):
             raise HotfixError(f'找不到唯一的详情页 SetCardAsync 状态机（找到 {len(cd_sm)} 个）')
         sm_row, sm_rva = cd_sm[0]
         sm_pts = {p: call_gp for p in _find_set_premium_insertions(a, sm_rva, hcv_sp)}
-        new_bodies.append((sm_row, sm_rva, _rewrite_il(a, sm_rva, sm_pts)))
+        add(sm_row, sm_rva, sm_pts)
+
+    for row in sorted(plan):
+        rva, pts = plan[row]
+        new_bodies.append((row, rva, _rewrite_il(a, rva, pts)))
+    if len(new_bodies) > 32:
+        raise HotfixError('普卡闪卡补丁点太多')
 
     # 将所有新函数体与尾部记录表打包写进 .reloc 节末尾（保留原本末尾的 NT_BUILD_STAMP）
     _last_nm, hoff, vsz, va, rsz, rptr = a.sec_hdrs[-1]
@@ -1241,9 +1422,11 @@ def _foil_state(a):
             return {'foil': 'orig', 'foil_scenes': []}
         ok = all(struct.unpack_from('<I', a.raw, a.m_start + (row - 1) * a.m_size)[0] == new_rva
                  and _body_ok(a, new_rva) for row, _o, new_rva in info['entries'])
+        # foil_ver：打的是第几版（2026-12-08 第 2 版补了战斗复制卡金字、牌组 2D 卡），旧版 core 会提示重新替换
+        ver = info.get('ver', FOIL_VER)
         if not ok:
-            return {'foil': 'partial', 'foil_scenes': _foil_scenes_from_mask(info['scene_mask'])}
-        return {'foil': 'patched', 'foil_scenes': _foil_scenes_from_mask(info['scene_mask'])}
+            return {'foil': 'partial', 'foil_scenes': _foil_scenes_from_mask(info['scene_mask']), 'foil_ver': ver}
+        return {'foil': 'patched', 'foil_scenes': _foil_scenes_from_mask(info['scene_mask']), 'foil_ver': ver}
     except HotfixError as ex:
         return {'foil': 'unknown', 'foil_scenes': [], 'foil_why': str(ex)}
 

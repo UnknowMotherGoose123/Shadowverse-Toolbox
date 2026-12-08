@@ -3091,6 +3091,7 @@ class SkinSwapper:
         pk = self.classic_pack
         donor_models = donor_models or {}
         frame_slots = frame_slots or {}
+        evo_voice_ok = {}                # {A: 语音包由一代生成}（双形态语音，只记有进化形态语音的主战者，见下面）
         lsm = self._lsm()
         # 借用 Type=2 边框槽位时，顺便把通用普通战损背景图（100000_bg）拷过去以免露出原槽位联动背景
         bg100k = None
@@ -3160,6 +3161,13 @@ class SkinSwapper:
             if yielded:
                 lab = {k: v for k, v, _ in CATEGORIES}
                 seq.append(('msg', f'一代 {nm}：{"、".join(lab.get(k, k) for k in sorted(yielded))}用普通换皮里设的来源皮肤，一代不替换这几部分', None))
+            # 双形态语音（2026-12-08，圣辉女剑士）：进化后动作改播语音包里新加的事件；语音包不由一代生成时（普通换皮设了语音、
+            # 没下载）就不改事件名，不然进化后表情没声音。只有有进化形态语音的主战者才进缓存键，别的主战者缓存照用
+            evo_vo = True
+            if classic.evo_voice_keys(L):
+                evo_vo = any(re.search(rf'/dx_btl_{a}\.pck$', na) and categorize(na) not in (yielded or ())
+                             and self._file_ok(rows[na]) for na in names)
+                evo_voice_ok[a] = evo_vo
             for na in names:
                 dst = rows[na]
                 kind = None
@@ -3215,6 +3223,8 @@ class SkinSwapper:
                                              + ([f'adj:{json.dumps(self.classic_adjust_for(cid, kind), sort_keys=True)}']
                                                 if kind in ('class', 'vs') and self.classic_adjust_for(cid, kind)
                                                 else [])
+                                             # 双形态语音（2026-12-08）：语音包不由一代生成时进化后动作不改事件名，结果不同
+                                             + (['evovoice-off'] if kind == 'class' and not evo_vo else [])
                                              # 选择界面圆章/方形头像的边框（2026-12-08）：画法版本 + 用一代边框还是二代默认框
                                              + ([f'{classic.UI_FRAME_VER}:{medal_fk if "leader_skin" in na else "icon"}']
                                                 if na in (f'UI/ClassChar/utx_btn_leader_skin_{a}',
@@ -3242,7 +3252,8 @@ class SkinSwapper:
                     if kind in ('class', 'vs'):
                         out = classic.rewrite_spine_bundle(data_a, kind, L, pk, head,
                                                          budget=dst['l'] * (4 if self.allow_grow else 1),
-                                                         hq=self.allow_grow, adjust=self.classic_adjust_for(cid, kind))
+                                                         hq=self.allow_grow, adjust=self.classic_adjust_for(cid, kind),
+                                                         evo_voice=evo_voice_ok.get(a, True))
                         fitted = self._fit_bundle(out, dst['l'], na, notes, None, 0, 1)
                     elif kind == 'image':
                         # 放不进原文件时逐级退让：先降分辨率（显示大小不变），再降颜色精度
@@ -5042,6 +5053,10 @@ class SkinSwapper:
                     st.get('foil') in ('orig', 'partial') or norm_foil_scenes(st.get('foil_scenes')) != foil_sc
                     for st in sts):
                 return True, '游戏更新了代码文件，普卡显示为闪卡需要重新替换一次'
+            # 2026-12-08 普卡闪卡第 2 版：补了战斗中复制出来的卡金字被刷掉、「查看与编辑牌组」没效果，打的是旧版就提示重打
+            if foil_sc and not self.is_intl() and any(
+                    st.get('foil') == 'patched' and st.get('foil_ver', hotfix.FOIL_VER) < hotfix.FOIL_VER for st in sts):
+                return True, '工具修复了普卡显示为闪卡（战斗中复制出来的卡卡名不是金色、查看与编辑牌组没效果），需要重新替换一次'
         if (any(sleeve1.is_classic(b) for _a, b, _p in have) and self.state.get('sleeve1_algo') != sleeve1.VER):
             # 一代卡背的处理方式更新了（2026-12-02：动态卡背载体贴图丢透明通道出黑斑，修好后要重新生成）
             return True, '工具更新了一代卡背的生成方式（修复动态卡背的黑斑和点卡背时游戏崩溃），需要重新替换一次'

@@ -10,7 +10,7 @@ import re
 import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.08-4'     # 生成算法有变化时改这里，让结果缓存失效（12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
+ALGO_VER = 'classic-2026.12.08-5'     # 生成算法有变化时改这里，让结果缓存失效（12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -2045,10 +2045,12 @@ def refit_to_chain(d, kind, chain):
     return r, tx, ty
 
 
-def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=False, adjust=None):
+def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=False, adjust=None, evo_voice=True):
     """二代 Spine 预制体包（class_* 战斗模型 / vs_* 对战立绘）：骨骼换成一代的（转 4.2 JSON），图集、贴图跟着换。
     包里的对象、名字、引用关系都不动，只改这三样的内容（骨骼文本资源的名字去掉 .skel，游戏就按 JSON 读）。
-    adjust：用户在「位置调整」里设的这一界面（kind）的偏移/缩放（2026-12-08），None = 自动摆放。"""
+    adjust：用户在「位置调整」里设的这一界面（kind）的偏移/缩放（2026-12-08），None = 自动摆放。
+    evo_voice：这个目标的语音包也由一代替换生成（双形态语音的进化后新事件在里面）。False = 语音包不归一代管（普通换皮设了
+    语音、没下载），进化后动作不改事件名，免得播不存在的事件没声音（2026-12-08）。"""
     import UnityPy
     env = UnityPy.load(data_a)
     tas = [o for o in env.objects if o.type.name == 'TextAsset']
@@ -2096,7 +2098,8 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
             cur_cc = (CUTIN_CENTER[0] * r + tx, CUTIN_CENTER[1] * r + ty)
             if static_budget == budget:
                 print(f'[一代主战者] {base} 的预制体比例和二代普通皮肤不同，骨骼按 {r:.3f} 倍换算', flush=True)
-        inject_wb_events(cur_sk, wb_bytes, zero_evo=kind == 'class' and bool((leader.get('files') or {}).get('evo_se')))
+        inject_wb_events(cur_sk, wb_bytes, zero_evo=kind == 'class' and bool((leader.get('files') or {}).get('evo_se')),
+                         evo_keys=evo_voice_keys(leader) if kind == 'class' and evo_voice else None)
         return cur_sk, cur_im, cur_pt, bgd, cur_bgn, cur_place, cur_wide, cur_cc
 
     skel, img, page_text, bgd, bg_n, place, wide_bg, cutin_center = _prepare_skel_and_img(budget)
@@ -5162,12 +5165,15 @@ def _anim_duration(a):
     return best
 
 
-def inject_wb_events(skel, wb_skel, zero_evo=False):
+def inject_wb_events(skel, wb_skel, zero_evo=False, evo_keys=None):
     """二代主战者的语音靠骨骼动画里的事件触发（动作播到某处发出 1_JP/dx_btl_<ID>_03_1_jpn，游戏再播 Wwise 语音）。
     一代骨骼里只有一代自己的 vo_* 事件，游戏不认，换成一代模型后表情、进化等全都没声音（2026-11-30 实测）。
     这里把目标皮肤二代骨骼里每个动作的语音事件（日语、英语各一个）原样搬进一代骨骼的同名动作：
     时间用一代这个动作原来语音事件的时间（和一代的口型对得上），没有就用二代的时间（不超过动作长度）；一代的 vo_* 事件去掉。
-    wb_skel 是 4.2 二进制骨骼（读不出来就什么都不做）。返回搬进来的事件关键帧个数。"""
+    wb_skel 是 4.2 二进制骨骼（读不出来就什么都不做）。返回搬进来的事件关键帧个数。
+    evo_keys：双形态语音（evo_voice_keys，2026-12-08）。进化后版本动作（N_evol，进化 10_extra 除外）里编号在其中的语音事件
+    改名成 …_NN_k_evol_jpn / _eng（游戏去掉 _jpn/_eng 后播 Play_dx_btl_<ID>_NN_k_evol，语音包里由 rewrite_voice_pck 加），
+    进化前的动作还是原名。evo_keys 为空时和以前完全一样。"""
     from . import spine
     try:
         defs, per = spine.voice_events(wb_skel)
@@ -5182,6 +5188,7 @@ def inject_wb_events(skel, wb_skel, zero_evo=False):
     # 几个二代动作常共用一代同一个动画对象（受伤 1～5 都借一代的受伤动画）：先记下一代语音事件的时间，再拆成各自一份
     t_old = {id(a): min((float(e.get('time', 0)) for e in a.get('events') or []), default=None) for a in anims.values()}
     seen = set()
+    renamed = {}                              # {新事件名: 原事件名}（双形态语音）
     for an in list(anims):
         a = anims[an]
         t_cls = t_old.get(id(a))
@@ -5196,6 +5203,8 @@ def inject_wb_events(skel, wb_skel, zero_evo=False):
         dur = _anim_duration(a)
         t0 = min(k['time'] for k in wb)
         evs = []
+        # 双形态语音：进化后版本动作改播进化形态（新事件名，见函数说明）
+        evol = bool(evo_keys) and not per.get(an) and evolved_base(an) is not None and not an.startswith('10_extra')
         for k in wb:
             t = (t_cls + (k['time'] - t0)) if t_cls is not None else k['time']      # 日/英两个事件之间的相对间隔保持
             if zero_evo and an.startswith('10_extra'):
@@ -5203,7 +5212,12 @@ def inject_wb_events(skel, wb_skel, zero_evo=False):
                 t = k['time'] - t0
             if dur:
                 t = min(t, dur)
-            e = {'time': round(max(t, 0.0), 4), 'name': k['name']}
+            name = k['name']
+            m = re.search(r'_(\d{2}_\d+)(_jpn|_eng)?$', name) if evol else None
+            if m and m.group(1) in evo_keys:
+                name = name[:m.end(1)] + EVOLVED_SUFFIX + (m.group(2) or '')
+                renamed[name] = k['name']
+            e = {'time': round(max(t, 0.0), 4), 'name': name}
             if k.get('volume', 1.0) != 1.0:
                 e['volume'] = k['volume']
             if k.get('balance', 0.0):
@@ -5215,6 +5229,9 @@ def inject_wb_events(skel, wb_skel, zero_evo=False):
                                   **({'audio': d['audio'], 'volume': d.get('volume', 1.0), 'balance': d.get('balance', 0.0)}
                                      if d['audio'] is not None else {})}
                       for d in defs if d['name'] in used}
+    for new, old in renamed.items():          # 改名后的事件定义照抄原事件的（只有名字不同）
+        if old in skel['events']:
+            skel['events'][new] = dict(skel['events'][old])
     return n
 
 
@@ -5743,6 +5760,89 @@ VOICE_MAP = {
     # 以前对到 25（待机闲聊）/ 4（称赞对手）都不对。没有 14 号退到第三句进化台词。2026-12-01
     '11_1': [14, 19, 8], '12_1': [12], '13_1': [13], '14_1': [14],
 }
+
+# 双形态语音（2026-12-08 用户：「圣辉的女剑士应该是双形态语音，切换立绘后是使用另一个版本的语音」）。
+# 一代台词表里把语音写成「普通:进化」两种形态的（voice_id = 3917_000_001:3917_000_001_evo），全部 281 位里只有 3917 圣辉女剑士：
+# 打招呼、感谢、道歉、称赞、惊讶、困惑、挑衅、14 号胜利、败北、投降败北这 10 句有进化形态（进化 1～3 本来就只有进化形态）。
+# 数据包当时只收了普通形态，进化形态的 10 段 acb 放在随工具分发的 data/classic_evo_voice.zip
+# （tools/build_classic_pack.py --evo-voice 从一代导出包里取，index.json 记着每段对应的一代 voice_id，和台词表对得上才用）。
+# 游戏怎么播语音（反编译 View.bytes / Application.bytes，只读）：LeaderSkinSpineObject.OnAnimationEvent 取 Spine 事件名按 '/'
+# 分开的最后一段、去掉 _jpn/_eng，PlayVoice 拼成 "Play_" + 名字 → BattleSoundHelper.Play → Wizard2AudioManager.Play 里
+# AudioManager.GetIDFromString(名字) 算出 Wwise ID 直接播（语音组 2 不走任何名单，也不按编号重拼）。
+# 所以：语音包银行里加新事件 Play_dx_btl_<ID>_NN_k_evol（复制出新的动作和声音对象，声音挂在原声音同一个混音器下，媒体换成进化形态），
+# 进化后版本动作（*_evol，见 add_evolved_variants）里的语音事件改名成 1_JP/dx_btl_<ID>_NN_k_evol_jpn（inject_wb_events）。
+# 字幕做不到：BattleEmoteNotification.GetEmoteText 按表情类型拼 ET_<类型>_<皮肤ID> 查文字，和进化与否无关（要改游戏代码）。
+EVO_VOICE_ZIP = 'classic_evo_voice.zip'
+_EVO_VOICE_INDEX = None
+
+
+def _classic_evo_voice_zip():
+    """随工具分发的 data/classic_evo_voice.zip（双形态语音的进化形态）；没有时返回 None。"""
+    import os
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands = [os.path.join(here, 'data', EVO_VOICE_ZIP)]
+    if getattr(sys, '_MEIPASS', None):
+        cands.append(os.path.join(sys._MEIPASS, 'svwb_skinswap', 'data', EVO_VOICE_ZIP))
+    return next((p for p in cands if os.path.isfile(p)), None)
+
+
+def _evo_voice_index():
+    """classic_evo_voice.zip 里的 index.json：{一代主战者 ID: {'voices': {表情编号: {'voice_id', 'file'}}, 'text': {...}}}。"""
+    global _EVO_VOICE_INDEX
+    if _EVO_VOICE_INDEX is None:
+        idx = {}
+        zp = _classic_evo_voice_zip()
+        if zp:
+            import zipfile
+            try:
+                with zipfile.ZipFile(zp) as z:
+                    idx = json.loads(z.read('index.json').decode('utf-8'))
+            except Exception:
+                idx = {}
+        _EVO_VOICE_INDEX = idx
+    return _EVO_VOICE_INDEX
+
+
+def _evo_voice_bytes(name):
+    import zipfile
+    with zipfile.ZipFile(_classic_evo_voice_zip()) as z:
+        return z.read(name)
+
+
+def evo_voices(leader):
+    """{表情编号(str): zip 里的文件名}：这位一代主战者有进化形态、而且和台词表（「普通:进化」写法的进化那半）对得上的语音。
+    台词表里没有「普通:进化」写法的（除 3917 外全部）直接返回空 dict，生成结果和以前一样。
+    普通形态用的是玩家自己的音频（Mod 制作器，不是 .acb）的那句不算，免得进化后把玩家换的台词换回一代原声。"""
+    dual = {}
+    for e in leader.get('emote') or []:
+        v = str(e.get('voice_id') or '')
+        if ':' in v:
+            dual[str(e.get('emotion_id'))] = v.split(':', 1)[1].strip()
+    if not dual:
+        return {}
+    ent = (_evo_voice_index().get(str(leader.get('id'))) or {}).get('voices') or {}
+    have = leader.get('voices') or {}
+    return {eid: x['file'] for eid, x in ent.items()
+            if dual.get(eid) and x.get('voice_id') == dual[eid] and str(have.get(eid) or '').lower().endswith('.acb')}
+
+
+def evo_voice_keys(leader):
+    """{二代语音编号 'NN_k': 表情编号(str)}：进化后要改播进化形态的（rewrite_voice_pck 加新事件、inject_wb_events 改事件名，
+    两边用同一份，对得上）。按 rewrite_voice_pck 选普通台词的规则取 VOICE_MAP 里第一个有语音的表情编号，它有进化形态才算；
+    进化 10_x 不算（进化台词本来就只有进化形态）。"""
+    evo = evo_voices(leader)
+    if not evo:
+        return {}
+    keep = bool(leader.get('voice_keep'))
+    out = {}
+    for key, cands in VOICE_MAP.items():
+        if key.startswith('10_'):
+            continue
+        e = next((e for e in cands[:1 if keep else None] if str(e) in leader['voices']), None)
+        if e is not None and str(e) in evo:
+            out[key] = str(e)
+    return out
 # 语音写成 Wwise 的 ADPCM（PTADPCM，fmt 标记 0x8311，插件 0x20001，放在银行内存里），照抄游戏里现成的 ADPCM 音频：
 # 每帧 36 字节 = 两个 16 位历史采样 + 1 字节表序号 + 31 字节（62 个 4 位码，低 4 位先），一帧 64 个采样；
 # 新采样 = 表[序号][码].步长 + 2×前一个 − 前两个。表和解码流程见 vgmstream 的 ptadpcm_decoder.c，已用游戏原生音频验证。
@@ -6042,6 +6142,101 @@ def _bank_rebuild(bnk, sound_patch, media):
     return bytes(out)
 
 
+def _hirc_children(raw):
+    """混音器（HIRC 类型 7）条目末尾的子对象列表 → (在 raw 里的位置, [子对象 ID])；认不出返回 None。
+    二代全部 132 个日语语音包里，声音对象的父对象都是混音器、子列表都在条目最末（2026-12-08 扫描）。"""
+    import struct
+    for n in range(1, 1024):
+        p = len(raw) - 4 * n - 4
+        if p < 9:
+            return None
+        if struct.unpack_from('<I', raw, p)[0] == n:
+            return p, list(struct.unpack_from(f'<{n}I', raw, p + 4))
+    return None
+
+
+def _bank_add_evol(bnk, adds):
+    """双形态语音（2026-12-08）：给银行加「进化后」新事件。adds：[(原事件 ID, 新事件 ID, 复制声音?)]。
+    复制声音：原事件的每个动作复制一份（新 ID），播放目标是声音对象的也复制一份（新 ID，参数照抄，之后 _bank_rebuild 换成
+    进化形态的媒体），新声音登记进原声音所在混音器的子列表（Wwise 加载银行时由父对象按子列表把声音挂进层级，不登记的话
+    混音器上的音量/总线设置跟不上）。找不到父混音器、或不复制声音（放不下）时，新事件直接用原事件的动作（播普通形态，不会没声音）。
+    新对象按 Wwise 的加载顺序放：声音放在原有声音后面（混音器之前），动作、事件放在最后（事件加载时要找得到动作）。
+    返回 (新银行, {新事件 ID: [新声音 ID]})。"""
+    import struct
+    from . import wwise
+    secs = wwise.bnk_sections(bnk)
+    hirc = next((b for t, b in secs if t == b'HIRC'), None)
+    if hirc is None or not adds:
+        return bnk, {}
+    items = [list(x) for x in wwise.hirc_items(bytes(hirc))]
+    by_id = {iid: (t, raw) for t, iid, raw in items}
+    used = set(by_id)
+
+    def new_id(seed):
+        v = wwise.fnv1(seed)
+        while v in used or v == 0:
+            v = (v + 1) & 0xFFFFFFFF
+        used.add(v)
+        return v
+    parent_of = {}
+    for t, iid, raw in items:
+        if t == 7:
+            c = _hirc_children(raw)
+            for x in (c[1] if c else ()):
+                parent_of.setdefault(x, iid)
+    new_sounds, new_tail, child_add, made_all = [], [], {}, {}
+    for ev, nev, clone in adds:
+        if by_id.get(ev, (0,))[0] != 4 or nev in used:
+            continue
+        used.add(nev)
+        raw = by_id[ev][1]
+        n, p = wwise._varint(raw, 9)
+        acts = list(struct.unpack_from(f'<{n}I', raw, p))
+        made, new_acts = [], []
+        if clone and acts and all(by_id.get(a, (0,))[0] == 3 for a in acts):
+            tgt = {a: struct.unpack_from('<I', by_id[a][1], 11)[0] for a in acts}    # 动作：类型(2) 目标(4)
+            if all(by_id.get(s, (0,))[0] != 2 or s in parent_of for s in tgt.values()):
+                smap, nacts = {}, []
+                for i, a in enumerate(acts):
+                    s = tgt[a]
+                    if by_id.get(s, (0,))[0] == 2:
+                        if s not in smap:
+                            ns = new_id(f'{nev}#sound{len(smap)}')
+                            r2 = bytearray(by_id[s][1])
+                            struct.pack_into('<I', r2, 5, ns)
+                            new_sounds.append([2, ns, bytes(r2)])
+                            child_add.setdefault(parent_of[s], []).append(ns)
+                            smap[s] = ns
+                        s = smap[s]
+                    na = new_id(f'{nev}#action{i}')
+                    r2 = bytearray(by_id[a][1])
+                    struct.pack_into('<I', r2, 5, na)
+                    struct.pack_into('<I', r2, 11, s)
+                    new_acts.append([3, na, bytes(r2)])
+                    nacts.append(na)
+                acts, made = nacts, list(smap.values())
+        evr = bytearray(raw)
+        struct.pack_into('<I', evr, 5, nev)
+        struct.pack_into(f'<{len(acts)}I', evr, p, *acts)
+        new_tail += new_acts + [[4, nev, bytes(evr)]]
+        made_all[nev] = made
+    if not made_all:
+        return bnk, {}
+    for it in items:
+        if it[1] in child_add:
+            pos, kids = _hirc_children(it[2])
+            kids = sorted(kids + child_add[it[1]])
+            r2 = it[2][:pos] + struct.pack(f'<I{len(kids)}I', len(kids), *kids)
+            it[2] = r2[:1] + struct.pack('<I', len(r2) - 5) + r2[5:]
+    last_sound = max((i for i, it in enumerate(items) if it[0] == 2), default=-1)
+    items = items[:last_sound + 1] + new_sounds + items[last_sound + 1:] + new_tail
+    body = struct.pack('<I', len(items)) + b''.join(it[2] for it in items)
+    out = bytearray()
+    for tag, b in secs:
+        out += tag + struct.pack('<I', len(body if tag == b'HIRC' else b)) + (body if tag == b'HIRC' else b)
+    return bytes(out), made_all
+
+
 # 采样率按原文件大小从高往低挑（一句都不删，放不下只降采样率）
 # 每 1000 Hz 一档（Wwise ADPCM 任意采样率都行，引擎自己重采样）：挑放得下的最高一档，不在 32k/24k 之间整档往下跳
 VOICE_RATES = tuple(sorted({48000, 44100, 22050, 11025} | set(range(47000, 7999, -1000)), reverse=True))
@@ -6110,6 +6305,10 @@ def rewrite_voice_pck(data_a, a_id, leader, pack, log=None, limit=None):
                     y = np.concatenate([np.zeros(lag), y]) if lag > 0 else y
                     # 音效在一代是单独的音效声道，混进台词里容易被盖住：音量提一点（_mix 太响会整体压回去）
                     voices[eid] = (_mix(y, (_resample(se, se_sr, sr) if se_sr != sr else se) * EVO_SE_GAIN), sr)
+            elif isinstance(eid, str) and eid.startswith('evo:'):
+                # 双形态语音的进化形态（'evo:<表情编号>'，随工具分发的 classic_evo_voice.zip，2026-12-08）
+                sr, pcm = hca.decode_acb(_evo_voice_bytes(evo_files[eid[4:]]), hca.SHADOWVERSE_KEY)
+                voices[eid] = (_voice_samples(pcm, sr), sr)
             else:
                 vp = leader['voices'][str(eid)]
                 if str(vp).lower().endswith(('.acb', '.awb')):
@@ -6138,8 +6337,29 @@ def rewrite_voice_pck(data_a, a_id, leader, pack, log=None, limit=None):
             if snds and key.startswith('10_'):
                 choice[(bi, ev)] = ('evo', choice[(bi, ev)], key.split('_', 1)[1])
     eids = sorted({e for e in choice.values() if e is not None}, key=repr)
+    # 双形态语音（2026-12-08，见 EVO_VOICE_ZIP 的说明）：{(银行, 原事件): (新事件 Play_dx_btl_<ID>_NN_k_evol 的 ID, 'evo:<表情编号>',
+    # 新媒体 ID)}。没有进化形态语音的主战者这里是空的，下面的生成和以前逐字节一样
+    evo_files = evo_voices(leader)
+    evo_keys = evo_voice_keys(leader)
+    evol = {}
+    if evo_keys:
+        taken = {m for *_, sounds in plan for m in sounds.values()} | {s['id'] for s in wwise.Pck(data_a).sounds}
+        vmid = {}                         # 同一句进化形态台词只存一份媒体（胜利 11_1 和 14_1 都是 14 号）
+        for bi, ev, key, snds, _ in plan:
+            if (snds and key in evo_keys and choice.get((bi, ev)) is not None
+                    and ev == wwise.fnv1(f'Play_dx_btl_{a_id}_{key}')):
+                name = f'Play_dx_btl_{a_id}_{key}{EVOLVED_SUFFIX}'
+                veid = 'evo:' + evo_keys[key]
+                if (bi, veid) not in vmid:
+                    mid = wwise.fnv1(name + '#media')
+                    while mid in taken or mid == 0:
+                        mid = (mid + 1) & 0xFFFFFFFF
+                    taken.add(mid)
+                    vmid[(bi, veid)] = mid
+                evol[(bi, ev)] = (wwise.fnv1(name), veid, vmid[(bi, veid)])
+    evo_e = sorted({v for _, v, _ in evol.values()})
 
-    def build(rate, silent=False):
+    def build(rate, silent=False, evo=True):
         pk = wwise.Pck(data_a)
         per_bank = {}
         for bi, ev, key, snds, sounds in plan:
@@ -6157,7 +6377,21 @@ def rewrite_voice_pck(data_a, a_id, leader, pack, log=None, limit=None):
                 for sid in snds:
                     sound_patch[sid] = canon[eid]
             bk = pk.banks[bi]
-            bnk = _bank_rebuild(bk['payload'], sound_patch, media)
+            payload = bk['payload']
+            adds = [(ev, nev, evo and not silent) for (b2, ev), (nev, _, _) in evol.items() if b2 == bi]
+            if adds:
+                # 进化后的新事件：复制出的声音换成进化形态（放不下时 evo=False：新事件照播普通形态，骨骼里改了名的事件也有声音）
+                payload, made = _bank_add_evol(payload, adds)
+                for (b2, ev), (nev, veid, mid) in evol.items():
+                    if b2 != bi:
+                        continue
+                    if made.get(nev):
+                        media[mid] = wem(veid, rate)
+                        for sid in made[nev]:
+                            sound_patch[sid] = mid
+                    if ev in silence:
+                        silence[nev] = None
+            bnk = _bank_rebuild(payload, sound_patch, media)
             if silence:
                 bnk = wwise.retarget_events(bnk, silence)
             bk['payload'] = bnk
@@ -6182,20 +6416,27 @@ def rewrite_voice_pck(data_a, a_id, leader, pack, log=None, limit=None):
                 msg += f'，{n_sil} 个事件一代没有对应台词（{"保留原声" if keep_missing else "静音"}）'
             if any(isinstance(e, tuple) for e in eids):
                 msg += '；进化时混入了专属进化音效'
+            if evo_e:
+                msg += (f'；进化后另用 {len(evo_e)} 句进化形态台词' if evo_on
+                        else '；进化形态台词放不进这个语音包，进化后仍用普通形态')
             log(msg)
 
+    evo_on = bool(evo_e)
     if limit is None:
         note(rates[0])
         return build(rates[0])
     base = len(build(rates[0], silent=True))
-    for rate in rates:
-        need = sum(-(-int(round(len(voice(e)[0]) * rate / voice(e)[1])) // PT_SAMPLES) * PT_FRAME + 96 for e in eids)
-        if base + need > limit:
-            continue
-        out = build(rate)
-        if len(out) <= limit:
-            note(rate)
-            return out
+    # 有进化形态台词时先连它们一起放，所有采样率都放不下再不带它们试一遍（新事件改成播普通形态）
+    for evo_on in ((True, False) if evo_e else (False,)):
+        use = eids + (evo_e if evo_on else [])
+        for rate in rates:
+            need = sum(-(-int(round(len(voice(e)[0]) * rate / voice(e)[1])) // PT_SAMPLES) * PT_FRAME + 96 for e in use)
+            if base + need > limit:
+                continue
+            out = build(rate, evo=evo_on)
+            if len(out) <= limit:
+                note(rate)
+                return out
     if log:
         secs = sum(len(voice(e)[0]) / voice(e)[1] for e in eids)
         log(f'语音：这个皮肤的语音包只有 {limit // 1024} KB，一代台词共 {secs:.0f} 秒，降到 {rates[-1]} Hz 也放不下，'

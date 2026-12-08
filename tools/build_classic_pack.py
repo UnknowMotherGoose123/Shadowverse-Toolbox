@@ -477,6 +477,61 @@ def fix_dual(pack_path, srcs, emotetext_bundle):
     print(f'补了 {len(add)} 段语音')
 
 
+def evo_voice_zip(out_zip, pack_path, srcs, emotetext_bundle=None):
+    """双形态语音的进化形态 → svwb_skinswap/data/classic_evo_voice.zip（随工具分发，classic.evo_voices 读）。
+    2026-12-08 用户：「圣辉的女剑士应该是双形态语音，切换立绘后是使用另一个版本的语音」。台词表写成「普通:进化」的主战者
+    （全部 281 位里只有 3917），数据包只收了普通形态；这里把进化那半（vo_<编号>_evo.acb）从一代导出 zip / wizard1_d 目录里取出来。
+    zip 里：<主战者 ID>/<表情编号>.acb + index.json {主战者 ID: {'voices': {表情编号: {'voice_id', 'file'}}, 'text': {表情编号: {chs, cht, jpn, eng}}}}。
+    只收普通形态也在数据包里的（进化 1～3 本来就只有进化形态，已经在数据包里）。字幕游戏用不上（按表情类型查，和进化无关），记着备查。"""
+    import glob
+    vo = {}
+    for s in srcs:
+        if os.path.isdir(s):
+            for p in glob.glob(os.path.join(s, '**', 'vo_*.acb'), recursive=True):
+                vo[os.path.basename(p)] = ('dir', p)
+        else:
+            for n in zipfile.ZipFile(s).namelist():
+                if re.search(r'/v/vo_[^/]+\.acb$', n):
+                    vo[n.rsplit('/', 1)[1]] = ('zip', s, n)
+    langs = {}
+    if emotetext_bundle:
+        tbl = json.loads(next(iter(text_assets(emotetext_bundle).values())).decode('utf-8-sig'))
+        tbl = tbl.get('emotetext', tbl) if len(tbl) == 1 else tbl
+        langs = {'chs': tbl.get('Chs', {}), 'cht': tbl.get('Cht', {}), 'jpn': tbl.get('Jpn', {}), 'eng': tbl.get('Eng', {})}
+    with zipfile.ZipFile(pack_path) as zin:
+        meta = json.loads(zin.read('pack.json'))
+    index, files = {}, {}
+    for L in meta['leaders']:
+        ent = {'voices': {}, 'text': {}}
+        for e in L.get('emote', []):
+            v, t = (e.get('voice_id') or '').strip(), (e.get('text_id') or '').strip()
+            eid = str(e['emotion_id'])
+            if ':' not in v or eid not in (L.get('voices') or {}):
+                continue
+            evo = v.split(':', 1)[1].strip()
+            w = vo.get(f'vo_{evo}.acb')
+            if not w:
+                print(L['id'], eid, '缺', f'vo_{evo}.acb')
+                continue
+            name = f'{L["id"]}/{eid}.acb'
+            files[name] = open(w[1], 'rb').read() if w[0] == 'dir' else zipfile.ZipFile(w[1]).read(w[2])
+            ent['voices'][eid] = {'voice_id': evo, 'file': name}
+            tid = t.split(':', 1)[1].strip() if ':' in t else ''
+            tx = {k: d.get(tid, '') for k, d in langs.items() if tid and d.get(tid)}
+            if tx:
+                ent['text'][eid] = tx
+        if ent['voices']:
+            index[str(L['id'])] = ent
+            print(L['id'], '进化形态语音', sorted(ent['voices'], key=int), '字幕', sorted(ent['text'], key=int))
+    with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_STORED) as zo:
+        for name in sorted(files):
+            zi = zipfile.ZipInfo(name, (2026, 12, 8, 0, 0, 0))          # 固定时间：同样的输入生成同样的 zip
+            zo.writestr(zi, files[name])
+        zo.writestr(zipfile.ZipInfo('index.json', (2026, 12, 8, 0, 0, 0)),
+                    json.dumps(index, ensure_ascii=False, indent=1, sort_keys=True).encode('utf-8'))
+    print(f'{out_zip}：{len(files)} 段语音，{len(index)} 位主战者')
+
+
 def add_texts(pack_path, emotetext_bundle):
     """把台词表（master_emotetext.unity3d）里各主战者用到的台词写进 pack.json：leader['text'] = {表情编号: {chs, cht, jpn}}。"""
     tbl = json.loads(next(iter(text_assets(emotetext_bundle).values())).decode('utf-8-sig'))
@@ -515,6 +570,8 @@ if __name__ == '__main__':
         add_frames(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == '--fix-dual':                 # --fix-dual <数据包> <台词表 master_emotetext.unity3d> <一代导出 zip/目录...>
         fix_dual(sys.argv[2], sys.argv[4:], sys.argv[3])
+    elif sys.argv[1] == '--evo-voice':                # --evo-voice <输出 zip> <数据包> <台词表 master_emotetext.unity3d 或 -> <一代导出 zip/目录...>
+        evo_voice_zip(sys.argv[2], sys.argv[3], sys.argv[5:], None if sys.argv[4] == '-' else sys.argv[4])
     elif sys.argv[1] == '--evo-se':                   # --evo-se <数据包> <wizard1_d 目录...>
         add_evo_se(sys.argv[2], sys.argv[3:])
     else:
