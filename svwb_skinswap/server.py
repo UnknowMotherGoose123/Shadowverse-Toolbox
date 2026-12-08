@@ -475,7 +475,8 @@ class Backend:
                 raw_p = x.get('parts') if isinstance(x, dict) else (x[2] if len(x) > 2 else None)
             except (IndexError, TypeError, AttributeError):
                 continue
-            if not a or not mid or a in seen or not thirdmod.load_mod(mdir, mid):
+            m = thirdmod.load_mod(mdir, mid) if a and mid and a not in seen else None
+            if not m or thirdmod.mod_kind(m) == 'sleeve':      # 卡背 Mod 在「卡背」页里选，不当主战者来源
                 continue
             seen.add(a)
             out.append((a, mid, norm_parts(raw_p)))
@@ -485,7 +486,7 @@ class Backend:
         return [
             {'target': a, 'modId': str(b)[len(thirdmod.MOD_PREFIX):], 'parts': list(parts) if parts else None}
             for a, b, parts in swap_list(self._applied_all())
-            if str(b).startswith(thirdmod.MOD_PREFIX)
+            if str(b).startswith(thirdmod.MOD_PREFIX) and parts != SLEEVE_PARTS
         ]
 
     def _mod_name(self, mod_id):
@@ -499,6 +500,8 @@ class Backend:
             items.append({
                 'id': m['id'],
                 'name': m['name'],
+                'kind': thirdmod.mod_kind(m),          # 'leader' 主战者 / 'sleeve' 卡背（卡背 Mod 在「卡背」页里用）
+                'author': m.get('author') or '',
                 'origId': m['orig_id'],
                 'origName': self._name(m['orig_id']) if m.get('orig_id') else '',
                 'cats': m.get('cats') or {},
@@ -1224,6 +1227,11 @@ class Backend:
         for p in pairs:
             a, b = str(p.get('target', '')), str(p.get('source', ''))
             ok_b = b.isdigit() or (sleeve1.is_classic(b) and b[len(sleeve1.PREFIX):].isdigit())
+            if b.startswith(thirdmod.MOD_PREFIX):
+                # 卡背 Mod：Mod 里要有卡背材质包
+                m = thirdmod.load_mod(self._mods_dir(), b)
+                ok_b = bool(m and thirdmod.sleeve_asset(m))
+                b = thirdmod.MOD_PREFIX + thirdmod.norm_mod_id(b) if ok_b else b
             if not a.isdigit() or not ok_b or a == b or a in seen:
                 continue
             seen.add(a)
@@ -1530,6 +1538,13 @@ class Backend:
                     os.remove(tmp_zip)
                 except OSError:
                     pass
+        if thirdmod.mod_kind(mf) == 'sleeve':
+            with self.lock:
+                self.sleeve_names = None            # 卡背列表里多了这个 Mod
+            self.log(f'已导入卡背 Mod「{mf["name"]}」' + (f'（作者 {mf["author"]}）' if mf.get('author') else '')
+                     + '：到「卡背」页，把它选在「想显示成」就能用', 'ok')
+            return {'imported': mf['id'], 'kind': 'sleeve', 'assetCount': mf['asset_count'],
+                    'unmatchedCount': mf.get('unmatched_count', 0), 'origId': mf.get('orig_id'), 'state': self.state()}
         orig_desc = self._name(mf['orig_id']) if mf.get('orig_id') else '未知'
         msg = f'已导入第三方 Mod「{mf["name"]}」：识别 {mf["asset_count"]} 个资源（来自 {orig_desc}）'
         if mf.get('unmatched_count'):
@@ -1539,7 +1554,7 @@ class Backend:
         else:
             msg += f'；没带人物名字和语音字幕，替换时用 {orig_desc} 的'
         self.log(msg, 'ok')
-        return {'imported': mf['id'], 'assetCount': mf['asset_count'], 'unmatchedCount': mf.get('unmatched_count', 0),
+        return {'imported': mf['id'], 'kind': 'leader', 'assetCount': mf['asset_count'], 'unmatchedCount': mf.get('unmatched_count', 0),
                 'origId': mf.get('orig_id'), 'state': self.state()}
 
     def set_mods_plan(self, items):
@@ -1553,7 +1568,8 @@ class Backend:
                 continue
             a = str(it.get('target', ''))
             mid = thirdmod.norm_mod_id(it.get('modId', ''))
-            if not a or not mid or a in seen or not thirdmod.load_mod(mdir, mid):
+            m = thirdmod.load_mod(mdir, mid) if a and mid and a not in seen else None
+            if not m or thirdmod.mod_kind(m) == 'sleeve':
                 continue
             p = norm_parts(it.get('parts'))
             seen.add(a)
@@ -1580,6 +1596,8 @@ class Backend:
             with self.lock:
                 thirdmod.delete_mod(self._mods_dir(), mid)
                 self.cfg['mods'] = [x for x in (self.cfg.get('mods') or []) if thirdmod.norm_mod_id(x.get('modId')) != mid]
+                self.cfg['sleeves'] = [x for x in (self.cfg.get('sleeves') or []) if str(x[1]) != thirdmod.MOD_PREFIX + mid]
+                self.sleeve_names = None
                 self._save_cfg()
             self.log(f'已删除第三方 Mod：{name}', 'info')
             return self.state()

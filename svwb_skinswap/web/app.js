@@ -1936,12 +1936,13 @@ function renderSleeves() {
   const gen = $('#sleeveGen').value;          // '' 全部 / 'wb' 二代 / 'c1' 一代
   const all = S.sleeves || [];
   const list = all.filter((x) => (!q || x.name.includes(q) || (x.nameJp || '').includes(q) || x.id.includes(q) || (x.cat || '').includes(q))
-    && (!animOnly || x.anim) && (!gen || (gen === 'c1') === !!x.classic));
+    && (!animOnly || x.anim) && (!gen || (gen === 'mod' ? !!x.mod : (gen === 'c1') === !!x.classic && !x.mod)));
   const used = new Set(S.sleeveSel.map((p) => p.target));
   $('#sleeveGrid').innerHTML = list.length ? list.map((x) => `<button type="button" class="home-tile sleeve-tile${pk.a.includes(x.id) ? ' is-a' : ''}${pk.b === x.id ? ' is-b' : ''}" data-id="${x.id}"${x.downloaded ? '' : ' disabled title="这个卡背还没下载"'} title="${esc(x.name)}${x.nameJp ? '（日文名：' + esc(x.nameJp) + '）' : ''}（${x.id}${x.cat ? ' · ' + esc(x.cat) : ''}）">
-      <img src="/img/sleeve/${x.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(x.id) ? '<i class="face-mark">已换</i>' : ''}${x.anim || x.classic ? `<i class="home-vo${x.classic ? ' gen-c1' : ''}">${[x.classic && '一代', x.anim && '动态'].filter(Boolean).join(' · ')}</i>` : ''}<span>${esc(x.name)}</span></button>`).join('')
-    : `<div class="plan-empty">${gen === 'c1' && !all.some((x) => x.classic) ? '还没有导入一代卡背数据包：点上面的「导入一代卡背…」' : '没有找到这个卡背'}</div>`;
-  const nC1 = all.filter((x) => x.classic).length;
+      <img src="${x.mod ? esc(x.thumbUrl || '') : '/img/sleeve/' + x.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(x.id) ? '<i class="face-mark">已换</i>' : ''}${x.anim || x.classic || x.mod ? `<i class="home-vo${x.classic || x.mod ? ' gen-c1' : ''}">${[x.classic && '一代', x.mod && 'Mod', x.anim && '动态'].filter(Boolean).join(' · ')}</i>` : ''}<span>${esc(x.name)}</span></button>`).join('')
+    : `<div class="plan-empty">${gen === 'c1' && !all.some((x) => x.classic) ? '还没有导入一代卡背数据包：点上面的「导入一代卡背…」'
+      : gen === 'mod' && !all.some((x) => x.mod) ? '还没有导入卡背 Mod：点上面的「导入卡背 Mod…」' : '没有找到这个卡背'}</div>`;
+  const nC1 = all.filter((x) => x.classic || x.mod).length;
   $('#sleeveGen').querySelector('option[value="wb"]').textContent = `只看二代卡背（${all.length - nC1}）`;
   $('#sleeveCount').textContent = `已选 ${S.sleeveSel.length} 组 · 显示 ${list.length} / ${all.length}`;
 }
@@ -2703,13 +2704,13 @@ function renderModsPane() {
 
   $('#modLibCount').textContent = `${mods.length} 个`;
   $('#modLib').innerHTML = mods.length ? mods.map((m) => {
-    const tags = Object.entries(m.cats || {}).map(([k, v]) => `<span class="mod-tag">${esc(MOD_CAT_ZH[k] || k)} ${v}</span>`).join('');
-    const srcTxt = m.origId ? `来自 ${esc(m.origName || m.origId)}` : '自动识别';
+    const tags = Object.entries(m.cats || {}).map(([k, v]) => `<span class="mod-tag">${esc(MOD_CAT_ZH[k] || (k === 'sleeve' ? '卡背' : k))} ${v}</span>`).join('');
+    const srcTxt = m.kind === 'sleeve' ? '卡背 Mod（到「卡背」页里用）' : m.origId ? `来自 ${esc(m.origName || m.origId)}` : '自动识别';
     const warnTxt = m.unmatchedCount ? ` · ${m.unmatchedCount} 个未识别` : '';
     return `<div class="mod-card${pk.b === m.id ? ' is-b' : ''}" data-mod-id="${esc(m.id)}">
       <div class="mod-thumb">${m.thumbUrl ? `<img src="${m.thumbUrl}" alt="" loading="lazy">` : 'Mod'}</div>
       <div class="mod-info">
-        <div class="mod-name" title="${esc(m.name)}">${esc(m.name)}</div>
+        <div class="mod-name" title="${esc(m.name)}">${esc(m.name)}${m.author ? `<small class="mod-author"> · ${esc(m.author)}</small>` : ''}</div>
         <div class="mod-sub" title="${esc((m.unmatched || []).join(', '))}">${srcTxt} · ${m.assetCount} 项资源${warnTxt}</div>
         <div class="mod-tags">${tags}</div>
       </div>
@@ -2736,6 +2737,12 @@ async function importThirdMod(body) {
     if (r.state) onState(r.state);
     if (!r.cancelled && r.imported) {
       if (!S.modPick) S.modPick = { a: '', b: '', slot: 'a' };
+      if (r.kind === 'sleeve') {
+        S.sleeves = null;
+        renderModsPane();
+        toast('ok', '卡背 Mod 已导入', '到「卡背」页，把它选在「想显示成」就能用');
+        return;
+      }
       S.modPick.b = r.imported;
       if (r.origId && S.byId.has(String(r.origId)) && !S.modPick.a) S.modPick.a = String(r.origId);
       renderModsPane();
@@ -3412,6 +3419,26 @@ function bind() {
   $('#sleeveSearch').addEventListener('input', renderSleeves);
   $('#sleeveAnimOnly').addEventListener('change', renderSleeves);
   $('#sleeveGen').addEventListener('change', renderSleeves);
+  $('#sleeveModImport').addEventListener('click', async () => {
+    const btn = $('#sleeveModImport');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/mods/import', { mode: 'file' });
+      if (r.state) onState(r.state);
+      if (!r.cancelled && r.imported) {
+        S.sleeves = (await api('/api/sleeve_list')).sleeves;
+        if (r.kind === 'sleeve') {
+          S.sleevePick.b = 'mod:' + r.imported;
+          if (S.sleevePick.a.length) S.sleevePick.slot = 'b';
+          $('#sleeveGen').value = '';
+          toast('ok', '卡背 Mod 已导入', '已经选在「想显示成」，再点「我装备的」卡背、点「加入」');
+        } else {
+          toast('info', '这是主战者 Mod', '已导入，到「第三方 Mod」页里用');
+        }
+        renderSleeves();
+      }
+    } catch (e) { fail(e); } finally { btn.disabled = false; }
+  });
   $('#sleeve1Import').addEventListener('click', async () => {
     try { onState(await api('/api/sleeve1/import', {})); } catch (e) { fail(e); }
   });
@@ -3437,11 +3464,11 @@ function bind() {
     const t = e.target.closest('.home-tile');
     if (!t || t.disabled) return;
     const pk = S.sleevePick, id = t.dataset.id;
-    if (pk.slot === 'a' && id.startsWith('c1_')) {
-      // 一代卡背游戏里装备不了，只能当「想显示成」
+    if (pk.slot === 'a' && (id.startsWith('c1_') || id.startsWith('mod:'))) {
+      // 一代卡背、卡背 Mod 游戏里装备不了，只能当「想显示成」
       pk.b = id;
       if (pk.a.length) pk.slot = 'b';
-      toast('info', '一代卡背只能选在「想显示成」', '「我装备的」要选你在二代里装备的卡背');
+      toast('info', `${id.startsWith('mod:') ? '卡背 Mod' : '一代卡背'}只能选在「想显示成」`, '「我装备的」要选你在二代里装备的卡背');
     } else if (pk.slot === 'a') pk.a = pk.a.includes(id) ? pk.a.filter((x) => x !== id) : pk.a.concat([id]);
     else pk.b = id;
     const top = $('#sleeveGrid').scrollTop;
@@ -3692,7 +3719,11 @@ function bind() {
       return;
     }
     const card = e.target.closest('.mod-card');
-    if (card) { S.modPick.b = card.dataset.modId; renderModsPane(); }
+    if (card) {
+      const m = ((S.state && S.state.mods) || []).find((x) => x.id === card.dataset.modId);
+      if (m && m.kind === 'sleeve') { toast('info', '这是卡背 Mod', '到「卡背」页，把它选在「想显示成」'); return; }
+      S.modPick.b = card.dataset.modId; renderModsPane();
+    }
   });
   $('#modTargetGrid').addEventListener('click', (e) => {
     const t = e.target.closest('.face-tile');

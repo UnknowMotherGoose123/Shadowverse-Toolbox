@@ -187,6 +187,8 @@ def convert_skeleton(d, extra_skins=('JP', 'US')):
     """Spine 3.8 的骨骼 JSON（dict）→ 4.2 的 JSON（dict）。extra_skins：额外补的空皮肤（二代按 ID 调 SetSkin）。"""
     d = copy.deepcopy(d)
     sk = d.get('skeleton', {})
+    if str(sk.get('spine') or '').startswith('4.'):
+        return _normalize_4x(d, extra_skins)
     out = {'skeleton': {k: sk[k] for k in ('hash', 'x', 'y', 'width', 'height') if k in sk}}
     out['skeleton']['spine'] = SPINE_VERSION
     bones = []
@@ -255,6 +257,27 @@ def convert_skeleton(d, extra_skins=('JP', 'US')):
                     for sn, v in att['skin_01'].items():
                         att.setdefault('default', {}).setdefault(sn, {}).update(copy.deepcopy(v))
     return out
+
+
+def _normalize_4x(d, extra_skins=('JP', 'US')):
+    """Spine 4.0～4.2 导出的骨骼 JSON（Mod 制作器里玩家自己的骨骼）：格式和 4.2 基本一样，只补齐 4.2 的写法
+    （骨骼 transform → inherit）和二代要的空皮肤，动作、约束原样保留。"""
+    sk = d.get('skeleton', {})
+    sk['spine'] = SPINE_VERSION
+    for b in d.get('bones', []):
+        if 'transform' in b and 'inherit' not in b:
+            b['inherit'] = b.pop('transform')
+    skins = d.get('skins', [])
+    if isinstance(skins, dict):
+        skins = [{'name': n, 'attachments': a} for n, a in skins.items()]
+    have = {s['name'] for s in skins}
+    face = next((s for s in skins if s['name'] == 'skin_01'), None)
+    for n in extra_skins:
+        if n not in have:
+            skins.append({'name': n, 'attachments': copy.deepcopy(face.get('attachments', {})) if face else {}})
+    d['skins'] = skins
+    d.setdefault('animations', {})
+    return d
 
 
 def _flatten_single_atlas_page(atlas_text):
@@ -593,7 +616,7 @@ def add_evolved_variants(d, src, out, src_of):
 
 
 def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None, max_top=None, emote=None, bg=None,
-                   adjust=None):
+                   adjust=None, anim_map=None):
     """一代 3.8 骨骼 → 摆放到二代位置、动作按二代名字准备好的 4.2 骨骼（dict）。
     head：一代待机首帧的头部框 [x0, y0, x1, y1]（打包时算好的）；kind：'class' 或 'vs'；wb_anims：目标骨骼的全部动作名。
     body + max_top：全身框的顶（耳朵、头发）摆放后不能高过 max_top，高了整体往下挪（Q 版在匹配界面用）。
@@ -614,7 +637,10 @@ def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None
     have = set(src)
     out, src_of = {}, {}
     for n in wb_anims:
-        a = anim_source(n, have, emote)
+        a = (anim_map or {}).get(n)
+        if a not in have:
+            # anim_map：Mod 制作器里指定的对应（玩家自己的骨骼动作名和一代对不上）；没指定的按一代的规则找
+            a = anim_source(n, have, emote)
         src_of[n] = a
         out[n] = src[a] if a else {}
         if a and a != 'idle' and n.lower().endswith('_loop'):
@@ -2058,7 +2084,8 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         bgd = classic_bg(leader) if kind == 'class' else None
         cur_sk = build_skeleton(cur_sv1, placement_head(leader, pack), kind, names,
                                 body=(leader.get('frame') or {}).get('body') if chibi else None, max_top=VS_TOP if chibi else None,
-                                emote=leader.get('emote'), bg=bgd[0] if bgd else None, adjust=adjust)
+                                emote=leader.get('emote'), bg=bgd[0] if bgd else None, adjust=adjust,
+                                anim_map=leader.get('anim_map'))
         cur_bgn = cur_sk.pop('_bg_slots', 0)
         cur_place = cur_sk.pop('_place', (1.0, 0.0, 0.0))
         fit = refit_to_chain(cur_sk, kind, spine_chain(env, o_sk))
@@ -5845,7 +5872,9 @@ def evo_voice_delay(leader, pack):
     have = set(sv1.get('animations', {}))
     out = {}
     for k in (1, 2, 3):
-        a = anim_source(f'10_extra_a{k}', have, leader.get('emote'))
+        a = (leader.get('anim_map') or {}).get(f'10_extra_a{k}')
+        if a not in have:
+            a = anim_source(f'10_extra_a{k}', have, leader.get('emote'))
         evs = (sv1['animations'].get(a) or {}).get('events') or [] if a else []
         ts = [float(e.get('time', 0)) for e in evs]
         out[str(k)] = min(ts) if ts else 0.0
@@ -5929,6 +5958,39 @@ def _mix(a, b):
     y[:len(b)] += b
     peak = float(np.abs(y).max()) if n else 0.0
     return y * (0.98 / peak) if peak > 0.98 else y
+
+
+def decode_audio(raw):
+    """普通音频文件（wav / mp3 / ogg / flac / m4a …）→ (采样率, float 数组 (n,) 或 (n, 声道))。先用 PyAV，没有再按 PCM wav 读。"""
+    import numpy as np
+    try:
+        import av
+    except ImportError:
+        av = None
+    if av is not None:
+        with av.open(io.BytesIO(raw)) as ctn:
+            st = next((x for x in ctn.streams if x.type == 'audio'), None)
+            if st is None:
+                raise ValueError('文件里没有音频')
+            sr = int(st.codec_context.sample_rate or 44100)
+            rs = av.AudioResampler(format='fltp', layout='mono', rate=sr)
+            chunks = []
+            for fr in ctn.decode(st):
+                for f2 in rs.resample(fr):
+                    chunks.append(f2.to_ndarray().reshape(-1))
+            for f2 in rs.resample(None):
+                chunks.append(f2.to_ndarray().reshape(-1))
+        if not chunks:
+            raise ValueError('音频是空的')
+        return sr, np.concatenate(chunks).astype(np.float64)
+    import wave
+    with wave.open(io.BytesIO(raw), 'rb') as wf:
+        ch, sw, sr = wf.getnchannels(), wf.getsampwidth(), wf.getframerate()
+        data = wf.readframes(wf.getnframes())
+    if sw != 2:
+        raise ValueError('只支持 16 位 wav（或装上 PyAV）')
+    a = np.frombuffer(data, '<i2').astype(np.float64) / 32768.0
+    return sr, a.reshape(-1, ch)
 
 
 def _voice_samples(pcm, sr):
@@ -6024,6 +6086,7 @@ def rewrite_voice_pck(data_a, a_id, leader, pack, log=None, limit=None):
     最低档也放不下返回 None（保留二代原语音）。"""
     import numpy as np
     from . import hca, wwise
+    keep_missing = bool(leader.get('voice_keep'))      # Mod 制作器「只换其中几句」：没给的台词保留原皮肤的
     plan, other_media = _voice_plan(data_a, a_id)
     voices, encoded = {}, {}
 
@@ -6048,7 +6111,11 @@ def rewrite_voice_pck(data_a, a_id, leader, pack, log=None, limit=None):
                     # 音效在一代是单独的音效声道，混进台词里容易被盖住：音量提一点（_mix 太响会整体压回去）
                     voices[eid] = (_mix(y, (_resample(se, se_sr, sr) if se_sr != sr else se) * EVO_SE_GAIN), sr)
             else:
-                sr, pcm = hca.decode_acb(pack.read(leader['voices'][str(eid)]), hca.SHADOWVERSE_KEY)
+                vp = leader['voices'][str(eid)]
+                if str(vp).lower().endswith(('.acb', '.awb')):
+                    sr, pcm = hca.decode_acb(pack.read(vp), hca.SHADOWVERSE_KEY)
+                else:
+                    sr, pcm = decode_audio(pack.read(vp))      # Mod 制作器：玩家自己的 wav / mp3 …
                 voices[eid] = (_voice_samples(pcm, sr), sr)
         return voices[eid]
 
@@ -6060,7 +6127,8 @@ def rewrite_voice_pck(data_a, a_id, leader, pack, log=None, limit=None):
         return encoded[(eid, rate)]
 
     # 每个事件用哪句一代语音（{(银行, 事件): 表情编号 或 None}）
-    choice = {(bi, ev): next((e for e in (VOICE_MAP.get(key) or []) if str(e) in leader['voices']), None) if snds else None
+    choice = {(bi, ev): next((e for e in (VOICE_MAP.get(key) or [])[:1 if keep_missing else None]
+                              if str(e) in leader['voices']), None) if snds else None
               for bi, ev, key, snds, _ in plan}
     if evo_se:
         # 一代进化时，进化台词和这位主战者专属的进化音效一起播（豪华皮肤、联动等 29 位有）。二代按 BaseSkinId 加载进化音效库，
@@ -6080,7 +6148,8 @@ def rewrite_voice_pck(data_a, a_id, leader, pack, log=None, limit=None):
             sound_patch, media, silence, canon = {}, {}, {}, {}
             for ev, snds, eid in evs:
                 if eid is None:
-                    silence[ev] = None
+                    if not keep_missing:
+                        silence[ev] = None
                     continue
                 if eid not in canon:                  # 同一句一代语音只存一份，用到它的事件共用
                     canon[eid] = sounds[snds[0]]
@@ -6092,8 +6161,12 @@ def rewrite_voice_pck(data_a, a_id, leader, pack, log=None, limit=None):
             if silence:
                 bnk = wwise.retarget_events(bnk, silence)
             bk['payload'] = bnk
-        # 认出来的事件原来的流式音频都用不上了（换成了内存里的 ADPCM，或静音）
-        handled = {sounds[x] for bi, ev, key, snds, sounds in plan for x in snds}
+        # 认出来的事件原来的流式音频都用不上了（换成了内存里的 ADPCM，或静音）；
+        # keep_missing 时没给新台词的事件照旧播原来的，它们的音频要留着
+        handled = {sounds[x] for bi, ev, key, snds, sounds in plan for x in snds
+                   if not keep_missing or choice[(bi, ev)] is not None}
+        if keep_missing:
+            handled -= {sounds[x] for bi, ev, key, snds, sounds in plan for x in snds if choice[(bi, ev)] is None}
         pk.sounds = [s for s in pk.sounds if s['id'] not in handled or s['id'] in other_media]
         return pk.build()
 
@@ -6106,7 +6179,7 @@ def rewrite_voice_pck(data_a, a_id, leader, pack, log=None, limit=None):
         if log:
             msg = f'语音：{n_ev} 个事件换成一代台词（{len(eids)} 句，ADPCM {rate} Hz）'
             if n_sil:
-                msg += f'，{n_sil} 个事件一代没有对应台词（静音）'
+                msg += f'，{n_sil} 个事件一代没有对应台词（{"保留原声" if keep_missing else "静音"}）'
             if any(isinstance(e, tuple) for e in eids):
                 msg += '；进化时混入了专属进化音效'
             log(msg)

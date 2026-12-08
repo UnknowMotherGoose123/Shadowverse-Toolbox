@@ -16,6 +16,7 @@ import zipfile
 
 import UnityPy
 
+from . import modformat
 from .crypto import xor_file
 
 HASH_NAME_RE = re.compile(r'^[A-Z2-7]{26}$')
@@ -42,6 +43,46 @@ LABEL_RE = re.compile(r'^(ET_[A-Za-z0-9]+_|ET_[A-Za-z0-9]+_[A-Za-z0-9]+_|LSPT_[N
                       r'HomeIllustMessageText_dx_home_|HomeIllustrationName_)(\d+)(_ENG|_\d+)?$')
 MASTER_LOGIC = 'Master/mastermemory.bytes'
 LABEL_TEXT_EXTS = ('.txt', '.json', '.csv', '.tsv')
+
+
+class _AnyAsset:
+    """皮肤资源（core.ASSET_ANY）+ 卡背材质包（Sleeve/Materials/sleeve_<ID>_M）。"""
+
+    def __init__(self, base):
+        self.base = base
+
+    def search(self, name):
+        return self.base.search(name) or modformat.SLEEVE_RE.search(name)
+
+
+def _sid_of(name):
+    """资源名里的来源编号：卡背是卡背 ID（9 位），其它是皮肤 ID。"""
+    sid = modformat.sleeve_id(name)
+    if sid:
+        return sid
+    m = NUM_ID_RE.search(name)
+    return m.group(1) if m else None
+
+
+def _categorize(categorize_fn):
+    return lambda n: 'sleeve' if modformat.sleeve_id(n) else categorize_fn(n)
+
+
+def mod_kind(m):
+    """Mod 的类型：'sleeve'（只有卡背）或 'leader'。旧版导入的没有记录，按资源判断。"""
+    k = (m or {}).get('kind')
+    if k in modformat.KINDS:
+        return k
+    assets = (m or {}).get('assets') or {}
+    return 'sleeve' if assets and all(modformat.sleeve_id(n) for n in assets) else 'leader'
+
+
+def sleeve_asset(m):
+    """Mod 里的卡背材质包：(资源名, 记录) 或 None。"""
+    for n, rec in sorted(((m or {}).get('assets') or {}).items()):
+        if modformat.sleeve_id(n):
+            return n, rec
+    return None
 
 
 def label_sid(key):
@@ -284,8 +325,7 @@ def _probe_unityfs(raw: bytes, rows: dict, rows_low: dict, asset_any, tok_fn, ca
     for c in ab_names + cands:
         hit = _match_rows_path(c, rows, rows_low)
         if hit and asset_any.search(hit):
-            m = NUM_ID_RE.search(hit)
-            return hit, (m.group(1) if m else None), categorize_fn(hit)
+            return hit, _sid_of(hit), categorize_fn(hit)
 
     # 2) 通过容器内路径前缀剥离并匹配资产模式
     for c in cands:
@@ -294,9 +334,8 @@ def _probe_unityfs(raw: bytes, rows: dict, rows_low: dict, asset_any, tok_fn, ca
             if cl.lower().endswith(ext):
                 cl = cl[:-len(ext)]
                 break
-        if cl in rows:
-            m = NUM_ID_RE.search(cl)
-            return cl, (m.group(1) if m else None), categorize_fn(cl)
+        if cl in rows and asset_any.search(cl):
+            return cl, _sid_of(cl), categorize_fn(cl)
 
     # 3) 通过 TextAsset / Texture2D 命名猜测（例如 class_101111.skel / utx_pict_leader_101111_00）
     for t, nm in obj_names:
@@ -341,8 +380,7 @@ def _identify_asset(rel: str, raw: bytes, rows: dict, rows_low: dict, by_hashes:
             plain, fmt = _try_decrypt_with_row(raw, r)
             if plain is not None:
                 n = r['n']
-                m = NUM_ID_RE.search(n)
-                return n, (m.group(1) if m else None), categorize_fn(n), plain, fmt
+                return n, _sid_of(n), categorize_fn(n), plain, fmt
 
     fmt = _magic_kind(raw)
     if fmt is None:
@@ -355,8 +393,7 @@ def _identify_asset(rel: str, raw: bytes, rows: dict, rows_low: dict, by_hashes:
     # 2) 按相对路径/文件名匹配游戏 rows
     hit = _match_rows_path(rel, rows, rows_low)
     if hit and asset_any.search(hit):
-        m = NUM_ID_RE.search(hit)
-        return hit, (m.group(1) if m else None), categorize_fn(hit), raw, fmt
+        return hit, _sid_of(hit), categorize_fn(hit), raw, fmt
 
     # 3) Wwise .pck 文件名匹配（如 dx_btl_101111.pck）
     if fmt == 'AKPK':
@@ -457,12 +494,15 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
         raise ValueError(f'路径不存在：{src_path}')
 
     rows_low = {k.lower(): k for k in rows}
+    asset_any = _AnyAsset(asset_any)                 # 卡背 Mod（Sleeve/Materials/sleeve_<ID>_M）也认
+    categorize_fn = _categorize(categorize_fn)
     by_hashes = [{r['h'].upper(): r for r in rows.values()}]
     for er in (extra_rows or ()):
         if isinstance(er, dict) and er:
             by_hashes.append({r['h'].upper(): r for r in er.values()})
 
     entries, text_entries = [], []
+    previews = []          # Mod 制作器导出的 preview.png（扫描时 .png 不当资源）
     default_name = name
     ext_tmp = None
     scan_root = src_path
@@ -484,6 +524,9 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
                     if os.path.getsize(fp) == 0:
                         continue
                     low = fn.lower()
+                    if low == modformat.PREVIEW and os.path.getsize(fp) <= 8 << 20:
+                        with open(fp, 'rb') as f:
+                            previews.append((rel, f.read()))
                     if os.path.splitext(low)[1] in LABEL_TEXT_EXTS:
                         if os.path.getsize(fp) <= 4 << 20:
                             with open(fp, 'rb') as f:
@@ -503,6 +546,8 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
                     if rel.lower().startswith('__macosx/'):
                         continue
                     bn = os.path.basename(rel)
+                    if bn.lower() == modformat.PREVIEW and zi.file_size <= 8 << 20:
+                        previews.append((rel, zf.read(zi.filename)))
                     if os.path.splitext(bn.lower())[1] in LABEL_TEXT_EXTS:
                         if zi.file_size <= 4 << 20:
                             text_entries.append((rel, zf.read(zi.filename)))
@@ -519,6 +564,20 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
     if not entries:
         raise ValueError('没有在里面找到任何有效的模型、图片或音频文件')
 
+    # Mod 制作器导出的清单 mod.json（离根目录最近的那个）：类型、底子、名字、作者、名字/字幕
+    made = None
+    for rel, raw in sorted(text_entries, key=lambda x: x[0].count('/')):
+        if os.path.basename(rel).lower() == modformat.MANIFEST:
+            try:
+                made = modformat.norm_manifest(json.loads(raw.decode('utf-8-sig')))
+            except Exception:
+                made = None
+            if made:
+                text_entries = [x for x in text_entries if x[0] != rel]
+                break
+    if made and made.get('name') and not name:
+        default_name = made['name']
+
     matched, unmatched = [], []
     seen_orig = set()
     digest = hashlib.sha1()
@@ -532,6 +591,7 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
             unmatched.append(rel)
             continue
         orig_name, sid, cat, plain, fmt = res
+        sid = _sid_of(orig_name) if modformat.sleeve_id(orig_name) else sid
         if not sid:
             unmatched.append(rel)
             continue
@@ -557,8 +617,10 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
         all_labels = {**lab2, **all_labels}
         unmatched = [r for r in unmatched if r not in used2]
 
+    if made and made.get('labels'):
+        all_labels = {**made['labels'], **all_labels}        # 文字文件（labels.txt）里的优先
     if not matched:
-        raise ValueError(f'扫描了 {len(entries)} 个文件，但没有识别出影之诗主战者资源'
+        raise ValueError(f'扫描了 {len(entries)} 个文件，但没有识别出影之诗主战者或卡背资源'
                          + (f'（例如：{", ".join(unmatched[:4])}）' if unmatched else ''))
 
     mod_id = 'm_' + digest.hexdigest()[:12]
@@ -598,14 +660,32 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
         stored_assets[item['orig_name']] = rec
         thumb_list.append(rec)
 
-    orig_id = class_id or max(id_counts, key=lambda k: id_counts[k])
+    leader_ids = {i for i, c in id_counts.items() if not any(
+        modformat.sleeve_id(x['orig_name']) for x in matched if x['orig_id'] == i)}
+    kind = 'leader' if leader_ids else 'sleeve'
+    if made and made.get('kind') in modformat.KINDS and (made['kind'] == 'sleeve') == (kind == 'sleeve'):
+        kind = made['kind']
+    pool = leader_ids or set(id_counts)
+    orig_id = class_id or max(pool, key=lambda k: id_counts[k])
+    if made and made.get('baseId') in pool:
+        orig_id = made['baseId']                          # 清单里写明的底子
     # 只留 Mod 里这些皮肤的名字/字幕（整份主数据里其它皮肤的不要）
     labels = {k: v for k, v in all_labels.items() if label_sid(k) in id_counts}
-    thumb_file = _extract_thumb(thumb_list, files_dir, os.path.join(mod_root, 'thumb.webp'))
+    thumb_file = _save_preview(previews, os.path.join(mod_root, 'thumb.webp')) if previews else ''
+    if not thumb_file and kind == 'sleeve':
+        thumb_file = _sleeve_thumb(thumb_list, files_dir, os.path.join(mod_root, 'thumb.webp'))
+    if not thumb_file:
+        thumb_file = _extract_thumb(thumb_list, files_dir, os.path.join(mod_root, 'thumb.webp'))
 
     manifest = {
         'id': mod_id,
         'name': str(default_name)[:60],
+        'kind': kind,              # 'leader' 主战者 / 'sleeve' 卡背
+        'author': (made or {}).get('author', ''),
+        'version': (made or {}).get('version', ''),
+        'description': (made or {}).get('description', ''),
+        'maker': (made or {}).get('maker', ''),
+        'sleeve': (made or {}).get('sleeve') or {},     # 卡背 Mod：{'anim': 有没有闪光效果, 'effectFrom': 效果来自哪个卡背}
         'orig_id': orig_id,
         'orig_ids': sorted(id_counts.keys()),
         'cats': cats,
@@ -623,6 +703,53 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
         json.dump(manifest, fp, ensure_ascii=False, indent=1)
     os.replace(mpath + '.tmp', mpath)
     return manifest
+
+
+def _save_preview(previews, out_path):
+    """Mod 包自带的预览图（离根目录最近的 preview.png）→ 缩略图。"""
+    from PIL import Image
+    rel, raw = sorted(previews, key=lambda x: x[0].count('/'))[0]
+    try:
+        im = Image.open(io.BytesIO(raw))
+        im.load()
+        im = im.convert('RGBA')
+        im.thumbnail((360, 360), Image.LANCZOS)
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        try:
+            im.save(out_path, 'WEBP', quality=88, method=2)
+            return os.path.basename(out_path)
+        except Exception:
+            png_path = os.path.splitext(out_path)[0] + '.png'
+            im.save(png_path, 'PNG', compress_level=4)
+            return os.path.basename(png_path)
+    except Exception:
+        return ''
+
+
+def _sleeve_thumb(assets, cache_assets_dir, out_path):
+    """卡背 Mod 的预览图：材质包里的主贴图 sleeve_<ID>（不是遮罩、特效贴图）。"""
+    from PIL import Image
+    for a in assets:
+        sid = modformat.sleeve_id(a['orig_name'])
+        if not sid or a['format'] != 'UnityFS':
+            continue
+        try:
+            with open(os.path.join(cache_assets_dir, a['file']), 'rb') as f:
+                env = UnityPy.load(f.read())
+            texs = [o.read() for o in env.objects if o.type.name == 'Texture2D']
+            tex = next((t for t in texs if t.m_Name == f'sleeve_{sid}'), None) or max(texs, key=lambda t: t.m_Width * t.m_Height)
+            im = tex.image.convert('RGBA').resize((257, 360), Image.LANCZOS)   # 卡背贴图是拉伸到竖长卡背上显示的
+            os.makedirs(os.path.dirname(out_path), exist_ok=True)
+            try:
+                im.save(out_path, 'WEBP', quality=88, method=2)
+                return os.path.basename(out_path)
+            except Exception:
+                png_path = os.path.splitext(out_path)[0] + '.png'
+                im.save(png_path, 'PNG', compress_level=4)
+                return os.path.basename(png_path)
+        except Exception:
+            continue
+    return ''
 
 
 def list_mods(mods_dir: str) -> list:

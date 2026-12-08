@@ -1036,6 +1036,7 @@ img { user-select: none; -webkit-user-drag: none; }
 .mod-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .mod-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .mod-name { font-size: 13.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mod-author { font-weight: 400; opacity: .7; }
 .mod-sub { font-size: 11.5px; color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mod-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .mod-tag { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: rgba(var(--fg-rgb), .08); color: var(--text2); }

@@ -941,6 +941,7 @@
       <div class="classic-pack" id="sleeve1Pack">
         <span id="sleeve1Text">还没有导入一代卡背数据包（.svsleeve 文件）：导入后一代（怀旧服）的卡背也能选在「想显示成」</span>
         <button type="button" class="btn btn-violet btn-sm" id="sleeve1Import">导入一代卡背…</button>
+        <button type="button" class="btn btn-violet btn-sm" id="sleeveModImport" title="别人做好的卡背 Mod（Mod 制作器导出的 .zip，或含 Sleeve/Materials/sleeve_xxx_M 的文件夹 / 压缩包）">导入卡背 Mod…</button>
       </div>
       <div class="card-tools">
         <input id="sleeveSearch" type="text" placeholder="搜索卡背名字（中文 / 日文）/ 编号 / 分类" spellcheck="false">
@@ -948,6 +949,7 @@
           <option value="">一代 + 二代</option>
           <option value="wb">只看二代卡背</option>
           <option value="c1">只看一代卡背</option>
+          <option value="mod">只看卡背 Mod</option>
         </select>
         <label class="sleeve-anim-only"><input type="checkbox" id="sleeveAnimOnly"> 只看动态卡背</label>
         <span class="card-count" id="sleeveCount"></span>
@@ -1034,7 +1036,7 @@
   <div class="overlay" id="modsOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-mods" role="dialog" aria-modal="true" aria-labelledby="modsTitle">
       <h2 id="modsTitle">第三方 Mod 自定义主战者</h2>
-      <p class="dialog-sub">支持导入别人做好的第三方主战者 Mod（文件夹或 .zip / .7z / .rar 压缩包，无论里面是游戏哈希文件、标准路径还是打包好的 Bundle 和 .pck 语音都会自动扫描识别）。导入后在下方选择「我拥有的目标主战者」←「第三方 Mod」，点击「加入」，再点右边的「一键替换」即可自动压缩对齐写进游戏（不修改资源索引）。</p>
+      <p class="dialog-sub">支持导入别人做好的第三方主战者 Mod（「影之诗Mod制作器」导出的 .zip 也行；卡背 Mod 导入后到「卡背」页里用。文件夹或 .zip / .7z / .rar 压缩包，无论里面是游戏哈希文件、标准路径还是打包好的 Bundle 和 .pck 语音都会自动扫描识别）。导入后在下方选择「我拥有的目标主战者」←「第三方 Mod」，点击「加入」，再点右边的「一键替换」即可自动压缩对齐写进游戏（不修改资源索引）。</p>
       <div class="classic-pack mod-import-bar">
         <span id="modImportInfo">支持一键扫描文件夹、.zip（有 7-Zip 时同时支持 .7z / .rar）与跨服哈希文件</span>
         <div class="bg-acts">

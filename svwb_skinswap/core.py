@@ -109,6 +109,11 @@ PART_KEYS = [k for k, _, _ in CATEGORIES] + ['subtitle']
 SLEEVE_PARTS = ('sleeve',)   # 卡背替换：A、B 是卡背 ID（Sleeve 表），资源是 Sleeve/Materials/sleeve_<ID>_M（整包换，见 _compute）
 
 
+def sleeve_id_of(name):
+    m = re.match(r'^Sleeve/Materials/sleeve_(\d+)_M$', str(name))
+    return m.group(1) if m else None
+
+
 def norm_parts(parts):
     """None / 全选 → None（全部替换）；否则排好序的元组（只保留认识的部分）。卡背方案固定是 ('sleeve',)。"""
     if parts is None:
@@ -574,6 +579,11 @@ def rewrite_bundle(data: bytes, b, a, cab_map, keep_voice=False) -> bytes:
             if name.startswith('dx_') and t.search(name):   # 口型/台词数据，代码按台词名查找
                 if not keep_voice:
                     obj.set_raw_data(_join_textasset(rep(name, b, a), script, rest))
+            elif name.endswith('.json') and b'dx_' in script and not keep_voice and name.startswith(('class_', 'vs_')):
+                # JSON 骨骼（一代主战者、Mod 制作器做的主战者，阿尼亚 1406 原版也是）：口型/语音事件名同样按皮肤 ID 改
+                new_script = re.sub(rb'dx_[A-Za-z0-9_]+', lambda m: rep(m.group(0).decode('ascii'), b, a).encode('ascii'), script)
+                if new_script != script:
+                    obj.set_raw_data(_join_textasset(name, new_script, rest))
             elif name.endswith('.skel'):
                 new_script = script
                 if b'dx_' in new_script and not keep_voice:
@@ -2284,7 +2294,7 @@ class SkinSwapper:
         mem_srcs, src_ids = {}, {}
         for a, b, parts in swaps:
             grp = self.group_of(a, parts)
-            if str(b).startswith(thirdmod.MOD_PREFIX):
+            if str(b).startswith(thirdmod.MOD_PREFIX) and parts != SLEEVE_PARTS:
                 mf = thirdmod.load_mod(self.mods_dir, b)
                 if not mf:
                     stats['no_target'] = stats.get('no_target', 0) + 1
@@ -2339,6 +2349,27 @@ class SkinSwapper:
                 # 卡背：整个材质包（主贴图、动态卡背的遮罩和特效设置）换成来源卡背的，包里的编号改成目标的；
                 # 来源引用、目标不会加载的共享特效贴图（Card/Common/Foil/…）并进来（2026-12-01 用户要求加卡背替换）
                 tid, fx_merge = b, []
+                if str(b).startswith(thirdmod.MOD_PREFIX):
+                    # 卡背 Mod（Mod 制作器做的、或别人改好的卡背材质包）：包里是底子卡背 Y 的材质包，
+                    # 和二代卡背互换一样改编号放进目标；Y 引用、目标不会加载的闪卡特效贴图包并进来
+                    mf = thirdmod.load_mod(self.mods_dir, b)
+                    got = thirdmod.sleeve_asset(mf) if mf else None
+                    raw = thirdmod.read_mod_asset(self.mods_dir, b, got[1]) if got else None
+                    na = f'Sleeve/Materials/sleeve_{a}_M'
+                    if raw is None or na not in rows:
+                        stats['no_target'] = stats.get('no_target', 0) + 1
+                        continue
+                    nb = got[0]
+                    y = sleeve_id_of(nb)
+                    mem_srcs[(a, nb)] = raw
+                    src_ids[(a, nb)] = y
+                    plan.append((a, b, nb, na))
+                    plan_groups.append(grp)
+                    shared = shared_deps(rows, deps, nb, na, y) if y != a and nb in rows else []
+                    if shared:
+                        shares.setdefault((a, nb), []).extend(shared)
+                        stats['shared'] = stats.get('shared', 0) + len(shared)
+                    continue
                 if sleeve1.is_classic(b):
                     # 一代卡背：借一个卡背材质包当底子（目标是静态的就用它自己），主贴图换成一代图案（见 _fit_item）；
                     # 豪华卡背（有动态效果）借二代动态卡背当底子，用到的闪卡贴图包并进来，材质参数改成一代的
@@ -4199,6 +4230,20 @@ class SkinSwapper:
                         'downloaded': self._file_ok(rows[n])})
         if self.sleeve1:
             out += self.sleeve1.listing()
+        out += self.sleeve_mods()
+        return out
+
+    def sleeve_mods(self):
+        """导入的卡背 Mod（只能当来源）：[{id: mod:m_xxx, name, cat, anim, downloaded, mod, thumbUrl}]。"""
+        out = []
+        for m in thirdmod.list_mods(self.mods_dir):
+            got = thirdmod.sleeve_asset(m)
+            if not got:
+                continue
+            out.append({'id': thirdmod.MOD_PREFIX + m['id'], 'name': m.get('name') or m['id'],
+                        'cat': '卡背 Mod' + (f' · {m["author"]}' if m.get('author') else ''),
+                        'anim': bool((m.get('sleeve') or {}).get('anim')), 'downloaded': True, 'mod': True,
+                        'thumbUrl': f'/img/mod/{m["id"]}' if m.get('thumb') else ''})
         return out
 
     def _sleeve_fx_plan(self, fx, rows):
