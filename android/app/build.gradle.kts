@@ -93,6 +93,7 @@ val syncPcCode by tasks.registering(Sync::class) {
         include("data/classic_pfx.zip")
         include("data/classic_frames.zip")
         include("data/classic_evo_voice.zip")   // 双形态语音的进化形态（圣辉女剑士，2026-12-08）
+        include("data/xstyles.zip")             // 国际服联动卡牌风格（哥斯拉、王者基多拉，2026-12-09）
         include("data/wb_fx.zip")
         include("data/packed_codebooks_aoTuV_603.bin")
         include("data/native_master/**")      // 各服原版主数据（游戏里那份被别的 Mod 改过时用）
