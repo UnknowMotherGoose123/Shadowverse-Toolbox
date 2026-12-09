@@ -28,13 +28,29 @@ from svwb_skinswap.core import SkinSwapper, xor_file, bundle_cabs, rewrite_bundl
 UnityPy.config.FALLBACK_UNITY_VERSION = "2022.3.0f1"
 TEX = 'Assets/_Wizard2Resources/Card/Textures/'
 
+
+def save_like(env, ref):
+    """按 ref（原版包）的打包标志保存：游戏原包是 0x243（块信息在文件开头），UnityPy 默认 lz4 会把块信息放到文件末尾
+    （0xc2）——工具写进游戏时末尾要补零，块信息在末尾的包补零后就读不出来了。"""
+    flags = (int(ref.dataflags), int(getattr(ref, '_block_info_flags', 3)))
+    try:
+        return env.file.save(packer=flags)
+    except Exception:
+        return env.file.save(packer='lz4')
+
 # 要移植的风格：src_res = 风格卡面资源（进化后 +1），dst_res = 国服这张卡原本的卡面资源；
 # 特效/音效按资源编号 → 卡编号改名（国服巴哈姆特的特效叫 smn_10804110_1，哥斯拉的叫 smn_108041102_1）
 STYLES = [
     {'sid': 81101100, 'src_sid': 1101100, 'card': 10804110, 'src_res': 108041102, 'dst_res': 108041100,
      'label': '哥斯拉（国际服联动）'},
+    # 2026-12-08 用户：「武皇也有个联动风格一起加」——武皇的变貌·贝尔铁佐 → 王者基多拉
+    {'sid': 81101200, 'src_sid': 1101200, 'card': 10924120, 'src_res': 109241202, 'dst_res': 109241200,
+     'label': '王者基多拉（国际服联动）'},
 ]
-LAYOUT_COLS = range(25, 38)        # CardResourceMaster 里立绘在卡框里的缩放/偏移（风格插画构图不同）
+# CardResourceMaster 里照搬风格的列：25～37 立绘在卡框里的缩放/偏移（风格插画构图不同），51/52 卡被破坏时的特效和音效
+# （王者基多拉是雷击，贝尔铁佐原本是斩击；用的是通用特效，替换时核对国服有这个特效才改）。
+# 第 53 列国服四千多行一次都没用过（国际服王者基多拉为真），含义不明，不照搬
+LAYOUT_COLS = list(range(25, 38)) + [51, 52]
 
 
 def rename_objects(data, b, a):
@@ -56,7 +72,7 @@ def rename_objects(data, b, a):
             if tok(b).search(nm or ''):
                 o.set_raw_data(_rename_raw_name(o.get_raw_data(), rep(nm, b, a)))
                 n += 1
-    return env.file.save(packer='lz4') if n else data
+    return save_like(env, UnityPy.load(data).file) if n else data
 
 
 def event_names(crm_row, pck_name):
@@ -155,7 +171,7 @@ def main():
             else:
                 img = src_t.image.convert('RGBA') if src_t is not None else Image.new('RGBA', (t.m_Width, t.m_Height), (0, 0, 0, 0))
                 classic._set_textures(env, [(t, img, False)])
-            add(dst, env.file.save(packer='lz4'), 'bundle')
+            add(dst, save_like(env, UnityPy.load(base).file), 'bundle')
 
         print(f'== 风格 {st["src_sid"]} → 卡 {card}（{st["label"]}）')
         for k in (0, 1):                                        # 0 = 未进化，1 = 进化后
@@ -198,7 +214,9 @@ def main():
                     print(f'  （国际服里没有 {dst}，这张卡原本没这个特效，跳过）')
                     continue
                 cab_map = dict(zip(bundle_cabs(data), bundle_cabs(base)))
-                add(dst, rename_objects(rewrite_bundle(data, s0, card, cab_map), s0, card), 'bundle')
+                out = rename_objects(rewrite_bundle(data, s0, card, cab_map), s0, card)
+                env_o = UnityPy.load(out)
+                add(dst, save_like(env_o, UnityPy.load(base).file), 'bundle')
         # 卡名、风味文字（风格文本 = 原 key 加 _<风格文本编号末位>，哥斯拉是 _2）
         suf = '_' + str(s0)[-1]
         labels = {}

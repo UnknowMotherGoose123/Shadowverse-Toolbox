@@ -4555,13 +4555,22 @@ class SkinSwapper:
         if not eff:
             return 0
         crt = mm.table('CardResourceMaster')
+        rows = self._rows()
+
+        def have(i, v):
+            # 51/52 列是卡被破坏时的通用特效/音效（王者基多拉的雷击）：国服没有这个文件就保持原卡的
+            if int(i) == 51 and v:
+                return f'Battle/Effect/Prefab/{v}' in rows
+            if int(i) == 52 and v:
+                return any(f'/f/{v}.pck' in n_ for n_ in (f'sound/Windows/f/{v}.pck', f'sound/Android/f/{v}.pck') if n_ in rows)
+            return True
         n = 0
         for st in eff.values():
             dst = int(st['dstRes'])
             for r in crt:
                 if r[0] == dst or r[2] == dst:
                     for i, v in st['layout'].items():
-                        if r[int(i)] != v:
+                        if r[int(i)] != v and have(i, v):
                             r[int(i)] = v
                             n += 1
         if n:
@@ -4601,7 +4610,11 @@ class SkinSwapper:
                 data = xstyle.read(f['member'])
                 if f['kind'] == 'bundle':
                     data_a = self._read_orig(dst)
-                    if f.get('cab') and data_a and sorted(bundle_cabs(data_a)) != sorted(f['cab']):
+                    try:
+                        cabs_a = bundle_cabs(data_a) if data_a else None
+                    except Exception:
+                        cabs_a = None              # 读不出原包（比如没有备份、游戏里是之前写进去的版本）就不核对
+                    if f.get('cab') and cabs_a and sorted(cabs_a) != sorted(f['cab']):
                         skipped.append(f'{short(na)}（游戏里这个文件的结构和数据包不一样）')
                         continue
                     fitted = fit_size('bundle', data, dst['l'], grow=True)
