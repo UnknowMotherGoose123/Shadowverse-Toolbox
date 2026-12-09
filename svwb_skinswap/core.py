@@ -4501,7 +4501,7 @@ class SkinSwapper:
         （普通版、闪卡版、欢迎卡、初始卡组版……）都把 CardMaster 的卡面资源改成风格的资源。卡 ID 不变。"""
         if not self.card_style:
             return 0
-        n_x = self._xstyle_layout(mm)
+        n_x = self._xstyle_layout(mm) + self._xstyle_bgm(mm)
         want = {int(v) for v in self.card_style.values()}
         cmt = mm.table('CardMaster')
         by = {r[0]: r for r in cmt}
@@ -4576,6 +4576,24 @@ class SkinSwapper:
         if n:
             mm.set_table('CardResourceMaster', crt, high=True)
         return n
+
+    def _xstyle_bgm(self, mm):
+        """国际服联动风格打出这张卡时换战斗 BGM（国际服 BattleCardBgmMaster：[卡 ID, [风格 ID…], 音乐包名]）。
+        国服这张表是空的，但客户端有这个功能（BattleBgmController.SetOverrideBgm）：风格列表为空时不看装备的风格，
+        所以加一行 [卡, [], 借来的音乐包名]——我们的风格是本地显示，服务器记的风格是 0。音乐放在借来的位置（见 build_xstyles）。
+        游戏设置里开了「替换 BGM」（直播用）时游戏本身就不换。"""
+        want = {cid: st['bgm'] for cid, st in self.xstyles_effective().items() if st.get('bgm')}
+        if not want or 'BattleCardBgmMaster' not in mm.header:
+            return 0
+        rows = self._rows()
+        want = {cid: b for cid, b in want.items()
+                if xstyle.platform_name(f'sound/Windows/m/{b}.pck', rows) in rows}
+        if not want:
+            return 0
+        t = [r for r in mm.table('BattleCardBgmMaster') if r[0] not in want]
+        t += [[cid, [], b] for cid, b in want.items()]
+        mm.set_table('BattleCardBgmMaster', sorted(t, key=lambda r: r[0]), high=True)
+        return len(want)
 
     def _xstyle_labels(self, d):
         """国际服风格的卡名、风味文字（MasterTextLabel 里已有的键才改）。返回改了几条。"""

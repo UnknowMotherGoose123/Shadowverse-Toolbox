@@ -42,10 +42,13 @@ def save_like(env, ref):
 # 特效/音效按资源编号 → 卡编号改名（国服巴哈姆特的特效叫 smn_10804110_1，哥斯拉的叫 smn_108041102_1）
 STYLES = [
     {'sid': 81101100, 'src_sid': 1101100, 'card': 10804110, 'src_res': 108041102, 'dst_res': 108041100,
-     'label': '哥斯拉（国际服联动）'},
+     'label': '哥斯拉（国际服联动）',
+     # 国际服 BattleCardBgmMaster：打出这张卡（装着这个风格）战斗 BGM 换成联动曲。国服这张表是空的、也没有这首曲子，
+     # 借一个国服有但没人用的音乐包位置放（游戏代码、主数据都没引用过：国服预埋的哥斯拉地城曲 GZ_MT05、占位曲 M45_Dammy）
+     'bgm': ('mx_GZ_MT01', 'mx_GZ_MT05')},
     # 2026-12-08 用户：「武皇也有个联动风格一起加」——武皇的变貌·贝尔铁佐 → 王者基多拉
     {'sid': 81101200, 'src_sid': 1101200, 'card': 10924120, 'src_res': 109241202, 'dst_res': 109241200,
-     'label': '王者基多拉（国际服联动）'},
+     'label': '王者基多拉（国际服联动）', 'bgm': ('mx_GZ_MT02', 'mx_M45_Dammy')},
 ]
 # CardResourceMaster 里照搬风格的列：25～37 立绘在卡框里的缩放/偏移（风格插画构图不同），51/52 卡被破坏时的特效和音效
 # （王者基多拉是雷击，贝尔铁佐原本是斩击；用的是通用特效，替换时核对国服有这个特效才改）。
@@ -85,7 +88,7 @@ def event_names(crm_row, pck_name):
     return names
 
 
-def convert_pck(data, name_b, name_a, b, a, names):
+def convert_pck(data, name_b, name_a, b, a, names, ren=None):
     """风格的语音/音效包 → 这张卡的银行编号；事件按名字一一加别名（原名字也保留）。
     rewrite_pck 只认得常规台词名，_1_mode1、_3_sp 这类认不出时会按编号顺序硬配，可能配错台词。"""
     from svwb_skinswap import wwise
@@ -98,8 +101,9 @@ def convert_pck(data, name_b, name_a, b, a, names):
         aliases = {}
         for n in sorted(names):
             if wwise.fnv1(n) in have:
-                aliases[wwise.fnv1(rep(n, b, a))] = wwise.fnv1(n)
-                which.append(rep(n, b, a))
+                nn = ren(n) if ren else rep(n, b, a)
+                aliases[wwise.fnv1(nn)] = wwise.fnv1(n)
+                which.append(nn)
         hit += len(aliases)
         bk['id'] = new_id
         bk['payload'] = wwise.rewrite_bank(bk['payload'], new_id, aliases)
@@ -217,6 +221,18 @@ def main():
                 out = rename_objects(rewrite_bundle(data, s0, card, cab_map), s0, card)
                 env_o = UnityPy.load(out)
                 add(dst, save_like(env_o, UnityPy.load(base).file), 'bundle')
+        bgm = None
+        if st.get('bgm'):
+            src_b, slot = st['bgm']
+            n_src, n_dst = f'sound/Windows/m/{src_b}.pck', f'sound/Windows/m/{slot}.pck'
+            data = plain(n_src)
+            if data is None:
+                raise SystemExit(f'国际服还没下载 {n_src}')
+            out, s_ = convert_pck(data, n_src, n_dst, None, None, {f'Play_{src_b}'},
+                                  ren=lambda n_, a_=src_b, b_=slot: n_.replace(a_, b_))
+            add(n_dst, out, 'pck')
+            print(f'    背景音乐 {src_b} → {slot}：事件 {s_[0]}，按名字对上 {s_[1]}：{s_[2]}')
+            bgm = slot
         # 卡名、风味文字（风格文本 = 原 key 加 _<风格文本编号末位>，哥斯拉是 _2）
         suf = '_' + str(s0)[-1]
         labels = {}
@@ -227,7 +243,8 @@ def main():
         layout = {str(i): crm[s0][i] for i in LAYOUT_COLS}
         index['styles'].append({'sid': st['sid'], 'srcSid': st['src_sid'], 'card': card, 'label': st['label'],
                                 'name': labels.get(f'CN_{card}') or st['label'], 'dstRes': d0, 'srcRes': s0,
-                                'layout': layout, 'labels': labels, 'files': files, 'thumb': pre + 'thumb.png'})
+                                'layout': layout, 'labels': labels, 'files': files, 'thumb': pre + 'thumb.png',
+                                'bgm': bgm})
         print('  文字', labels)
     os.makedirs(os.path.dirname(os.path.abspath(out_zip)), exist_ok=True)
     with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_STORED) as z:
