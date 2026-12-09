@@ -4641,6 +4641,22 @@ class SkinSwapper:
         except Exception:
             return env.file.save(packer='lz4')
 
+    def _xstyle_merge_deps(self, data, f, na, rows, skipped):
+        """闪卡材质依赖的闪卡通用贴图包，目标原来的依赖清单里没有的，从游戏里读出来并进来（2026-12-09 用户截图：闪卡版
+        王者基多拉一片白、哥斯拉一片黑——缺的图层贴图没加载）。没有要并的、或者并失败了，原样返回。"""
+        need = [d for d in (f.get('deps') or ()) if d in rows and d not in self._deps().get(na, set())]
+        if not need:
+            return data
+        try:
+            got = [self._read_orig(rows[d]) for d in need]
+            if any(g is None for g in got):
+                skipped.append(f'{short(na)} 要用的闪卡贴图没下载，闪卡效果可能不完整')
+                got = [g for g in got if g is not None]
+            return merge_cabs(data, got) if got else data
+        except Exception as ex:
+            skipped.append(f'{short(na)} 并入闪卡贴图失败（{ex}），闪卡效果可能不完整')
+            return data
+
     @staticmethod
     def _xstyle_phone_effect(data_style, data_a):
         """手机版：电脑平台的特效包 → 安卓。平台标记照手机原包 data_a 的改；贴图（电脑是 DXT1/DXT5/BC7，手机显卡大多
@@ -4743,6 +4759,7 @@ class SkinSwapper:
                         if fitted is None:
                             skipped.append(f'{short(na)}（转成手机格式失败）')
                             continue
+                        fitted = self._xstyle_merge_deps(fitted, f, na, rows, skipped)
                         fitted = fit_size('bundle', fitted, dst['l'], grow=True)
                         if fitted is None:
                             skipped.append(f'{short(na)}（写不进去）')
@@ -4758,6 +4775,7 @@ class SkinSwapper:
                     if f.get('cab') and cabs_a and sorted(cabs_a) != sorted(f['cab']):
                         skipped.append(f'{short(na)}（游戏里这个文件的结构和数据包不一样）')
                         continue
+                    data = self._xstyle_merge_deps(data, f, na, rows, skipped)
                     fitted = fit_size('bundle', data, dst['l'], grow=True)
                 else:
                     room = pck_room(dst['l'])

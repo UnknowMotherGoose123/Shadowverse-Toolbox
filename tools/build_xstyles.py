@@ -124,6 +124,7 @@ def main():
     lab = {r[0]: r[1] for r in mm.table('MasterTextLabel')}
     crm = {r[0]: r for r in mm.table('CardResourceMaster')}
     cmt = {r[0]: r for r in mm.table('CardMaster')}
+    deps = sw._deps()
     csr = mm.table('CardStyleResource')
 
     def plain(n):
@@ -220,6 +221,9 @@ def main():
                 cab_map.update(zip(bundle_cabs(tex_s), bundle_cabs(tex_d)))
             out = rename_objects(rewrite_bundle(data, sfoil + k, dfoil + k, cab_map), sfoil + k, dfoil + k)
             add(n_dst, save_like(UnityPy.load(out), UnityPy.load(base).file), 'bundle')
+            # 它依赖的闪卡通用贴图包（Card/Common/Foil/Textures/…）：国服原闪卡材质的依赖清单里没有的，游戏不会加载，
+            # 替换时工具从游戏里读出来并进材质包（core._xstyle_files，和卡背的共享包一样）
+            files[-1]['deps'] = sorted(d for d in deps.get(n_src, ()) if d.startswith('Card/Common/'))
         # 特效、音效：名字里的风格资源编号 → 卡编号
         for n in sorted(rows):
             if not tok(s0).search(n) or not (n.startswith('Battle/Effect/Prefab/') or n.startswith('sound/')):
