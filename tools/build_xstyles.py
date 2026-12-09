@@ -73,7 +73,7 @@ def rename_objects(data, b, a):
                 tt['m_Name'] = rep(tt['m_Name'], b, a)
                 o.save_typetree(tt)
                 n += 1
-        elif tn in ('AnimationClip', 'AnimatorController'):
+        elif tn in ('AnimationClip', 'AnimatorController', 'Material'):
             nm = o.read().m_Name
             if tok(b).search(nm or ''):
                 o.set_raw_data(_rename_raw_name(o.get_raw_data(), rep(nm, b, a)))
@@ -123,6 +123,8 @@ def main():
     mm = sw._master(rows)
     lab = {r[0]: r[1] for r in mm.table('MasterTextLabel')}
     crm = {r[0]: r for r in mm.table('CardResourceMaster')}
+    cmt = {r[0]: r for r in mm.table('CardMaster')}
+    csr = mm.table('CardStyleResource')
 
     def plain(n):
         r = rows.get(n)
@@ -200,6 +202,24 @@ def main():
                 b = io.BytesIO()
                 th.save(b, 'PNG')
                 members[pre + 'thumb.png'] = b.getvalue()
+        # 闪卡材质（2026-12-09 用户截图：手机上闪卡版王者基多拉是一片暗绿色）。国服闪卡材质是给原卡做的，叠好几层
+        # 原卡的前景、光效、遮罩，盖在新插画上就花了。国际服这个风格有自己的闪卡材质（风格行里闪卡那张的资源），
+        # 放进国服闪卡材质的位置：外部引用的闪卡通用贴图、着色器包两服同名；引用的风格插画包改指国服这张卡的插画包
+        foil_card = next((c for c, r in cmt.items() if r[6] == card and r[5] == 1 and str(c)[0] == '1'), None)
+        sfoil = next((r[2] for r in csr if r[0] == st['src_sid'] and r[1] == foil_card), None)
+        dfoil = cmt[foil_card][2] if foil_card else None
+        for k in ((0, 1) if sfoil and dfoil else ()):
+            n_src, n_dst = f'Card/Materials/{sfoil + k}_M', f'Card/Materials/{dfoil + k}_M'
+            data, base = plain(n_src), plain(n_dst)
+            if data is None or base is None:
+                print(f'  （没有 {n_src} 或 {n_dst}，跳过闪卡材质）')
+                continue
+            cab_map = dict(zip(bundle_cabs(data), bundle_cabs(base)))
+            tex_s, tex_d = plain(TEX + str(s0 + k)), plain(TEX + str(d0 + k))
+            if tex_s and tex_d:
+                cab_map.update(zip(bundle_cabs(tex_s), bundle_cabs(tex_d)))
+            out = rename_objects(rewrite_bundle(data, sfoil + k, dfoil + k, cab_map), sfoil + k, dfoil + k)
+            add(n_dst, save_like(UnityPy.load(out), UnityPy.load(base).file), 'bundle')
         # 特效、音效：名字里的风格资源编号 → 卡编号
         for n in sorted(rows):
             if not tok(s0).search(n) or not (n.startswith('Battle/Effect/Prefab/') or n.startswith('sound/')):

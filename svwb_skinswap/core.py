@@ -4724,7 +4724,8 @@ class SkinSwapper:
                         # 手机版（安卓）：数据包是电脑版国际服做的、电脑平台的资源包，安卓游戏加载不了（2026-12-09 用户：
                         # 手机版王者基多拉卡面消失）。贴图包改成以手机里这张卡自己的包为底，插画按手机包原来的格式重新编码；
                         # 特效包（用户：「手机版特效包也换啊」）把平台标记改成安卓、里面的贴图转成手机包用的格式
-                        conv = self._xstyle_phone_effect if na.startswith('Battle/Effect/') else self._xstyle_phone_bundle
+                        conv = (self._xstyle_phone_effect if na.startswith(('Battle/Effect/', 'Card/Materials/'))   # 特效包、闪卡材质：整包转格式
+                                else self._xstyle_phone_bundle)
                         # ASTC 编码很慢（电脑上一张 1024 图 11 秒），结果缓存起来，重新替换时不用再编码
                         ckey = hashlib.sha1('|'.join([FIT_CACHE_VER, 'xstyle-phone', na, dst['h'], str(dst['l']),
                                                         hashlib.sha1(data).hexdigest()]).encode()).hexdigest()
