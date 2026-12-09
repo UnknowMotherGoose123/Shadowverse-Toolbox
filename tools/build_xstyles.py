@@ -44,11 +44,14 @@ STYLES = [
     {'sid': 81101100, 'src_sid': 1101100, 'card': 10804110, 'src_res': 108041102, 'dst_res': 108041100,
      'label': '哥斯拉（国际服联动）',
      # 国际服 BattleCardBgmMaster：打出这张卡（装着这个风格）战斗 BGM 换成联动曲。国服这张表是空的、也没有这首曲子，
-     # 借一个国服有但没人用的音乐包位置放（游戏代码、主数据都没引用过：国服预埋的哥斯拉地城曲 GZ_MT05、占位曲 M45_Dammy）
+     # 借一个国服有但没人用的音乐包位置放：主数据、游戏代码、已下载的剧情/对话/乐园等 4767 个资源包都没引用过。
+     # 位置原版的事件名必须就是「Play_<包名>」：游戏播放时按事件编号查名字表（sound/WwiseIdMapping.bytes，加密）得到
+     # 包名再加载，事件名不标准的查不到、不加载、没声音（2026-12-08 用户：王者基多拉没有 BGM——原来借的 mx_M45_Dammy
+     # 原版事件是个没名字的编号）。哥斯拉借国服预埋的哥斯拉地城曲 GZ_MT05，王者基多拉借 M30（大小正好放得下）
      'bgm': ('mx_GZ_MT01', 'mx_GZ_MT05')},
     # 2026-12-08 用户：「武皇也有个联动风格一起加」——武皇的变貌·贝尔铁佐 → 王者基多拉
     {'sid': 81101200, 'src_sid': 1101200, 'card': 10924120, 'src_res': 109241202, 'dst_res': 109241200,
-     'label': '王者基多拉（国际服联动）', 'bgm': ('mx_GZ_MT02', 'mx_M45_Dammy')},
+     'label': '王者基多拉（国际服联动）', 'bgm': ('mx_GZ_MT02', 'mx_M30')},
 ]
 # CardResourceMaster 里照搬风格的列：25～37 立绘在卡框里的缩放/偏移（风格插画构图不同），51/52 卡被破坏时的特效和音效
 # （王者基多拉是雷击，贝尔铁佐原本是斩击；用的是通用特效，替换时核对国服有这个特效才改）。
@@ -228,6 +231,11 @@ def main():
             data = plain(n_src)
             if data is None:
                 raise SystemExit(f'国际服还没下载 {n_src}')
+            from svwb_skinswap import wwise as _ww
+            slot_data = plain(n_dst)
+            if slot_data is None or _ww.fnv1(f'Play_{slot}') not in [e for b_ in _ww.Pck(slot_data).banks
+                                                                   for e in _ww.bank_event_ids(b_['payload'])]:
+                raise SystemExit(f'借用的音乐位置 {slot} 原版事件名不是 Play_{slot}（游戏查不到名字就不加载），换一个')
             out, s_ = convert_pck(data, n_src, n_dst, None, None, {f'Play_{src_b}'},
                                   ren=lambda n_, a_=src_b, b_=slot: n_.replace(a_, b_))
             add(n_dst, out, 'pck')
