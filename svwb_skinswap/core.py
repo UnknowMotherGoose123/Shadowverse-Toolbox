@@ -42,6 +42,7 @@ from . import gamefs  # noqa: E402   游戏目录的读写都经过它（手机�
 from . import intl  # noqa: E402     国际服：meta 是加密的，先解出一份普通 SQLite 副本再读
 from . import classic  # noqa: E402  初代（怀旧服）主战者移植
 from . import sleeve1  # noqa: E402  一代卡背
+from . import xstyle  # noqa: E402   国际服独有的卡牌风格（data/xstyles.zip）
 from . import xxforge  # noqa: E402  语音包要让整个文件的 xxHash64 和资源索引里记的一样，游戏才会用
 from . import darkframe  # noqa: E402  暗金卡框：把默认卡框资源换成暗金框的
 from . import thirdmod  # noqa: E402   第三方主战者 Mod 自动扫描与读取
@@ -1626,6 +1627,18 @@ class SkinSwapper:
         srcs = IMAGE_KINDS.get(kind)
         if not srcs:
             return None
+        if kind == 'cardtex' and xstyle.is_xstyle(sid):        # 国际服风格：缩略图在数据包里
+            data = xstyle.thumb(sid)
+            if not data:
+                return None
+            os.makedirs(cache_dir, exist_ok=True)
+            out = os.path.join(cache_dir, f'xstyle_{sid}_v{xstyle.version()}.png')
+            if not os.path.exists(out):
+                tmp = out + f'.{threading.get_ident()}.tmp'
+                with open(tmp, 'wb') as fp:
+                    fp.write(data)
+                os.replace(tmp, out)
+            return out
         if kind == 'sleeve' and sleeve1.is_classic(sid):
             if not self.sleeve1:
                 return None
@@ -2072,6 +2085,7 @@ class SkinSwapper:
                     a = next((str(x[0]) for x in classic_done if is_skin_asset(na, str(x[0]))), None)
                     groups[h] = f'skin:{a}' if a else None
         self._custom_card_files(rows, files, groups, stats, report, progress, total)
+        self._xstyle_files(rows, files, groups, stats, report)
         self._stage_files(rows, files, groups, stats, report, progress, total)
         for a, b, _ in (donors if only is None else sel_donors):
             report.append(f'一代主战者：{self._skin_label(a)} 是特殊皮肤，模型借用了普通皮肤 {self._skin_label(b)} 的底子，'
@@ -3903,6 +3917,7 @@ class SkinSwapper:
                 d[key] = nr
                 n += 1
         n += self._classic_evo_labels(d, classic_done)
+        n += self._xstyle_labels(d)
         if n:
             newlab = [d[k] for k in sorted(d, key=lambda s: s.encode('utf-16-be'))]
             mm.set_table('MasterTextLabel', newlab, high=True)
@@ -4461,13 +4476,32 @@ class SkinSwapper:
                 st['name'] = st['name'] or (f'风格 {i + 1}' if len(styles) > 1 else '风格')
             e['styles'] = styles
             out.append(e)
+        self._xstyle_list(out, cm, lab, rows, tex)
         return out
+
+    def _xstyle_list(self, out, cm, lab, rows, tex):
+        """把数据包里的国际服风格加进风格列表（2026-12-08，哥斯拉·巴哈姆特）。国服这张卡本来没有风格就新加一条。"""
+        for sid, st in xstyle.styles().items():
+            cid = int(st['card'])
+            c = cm.get(cid)
+            if not c:
+                continue
+            ok = all(self._file_ok(rows[n]) for n in (xstyle.platform_name(f['name'], rows) for f in st['files'])
+                     if n in rows)
+            ent = next((e for e in out if e['id'] == cid), None)
+            if ent is None:
+                ent = {'id': cid, 'name': lab.get(f'CN_{cid}') or str(cid), 'origTex': tex(c[2]), 'also': [],
+                       'styles': [], 'gold': False}
+                out.append(ent)
+            ent['styles'].append({'sid': sid, 'sids': [sid], 'name': st.get('label') or st.get('name') or '国际服风格',
+                                  'tex': sid, 'darkGold': False, 'voice': True, 'downloaded': ok, 'intl': True})
 
     def _rewrite_card_styles(self, mm):
         """把 card_style 里的卡显示成选中的卡牌风格：CardStyleResource 里这个风格的每一行
         （普通版、闪卡版、欢迎卡、初始卡组版……）都把 CardMaster 的卡面资源改成风格的资源。卡 ID 不变。"""
         if not self.card_style:
             return 0
+        n_x = self._xstyle_layout(mm)
         want = {int(v) for v in self.card_style.values()}
         cmt = mm.table('CardMaster')
         by = {r[0]: r for r in cmt}
@@ -4480,6 +4514,7 @@ class SkinSwapper:
                 n += 1
         if n:
             mm.set_table('CardMaster', cmt, high=True)
+        n += n_x
         # 保留原版语音：风格资源行里的语音列换回这张卡原本资源行的（插画、特效还是风格的）
         keep = {int(self.card_style[b]) for b in self.keepvoice_effective()}
         if keep:
@@ -4501,6 +4536,93 @@ class SkinSwapper:
                 mm.set_table('CardResourceMaster', crt, high=True)
             n += m
         return n
+
+    def xstyles_effective(self):
+        """实际生效的国际服风格 {卡 ID: 说明}：选了国际服风格，而且这张卡没有同时选动态异画、自定义卡面
+        （它们改的是同一批文件，以它们为准）。"""
+        art = {int(x) for x in self.card_art}
+        custom = {int(k) for k in norm_custom_cards(self.custom_cards)}
+        out = {}
+        for cid, sid in (self.card_style or {}).items():
+            st = xstyle.get(sid)
+            if st and int(cid) == int(st['card']) and int(cid) not in art and int(cid) not in custom:
+                out[int(cid)] = st
+        return out
+
+    def _xstyle_layout(self, mm):
+        """国际服风格的插画构图和原卡不同：这张卡的资源行（普通、闪卡……）里立绘缩放/偏移换成风格的。"""
+        eff = self.xstyles_effective()
+        if not eff:
+            return 0
+        crt = mm.table('CardResourceMaster')
+        n = 0
+        for st in eff.values():
+            dst = int(st['dstRes'])
+            for r in crt:
+                if r[0] == dst or r[2] == dst:
+                    for i, v in st['layout'].items():
+                        if r[int(i)] != v:
+                            r[int(i)] = v
+                            n += 1
+        if n:
+            mm.set_table('CardResourceMaster', crt, high=True)
+        return n
+
+    def _xstyle_labels(self, d):
+        """国际服风格的卡名、风味文字（MasterTextLabel 里已有的键才改）。返回改了几条。"""
+        n = 0
+        for st in self.xstyles_effective().values():
+            for key, text in (st.get('labels') or {}).items():
+                if key in d and str(d[key][1]) != str(text):
+                    r = list(d[key])
+                    r[1] = text
+                    d[key] = r
+                    n += 1
+        return n
+
+    def _xstyle_files(self, rows, files, groups, stats, report):
+        """国际服风格的文件：数据包里转换好的成品直接写进这张卡原本的资源位置（资源包核对 CAB 一致才写；
+        语音/音效包要伪造游戏核对的校验值）。保留原版语音的卡不写语音包。"""
+        eff = self.xstyles_effective()
+        if not eff:
+            return
+        keep = set(self.keepvoice_effective())
+        for cid, st in eff.items():
+            cname = st.get('label') or str(cid)
+            done, skipped = 0, []
+            for f in st['files']:
+                na = xstyle.platform_name(f['name'], rows)
+                if f['kind'] == 'pck' and '/d/' in na and cid in keep:
+                    continue
+                dst = rows.get(na)
+                if not dst or not self._file_ok(dst):
+                    skipped.append(f'{short(na)}（游戏里没有或没下载）')
+                    continue
+                data = xstyle.read(f['member'])
+                if f['kind'] == 'bundle':
+                    data_a = self._read_orig(dst)
+                    if f.get('cab') and data_a and sorted(bundle_cabs(data_a)) != sorted(f['cab']):
+                        skipped.append(f'{short(na)}（游戏里这个文件的结构和数据包不一样）')
+                        continue
+                    fitted = fit_size('bundle', data, dst['l'], grow=True)
+                else:
+                    room = pck_room(dst['l'])
+                    if room is not None and len(data) <= room:
+                        fitted, why = forge_pck(data + b'\x00' * (dst['l'] - len(data)), len(data), dst)
+                    else:
+                        L = pck_grow_len(len(data))
+                        fitted, why = forge_pck(data + b'\x00' * (L - len(data)), len(data), dict(dst, l=L))
+                    if fitted is None:
+                        skipped.append(f'{short(na)}（{why}）')
+                        continue
+                if fitted is None:
+                    skipped.append(f'{short(na)}（写不进去）')
+                    continue
+                files[dst['h']] = (na, xor_file(fitted, dst['e']))
+                groups[dst['h']] = None
+                done += 1
+            stats['xstyle'] = stats.get('xstyle', 0) + done
+            report.append(f'卡牌风格：{cname} 写入了 {done} 个文件' + (f'；跳过 {"、".join(skipped)}' if skipped else ''))
 
     # CardResourceMaster 里的语音列：VoiceBankName, PlayVoice, AttackVoice, EvoAttackVoice, EvolveVoice,
     # EvolveVoiceLifetime, DestroyVoice, EvoDestroyVoice, TokenDestroyVoice, SkillVoice, EvoSkillVoice, ActVoice

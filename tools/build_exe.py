@@ -48,6 +48,8 @@ def main():
                      (r'svwb_skinswap\data\classic_frames.zip', 'svwb_skinswap/data'),
                      # 双形态语音的进化形态（3917 圣辉女剑士 10 句，tools/build_classic_pack.py --evo-voice，2026-12-08）
                      (r'svwb_skinswap\data\classic_evo_voice.zip', 'svwb_skinswap/data'),
+                     # 国际服独有的卡牌风格（哥斯拉·巴哈姆特，tools/build_xstyles.py，2026-12-08）
+                     (r'svwb_skinswap\data\xstyles.zip', 'svwb_skinswap/data'),
                      # 赛马娘的 3D 渲染帧太大，不打进 exe：影之诗赛马娘动画数据.zip 放在 exe 旁边（classic._classic_idle_zip）
                      # Wwise Vorbis 解码用的 aoTuV 打包码本（来自 ww2ogg），普通换皮语音放不下时重编要用
                      (r'svwb_skinswap\data\packed_codebooks_aoTuV_603.bin', 'svwb_skinswap/data')):

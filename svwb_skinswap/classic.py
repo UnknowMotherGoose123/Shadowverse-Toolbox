@@ -10,7 +10,7 @@ import re
 import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.08-7'     # 生成算法有变化时改这里，让结果缓存失效（12-08-7 称赞/道歉照官方怀旧皮肤对到一代 3/4 号（语音、动作、字幕一起换）；12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
+ALGO_VER = 'classic-2026.12.08-9'     # 生成算法有变化时改这里，让结果缓存失效（12-08-9 洛拉米亚我方进化时人物右移上移（EVO_TUNE）；赛马娘进化背景改回原版进化整帧（不用 192 像素的模糊背景层）；附件区域名按 path→name→附件名取（入场立绘图集精简误删 44 位一代的表情脸，开局「未能正常跳转」）+ 写骨骼前删掉找不到区域的附件 + 有剪裁附件时打开模型的剪裁开关（洛拉米亚进化绿条）；12-08-8 区域名两端的空格去掉（洛拉米亚、光辉妖精开局立绘和战斗模型加载失败）；12-08-7 称赞/道歉照官方怀旧皮肤对到一代 3/4 号（语音、动作、字幕一起换）；12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -278,6 +278,38 @@ def _normalize_4x(d, extra_skins=('JP', 'US')):
     d['skins'] = skins
     d.setdefault('animations', {})
     return d
+
+
+def attachment_region(att, key):
+    """带贴图附件实际用的图集区域名：path → name → 附件名（和 Spine 4.2 SkeletonJson 一样；一代 3.8 有的附件
+    把区域写在 name 里，如 face2 → face_01_2）。"""
+    return att.get('path') or att.get('name') or key
+
+
+def trim_region_names(sv1, atlas_text):
+    """去掉图集区域名和附件 path 两端的空格，返回 (骨骼, 图集文本)（骨骼原地改）。
+    一代有区域名末尾多一个空格的（洛拉米亚 2808 的 ex_waist_acc_L_2、ex_waistweapon_L_1，光辉妖精 3201 的 fx_light_yellow）：
+    一代的 3.8 运行时连空格一起比对，能对上；二代的 4.2 读图集时去掉了空格，骨骼里的 path 还带着，就找不到区域，
+    整个骨骼加载失败（开局立绘、战斗模型、进化都不显示，2026-12-08 用户截图）。我们重打包图集时也是按去空格的名字
+    判断用没用到，会把这几块当成没用的丢掉。附件名（动作里引用的键）不动，只补一个去掉空格的 path。"""
+    for sk in sv1.get('skins') or []:
+        atts = sk.get('attachments') if isinstance(sk, dict) and 'attachments' in sk else (sk if isinstance(sk, dict) else {})
+        for aa in (atts or {}).values():
+            if not isinstance(aa, dict):
+                continue
+            for n, a in aa.items():
+                if not isinstance(a, dict) or a.get('type', 'region') not in ('region', 'mesh', 'linkedmesh'):
+                    continue
+                pth = attachment_region(a, n)
+                if isinstance(pth, str) and pth != pth.strip():
+                    a['path'] = pth.strip()
+    lines = atlas_text.replace('\r\n', '\n').split('\n')
+    changed = False
+    for i, ln in enumerate(lines):
+        if ln.strip() and ':' not in ln and not ln.startswith((' ', '\t')) and ln != ln.strip():
+            lines[i] = ln.strip()
+            changed = True
+    return sv1, ('\n'.join(lines) if changed else atlas_text)
 
 
 def _flatten_single_atlas_page(atlas_text):
@@ -2011,6 +2043,30 @@ def _nonstatic_target_wh(img, kind, has_bg, tex_fmt, budget, hq=False):
 SPINE_REF = {'class': (0.0015, 0.0, 0.0), 'vs': (0.00126, 0.19, -0.26)}
 
 
+def enable_clipping(env, skel):
+    """骨骼里有剪裁附件时，把模型的 SkeletonAnimation.useClipping 打开（2026-12-08）。有的二代皮肤的模型组件
+    关掉了剪裁（精灵 1001、巫师 1003、怀旧皮肤、1303、1305…；1003 是巫师特殊皮肤借底子的默认选择），一代骨骼
+    靠剪裁遮罩藏住的部分会整条露出来（用户截图：洛拉米亚放在 1203 上，进化时长枪那里两条绿色长条）。返回改了几个组件。"""
+    has_clip = any(isinstance(a, dict) and a.get('type') == 'clipping'
+                   for sk in (skel.get('skins') or []) if isinstance(sk, dict)
+                   for aa in (sk.get('attachments') or {}).values() for a in aa.values())
+    if not has_clip:
+        return 0
+    n = 0
+    for o in env.objects:
+        if o.type.name != 'MonoBehaviour':
+            continue
+        try:
+            tt = o.read_typetree()
+        except Exception:
+            continue
+        if 'useClipping' in tt and not tt['useClipping']:
+            tt['useClipping'] = 1
+            o.save_typetree(tt)
+            n += 1
+    return n
+
+
 def spine_chain(env, skel_obj):
     """主骨骼在预制体里的显示比例：(k, px, py)，预制体里的位置 = k × 骨骼坐标 + (px, py)。
     k = SkeletonDataAsset.scale × Spine 节点到预制体根的节点缩放连乘（只看 x）。找不到返回 None。"""
@@ -2094,6 +2150,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
     sv1_src = json.loads(pack.read(leader['files']['skel']).decode('utf-8-sig'))
     chibi = kind == 'vs' and is_chibi(leader, pack)
     page_text_src = _flatten_single_atlas_page(pack.read(leader['files']['atlas']).decode('utf-8-sig'))
+    sv1_src, page_text_src = trim_region_names(sv1_src, page_text_src)
     img_src = pack.image(leader['files']['tex'])
     wb_bytes = _script_bytes(d_sk)
 
@@ -2113,6 +2170,8 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
                                 anim_map=leader.get('anim_map'))
         cur_bgn = cur_sk.pop('_bg_slots', 0)
         cur_place = cur_sk.pop('_place', (1.0, 0.0, 0.0))
+        if kind == 'class':
+            apply_evo_tune(cur_sk, leader)
         fit = refit_to_chain(cur_sk, kind, spine_chain(env, o_sk))
         cur_cc = CUTIN_CENTER
         if fit:
@@ -2174,7 +2233,10 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
                     cur_img, cur_page, _n = graft_fx(cur_skel, fx, cur_tx_obj.image, cur_img, cur_page, max_h=16384 if hq else 8192)
                 except Exception as ex:          # 特效拼不上不影响主体
                     print(f'[一代主战者] 二代进化特效移植失败：{ex!r}', flush=True)
-        if kind == 'class':
+        # 赛马娘进化背景用原版整帧时（不是宽幅的模糊背景层），整帧画面里已经画着一代的光斑等特效，不再叠一代粒子特效：
+        # 粒子按一代镜头范围铺开，比整帧大好几倍，会在画面外糊一大片（2026-12-08 用户：「背景重了一层很糊的」）
+        uma_full_frame = bool(cutin) and not wide_bg and str(leader.get('id') or '') in UMA_IDS
+        if kind == 'class' and not uma_full_frame:
             pf = classic_pfx(leader, place, list(cur_skel.get('animations', {})), cutin_box=cutin_box)
             if pf:
                 try:
@@ -2188,6 +2250,10 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
                 uma_result_scale(cur_skel)
         uma_reshow(cur_skel)
         uma_front(cur_skel)
+        gone = drop_missing_regions(cur_skel, cur_page)
+        if gone:
+            print(f'[一代主战者] {base}：{len(gone)} 个附件的图集区域不存在，已去掉（{", ".join(sorted({g[3] for g in gone})[:6])}）', flush=True)
+        enable_clipping(cur_env, cur_skel)
         sk_bytes = dumps(cur_skel)
         cur_sk_obj.m_Script = sk_bytes
         cur_sk_obj.save()
@@ -3577,6 +3643,11 @@ def static_idle(sv1, leader, img, atlas_text, kind='class', budget=None, pack=No
     px_per_byte = 1.70 if (kind == 'class' and frames) else PX_PER_BYTE.get(kind, 4.4)
     cap = eff_budget * px_per_byte
     regs = _atlas_regions(img, atlas_text) or []
+    if evo_bg and any(n_.startswith('evolve_') for n_, _w, _h in regs):
+        # 数据里的进化背景层（eb/，192 像素的远景缩略）进游戏只剩 96 像素、再拉满全屏：背景糊成一片，里面的人物被放大成
+        # 一个巨大的模糊人影，和前面的高清人物层对不上（2026-12-08 用户：「赛马娘进化动画背景重了一层很糊的，原本的进化
+        # 动画背景也没了」）。一代原图集里有原版进化整帧（1024 像素，和高清人物层同一构图）时改用它当背景层
+        evo_bg = None
     a0 = sum(w_ * h_ for n_, w_, h_ in regs if not n_.startswith('evolve_'))
     aev = 0 if (drop_evolve or evo_bg) else sum(w_ * h_ for n_, w_, h_ in regs if n_.startswith('evolve_'))
     aeb = sum(fr.width * fr.height for fr in evo_bg) if evo_bg else 0.0
@@ -3751,7 +3822,18 @@ def static_idle(sv1, leader, img, atlas_text, kind='class', budget=None, pack=No
                 ks_ev.append({'time': round(len(eh_keys) / eh_fps, 4), 'name': None})
                 a['slots'][EVOHI_SLOT] = {'attachment': ks_ev}
         elif hi and ev0:
-            if ev:
+            if ev and any(k_.get('name') for k_ in ev) and (meta.get('evo_hi') or {}).get('fps') and hi_map is not None:
+                # 新数据：高清人物层自带按时间排的帧号表（30 帧/秒），和原版整帧（15 帧/秒）各按自己的时间播
+                eh_fps = float(meta['evo_hi']['fps'])
+                ks_ev, last_ev = [], object()
+                for t_i, hi_i in enumerate(hi_map):
+                    nm_new = f'{EVOHI_SLOT}_{hi_i:03d}' if 0 <= hi_i < len(hi) else None
+                    if nm_new != last_ev:
+                        ks_ev.append({'time': round(t_i / eh_fps, 4), 'name': nm_new})
+                        last_ev = nm_new
+                ks_ev.append({'time': round(len(hi_map) / eh_fps, 4), 'name': None})
+                a['slots'][EVOHI_SLOT] = {'attachment': ks_ev}
+            elif ev:
                 ks_ev, last_ev = [], object()
                 for k_ in ev:
                     nm_k = k_.get('name')
@@ -4163,7 +4245,7 @@ def _prune_unused_attachments(skel):
                 if att.get('type', 'region') not in textured:
                     continue
                 if (sn, an) in used:
-                    paths.add(att.get('path', an))
+                    paths.add(attachment_region(att, an))
                 else:
                     del m[an]
                     removed.add((s.get('name'), sn, an))
@@ -4171,6 +4253,12 @@ def _prune_unused_attachments(skel):
                 del atts[sn]
     if not removed:
         return paths
+    _drop_anim_refs(skel, removed)
+    return paths
+
+
+def _drop_anim_refs(skel, removed):
+    """删掉动作里针对已删附件 {(皮肤, 插槽, 附件)} 的形变/附件时间轴（Spine 4.2 读到找不到附件的形变会报错）。"""
     for a in (skel.get('animations') or {}).values():
         for key in ('attachments', 'deform'):
             tl = a.get(key)
@@ -4187,7 +4275,57 @@ def _prune_unused_attachments(skel):
                     del tl[skn]
             if not tl:
                 del a[key]
-    return paths
+
+
+def atlas_region_names(atlas_text):
+    """图集文本里的全部区域名（Spine 4.2 读法：区域名行去掉两端空格）。"""
+    out, in_page = set(), False
+    for ln in atlas_text.replace('\r\n', '\n').split('\n'):
+        st = ln.strip()
+        if not st:
+            in_page = False
+            continue
+        if not in_page:
+            in_page = True          # 页名行
+            continue
+        if ':' in st:
+            continue
+        out.add(st)
+    return out
+
+
+def drop_missing_regions(skel, atlas_text):
+    """保险（2026-12-08）：骨骼里引用了图集里没有的区域的附件直接删掉（连带动作里的形变和切换），返回删掉的
+    [(皮肤, 插槽, 附件, 区域)]。Spine 4.2 读骨骼时只要有一个附件找不到区域，整个骨骼都加载失败：开局立绘失败时
+    游戏弹「未能正常跳转至已开始的对战」（2026-12-08 用户日志：洛拉米亚 vs_1203、44 位一代的表情脸）。"""
+    have = atlas_region_names(atlas_text)
+    if not have:
+        return []
+    skins = skel.get('skins') or []
+    if isinstance(skins, dict):
+        skins = [{'name': k, 'attachments': v} for k, v in skins.items()]
+        skel['skins'] = skins
+    gone, removed = [], set()
+    for _ in range(2):              # 第二遍删掉父网格已删的链接网格
+        for sk in skins:
+            atts = sk.get('attachments') or {}
+            for sn in list(atts):
+                for an in list(atts[sn]):
+                    att = atts[sn][an]
+                    t = att.get('type', 'region')
+                    if t not in ('region', 'mesh', 'linkedmesh'):
+                        continue
+                    miss = att.get('sequence') is None and attachment_region(att, an) not in have
+                    orphan = t == 'linkedmesh' and (sk.get('name'), sn, att.get('parent')) in removed
+                    if miss or orphan:
+                        del atts[sn][an]
+                        removed.add((sk.get('name'), sn, an))
+                        gone.append((sk.get('name'), sn, an, attachment_region(att, an)))
+                if not atts[sn]:
+                    del atts[sn]
+    if removed:
+        _drop_anim_refs(skel, removed)
+    return gone
 
 
 def _skyline_pack(sizes, PW, m=1, gap=0):
@@ -4424,6 +4562,68 @@ CUTIN_CENTER = (0.0, 680.0)    # 己方战斗画面中心在二代战斗模型�
 OPP_CUTIN_SCALE = 1.15
 OPP_CUTIN_CENTER = (0.0, 220.0)  # 对手（10_extra_b*）进化的居中位置：对齐对手待机头身高度，不向下掉也不飞出屏幕顶部
 CUTIN_FEATHER = 0.09
+
+
+# 我方进化动作（10_extra_a*）里人物整体挪一下：{一代 ID: (右移, 上移, 放大)}，单位是二代普通皮肤战斗模型的骨骼坐标。
+# 一代各人的进化动作里人物停在哪里差很多（进化中段头部上移量中位数只有 61，萝拉 464、赛菲 575、璐米欧儿 672），
+# 和这些放在一起时，洛拉米亚进化画面只在下半屏（2026-12-08 用户：「帮我把进化动画移到右边，现在这个还是只在下半屏」）。
+# 进化开始 0.25 秒内平滑挪过去，结束前 0.35 秒挪回来接待机；对手进化（10_extra_b*）保持一代原样。
+EVO_TUNE = {'2808': (200.0, 250.0, 1.0)}
+EVO_TUNE_BONE = 'evo_tune'
+
+
+def apply_evo_tune(sk, leader):
+    """按 EVO_TUNE 给战斗模型加一根挂在根骨骼下的 evo_tune 骨骼（原来挂在根下的骨骼和插槽都改挂到它下面），
+    只在我方进化动作里给它平移/缩放。没有设置返回 False，骨骼不变。"""
+    t = EVO_TUNE.get(str((leader or {}).get('id')))
+    bones = sk.get('bones') or []
+    if not t or not bones or any(b.get('name') == EVO_TUNE_BONE for b in bones):
+        return False
+    dx, dy, sc = t
+    root = bones[0]['name']
+    for b in bones[1:]:
+        if b.get('parent') == root:
+            b['parent'] = EVO_TUNE_BONE
+    for sl in sk.get('slots') or []:
+        if sl.get('bone') == root:
+            sl['bone'] = EVO_TUNE_BONE
+    bones.insert(1, {'name': EVO_TUNE_BONE, 'parent': root})
+    # 加权网格的顶点按骨骼序号绑定：新骨骼插在第 2 位，原来序号 ≥1 的都要加一，不然整个模型变形
+    for skn in sk.get('skins') or []:
+        for aa in ((skn.get('attachments') if isinstance(skn, dict) else None) or {}).values():
+            for att in aa.values():
+                t_ = att.get('type', 'region')
+                v = att.get('vertices')
+                if t_ not in ('mesh', 'path', 'boundingbox', 'clipping') or not v:
+                    continue
+                nv = len(att.get('uvs', [])) // 2 if t_ == 'mesh' else att.get('vertexCount', 0)
+                if len(v) == nv * 2:
+                    continue
+                out, i = [], 0
+                while i < len(v):
+                    c = int(v[i])
+                    out.append(c)
+                    for j in range(c):
+                        b, x, y, w = v[i + 1 + j * 4: i + 5 + j * 4]
+                        out += [int(b) + (1 if int(b) >= 1 else 0), x, y, w]
+                    i += 1 + c * 4
+                att['vertices'] = out
+    n = 0
+    for an, a in (sk.get('animations') or {}).items():
+        if not an.startswith('10_extra_a'):
+            continue
+        dur = _anim_duration(a)
+        if dur <= 0.6:
+            continue
+        tin, tout = min(0.25, dur * 0.12), min(0.35, dur * 0.15)
+        ab = a.setdefault('bones', {}).setdefault(EVO_TUNE_BONE, {})
+        ab['translate'] = [{'time': t_, 'x': round(x_, 2), 'y': round(y_, 2)}
+                           for t_, x_, y_ in _cutin_curve(0.0, tin, dur - tout, dur, (dx, dy), (0.0, 0.0))]
+        if sc != 1.0:
+            ab['scale'] = [{'time': t_, 'x': round(x_, 4), 'y': round(y_, 4)}
+                           for t_, x_, y_ in _cutin_curve(0.0, tin, dur - tout, dur, (sc, sc), (1.0, 1.0))]
+        n += 1
+    return n > 0
 
 
 def _cutin_curve(t0, t1, t2, t3, v_hold, v_rest=1.0, steps=5):
@@ -4992,7 +5192,7 @@ def merge_bg(d, bg38, s, ox, oy, src_of):
             for an, att in atts.items():
                 t = att.get('type', 'region')
                 if t in ('region', 'mesh', 'linkedmesh'):
-                    att['path'] = P + (att.get('path') or an)
+                    att['path'] = P + attachment_region(att, an)
                 if t == 'clipping' and att.get('end'):
                     att['end'] = sl_ren.get(att['end'], att['end'])
                 _weighted_offset(att, n_main)
