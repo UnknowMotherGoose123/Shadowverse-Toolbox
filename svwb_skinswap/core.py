@@ -4641,6 +4641,51 @@ class SkinSwapper:
         except Exception:
             return env.file.save(packer='lz4')
 
+    @staticmethod
+    def _xstyle_phone_effect(data_style, data_a):
+        """手机版：电脑平台的特效包 → 安卓。平台标记照手机原包 data_a 的改；贴图（电脑是 DXT1/DXT5/BC7，手机显卡大多
+        不支持）按 data_a 里最常用的格式重新编码（没有贴图时用 ASTC 6x6）；CAB 名字和 data_a 不一样时按顺序对上。
+        材质用的着色器在共享包里（CAB-71818e85…，两个平台同名），不用动。返回新包或 None。"""
+        from collections import Counter
+        from UnityPy.enums import TextureFormat as _TF
+        env_a = UnityPy.load(data_a)
+        sf_a = next((v for v in env_a.file.files.values() if hasattr(v, '_m_target_platform')), None)
+        if sf_a is None:
+            return None
+        fa = env_a.file
+        flags = (int(fa.dataflags), int(getattr(fa, '_block_info_flags', 3)))
+        fmts = Counter(int(o.read().m_TextureFormat) for o in env_a.objects if o.type.name == 'Texture2D')
+        fmt = _TF(fmts.most_common(1)[0][0]) if fmts else _TF.ASTC_RGBA_6x6
+        if fmt.name.startswith('ASTC_RGB_'):
+            fmt = getattr(_TF, fmt.name.replace('ASTC_RGB_', 'ASTC_RGBA_'))   # 特效贴图大多带透明
+        elif fmt.name in ('ETC_RGB4', 'ETC2_RGB'):
+            fmt = _TF.ETC2_RGBA8
+        env = UnityPy.load(data_style)
+        for sf in env.file.files.values():
+            if hasattr(sf, '_m_target_platform'):
+                sf._m_target_platform = sf_a._m_target_platform
+                sf.target_platform = sf_a.target_platform
+        todo = []
+        for o in env.objects:
+            if o.type.name == 'Texture2D':
+                t = o.read()
+                todo.append((t, t.image.convert('RGBA'), False, {'m_TextureFormat': fmt}))
+        if todo:
+            classic._set_textures(env, todo)
+        for sf in env.file.files.values():           # _set_textures 存过对象后再标一次平台（保险）
+            if hasattr(sf, '_m_target_platform'):
+                sf._m_target_platform = sf_a._m_target_platform
+        raw = env.file.save(packer='none')
+        cs, ca = bundle_cabs(data_style), bundle_cabs(data_a)
+        if cs and ca and sorted(cs) != sorted(ca) and len(cs) == len(ca):
+            for old, new in zip(sorted(cs), sorted(ca)):
+                raw = raw.replace(old.encode(), new.encode()).replace(old.lower().encode(), new.lower().encode())
+        env2 = UnityPy.load(raw)
+        try:
+            return env2.file.save(packer=flags)
+        except Exception:
+            return env2.file.save(packer='lz4')
+
     def _xstyle_labels(self, d):
         """国际服风格的卡名、风味文字（MasterTextLabel 里已有的键才改）。返回改了几条。"""
         n = 0
@@ -4663,7 +4708,7 @@ class SkinSwapper:
         phone = self._platform() == 'Android'
         for cid, st in eff.items():
             cname = st.get('label') or str(cid)
-            done, skipped, phone_fx = 0, [], 0
+            done, skipped = 0, []
             for f in st['files']:
                 na = xstyle.platform_name(f['name'], rows)
                 if f['kind'] == 'pck' and '/d/' in na and cid in keep:
@@ -4678,10 +4723,8 @@ class SkinSwapper:
                     if phone:
                         # 手机版（安卓）：数据包是电脑版国际服做的、电脑平台的资源包，安卓游戏加载不了（2026-12-09 用户：
                         # 手机版王者基多拉卡面消失）。贴图包改成以手机里这张卡自己的包为底，插画按手机包原来的格式重新编码；
-                        # 特效包里有平台相关的内容，手机上不换（保留原卡的特效）
-                        if na.startswith('Battle/Effect/'):
-                            phone_fx += 1
-                            continue
+                        # 特效包（用户：「手机版特效包也换啊」）把平台标记改成安卓、里面的贴图转成手机包用的格式
+                        conv = self._xstyle_phone_effect if na.startswith('Battle/Effect/') else self._xstyle_phone_bundle
                         # ASTC 编码很慢（电脑上一张 1024 图 11 秒），结果缓存起来，重新替换时不用再编码
                         ckey = hashlib.sha1('|'.join([FIT_CACHE_VER, 'xstyle-phone', na, dst['h'], str(dst['l']),
                                                         hashlib.sha1(data).hexdigest()]).encode()).hexdigest()
@@ -4690,7 +4733,7 @@ class SkinSwapper:
                             fitted = hit[0]
                         else:
                             try:
-                                fitted = self._xstyle_phone_bundle(data, data_a) if data_a else None
+                                fitted = conv(data, data_a) if data_a else None
                             except Exception as ex:
                                 print(f'[国际服风格] 手机版 {na} 转换失败：{ex!r}', flush=True)
                                 fitted = None
@@ -4731,8 +4774,6 @@ class SkinSwapper:
                 files[dst['h']] = (na, xor_file(fitted, dst['e']))
                 groups[dst['h']] = None
                 done += 1
-            if phone_fx:
-                skipped.append(f'{phone_fx} 个登场/攻击特效（手机版暂不支持，保留原卡的特效）')
             stats['xstyle'] = stats.get('xstyle', 0) + done
             report.append(f'卡牌风格：{cname} 写入了 {done} 个文件' + (f'；跳过 {"、".join(skipped)}' if skipped else ''))
 
