@@ -35,7 +35,8 @@ WINHTTP_QUERY_CONTENT_LENGTH = 5
 WINHTTP_QUERY_FLAG_NUMBER = 0x20000000
 MAX_EXE = 300 << 20                         # 新版 exe 最大 300MB（现在约 45MB）
 MAX_PATCH = 64 << 20                        # 热更新包最大 64MB（现在几 MB）
-_PATCH_NAME = re.compile(r'-patch-r(\d+)\.zip$', re.I)
+_PATCH_NAME = re.compile(r'-patch-r(\d+)\.zip$', re.I)                     # 电脑版（2.4.9 及更早的工具也只认这个）
+_PATCH_NAME_ANDROID = re.compile(r'-patch-r(\d+)-android\.zip$', re.I)      # 手机版（2026-12-09 起分开出包）
 _SHA_LINE = re.compile(r'SHA256\s*\(([^)\r\n]+)\)\s*[:：]\s*([0-9a-fA-F]{64})')
 
 
@@ -196,10 +197,11 @@ def _exe_asset(assets):
     return next((a for a in assets or [] if str(a.get('name', '')).lower().endswith('.exe')), None) or {}
 
 
-def _patch_asset(assets):
-    """热更新包附件：{'download', 'name', 'size', 'sha256', 'runtime'} 或 None。"""
+def _patch_asset(assets, platform='windows'):
+    """这个平台的热更新包附件：{'download', 'name', 'size', 'sha256', 'runtime'} 或 None。"""
+    rx = _PATCH_NAME_ANDROID if platform == 'android' else _PATCH_NAME
     for a in assets or []:
-        m = _PATCH_NAME.search(str(a.get('name') or ''))
+        m = rx.search(str(a.get('name') or ''))
         if not m:
             continue
         digest = str(a.get('digest') or '')
@@ -209,7 +211,7 @@ def _patch_asset(assets):
     return None
 
 
-def _from_github(d):
+def _from_github(d, platform='windows'):
     tag = str(d.get('tag_name') or '')
     a = _exe_asset(d.get('assets'))
     digest = str(a.get('digest') or '')
@@ -217,15 +219,15 @@ def _from_github(d):
             'download': a.get('browser_download_url'), 'name': a.get('name') or '', 'size': a.get('size') or 0,
             'sha256': digest[7:].lower() if digest.lower().startswith('sha256:') else _sha_from_notes(d.get('body'), a.get('name')),
             'body': d.get('body') or '', 'published': d.get('published_at'), 'source': 'github', 'sourceName': 'GitHub',
-            'patch': _patch_asset(d.get('assets'))}
+            'patch': _patch_asset(d.get('assets'), platform), 'platform': platform}
 
 
 
-def check(current, user_agent):
+def check(current, user_agent, platform='windows'):
     """对比 GitHub 上的最新版本。还没发过 Release 时，读 main 分支代码里的版本号（这时没有可下载的 exe）。"""
     try:
         try:
-            info = _from_github(_json_get(_API_LATEST, user_agent))
+            info = _from_github(_json_get(_API_LATEST, user_agent), platform)
         except UpdateError as ex:
             if not (len(ex.args) > 1 and ex.args[1] == 404):
                 raise

@@ -1,6 +1,10 @@
 """生成热更新包（svwb_skinswap/hotpatch.py 的格式）：
-    python tools/build_patch.py [输出目录，默认 dist]
-→ <输出目录>/Shadowverse-Toolbox-v<版本>-patch-r<运行环境>.zip
+    python tools/build_patch.py [输出目录，默认 dist] [--android]
+→ 电脑版 <输出目录>/Shadowverse-Toolbox-v<版本>-patch-r<运行环境>.zip
+  手机版 <输出目录>/Shadowverse-Toolbox-v<版本>-patch-r<运行环境>-android.zip
+电脑版和手机版分开出包（2026-12-09 用户：「以后手机版和电脑版分开推送更新包以防出现这种情况」——国际服联动风格的
+数据是电脑版资源，手机上卡面消失）。patch.json 记 platform，工具只认自己平台的包（hotpatch.inspect）。
+手机版的名字把 -android 放在 .zip 前面：2.4.9 及更早的工具认 -patch-r<数字>.zip 结尾的附件，这样旧电脑版不会误下手机包。
 
 里面是 svwb_skinswap 的全部 .py、web/、小的数据文件和原版主数据；
 大的数据包和原生组件（BIG 里列的）只在 patch.json 里记 SHA-256，安装时从外壳（exe / APK）自带的那份核对后复制。
@@ -28,12 +32,15 @@ def sha256(p):
 
 
 def main():
-    out_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'dist')
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    plat = 'android' if '--android' in sys.argv[1:] else 'windows'
+    out_dir = args[0] if args else os.path.join(ROOT, 'dist')
     sys.path.insert(0, ROOT)
     from svwb_skinswap.version import VERSION
     from svwb_skinswap.hotpatch import SHELL_RUNTIME
     os.makedirs(out_dir, exist_ok=True)
-    out = os.path.join(out_dir, f'Shadowverse-Toolbox-v{VERSION}-patch-r{SHELL_RUNTIME}.zip')
+    out = os.path.join(out_dir, f'Shadowverse-Toolbox-v{VERSION}-patch-r{SHELL_RUNTIME}'
+                       + ('-android' if plat == 'android' else '') + '.zip')
     data = {}
     for rel in BIG:
         p = os.path.join(PKG, rel)
@@ -54,14 +61,14 @@ def main():
                 continue                        # 只要包里的 .py、网页和数据（native/ 下的原生组件随外壳）
             with open(p, 'rb') as fp:           # 读一次：算哈希和写进包的是同一份内容
                 items.append((zipfile.ZipInfo.from_file(p, 'svwb_skinswap/' + rel), fp.read()))
-    man = {'version': VERSION, 'runtime': SHELL_RUNTIME, 'data': data,
+    man = {'version': VERSION, 'runtime': SHELL_RUNTIME, 'platform': plat, 'data': data,
            'files': {zi.filename: hashlib.sha256(b).hexdigest() for zi, b in items}}
     n = len(items)
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.writestr('patch.json', json.dumps(man, ensure_ascii=False, indent=1))
         for zi, b in items:
             z.writestr(zi, b, zipfile.ZIP_DEFLATED, 9)
-    print(f'完成：{out}（{n} 个文件，{os.path.getsize(out) / 1048576:.1f} MB，运行环境 r{SHELL_RUNTIME}，'
+    print(f'完成（{plat}）：{out}（{n} 个文件，{os.path.getsize(out) / 1048576:.1f} MB，运行环境 r{SHELL_RUNTIME}，'
           f'外壳提供 {len(data)} 个大文件）')
 
 

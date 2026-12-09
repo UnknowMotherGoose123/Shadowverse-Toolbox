@@ -1390,6 +1390,11 @@ class SkinSwapper:
             self._asset_idx_cache = (rows, skin_by_id, home_by_id)
         return skin_by_id, home_by_id
 
+    def _home_bank_files(self, rows, hid):
+        """主页插画 hid 的语音包 sound/…/d/<语言>/dx_home_<hid>.pck（_asset_index 的主页索引不收 sound/，这里单独找）。"""
+        hid = str(hid)
+        return sorted(n for n in rows if (m := HOME_BANK.match(n)) and m.group(1) == hid)
+
     def _lsm(self, rows=None):
         """原始主数据里的 LeaderSkinMaster：{皮肤 ID: 行}（按主数据文件缓存）。"""
         rows = rows or self._rows()
@@ -1566,7 +1571,7 @@ class SkinSwapper:
             # 并进模型的项目在原皮肤里不一定有同名资源，显示来源的名字
             items.append({'name': nb if status == 'merge' else na, 'from': nb, 'cat': cat, 'status': status})
         if mapped_home:
-            for nb in sorted(home_by_id.get(hb, ())):
+            for nb in sorted(home_by_id.get(hb, ())) + self._home_bank_files(rows, hb):
                 na = rep(nb, hb, a)
                 if na not in rows:
                     continue
@@ -2162,8 +2167,9 @@ class SkinSwapper:
                     home=bool(home_voice and has_master),
                     frame_gold=bool(gold_code and has_master),
                     foil_scenes=foil_scenes,
-                    evo_ids=evo_ids,
-                    **({'diag': diag, 'zevo': zevo} if not self.is_intl() else {}),
+                    # 进化卡牌位置、诊断、进化后立绘只有国服的补丁有；国际服的 apply 不认这几个参数
+                    # （2026-12-09 用户转来的国际服日志：从 12-06 起每次一键替换都报 unexpected keyword argument 'evo_ids'）
+                    **({'evo_ids': evo_ids, 'diag': diag, 'zevo': zevo} if not self.is_intl() else {}),
                 )
                 for p, why in bad:
                     report.append(f'游戏代码：认不出 {p}（{why}），这份没改，卡面效果或主页语音可能不完整')
@@ -2447,7 +2453,9 @@ class SkinSwapper:
                     shares.setdefault((a, nb), []).extend(shared)
                     stats['shared'] = stats.get('shared', 0) + len(shared)
             if hb and hb != b:
-                for nb in sorted(home_by_id.get(hb, ())):
+                # 主页语音包也要跟着换（2026-12-09 用户：「二代主战替换会连带替换主界面，但是主界面互动语音没换」——
+                # 主页索引不收 sound/，插画换成了来源的，语音包还是原来的）
+                for nb in sorted(home_by_id.get(hb, ())) + self._home_bank_files(rows, hb):
                     na = rep(nb, hb, a)
                     if na not in rows:
                         stats['no_target'] = stats.get('no_target', 0) + 1
@@ -2743,6 +2751,12 @@ class SkinSwapper:
                 fitted = fit_size('raw', data, dst['l'])
         except Cancelled:
             raise
+        except ModuleNotFoundError as ex:
+            if getattr(ex, 'name', '') == 'av':
+                # 手机版没有视频编码模块（PyAV），来源视频比原文件大时没法重编码；视频和语音包一样会被游戏核对校验值，
+                # 不能直接写更大的，只能保留原视频（2026-12-09 手机诊断：BossSkinMovie_*.usm 报 No module named 'av'）
+                return None, notes + [f'跳过（手机版不能重新编码视频，保留原视频）：{short(na)}'], {'skipped': 1}
+            return None, notes + [f'失败：{nb}：{ex}'], {'failed': 1}
         except Exception as ex:
             return None, notes + [f'失败：{nb}：{ex}'], {'failed': 1}
         if fitted is None:
@@ -4595,6 +4609,38 @@ class SkinSwapper:
         mm.set_table('BattleCardBgmMaster', sorted(t, key=lambda r: r[0]), high=True)
         return len(want)
 
+    @staticmethod
+    def _xstyle_phone_bundle(data_style, data_a):
+        """手机版：以手机里原卡的贴图包 data_a 为底，换上数据包（电脑平台）里的插画，按 data_a 每张贴图原来的格式重新编码。
+        同名贴图对应；数据包只有一张贴图时就用它。返回新包或 None（对不上）。"""
+        env_s = UnityPy.load(data_style)
+        src = {}
+        for o in env_s.objects:
+            if o.type.name == 'Texture2D':
+                t = o.read()
+                src[t.m_Name] = t.image.convert('RGBA')
+        if not src:
+            return None
+        env = UnityPy.load(data_a)
+        f = env.file
+        flags = (int(f.dataflags), int(getattr(f, '_block_info_flags', 3)))
+        todo = []
+        for o in env.objects:
+            if o.type.name != 'Texture2D':
+                continue
+            t = o.read()
+            img = src.get(t.m_Name) or (next(iter(src.values())) if len(src) == 1 else None)
+            if img is None:
+                return None
+            todo.append((t, img, False))
+        if not todo:
+            return None
+        classic._set_textures(env, todo)
+        try:
+            return env.file.save(packer=flags)
+        except Exception:
+            return env.file.save(packer='lz4')
+
     def _xstyle_labels(self, d):
         """国际服风格的卡名、风味文字（MasterTextLabel 里已有的键才改）。返回改了几条。"""
         n = 0
@@ -4614,9 +4660,10 @@ class SkinSwapper:
         if not eff:
             return
         keep = set(self.keepvoice_effective())
+        phone = self._platform() == 'Android'
         for cid, st in eff.items():
             cname = st.get('label') or str(cid)
-            done, skipped = 0, []
+            done, skipped, phone_fx = 0, [], 0
             for f in st['files']:
                 na = xstyle.platform_name(f['name'], rows)
                 if f['kind'] == 'pck' and '/d/' in na and cid in keep:
@@ -4628,6 +4675,38 @@ class SkinSwapper:
                 data = xstyle.read(f['member'])
                 if f['kind'] == 'bundle':
                     data_a = self._read_orig(dst)
+                    if phone:
+                        # 手机版（安卓）：数据包是电脑版国际服做的、电脑平台的资源包，安卓游戏加载不了（2026-12-09 用户：
+                        # 手机版王者基多拉卡面消失）。贴图包改成以手机里这张卡自己的包为底，插画按手机包原来的格式重新编码；
+                        # 特效包里有平台相关的内容，手机上不换（保留原卡的特效）
+                        if na.startswith('Battle/Effect/'):
+                            phone_fx += 1
+                            continue
+                        # ASTC 编码很慢（电脑上一张 1024 图 11 秒），结果缓存起来，重新替换时不用再编码
+                        ckey = hashlib.sha1('|'.join([FIT_CACHE_VER, 'xstyle-phone', na, dst['h'], str(dst['l']),
+                                                        hashlib.sha1(data).hexdigest()]).encode()).hexdigest()
+                        hit = self._cache_get(ckey)
+                        if hit is not None:
+                            fitted = hit[0]
+                        else:
+                            try:
+                                fitted = self._xstyle_phone_bundle(data, data_a) if data_a else None
+                            except Exception as ex:
+                                print(f'[国际服风格] 手机版 {na} 转换失败：{ex!r}', flush=True)
+                                fitted = None
+                            if fitted is not None:
+                                self._cache_put(ckey, (fitted, [], {}))
+                        if fitted is None:
+                            skipped.append(f'{short(na)}（转成手机格式失败）')
+                            continue
+                        fitted = fit_size('bundle', fitted, dst['l'], grow=True)
+                        if fitted is None:
+                            skipped.append(f'{short(na)}（写不进去）')
+                            continue
+                        files[dst['h']] = (na, xor_file(fitted, dst['e']))
+                        groups[dst['h']] = None
+                        done += 1
+                        continue
                     try:
                         cabs_a = bundle_cabs(data_a) if data_a else None
                     except Exception:
@@ -4652,6 +4731,8 @@ class SkinSwapper:
                 files[dst['h']] = (na, xor_file(fitted, dst['e']))
                 groups[dst['h']] = None
                 done += 1
+            if phone_fx:
+                skipped.append(f'{phone_fx} 个登场/攻击特效（手机版暂不支持，保留原卡的特效）')
             stats['xstyle'] = stats.get('xstyle', 0) + done
             report.append(f'卡牌风格：{cname} 写入了 {done} 个文件' + (f'；跳过 {"、".join(skipped)}' if skipped else ''))
 

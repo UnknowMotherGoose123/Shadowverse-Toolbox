@@ -522,7 +522,8 @@ def _game_running(data_dir):
         return False
 
 
-def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=()):
+def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), **_unsupported):
+    # **_unsupported：国服 hotfix.apply 才有的参数（evo_ids、diag、zevo……）传进来也不报错，国际服没有这些补丁
     """给 GameAssembly.dll 打异画/主页语音补丁（已打过的不动）。
 
     返回 (记录 {路径: [...]}, 认不出的 [(路径, 原因)], 跳过的 [])——和国服 hotfix.apply 一样三个值

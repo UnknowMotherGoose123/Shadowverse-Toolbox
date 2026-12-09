@@ -45,8 +45,14 @@ jobs:
           Get-ChildItem dist
 
       # 热更新包（只含代码和网页，几 MB）：新版工具检查更新时优先下载它，不用重新下载整个 exe
-      - name: 生成热更新包
+      - name: 生成热更新包（电脑版）
         run: python tools/build_patch.py dist
+
+      # 手机版更新包单独一份（2026-12-09 起分开出包，名字 …-patch-r<N>-android.zip）。
+      # 打标签的那个提交的说明里写了「[手机版暂不更新]」就不出手机包：手机版这次不更新，电脑版照常
+      - name: 生成热更新包（手机版）
+        if: ${{ !contains(github.event.head_commit.message, '[手机版暂不更新]') }}
+        run: python tools/build_patch.py dist --android
 
       - uses: actions/upload-artifact@v4
         with:

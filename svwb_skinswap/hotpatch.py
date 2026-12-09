@@ -42,6 +42,16 @@ def parse_version(v):
     return tuple(int(x) for x in nums[:4]) if nums else ()
 
 
+def platform():
+    """更新包分平台（2026-12-09 用户：「以后手机版和电脑版分开推送更新包」）：'android' 或 'windows'。
+    手机 App 里的 Python（Chaquopy）有 sys.getandroidapilevel。"""
+    import sys
+    return 'android' if hasattr(sys, 'getandroidapilevel') or os.environ.get('ANDROID_ROOT') else 'windows'
+
+
+PLATFORM_LABEL = {'android': '手机版', 'windows': '电脑版'}
+
+
 def shell_runtime():
     """外壳的运行环境编号（更新包里的代码读这个，而不是自己文件里的 SHELL_RUNTIME）。"""
     try:
@@ -235,6 +245,11 @@ def inspect(zip_path):
                 man['runtime'] = int(man.get('runtime') or 99)
             except (TypeError, ValueError):
                 raise RuntimeError('更新包里的运行环境编号不对')
+            plat = str(man.get('platform') or '')
+            if plat and plat != platform():
+                # 2.4.10 起分平台出包；更早的包没有这一项，两边都能装
+                raise RuntimeError(f'这是{PLATFORM_LABEL.get(plat, plat)}的更新包，'
+                                   f'这里是{PLATFORM_LABEL[platform()]}，请用{PLATFORM_LABEL[platform()]}的更新包')
             names = [n for n in z.namelist() if not n.endswith('/') and n != 'patch.json']
             odd = [n for n in names if not n.startswith(PKG + '/') or '..' in n.split('/') or '\\' in n]
             if odd:

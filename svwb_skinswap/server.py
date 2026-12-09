@@ -3172,7 +3172,8 @@ class Backend:
 
         def run():
             try:
-                info = updates.check(VERSION, f'Shadowverse-Toolbox/{VERSION}')
+                info = updates.check(VERSION, f'Shadowverse-Toolbox/{VERSION}',
+                                     platform='android' if self.is_phone() else 'windows')
                 info['time'] = time.time()
                 if info['newer']:
                     self.log(f'发现新版本 v{info["latest"]}（当前 v{VERSION}），点左上角的版本号即可自动更新', 'warn')
@@ -3213,6 +3214,8 @@ class Backend:
             return False, '已是最新版本'
         if self.update_mode() == 'patch':
             return True, ''
+        if self.is_phone() and not (info.get('patch') or {}).get('download'):
+            return False, '这个版本的手机版更新包还没发布，发布后再更新'
         if not getattr(sys, 'frozen', False):
             return False, '从源码运行时不能自动更新'
         if not info.get('download'):

@@ -17,6 +17,35 @@ import UnityPy
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 from UnityPy.export.Texture2DConverter import image_to_texture2d
 
+# ASTC 编码档位（2026-12-09 用户：「把手机端性能优化到原来的100倍」）。手机游戏的贴图是 ASTC，替换时每张都要重新编码；
+# UnityPy 默认 quality=100（穷举档），一张 1024×1024 要 12.8 秒。实测：60 档 0.54 秒（PSNR 只降 0.4 dB），
+# 10 档（FAST）0.16 秒、快 80 倍、降 1 dB（38.8 dB，肉眼看不出）。电脑版贴图是 BC7，不受影响。解码不看档位。
+ASTC_QUALITY = 10
+
+
+def _fast_astc_context():
+    try:
+        import functools
+        import astc_encoder as _A
+        from UnityPy.export import Texture2DConverter as _T
+    except Exception:
+        return
+    if not hasattr(_T, '_get_astc_context'):
+        return
+
+    @functools.lru_cache(maxsize=128)
+    def _ctx(ident, block_size, hdr=False):
+        if hdr:
+            cfg = _A.ASTCConfig(_A.ASTCProfile.HDR, *block_size, block_z=1, quality=ASTC_QUALITY)
+        else:
+            cfg = _A.ASTCConfig(_A.ASTCProfile.LDR, *block_size, block_z=1, quality=ASTC_QUALITY,
+                                flags=_A.ASTCConfigFlags.USE_DECODE_UNORM8)
+        return _A.ASTCContext(cfg)
+    _T._get_astc_context = _ctx
+
+
+_fast_astc_context()
+
 UnityPy.config.FALLBACK_UNITY_VERSION = "2022.3.0f1"   # 游戏包里的版本号被抹掉了
 
 
