@@ -3337,10 +3337,13 @@ class Backend:
             if pv < cv:
                 raise ApiError(f'{shown}是 v{ver} 的更新包，比现在用的 v{VERSION} 旧，不能装回去'
                                f'（想退回旧版本请下载那个版本的完整安装包）')
-            if pv == cv:
-                raise ApiError(f'现在用的就是 v{VERSION}，不用再装这个更新包')
+            # 同版本号：包里的构建号比现在跑的新就能装（同版本号重发、覆盖发布时用；2026-12-09）
+            new_key = hotpatch.ver_key(ver, man.get('build'))
+            if pv == cv and new_key <= hotpatch.running_key():
+                raise ApiError(f'现在用的就是 v{VERSION}（这一版或更新的一次打包），不用再装这个更新包')
             pending = hotpatch.installed_version()
-            if pending and pending != VERSION and hotpatch.parse_version(pending) >= pv:
+            if pending and pending != VERSION and hotpatch.parse_version(pending) >= pv \
+                    and hotpatch.ver_key(pending, hotpatch.installed_build()) >= new_key:
                 raise ApiError(f'已经装好了 v{pending} 的更新包（重新打开工具后生效），{shown}是 v{ver}，不用再装')
             if man['runtime'] > hotpatch.shell_runtime():
                 more = '请到 GitHub 下载新版 APK 安装' if self.is_phone() else '请下载完整安装包（exe）'

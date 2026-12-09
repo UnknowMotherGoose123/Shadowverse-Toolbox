@@ -20,7 +20,21 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = os.path.join(ROOT, 'svwb_skinswap')
 BIG = ['native/xxclaw.dll', 'data/wb_fx.zip', 'data/classic_bg.zip', 'data/classic_pfx.zip', 'data/classic_frames.zip']
 SKIP_DIRS = {'__pycache__'}
-SKIP_FILES = {'data/classic_idle.zip'}         # 不随工具分发（放在 exe 旁边）
+SKIP_FILES = {'data/classic_idle.zip', '_build.py'}         # 不随工具分发（放在 exe 旁边）
+
+
+def build_number():
+    """构建号：打包那个提交的时间（同一个提交打出来的 exe、电脑包、手机包一样）；拿不到 git 就用当前时间。
+    可以用环境变量 SVWB_BUILD 指定。版本号相同时比它（hotpatch.ver_key）。"""
+    import subprocess
+    import time
+    if os.environ.get('SVWB_BUILD', '').isdigit():
+        return int(os.environ['SVWB_BUILD'])
+    try:
+        return int(subprocess.check_output(['git', 'log', '-1', '--format=%ct'], cwd=ROOT,
+                                           stderr=subprocess.DEVNULL).decode().strip())
+    except Exception:
+        return int(time.time())
 
 
 def sha256(p):
@@ -61,7 +75,7 @@ def main():
                 continue                        # 只要包里的 .py、网页和数据（native/ 下的原生组件随外壳）
             with open(p, 'rb') as fp:           # 读一次：算哈希和写进包的是同一份内容
                 items.append((zipfile.ZipInfo.from_file(p, 'svwb_skinswap/' + rel), fp.read()))
-    man = {'version': VERSION, 'runtime': SHELL_RUNTIME, 'platform': plat, 'data': data,
+    man = {'version': VERSION, 'runtime': SHELL_RUNTIME, 'platform': plat, 'build': build_number(), 'data': data,
            'files': {zi.filename: hashlib.sha256(b).hexdigest() for zi, b in items}}
     n = len(items)
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:

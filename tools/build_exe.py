@@ -36,6 +36,11 @@ def main():
             s.reconfigure(encoding='utf-8', errors='replace')
         except Exception:
             pass
+    # 构建号写进 svwb_skinswap/_build.py（不进仓库）：和同一个提交打出来的更新包一样，同版本号时靠它比新旧
+    sys.path.insert(0, os.path.join(ROOT, 'tools'))
+    from build_patch import build_number
+    with open(os.path.join(ROOT, 'svwb_skinswap', '_build.py'), 'w', encoding='utf-8') as fp:
+        fp.write(f'BUILD = {build_number()}\n')
     extra = []
     # 语音包校验值搜索（长度除以 32 余数不到 8 的语音包，native/xxclaw.c 编译）、二代进化特效烘焙数据（一代主战者用）
     for rel, dst in ((r'svwb_skinswap\native\xxclaw.dll', 'svwb_skinswap/native'),

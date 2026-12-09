@@ -60,6 +60,36 @@ def shell_runtime():
         return SHELL_RUNTIME
 
 
+def builtin_build():
+    """外壳自带代码的构建号（打包时写的 _build.py：那个提交的时间）；没有就是 0。
+    同版本号时比构建号（2026-12-09 用户：「想办法让同版本号更新包依然能覆盖安装」）。"""
+    try:
+        from ._build import BUILD
+        return int(BUILD)
+    except Exception:
+        return 0
+
+
+def ver_key(ver, build=0):
+    """(版本号, 构建号)：版本号一样时构建号大的算新。"""
+    try:
+        b = int(build or 0)
+    except (TypeError, ValueError):
+        b = 0
+    return parse_version(ver) + (0,) * (4 - len(parse_version(ver))), b
+
+
+def running_key():
+    """现在跑的代码的 (版本号, 构建号)：从更新包加载时用更新包的，否则用外壳自带的。"""
+    if os.environ.get('SVWB_PATCH_VERSION'):
+        return ver_key(os.environ['SVWB_PATCH_VERSION'], os.environ.get('SVWB_PATCH_BUILD'))
+    try:
+        from .version import VERSION
+    except Exception:
+        VERSION = ''
+    return ver_key(VERSION, builtin_build())
+
+
 def root_dir():
     return os.environ.get('SVWB_HOTPATCH_ROOT') or ''
 
@@ -131,8 +161,9 @@ def activate(root, count=True):
         return ''
     if int(cur.get('runtime') or 99) > SHELL_RUNTIME:
         return ''
-    if parse_version(ver) <= parse_version(builtin_ver):
-        return ''                              # 已经装了更新的完整版本，更新包用不上了
+    os.environ['SVWB_BUILTIN_BUILD'] = str(builtin_build())
+    if ver_key(ver, cur.get('build')) <= ver_key(builtin_ver, builtin_build()):
+        return ''                              # 已经装了更新的完整版本（或同版本、构建号不比它新），更新包用不上了
     if count:
         boot = os.path.join(root, 'boot.json')
         b = _read_json(boot) or {}
@@ -148,6 +179,8 @@ def activate(root, count=True):
     sys.meta_path.insert(0, _Finder(base))
     importlib.invalidate_caches()
     os.environ['SVWB_PATCH_VERSION'] = ver
+    os.environ['SVWB_PATCH_BUILD'] = str(int(cur.get('build') or 0))
+    os.environ['SVWB_PATCH_DIR'] = sub              # 正在用的目录（安装新包清理旧目录时留着它）
     return ver
 
 
@@ -216,6 +249,15 @@ def installed_version():
     root = root_dir()
     cur = _read_json(os.path.join(root, 'current.json')) if root else None
     return str((cur or {}).get('version') or '')
+
+
+def installed_build():
+    root = root_dir()
+    cur = _read_json(os.path.join(root, 'current.json')) if root else None
+    try:
+        return int((cur or {}).get('build') or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def inspect(zip_path):
@@ -303,7 +345,12 @@ def install(zip_path):
             raise RuntimeError('更新包不完整')
         if f"VERSION = '{ver}'" not in z.read(f'{PKG}/version.py').decode('utf-8'):
             raise RuntimeError('更新包的版本号和代码对不上')
-        sub = f'v{ver}'
+        build = int(man.get('build') or 0)
+        # 目录名带构建号：同版本号重新装时不会去删正在用的那份代码
+        sub = f'v{ver}' + (f'-b{build}' if build else '')
+        if os.environ.get('SVWB_PATCH_VERSION') and os.path.normcase(os.path.realpath(os.path.join(root, sub))) == \
+                os.path.normcase(os.path.realpath(os.path.join(root, str((_read_json(os.path.join(root, 'current.json')) or {}).get('dir') or '')))):
+            sub += f'-{int(time.time())}'
         tmp = os.path.join(root, sub + '.tmp')
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp)
@@ -338,13 +385,14 @@ def install(zip_path):
     shutil.rmtree(final, ignore_errors=True)
     os.replace(tmp, final)
     _write_json(os.path.join(root, 'current.json'),
-                {'version': ver, 'dir': sub, 'runtime': int(man.get('runtime') or 1), 'time': int(time.time())})
+                {'version': ver, 'build': build, 'dir': sub, 'runtime': int(man.get('runtime') or 1),
+                 'time': int(time.time())})
     try:
         os.remove(os.path.join(root, 'boot.json'))
     except OSError:
         pass
     # 旧的更新包删掉（正在运行的那份留着，下次启动后再删）
-    keep = {sub, f'v{active_version()}' if active_version() else ''}
+    keep = {sub, os.environ.get('SVWB_PATCH_DIR') or '', f'v{active_version()}' if active_version() else ''}
     for d in os.listdir(root):
         if d.startswith('v') and d not in keep and os.path.isdir(os.path.join(root, d)):
             shutil.rmtree(os.path.join(root, d), ignore_errors=True)
