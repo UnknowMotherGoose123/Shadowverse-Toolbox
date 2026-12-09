@@ -1419,7 +1419,9 @@ function renderStyles() {
   const all = S.styleCards || [];
   const gsel = S.goldSel || (S.goldSel = new Set());
   const intl = !!(S.state && S.state.intl && S.state.intl.encrypted);
-  const list = all.filter((c) => (!q || c.name.includes(q) || String(c.id).includes(q))
+  // 风格名也能搜（「哥斯拉」「王者基多拉」挂在阿尔比昂巴哈姆特、武皇的变貌·贝尔铁佐名下，只搜卡名找不到）
+  const list = all.filter((c) => (!q || c.name.includes(q) || String(c.id).includes(q)
+      || (c.styles || []).some((s) => (s.name || '').includes(q)))
     && (!only || S.styleSel[c.id] || gsel.has(String(c.id))));
   const darkTip = '游戏里这个风格另有带暗金框的版本（两者插画相同）。选风格只换插画；要暗金框，点卡名旁边的「暗金框」按钮单独给这张卡打开。';
   $('#styleList').innerHTML = list.length ? list.map((c) => {
