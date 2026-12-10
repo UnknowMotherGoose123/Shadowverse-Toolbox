@@ -7,6 +7,7 @@
   4. Spine 骨骼引用了图集里没有的区域 —— 2026-12-08 洛拉米亚、44 位一代表情脸，开局弹「未能正常跳转」
   5. Spine 资源链：图集页要有材质贴图、骨骼资源指向包里的文本和图集、JSON 版本 4.2
   6. 材质引用的对象在被引用的包里不存在 —— 2026-12-09 联动闪卡材质的卡面主图还是国际服的对象编号，卡面纯白
+  7. 换皮后的主战者名字不是来源皮肤的原版名字 —— 2026-12-10 来源皮肤自己也被换过时（互换、A←B 且 B←C）拿到改过的名字
 
 不改游戏目录，也不动工具的数据目录（状态、备份放在临时目录；配置只读）。
 
@@ -402,6 +403,19 @@ def _run(tmp):
     wrote = sandbox(game)
     logs = []
     sw = SkinSwapper(game, tmp, log=lambda m, level='info': logs.append((level, m)))
+    # 沙箱的状态是空的，替换时读「原版」会读到游戏里已经被工具改过的文件（来源皮肤、主数据都是改过的）：
+    # 工具备份里有的文件一律用备份里的原版（只读，备份目录不写）
+    import glob as _glob
+    _bk = {os.path.basename(x): x for x in _glob.glob(os.path.join(data_dir, 'backup', '*', '*'))}
+    _ro = sw._read_orig
+
+    def _read_orig(row, *a, **k):
+        bp = _bk.get(row.get('h'))
+        if bp and os.path.getsize(bp) == row.get('l'):
+            with open(bp, 'rb') as fp:
+                return xor_file(fp.read(), row['e'])
+        return _ro(row, *a, **k)
+    sw._read_orig = _read_orig
     b = backend_for(data_dir)
     b._sync_sw(sw)
     swaps = b._engine_swaps()
@@ -439,6 +453,26 @@ def _run(tmp):
                 print(f'✗ {name}：{p}')
         else:
             n_ok += 1
+    # 7. 名字：每个带字幕的换皮 A←B，A 的名字要等于 B 的原版名字（原版从工具备份里读，读不到就跳过这项）
+    try:
+        import glob as _glob
+        from svwb_skinswap.core import MASTER_NAME, swap_list, wants
+        from svwb_skinswap.master import MasterMemory
+        mr = ck.rows[MASTER_NAME]
+        bk = _glob.glob(os.path.join(data_dir, 'backup', '**', mr['h']), recursive=True)
+        new_m = next((xor_file(dd, mr['e']) for _op, pp, dd in wrote if dd is not None and os.path.basename(pp) == mr['h']), None)
+        if bk and new_m:
+            orig = {r[0]: r[1] for r in MasterMemory(xor_file(open(bk[0], 'rb').read(), mr['e'])).original_table('MasterTextLabel')}
+            now = {r[0]: r[1] for r in MasterMemory(new_m).table('MasterTextLabel')}
+            for a, b_, parts in swap_list(swaps):
+                if str(b_).isdigit() and wants(parts, 'subtitle') and f'LSPT_N{a}' in now and f'LSPT_N{b_}' in orig:
+                    if now[f'LSPT_N{a}'] != orig[f'LSPT_N{b_}']:
+                        n_bad += 1
+                        print(f'✗ 名字：{a} ← {b_} 叫「{now[f"LSPT_N{a}"]}」，应该是「{orig[f"LSPT_N{b_}"]}」')
+        else:
+            print('（没找到原版主数据备份，跳过名字检查）')
+    except Exception as ex:
+        print(f'（名字检查出错：{ex!r}）')
     print(f'检查了 {n_ok + n_bad} 个资源包：{n_bad} 个有问题；另有 {n_skip} 个不是资源包的文件没查。'
           f'用时 {time.time() - t0:.0f} 秒')
     sys.exit(1 if n_bad else 0)

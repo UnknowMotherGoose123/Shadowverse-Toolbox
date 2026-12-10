@@ -3850,6 +3850,9 @@ class SkinSwapper:
         mm = MasterMemory(mdata)
         lab = mm.table('MasterTextLabel')
         d = {r[0]: r for r in lab}
+        # 换皮复制名字/字幕时一律从改之前的标签取（2026-12-10：原来从正在改的 d 里取，来源皮肤自己也被换过时——两个皮肤
+        # 互换、A←B 同时 B←C、来源位置放了一代主战者——就拿到改过的名字，沙箱测 1401⇄1601 后者叫成了芙莉莲）
+        src_text = {k: r[1] for k, r in d.items()}
         n = self._classic_labels(d, classic_done)
         rows_idx = self._rows()
         lsm_raw = mm.table('LeaderSkinMaster')
@@ -3870,25 +3873,25 @@ class SkinSwapper:
                 continue
             if want_sub:
                 pat = re.compile(LABEL_PATTERN.replace('{id}', re.escape(b)))
-                for key, r in list(d.items()):
+                for key, text in list(src_text.items()):
                     if pat.match(key) and not key.startswith(HOME_LABEL):
                         ka = rep(key, b, a)
                         if ka not in d:
                             continue
                         nr = list(d[ka])
-                        nr[1] = r[1]
+                        nr[1] = text
                         d[ka] = nr
                         n += 1
             if want_home:
                 hb = home_src(b, parts)
                 hpat = re.compile(LABEL_PATTERN.replace('{id}', re.escape(hb)))
-                for key, r in list(d.items()):
+                for key, text in list(src_text.items()):
                     if hpat.match(key) and key.startswith(HOME_LABEL):
                         ka = rep(key, hb, a)
                         if ka not in d:
                             continue
                         nr = list(d[ka])
-                        nr[1] = r[1]
+                        nr[1] = text
                         d[ka] = nr
                         n += 1
         for a, parts, labs in mod_labels:
