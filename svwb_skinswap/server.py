@@ -626,6 +626,7 @@ class Backend:
                 'health': dict(self.health) if self.health else None,
                 'meta': dict(self.meta_info) if self.meta_info else None,
                 'envProblem': dict(self.env_problem) if self.env_problem else None,
+                'exeReplaced': exe_replaced(),
                 'foreign': dict(self.foreign_info) if self.foreign_info else None,
                 'appUpdate': dict(self.app_update or {}, checking=self.app_update_checking, current=VERSION,
                                   canInstall=self.can_install()[0], installWhy=self.can_install()[1],
@@ -3360,6 +3361,17 @@ class Backend:
                 except OSError:
                     pass
 
+    def restart_replaced(self):
+        """exe 在工具开着时被换成了新版（2026-12-09 用户：替换时弹「工具文件已经换成了新版本…」）：界面顶部的
+        「重新打开」按钮调这里，按自动更新的方式打开同一路径下的新版 exe 再退出。用到的函数和模块启动时都已经载入，
+        旧窗口里不会再去 exe 文件里读模块（读出来是错位的数据）。"""
+        if not exe_replaced():
+            raise ApiError('工具文件没有变，不用重新打开')
+        if self.task:
+            raise ApiError('正在执行：' + self.task['label'] + '，等它结束再重新打开', 409)
+        threading.Thread(target=self._restart, args=(sys.executable,), daemon=True).start()
+        return {'ok': True}
+
     def _restart_for_patch(self):
         """装好更新包后重启：电脑版重新打开同一个 exe（启动时加载更新包），手机版由 svapp 换成重启 App。"""
         if getattr(sys, 'frozen', False):
@@ -3701,6 +3713,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.check())
             if path == '/api/app_update':
                 return self._json(b.check_app_update())
+            if path == '/api/restart_replaced':
+                return self._json(b.restart_replaced())
             if path == '/api/app_update/install':
                 return self._json(b.install_update())
             if path == '/api/whats_new/ack':

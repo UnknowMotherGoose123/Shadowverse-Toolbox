@@ -210,6 +210,7 @@ function renderBanners(st) {
   const run = st.game.running;
   $('#bannerRunning').hidden = !run;
   if (run) $('#runningName').textContent = run;
+  $('#bannerExe').hidden = !st.exeReplaced;
   const env = st.envProblem;
   $('#bannerEnv').hidden = !env;
   if (env) {
@@ -3298,6 +3299,13 @@ function bind() {
     try { onState(await api('/api/restore_foreign', {})); } catch (e) { fail(e); }
   });
   $('#bannerForeignX').addEventListener('click', () => { S.foreignHidden = S.state && S.state.foreign ? S.state.foreign.n : 0; $('#bannerForeign').hidden = true; });
+  $('#btnRestartExe').addEventListener('click', async () => {
+    $('#btnRestartExe').disabled = true;
+    try {
+      await api('/api/restart_replaced', {});
+      toast('ok', '正在重新打开新版本', '窗口会自动连上新版并刷新');
+    } catch (e) { $('#btnRestartExe').disabled = false; fail(e); }
+  });
   $('#btnRestoreMeta').addEventListener('click', async () => {
     try { onState(await api('/api/restore_meta', {})); } catch (e) { fail(e); }
   });

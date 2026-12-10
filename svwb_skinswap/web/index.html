@@ -144,6 +144,11 @@
     <svg class="ico"><use href="#i-game"/></svg>
     <span>检测到游戏正在运行（<b id="runningName"></b>）。替换和还原需要先完全退出游戏。</span>
   </div>
+  <div class="banner banner-warn" id="bannerExe" hidden>
+    <svg class="ico"><use href="#i-warn"/></svg>
+    <span>工具文件已经换成了新版本，这个窗口还是旧版，替换等操作做不了。点右边重新打开就是新版。</span>
+    <button class="btn btn-sm btn-gold" id="btnRestartExe" type="button">重新打开</button>
+  </div>
   <div class="banner banner-danger" id="bannerEnv" hidden>
     <svg class="ico"><use href="#i-warn"/></svg>
     <span id="envText"></span>

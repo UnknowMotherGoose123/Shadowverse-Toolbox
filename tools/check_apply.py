@@ -138,6 +138,53 @@ class Checker:
             probs.append(f'引用了 {len(miss)} 个游戏不会随它加载的包（贴图/材质会缺）：{", ".join(miss[:4])}'
                          + ('…' if len(miss) > 4 else ''))
 
+        # 5. Spine 资源链（2026-12-09 补）：图集资源每一页的图片要有对应的材质贴图（spine-unity 按名字找，找不到加载骨骼
+        #    就报错）；骨骼资源要指向包里的骨骼文本和图集资源；JSON 骨骼写的版本要是 4.2（游戏的运行库不认别的版本）
+        by_id = {o.path_id: o for o in objs}
+
+        def local(pp):
+            return by_id.get(pp.get('m_PathID')) if isinstance(pp, dict) and pp.get('m_FileID') == 0 else None
+        for o in objs:
+            if o.type.name != 'MonoBehaviour':
+                continue
+            try:
+                tt = o.read_typetree()
+            except Exception:
+                continue
+            nm = tt.get('m_Name', '?')
+            if 'atlasFile' in tt and 'materials' in tt:
+                af = local(tt['atlasFile'])
+                if af is None:
+                    probs.append(f'{nm}：图集资源没有图集文本')
+                    continue
+                at = af.read()
+                txt = at.m_Script if isinstance(at.m_Script, str) else bytes(at.m_Script).decode('utf-8', 'ignore')
+                pages, new_page = [], True
+                for ln in txt.replace('\r\n', '\n').split('\n'):
+                    if not ln.strip():
+                        new_page = True
+                    elif new_page:
+                        pages.append(os.path.splitext(ln.strip())[0])
+                        new_page = False
+                texnames = set()
+                for mp in tt['materials']:
+                    mo = local(mp)
+                    if mo is None:
+                        continue
+                    for k, v in mo.read_typetree()['m_SavedProperties']['m_TexEnvs']:
+                        if k == '_MainTex':
+                            to = local(v['m_Texture'])
+                            if to is not None:
+                                texnames.add(to.read().m_Name)
+                miss_p = [p for p in pages if p not in texnames]
+                if miss_p:
+                    probs.append(f'{nm}：图集页 {miss_p[:3]} 没有对应的材质贴图（有 {sorted(texnames)[:3]}）')
+            if 'skeletonJSON' in tt and 'atlasAssets' in tt:
+                if local(tt['skeletonJSON']) is None:
+                    probs.append(f'{nm}：骨骼资源没有骨骼文本')
+                if not tt['atlasAssets'] or any(local(x) is None for x in tt['atlasAssets']):
+                    probs.append(f'{nm}：骨骼资源的图集资源不在包里')
+
         # 4. Spine：JSON 骨骼引用的区域都要在图集里
         texts = {}
         for o in objs:
@@ -154,8 +201,12 @@ class Checker:
                     continue
                 try:
                     skel = json.loads(v)
-                except Exception:
+                except Exception as ex:
+                    probs.append(f'Spine 骨骼 {k} 不是合法的 JSON：{ex}')
                     continue
+                ver = str((skel.get('skeleton') or {}).get('spine') or '')
+                if not ver.startswith('4.2'):
+                    probs.append(f'Spine 骨骼 {k} 写的版本是「{ver}」，游戏只认 4.2')
                 skins = skel.get('skins') or []
                 if isinstance(skins, dict):
                     skins = [{'attachments': x} for x in skins.values()]
