@@ -25,9 +25,16 @@ def xor_file(data: bytes, e: int) -> bytes:
     phase = 256 % n
     rep = (ks[phase:] + ks[:phase])
     if _np is not None:
-        # numpy 按字节异或，比大整数快约 5 倍（2026-12-09 测时：一次替换要加解密 450 个文件）
+        # numpy 按字节异或，比大整数快约 5 倍（2026-12-09 测时：一次替换要加解密 450 个文件）。
+        # 整段按密钥长度折成多行、和一行密钥广播异或，不再把密钥流 resize 成文件那么大（2026-12-11：省一半时间）
         a = _np.frombuffer(body, dtype=_np.uint8)
-        return bytes(data[:256]) + (a ^ _np.resize(_np.frombuffer(rep, dtype=_np.uint8), a.size)).tobytes()
+        k = _np.frombuffer(rep, dtype=_np.uint8)
+        full = a.size - a.size % n
+        out = _np.empty_like(a)
+        _np.bitwise_xor(a[:full].reshape(-1, n), k, out=out[:full].reshape(-1, n))
+        if full < a.size:
+            _np.bitwise_xor(a[full:], k[:a.size - full], out=out[full:])
+        return bytes(data[:256]) + out.tobytes()
     full = (rep * (len(body) // n + 1))[:len(body)]
     x = int.from_bytes(body, 'little') ^ int.from_bytes(full, 'little')
     return bytes(data[:256]) + x.to_bytes(len(body), 'little')

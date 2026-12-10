@@ -558,9 +558,29 @@ def rename_spine_strings(skel: bytes, b, a) -> bytes:
     return bytes(out)
 
 
+_CABS_MEMO = {}
+
+
 def bundle_cabs(data: bytes):
-    env = UnityPy.load(data)
-    return [k for k in env.file.files.keys() if k.upper().startswith('CAB-') and '.' not in k]
+    """资源包里的 CAB 文件名。只取决于包的内容：按内容缓存（内存 + texcache），重新替换时不再整包加载
+    （2026-12-11 提速：缓存命中的替换里每个来源包都要加载一遍拿名字，68 次约 1.4 秒）。"""
+    key = hashlib.sha1(data).hexdigest()
+    hit = _CABS_MEMO.get(key)
+    if hit is None:
+        raw = _texfit.cache_get(key, '.cab')
+        if raw is not None:
+            try:
+                hit = json.loads(raw.decode('utf-8'))
+            except Exception:
+                hit = None
+    if hit is None:
+        env = UnityPy.load(data)
+        hit = [k for k in env.file.files.keys() if k.upper().startswith('CAB-') and '.' not in k]
+        _texfit.cache_put(key, '.cab', json.dumps(hit).encode('utf-8'))
+    if len(_CABS_MEMO) > 4096:
+        _CABS_MEMO.clear()
+    _CABS_MEMO[key] = hit
+    return list(hit)
 
 
 def rewrite_bundle(data: bytes, b, a, cab_map, keep_voice=False) -> bytes:
@@ -694,7 +714,7 @@ from .usm import Cancelled, _check  # noqa: E402,F401  后台预计算的取消�
 
 
 FIT_CACHE_VER = 'fit-2026.12.04-1'      # 处理算法有变化时改这里，让旧缓存失效（12-04：战斗模型补齐缺少的动作）
-CLASSIC_WORKERS_MAX = 6                 # 一代主战者同时生成几项（电脑版；手机版内存小，一项一项做）。12-10 实测 3→6 线程快约 8%（骨骼转换、打包受 GIL 限制）
+CLASSIC_WORKERS_MAX = 12                # 一代主战者同时生成几项（电脑版；手机版内存小，一项一项做）。12-11 改子进程后 6→12（用户：允许占满）
 CLASSIC_PROCS = os.name == 'nt'         # 一代生成的重活交给子进程（电脑版；手机版本来就一项一项做）
 CLASSIC_WORKER_GB = 2.0                 # 每项生成大约占的内存（超分大图、扩色、编码），可用内存不够就少开几个
 
@@ -724,14 +744,134 @@ def _free_mem_gb():
 def _classic_workers(n):
     if os.name != 'nt' or n <= 1:
         return 1
-    w = min(CLASSIC_WORKERS_MAX, n, max(1, (os.cpu_count() or 2) // 2))
+    w = min(CLASSIC_WORKERS_MAX, n, max(1, (os.cpu_count() or 2) - 2))      # 子进程真正并行，留两个核给界面和系统
     free = _free_mem_gb()
     if free:
         w = max(1, min(w, int(free // CLASSIC_WORKER_GB)))
     return w
 
 
+def fit_bundle(out, size, name, report, allow_grow, progress=None, k=0, total=1, cancel=None):
+    """改写后的包放进 size 字节：先试 LZ4，再试 LZMA，最后按比例缩小纹理。"""
+    if len(out) <= size:
+        return out + b'\x00' * (size - len(out))
+    if allow_grow:
+        # 游戏不核对文件大小：直接写入更大的 LZ4 原包（游戏原包都是 LZ4，读得快），不再整包按 LZMA 估算、重压
+        # 去凑原文件大小——一项一代战斗模型要多花 5～6 秒（2026-12-11 提速）
+        report.append(f'{short(name)}：比原文件大（{len(out) >> 10} KB，原 {size >> 10} KB），'
+                      '直接写入更大的文件，画质不降')
+        return out
+    _check(cancel)
+    if progress:
+        progress(k, total, f'{short(name)}：来源比原文件大，正在估算压缩后大小')
+    try:
+        # 多线程分段估算 LZMA 大小（几秒 → 1 秒）；估算放得下才真正压一次，复用同一个 UnityPy 实例
+        env = UnityPy.load(out)
+        est = estimate_lzma_size(env.file.save(packer='none'))
+        base = est
+        if est <= size * 1.02:
+            if progress:
+                progress(k, total, f'{short(name)}：正在压缩')
+            lz = env.file.save(packer='lzma')
+            if len(lz) <= size:
+                return lz + b'\x00' * (size - len(lz))
+            base = len(lz)
+    except Exception:
+        if not allow_grow:
+            return None
+    if allow_grow:
+        # 实验开关：不缩纹理，直接写入更大的文件（原来的 LZ4 版本，游戏读得快）
+        report.append(f'{short(name)}：比原文件大（{len(out) >> 10} KB，原 {size >> 10} KB），'
+                      '直接写入更大的文件，画质不降')
+        return out
+    has_bg = has_bg_texture(out)
+    if has_bg and size >= base * 0.72:
+        _check(cancel)
+        if progress:
+            progress(k, total, f'{short(name)}：优先压缩背景纹理以保留主体原图')
+        try:
+            small_bg = shrink_bundle(out, 1.0, bg_scale=0.45)
+            cand_bg = small_bg if len(small_bg) <= size else UnityPy.load(small_bg).file.save(packer='lzma')
+            if len(cand_bg) <= size:
+                report.append(f'{short(name)}：来源比原文件大，已压缩背景（45%），主体纹理保留 100% 原生分辨率')
+                return cand_bg + b'\x00' * (size - len(cand_bg))
+            base = min(base, len(cand_bg))
+        except Exception:
+            pass
+    scale = min(0.96, math.sqrt(size * (1.02 if has_bg else 0.93) / max(1, base)))
+    for attempt in range(6):
+        if scale < 0.2:
+            break
+        _check(cancel)
+        bg_s = max(0.25, min(0.35, scale * 0.40)) if has_bg else None
+        if progress:
+            msg = (f'{short(name)}：主体纹理 {scale:.0%} / 背景 {bg_s:.0%} 并重新编码'
+                   if bg_s is not None else f'{short(name)}：纹理缩小到 {scale:.0%} 并重新编码')
+            progress(k, total, msg)
+        try:
+            small = shrink_bundle(out, scale, bg_scale=bg_s)
+        except Exception as ex:
+            report.append(f'{short(name)} 缩小纹理失败：{ex}')
+            return None
+        cand = small if len(small) <= size else UnityPy.load(small).file.save(packer='lzma')
+        if len(cand) <= size:
+            if len(cand) <= size * 0.98 and scale < 0.97:
+                up_s = min(0.98, scale * math.sqrt(size / len(cand)) * 0.992)
+                if up_s - scale >= 0.01:
+                    up_bgs = max(0.25, min(0.35, up_s * 0.40)) if has_bg else None
+                    try:
+                        up_small = shrink_bundle(out, up_s, bg_scale=up_bgs)
+                        up_cand = up_small if len(up_small) <= size else UnityPy.load(up_small).file.save(packer='lzma')
+                        if len(up_cand) <= size:
+                            scale, bg_s, cand = up_s, up_bgs, up_cand
+                    except Exception:
+                        pass
+            if bg_s is not None:
+                report.append(f'{short(name)}：来源比原文件大，主体保留 {scale:.0%} 分辨率（背景压缩到 {bg_s:.0%}）')
+            else:
+                report.append(f'{short(name)}：来源比原文件大，纹理已缩小到 {scale:.0%}')
+            return cand + b'\x00' * (size - len(cand))
+        # 按实际大小自适应调整下一轮比例（纹理面积 ∝ scale²）
+        scale *= max(0.5, min(0.95, math.sqrt(size / len(cand)) * 0.97))
+    report.append(f'{short(name)}：纹理缩到 {scale:.0%} 仍放不下')
+    return None
+
+# ------------------------------------------------------------ rescan check
+
+
 _CHILD_PACKS = {}
+
+
+def _classic_mk(recipe, na, L, pk):
+    """按画法说明拼出图片画笔（子进程里用；主进程传不了临时函数，就传说明 + 算好的模板图）。"""
+    if not recipe:
+        return classic.image_for(na, L, pk)
+    if recipe[0] == 'bg':
+        img = recipe[1]
+        return lambda tex, w, h: img.resize((w, h))
+    if recipe[0] == 'frame':
+        return classic.frame_image_for(na, recipe[1])
+    if recipe[0] in ('medal', 'icon'):
+        mk_new = (classic.medal_maker(L, pk, recipe[1] or None, recipe[2]) if recipe[0] == 'medal'
+                  else classic.class_icon_maker(L, pk, recipe[2]))
+        mk_old = classic.image_for(na, L, pk)
+
+        def mk(tex, w, h):
+            im = mk_new(tex, w, h)
+            return im if im is not None or mk_old is None else mk_old(tex, w, h)
+        return mk
+    return classic.image_for(na, L, pk)
+
+
+def _classic_warm(paths, enc_dir):
+    """预热子进程：导入模块、打开一代数据包、设好编码缓存目录（_classic_job 第一次用时就不用再等）。"""
+    _texfit.POOL_OK = False
+    if enc_dir:
+        _texfit.set_encode_cache(enc_dir)
+    key = tuple(paths)
+    if key not in _CHILD_PACKS:
+        _CHILD_PACKS[key] = classic.Pack(list(paths))
+    return os.getpid()
 
 
 def _classic_job(t):
@@ -754,10 +894,11 @@ def _classic_job(t):
     if kind in ('class', 'vs'):
         out = classic.rewrite_spine_bundle(data_a, kind, L, pk, t['head'], budget=dst['l'] * (4 if grow else 1),
                                            hq=grow, adjust=t['adjust'], evo_voice=t['evo_voice'])
-        return {'out': out, 'notes': notes}
+        # 定长（估算 LZMA、必要时缩纹理）也在这里做：以前在主进程里排队，冷生成 9 秒（2026-12-11）
+        return {'fitted': fit_bundle(out, dst['l'], na, notes, grow), 'notes': notes}
     if kind == 'image':
         fitted, img_fail = None, False
-        mk = t.get('mk') or classic.image_for(na, L, pk)
+        mk = t.get('mk') or _classic_mk(t.get('recipe'), na, L, pk)
         for sc, bits in ((1, 0), (0.95, 0), (0.9, 0), (0.85, 0), (0.8, 0), (0.7, 0), (0.6, 0), (0.5, 0),
                          (1, 6), (1, 5), (1, 4), (0.7, 4), (0.5, 3), (0.4, 3), (0.3, 3), (0.25, 2)):
             out = classic.paint_bundle(data_a, mk, bits, sc)
@@ -799,6 +940,8 @@ def fit_size(kind, plain: bytes, size: int, grow=False):
     """把内容调整到正好 size 字节；放不下返回 None。
     grow（实验开关「允许写入比原文件大的文件」）：资源包放不下时不再返回 None，直接返回原内容（比原文件大，不补零），
     这样不用降分辨率/颜色精度。能放下时照旧补零到原大小，尽量少改文件大小。"""
+    if len(plain) > size and kind == 'bundle' and grow:
+        return plain                       # 允许写入更大的文件：直接用 LZ4 原包，不再试 LZMA（2026-12-11 提速，同 fit_bundle）
     if len(plain) > size and kind == 'bundle':
         orig = plain
         # 放不下时要整包按 LZMA 重存一遍试试（几十毫秒到一秒），结果只取决于内容和大小：按内容缓存（2026-12-11 提速）
@@ -2224,6 +2367,10 @@ class SkinSwapper:
         try:
             return self._apply_inner(swaps if only is None else eff, sel, progress, only, keep, prev)
         finally:
+            pool = getattr(self, '_classic_pool', None)
+            if pool is not None:                         # 预开的子进程没用上（中途出错等）：关掉
+                self._classic_pool = None
+                pool.shutdown(wait=False, cancel_futures=True)
             if saved:
                 for k, v in saved.items():
                     setattr(self, k, v)
@@ -2247,6 +2394,7 @@ class SkinSwapper:
         donors = self._classic_donor_swaps(user_targets)
         sel_donors = donors if only is None else [d for d in donors if f'skin:{d[0]}' in only]
         self._plan_groups = []
+        self._classic_pool = self._classic_prewarm(only)
         plan, results, total = self._compute(sel + sel_donors, rows, stats, progress)
         plan_groups = getattr(self, '_plan_groups', [])
         groups = {}                     # 哈希 → 组（写进状态记录，下次可以只替换某一组）
@@ -3346,6 +3494,32 @@ class SkinSwapper:
                 out.add(sid)
         return out
 
+    def _classic_prewarm(self, only=None):
+        """预计这次要重新生成一代主战者（生成方式、名单或数据包和上次不一样）时，替换一开始就在后台开好子进程、
+        打开数据包，和前面的计算重叠（2026-12-11 提速：9 个子进程同时启动、导入、开包要 1.5～2 秒）。
+        缓存都会命中的普通替换不预开。返回进程池或 None。"""
+        pk = self.classic_pack
+        if not (CLASSIC_PROCS and pk and self.classic) or only is not None:
+            return None
+        st = self.state or {}
+        want = sorted([str(a), str(c)] for a, c in self.classic)
+        have = sorted([str(a), str(c)] for a, c in (st.get('classic') or []))
+        if st.get('classic_algo') == classic.ALGO_VER and st.get('classic_ident') == pk.ident and want == have:
+            return None
+        w = _classic_workers(12 * len(want))
+        if w <= 1:
+            return None
+        try:
+            from concurrent.futures import ProcessPoolExecutor
+            pool = ProcessPoolExecutor(max_workers=w)
+            paths = list(getattr(pk, 'paths', None) or [pk.path])
+            for _ in range(w):
+                pool.submit(_classic_warm, paths, _texfit._ENC_CACHE['dir'])
+            return pool
+        except Exception as ex:
+            print(f'[一代主战者] 预开子进程失败（照常在用到时再开）：{ex!r}', flush=True)
+            return None
+
     def _classic_files(self, rows, skip_targets, files, stats, report, progress=None, total=1,
                        donor_models=None, frame_slots=None, frame_groups=None):
         """生成一代主战者要写进各目标皮肤的文件，放进 files（{哈希: (资源名, 加密后的内容)}）。返回实际做了的 [(A, 一代 ID)]。
@@ -3374,11 +3548,13 @@ class SkinSwapper:
         seq = []          # 按原顺序记下要做的事：('msg', 文本, 统计键) / ('item', 序号) / ('end', A, 一代 ID, 名字)
         jobs = []         # [(cid, nm, a, na, dst, kind, mk_override, base, head, key)]
         hits = {}
+        asset_names = [n for n in rows if ASSET_ANY.search(n)]      # 先筛一遍皮肤资源，每位只在这里面找（同 is_skin_asset）
         for a, cid in self._classic_pairs(skip_targets):
             L = pk.leaders[cid]
             head = (L.get('frame') or {}).get('head')
             nm = classic.leader_name(L)
-            names = sorted(n for n in rows if is_skin_asset(n, a))
+            ta = tok(a)
+            names = sorted(n for n in asset_names if ta.search(n))
             fid = frame_slots.get(a)
             # 对战里会不会显示一代边框（_rewrite_master：挂了边框槽位，且普通换皮没在这个目标上设战斗界面/进化点/进化演出）
             # → 选择界面圆章画同一套一代边框（frame_key），否则画二代默认框
@@ -3434,6 +3610,7 @@ class SkinSwapper:
                 dst = rows[na]
                 kind = None
                 mk_override = None
+                recipe = None                    # 子进程用的画法说明（见 _classic_mk）
                 if na == f'Prefabs/LeaderSkin/class_{a}':
                     kind = 'class'
                 elif na == f'Prefabs/LeaderSkin/vs_{a}' or (fid and na == f'Prefabs/LeaderSkin/vs_{fid}'):
@@ -3443,11 +3620,13 @@ class SkinSwapper:
                 elif fid and na == f'UI/BattleLeaderSkinBG/utx_base_btl_leader_{fid}_bg' and bg100k is not None:
                     kind = 'image'
                     mk_override = lambda tex, w, h, _bg=bg100k: _bg.resize((w, h))
+                    recipe = ('bg', bg100k)
                 elif fid and na.startswith(('UI/LeaderSkinFrame/', 'Battle/Textures/LeaderSkin/Mask/')):
                     mk_f = classic.frame_image_for(na, cid)
                     if mk_f:
                         kind = 'image'
                         mk_override = mk_f
+                        recipe = ('frame', cid)
                 elif na in (f'UI/ClassChar/utx_btn_leader_skin_{a}', f'UI/ClassChar/utx_btn_class_leader_{a}'):
                     # 选择主战者 / 换皮肤列表里的圆章和方形头像（边框画在图里）：圆章在对战里挂一代边框时
                     # （跟 _rewrite_master 改 SkinType 的条件一样）画同一套一代边框，否则二代默认框；方形头像一律二代默认框。
@@ -3463,6 +3642,7 @@ class SkinSwapper:
                     def mk_override(tex, w, h, _n=mk_new, _o=mk_old):
                         im = _n(tex, w, h)
                         return im if im is not None or _o is None else _o(tex, w, h)
+                    recipe = ('medal', medal_fk or None) if 'leader_skin' in na else ('icon',)
                 elif na.startswith(IMAGE_PREFIXES) and classic.image_for(na, L, pk):
                     kind = 'image'
                 if not kind:
@@ -3493,7 +3673,7 @@ class SkinSwapper:
                                                           f'UI/ClassChar/utx_btn_class_leader_{a}')
                                                 else [])).encode()).hexdigest()
                 idx = len(jobs)
-                jobs.append((cid, nm, a, na, dst, kind, mk_override, base, head, key))
+                jobs.append((cid, nm, a, na, dst, kind, mk_override, base, head, key, recipe))
                 seq.append(('item', idx, None))
                 hit = self._cache_get(key)
                 if hit is not None:
@@ -3502,7 +3682,7 @@ class SkinSwapper:
 
         def task(job, child, pk):
             """这一项的生成参数（_classic_job 用）；child=True 时只放能传进子进程的数据。"""
-            cid, nm, a, na, dst, kind, mk_override, base, head, key = job
+            cid, nm, a, na, dst, kind, mk_override, base, head, key, recipe = job
             data_a = base if base else self._read_orig(dst)
             if data_a is None:
                 raise RuntimeError('读不到原文件')
@@ -3510,20 +3690,21 @@ class SkinSwapper:
                  'grow': bool(self.allow_grow), 'evo_voice': evo_voice_ok.get(a, True),
                  'adjust': self.classic_adjust_for(cid, kind) if kind in ('class', 'vs') else None}
             if child:
+                if recipe and recipe[0] == 'medal':          # 模板图在主进程里算好（要读游戏里十几个皮肤，有缓存）
+                    recipe = ('medal', recipe[1], self._ui_frame_template(rows, 'medal'))
+                elif recipe and recipe[0] == 'icon':
+                    recipe = ('icon', None, self._ui_frame_template(rows, 'icon'))
                 t.update(child=True, paths=list(getattr(pk, 'paths', None) or [pk.path]),
-                         enc_dir=_texfit._ENC_CACHE['dir'])
+                         enc_dir=_texfit._ENC_CACHE['dir'], recipe=recipe)
             else:
                 t.update(pk=pk, mk=mk_override)
             return t
 
         def finish(job, res, strict):
             """_classic_job 的结果 → (明文, 日志, 统计)；class/vs 在这里定长。strict：图片没画出来就报错（好重试）。"""
-            na, dst, kind = job[3], job[4], job[5]
+            kind = job[5]
             notes = list(res.get('notes') or [])
-            if kind in ('class', 'vs'):
-                fitted = self._fit_bundle(res['out'], dst['l'], na, notes, None, 0, 1)
-            else:
-                fitted = res.get('fitted')
+            fitted = res.get('fitted')
             if strict and kind == 'image' and fitted is None and res.get('img_fail'):
                 raise RuntimeError('图片没有生成出来')
             # 语音放不下时 rewrite_voice_pck 已写明原因（保留原语音），不再算“放不进原文件”
@@ -3562,6 +3743,9 @@ class SkinSwapper:
         # 数据包读取有锁；手机版内存小，仍然一项一项做
         todo = [i for i in range(len(jobs)) if i not in hits]
         workers = _classic_workers(len(todo))
+        if not (workers > 1 and len(todo) > 1) and getattr(self, '_classic_pool', None) is not None:
+            self._classic_pool.shutdown(wait=False, cancel_futures=True)       # 预开了但这次用不上
+            self._classic_pool = None
         label = {}
         for i in todo:
             c_, nm_, a_, na_ = jobs[i][:4]
@@ -3569,20 +3753,30 @@ class SkinSwapper:
         if progress and todo:
             progress(total - 1, total, label[todo[0]])
         if workers > 1 and len(todo) > 1:
-            # 2026-12-11 提速：重活交给子进程（线程受 GIL 限制，几位一代几乎是轮流算的）；用了临时画法函数的
-            # 几项图（选择界面边框）传不进子进程，照旧在线程里做
-            child = [i for i in todo if jobs[i][6] is None] if CLASSIC_PROCS else []
-            if len(child) > 1:
+            # 2026-12-11 提速：重活交给子进程（线程受 GIL 限制，几位一代几乎是轮流算的）。临时画法函数传不进子进程，
+            # 改传画法说明（recipe），子进程用 _classic_mk 自己拼
+            child = list(todo) if CLASSIC_PROCS else []
+            pre = getattr(self, '_classic_pool', None)
+            self._classic_pool = None
+            if len(child) > 1 and pre is not None:
+                proc = pre                              # 替换开始时已经在后台开好、预热过的（_classic_prewarm）
+            elif len(child) > 1:
                 try:
                     from concurrent.futures import ProcessPoolExecutor
                     proc = ProcessPoolExecutor(max_workers=min(workers, len(child)))
                 except Exception as ex:
                     print(f'[一代主战者] 开不了子进程，改用线程：{ex!r}', flush=True)
                     proc = None
+            elif pre is not None:
+                pre.shutdown(wait=False, cancel_futures=True)
             try:
+                # 最重的先交（战斗模型 > 对战立绘 > 语音 > 图片）：按位提交时最后一位的战斗模型很晚才开始，
+                # 别的都做完了还要单独等它十几秒（2026-12-11 测时）
+                heavy = {'class': 0, 'vs': 1, 'voice': 2}
+                order = sorted(todo, key=lambda i: (heavy.get(jobs[i][5], 3), i))
                 with ThreadPoolExecutor(max_workers=workers) as ex:
                     futs = {ex.submit(gen_child if proc is not None and i in child else gen, jobs[i]): i
-                            for i in todo}
+                            for i in order}
                     for fut in as_completed(futs):
                         i = futs[fut]
                         hits[i] = fut.result()
@@ -5654,85 +5848,9 @@ class SkinSwapper:
         return out
 
     def _fit_bundle(self, out, size, name, report, progress, k, total, cancel=None):
-        """改写后的包放进 size 字节：先试 LZ4，再试 LZMA，最后按比例缩小纹理。"""
-        if len(out) <= size:
-            return out + b'\x00' * (size - len(out))
-        _check(cancel)
-        if progress:
-            progress(k, total, f'{short(name)}：来源比原文件大，正在估算压缩后大小')
-        try:
-            # 多线程分段估算 LZMA 大小（几秒 → 1 秒）；估算放得下才真正压一次，复用同一个 UnityPy 实例
-            env = UnityPy.load(out)
-            est = estimate_lzma_size(env.file.save(packer='none'))
-            base = est
-            if est <= size * 1.02:
-                if progress:
-                    progress(k, total, f'{short(name)}：正在压缩')
-                lz = env.file.save(packer='lzma')
-                if len(lz) <= size:
-                    return lz + b'\x00' * (size - len(lz))
-                base = len(lz)
-        except Exception:
-            if not self.allow_grow:
-                return None
-        if self.allow_grow:
-            # 实验开关：不缩纹理，直接写入更大的文件（原来的 LZ4 版本，游戏读得快）
-            report.append(f'{short(name)}：比原文件大（{len(out) >> 10} KB，原 {size >> 10} KB），'
-                          '直接写入更大的文件，画质不降')
-            return out
-        has_bg = has_bg_texture(out)
-        if has_bg and size >= base * 0.72:
-            _check(cancel)
-            if progress:
-                progress(k, total, f'{short(name)}：优先压缩背景纹理以保留主体原图')
-            try:
-                small_bg = shrink_bundle(out, 1.0, bg_scale=0.45)
-                cand_bg = small_bg if len(small_bg) <= size else UnityPy.load(small_bg).file.save(packer='lzma')
-                if len(cand_bg) <= size:
-                    report.append(f'{short(name)}：来源比原文件大，已压缩背景（45%），主体纹理保留 100% 原生分辨率')
-                    return cand_bg + b'\x00' * (size - len(cand_bg))
-                base = min(base, len(cand_bg))
-            except Exception:
-                pass
-        scale = min(0.96, math.sqrt(size * (1.02 if has_bg else 0.93) / max(1, base)))
-        for attempt in range(6):
-            if scale < 0.2:
-                break
-            _check(cancel)
-            bg_s = max(0.25, min(0.35, scale * 0.40)) if has_bg else None
-            if progress:
-                msg = (f'{short(name)}：主体纹理 {scale:.0%} / 背景 {bg_s:.0%} 并重新编码'
-                       if bg_s is not None else f'{short(name)}：纹理缩小到 {scale:.0%} 并重新编码')
-                progress(k, total, msg)
-            try:
-                small = shrink_bundle(out, scale, bg_scale=bg_s)
-            except Exception as ex:
-                report.append(f'{short(name)} 缩小纹理失败：{ex}')
-                return None
-            cand = small if len(small) <= size else UnityPy.load(small).file.save(packer='lzma')
-            if len(cand) <= size:
-                if len(cand) <= size * 0.98 and scale < 0.97:
-                    up_s = min(0.98, scale * math.sqrt(size / len(cand)) * 0.992)
-                    if up_s - scale >= 0.01:
-                        up_bgs = max(0.25, min(0.35, up_s * 0.40)) if has_bg else None
-                        try:
-                            up_small = shrink_bundle(out, up_s, bg_scale=up_bgs)
-                            up_cand = up_small if len(up_small) <= size else UnityPy.load(up_small).file.save(packer='lzma')
-                            if len(up_cand) <= size:
-                                scale, bg_s, cand = up_s, up_bgs, up_cand
-                        except Exception:
-                            pass
-                if bg_s is not None:
-                    report.append(f'{short(name)}：来源比原文件大，主体保留 {scale:.0%} 分辨率（背景压缩到 {bg_s:.0%}）')
-                else:
-                    report.append(f'{short(name)}：来源比原文件大，纹理已缩小到 {scale:.0%}')
-                return cand + b'\x00' * (size - len(cand))
-            # 按实际大小自适应调整下一轮比例（纹理面积 ∝ scale²）
-            scale *= max(0.5, min(0.95, math.sqrt(size / len(cand)) * 0.97))
-        report.append(f'{short(name)}：纹理缩到 {scale:.0%} 仍放不下')
-        return None
+        """改写后的包放进 size 字节（见模块函数 fit_bundle；一代生成的子进程里直接调它）。"""
+        return fit_bundle(out, size, name, report, self.allow_grow, progress, k, total, cancel)
 
-    # ------------------------------------------------------------ rescan check
     def needs_update(self, swaps):
         """返回 (是否需要更新, 原因)。"""
         want = sorted(swap_list(swaps), key=repr)

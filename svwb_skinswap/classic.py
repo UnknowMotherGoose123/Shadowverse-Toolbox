@@ -13,6 +13,48 @@ SPINE_VERSION = '4.2.38'
 ALGO_VER = 'classic-2026.12.10-3'     # 生成算法有变化时改这里，让结果缓存失效（12-10-3 结算动作首尾 0.35 秒接上待机第一帧（bridge_to_idle，进结算、胜利接循环不再跳）；12-10-2 结算失败动作播完不再定格，在最后姿势上叠加待机动作（lose_then_idle）；12-10-1 骨骼改写成和原版一样的二进制 .skel（JSON 骨骼在游戏的异步加载里会静默失败，开局「未能正常跳转」）；12-09-1 对手进化结尾已经回到待机姿势时不再定住 0.4 秒（萝拉进化完「顿一下」），只差一点网格形变时过渡 0.1 秒；12-08-9 洛拉米亚我方进化时人物右移上移（EVO_TUNE）；赛马娘进化背景改回原版进化整帧（不用 192 像素的模糊背景层）；附件区域名按 path→name→附件名取（入场立绘图集精简误删 44 位一代的表情脸，开局「未能正常跳转」）+ 写骨骼前删掉找不到区域的附件 + 有剪裁附件时打开模型的剪裁开关（洛拉米亚进化绿条）；12-08-8 区域名两端的空格去掉（洛拉米亚、光辉妖精开局立绘和战斗模型加载失败）；12-08-7 称赞/道歉照官方怀旧皮肤对到一代 3/4 号（语音、动作、字幕一起换）；12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
 
 
+def _jcopy(o):
+    """JSON 结构（dict / list / 标量）的深拷贝，比 copy.deepcopy 快几倍（一项一代模型生成里约 3 秒，2026-12-11 提速）。
+    骨骼数据都来自 json.loads，没有共享的子对象；遇到别的可变类型退回 copy.deepcopy。"""
+    t = type(o)
+    if t is dict:
+        return {k: _jcopy(v) for k, v in o.items()}
+    if t is list:
+        return [_jcopy(v) for v in o]
+    if t in (str, int, float, bool) or o is None:
+        return o
+    if t is tuple:
+        return tuple(_jcopy(v) for v in o)
+    return copy.deepcopy(o)
+
+
+def _par_filter(img, flt, pad):
+    """大图按横条分给几个线程做同一个滤镜（Pillow 做滤镜时放开 GIL），条与条之间各多留 pad 行再裁掉，
+    结果和整图一次做完全一样（2026-12-11 提速：锐化、模糊是单线程的，一张 6000 多像素的立绘要好几秒）。"""
+    from PIL import Image
+    from concurrent.futures import ThreadPoolExecutor
+    w, h = img.size
+    n = min(8, os.cpu_count() or 1, h // 512)
+    if n <= 1:
+        return img.filter(flt)
+    step = -(-h // n)
+
+    def one(y0):
+        y1 = min(h, y0 + step)
+        a, b = max(0, y0 - pad), min(h, y1 + pad)
+        return img.crop((0, a, w, b)).filter(flt).crop((0, y0 - a, w, y1 - a))
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        parts = list(ex.map(one, range(0, h, step)))
+    out = Image.new(img.mode, img.size)
+    y = 0
+    for part in parts:
+        out.paste(part, (0, y))
+        y += part.size[1]
+    return out
+
+
+
+
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
 def _wrap180(d):
     """把角度差折到 [-180, 180]（3.8 的旋转时间轴按最短路径插值，4.x 直接线性插值）。"""
@@ -185,7 +227,7 @@ def _convert_animation(a):
 
 def convert_skeleton(d, extra_skins=('JP', 'US')):
     """Spine 3.8 的骨骼 JSON（dict）→ 4.2 的 JSON（dict）。extra_skins：额外补的空皮肤（二代按 ID 调 SetSkin）。"""
-    d = copy.deepcopy(d)
+    d = _jcopy(d)
     sk = d.get('skeleton', {})
     if str(sk.get('spine') or '').startswith('4.'):
         return _normalize_4x(d, extra_skins)
@@ -231,7 +273,7 @@ def convert_skeleton(d, extra_skins=('JP', 'US')):
     face = next((s for s in skins if s['name'] == 'skin_01'), None)
     for n in extra_skins:
         if n not in have:
-            skins.append({'name': n, 'attachments': copy.deepcopy(face.get('attachments', {})) if face else {}})
+            skins.append({'name': n, 'attachments': _jcopy(face.get('attachments', {})) if face else {}})
     if face and extra_skins:
         # default 里也放一份：游戏对编号带 10000 的怀旧皮肤和 1105、100012 用 SetSkin("default")（spine.leader_skin_mode），
         # 只补 JP/US 时放在这些皮肤上的一代主战者没有脸（2026-12-08 用户：「伊莉丝的 1P 脸都没了」，一代伊莉丝 7 的脸只在 skin_01）。
@@ -241,7 +283,7 @@ def convert_skeleton(d, extra_skins=('JP', 'US')):
             dflt = {'name': 'default', 'attachments': {}}
             skins.insert(0, dflt)
         for sn, atts in (face.get('attachments') or {}).items():
-            dflt.setdefault('attachments', {}).setdefault(sn, {}).update(copy.deepcopy(atts))
+            dflt.setdefault('attachments', {}).setdefault(sn, {}).update(_jcopy(atts))
     out['skins'] = skins
     if d.get('events'):
         out['events'] = d['events']
@@ -252,10 +294,10 @@ def convert_skeleton(d, extra_skins=('JP', 'US')):
             if att and 'skin_01' in att:
                 for n in extra_skins:
                     if n not in have:
-                        att[n] = copy.deepcopy(att['skin_01'])
+                        att[n] = _jcopy(att['skin_01'])
                 if extra_skins:                   # default 也合并一份（同上）
                     for sn, v in att['skin_01'].items():
-                        att.setdefault('default', {}).setdefault(sn, {}).update(copy.deepcopy(v))
+                        att.setdefault('default', {}).setdefault(sn, {}).update(_jcopy(v))
     return out
 
 
@@ -274,7 +316,7 @@ def _normalize_4x(d, extra_skins=('JP', 'US')):
     face = next((s for s in skins if s['name'] == 'skin_01'), None)
     for n in extra_skins:
         if n not in have:
-            skins.append({'name': n, 'attachments': copy.deepcopy(face.get('attachments', {})) if face else {}})
+            skins.append({'name': n, 'attachments': _jcopy(face.get('attachments', {})) if face else {}})
     d['skins'] = skins
     d.setdefault('animations', {})
     return d
@@ -427,14 +469,14 @@ class Pack:
                 lid = str(L['id'])
                 if lid not in merged_leaders:
                     order_ids.append(lid)
-                    merged_leaders[lid] = copy.deepcopy(L)
+                    merged_leaders[lid] = _jcopy(L)
                 else:
                     cur = merged_leaders[lid]
                     for k, v in L.items():
                         if k == 'files' and isinstance(v, dict) and isinstance(cur.get('files'), dict):
                             cur['files'] = {**cur['files'], **v}
                         else:
-                            cur[k] = copy.deepcopy(v)
+                            cur[k] = _jcopy(v)
             if idx > 0 and m.get('upscaled'):
                 patch_notes.append(str(m.get('upscaled')))
         base_meta['leaders'] = [merged_leaders[lid] for lid in order_ids]
@@ -908,6 +950,8 @@ def steady_opponent_evolve(d, anims, idle):
     idle_body = [s['name'] for s in slots if body_roots & set(chain(s.get('bone')))
                  and idle_visible(s) and s['name'] not in head_slots]
 
+    on_memo = {}            # (动作, 插槽, 时间) → 显不显示：对每个外部插槽都要把头部、身体插槽重判一遍，记下来（2026-12-11 提速）
+
     def with_head(sn):
         """这个插槽是不是「顶替普通身体、接在普通的头上」的一整套身体（巴妮 2602 的 ex02_*：进化时普通身体藏起来，
         换上挂在人物根外面的这套，头还是原来的头）：和普通的头同时显示、并且当时普通身体大半藏着。
@@ -915,12 +959,16 @@ def steady_opponent_evolve(d, anims, idle):
         for n in names:
             asl0 = anims[n].get('slots') or {}
 
-            def on(x, t):
-                att = setup_att.get(x)
-                for k in (asl0.get(x) or {}).get('attachment') or []:
-                    if float(k.get('time', 0) or 0) <= t + 1e-6:
-                        att = k.get('name')
-                return bool(att)
+            def on(x, t, _n=n, _asl=asl0):
+                key = (_n, x, t)
+                v = on_memo.get(key)
+                if v is None:
+                    att = setup_att.get(x)
+                    for k in (_asl.get(x) or {}).get('attachment') or []:
+                        if float(k.get('time', 0) or 0) <= t + 1e-6:
+                            att = k.get('name')
+                    v = on_memo[key] = bool(att)
+                return v
             ts = {0.0} | {float(k.get('time', 0) or 0) for x in [sn] + head_slots + idle_body
                           for k in (asl0.get(x) or {}).get('attachment') or []}
             for t in ts:
@@ -944,11 +992,11 @@ def steady_opponent_evolve(d, anims, idle):
     person_extra = idle_vis | body_extra
     idle_b = idle.get('bones') or {}
     for n in names:
-        a = copy.deepcopy(anims[n])
+        a = _jcopy(anims[n])
         dur = _anim_duration(a)
         ab = a.setdefault('bones', {})
         for bn in lock:
-            tl = copy.deepcopy(idle_b.get(bn) or {})
+            tl = _jcopy(idle_b.get(bn) or {})
             for k in list(tl):
                 # 只留进化动作时长以内的关键帧：待机更长，多出来的帧会把对手进化演出拖长
                 tl[k] = [f for f in tl[k] if float(f.get('time', 0) or 0) <= dur + 1e-6]
@@ -1292,7 +1340,7 @@ def settle_opponent_evolve(skel):
         a0 = anims.get(name)
         if not a0:
             continue
-        a = copy.deepcopy(a0)                   # 同一个一代动作可能被我方进化共用，拆开再改
+        a = _jcopy(a0)                   # 同一个一代动作可能被我方进化共用，拆开再改
         d_orig = _anim_duration(a)
         # 插槽先分类：只在进化造型里显示的部件（狐狸尾巴、进化后的袖子……）淡出、只在待机里显示的从透明淡入；
         # 两边都显示、只是换了图（表情等）的在过渡中点换
@@ -1446,10 +1494,10 @@ def lose_then_idle(neg, idle, root_bone, total=LOSE_IDLE_SECONDS):
     tn = _anim_duration(neg)
     ti = _anim_duration(idle) if idle else 0.0
     if not idle or ti < 0.5 or tn >= total - ti:
-        return hold_end(copy.deepcopy(neg), root_bone)
+        return hold_end(_jcopy(neg), root_bone)
     reps = max(1, int(math.ceil((total - tn) / ti)))
     end = round(tn + reps * ti, 5)
-    out = copy.deepcopy(neg)
+    out = _jcopy(neg)
     obones = out.setdefault('bones', {})
     for bone, tls in (idle.get('bones') or {}).items():
         for tl, keys in (tls or {}).items():
@@ -1552,7 +1600,7 @@ def bridge_to_idle(anim, idle, slots, d=RESULT_BRIDGE_SECONDS):
     anim、idle 都不改（可能和别的动作名共用同一个 dict）。"""
     if not anim or not idle:
         return anim
-    out = copy.deepcopy(anim)
+    out = _jcopy(anim)
     setup_att = {s_.get('name'): s_.get('attachment') for s_ in slots or [] if s_.get('name')}
     setup_col = {s_.get('name'): s_.get('color', 'ffffffff') for s_ in slots or [] if s_.get('name')}
     work = []          # (时间轴列表, 待机第一帧的值 {键: 值}, 换图?)
@@ -1605,7 +1653,7 @@ def bridge_to_idle(anim, idle, slots, d=RESULT_BRIDGE_SECONDS):
                 if 'deform' not in (o_at or {}) and 'deform' not in (i_at or {}):
                     continue
                 f0 = _first0((i_at or {}).get('deform') or [])
-                v0 = {k: copy.deepcopy(v) for k, v in (f0 or {}).items() if k in ('offset', 'vertices')}
+                v0 = {k: _jcopy(v) for k, v in (f0 or {}).items() if k in ('offset', 'vertices')}
                 holder = oa.setdefault(sk, {}).setdefault(sl, {}).setdefault(at, {})
                 cur = ensure(holder, 'deform', {})
                 work.append((cur, v0, 'deform'))
@@ -1616,7 +1664,7 @@ def bridge_to_idle(anim, idle, slots, d=RESULT_BRIDGE_SECONDS):
             out['drawOrder'] = [{'time': 0}]
         elif float(out['drawOrder'][0].get('time', 0)) > 1e-6:
             out['drawOrder'].insert(0, {'time': 0})
-        work.append((out['drawOrder'], {'offsets': copy.deepcopy(i_do['offsets'])} if i_do and i_do.get('offsets') else {},
+        work.append((out['drawOrder'], {'offsets': _jcopy(i_do['offsets'])} if i_do and i_do.get('offsets') else {},
                      'order'))
     # 整体往后挪 d 秒
     for keys in _anim_timelines(out):
@@ -1640,7 +1688,7 @@ def bridge_to_idle(anim, idle, slots, d=RESULT_BRIDGE_SECONDS):
         last.pop('curve', None)
         if float(last.get('time', 0)) < T - 1e-6:
             cur.append({k: v for k, v in last.items() if k != 'curve'} | {'time': T})
-        cur.append(dict(copy.deepcopy(v0), time=round(T + d / 2, 5) if kind is True else te))
+        cur.append(dict(_jcopy(v0), time=round(T + d / 2, 5) if kind is True else te))
     return out                                          # 数值时间轴都在 te 有一帧，时长就是 te
 
 
@@ -2305,7 +2353,7 @@ def _bleed_rgb(img, radii=(1, 2, 4, 8)):
     for r in radii:
         if known.all():
             break
-        bl = np.asarray(src.filter(ImageFilter.GaussianBlur(r)))
+        bl = np.asarray(_par_filter(src, ImageFilter.GaussianBlur(r), 4 * r + 16))
         ok = (bl[..., 3] > 2) & ~known      # 模糊后透明度 > 1%
         sel = bl[ok]
         out[ok] = np.clip(sel[:, :3].astype(np.float32) * 255.0 / sel[:, 3:4], 0, 255)
@@ -2313,16 +2361,22 @@ def _bleed_rgb(img, radii=(1, 2, 4, 8)):
     return Image.fromarray(out, 'RGB')
 
 
+_BLEED_MEMO = {}     # 上一次扩色的原图和结果（_upscale_nonstatic_img 重试时复用；只留一张，省内存）
+
 def _upscale_nonstatic_img(img, target_wh):
     """一代非静态主战者高清保锐超分：透明外延填色 + Lanczos 放大 + 温和两段保锐。"""
     from PIL import Image, ImageFilter
     if img.size == target_wh:
         return img
     rgba = img.convert('RGBA')
-    rgb = _bleed_rgb(rgba).resize(target_wh, Image.LANCZOS)
-    rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.1, percent=65, threshold=2))
+    # 同一张原图放大两遍（超出预算时按小一点的尺寸重试）时，扩色结果一样，记下来复用（2026-12-11 提速）
+    e = _BLEED_MEMO.get('e')                     # (原图, 扩色结果) 一个元组整取整存，多线程也不会拿错
+    bled = e[1] if e is not None and e[0] is img else _bleed_rgb(rgba)
+    _BLEED_MEMO['e'] = (img, bled)
+    rgb = bled.resize(target_wh, Image.LANCZOS)
+    rgb = _par_filter(rgb, ImageFilter.UnsharpMask(radius=1.1, percent=65, threshold=2), 16)
     alpha = rgba.getchannel('A').resize(target_wh, Image.LANCZOS)
-    alpha = alpha.filter(ImageFilter.UnsharpMask(radius=0.8, percent=35, threshold=3))
+    alpha = _par_filter(alpha, ImageFilter.UnsharpMask(radius=0.8, percent=35, threshold=3), 16)
     r, g, b = rgb.split()
     return Image.merge('RGBA', (r, g, b, alpha))
 
@@ -2471,7 +2525,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
     wb_bytes = _script_bytes(d_sk)
 
     def _prepare_skel_and_img(static_budget):
-        cur_sv1 = copy.deepcopy(sv1_src)
+        cur_sv1 = _jcopy(sv1_src)
         cur_pt = page_text_src
         cur_im = img_src
         if leader.get('static'):
@@ -2516,7 +2570,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         img_orig, kind, bool(bg_n), tex.m_TextureFormat, budget, hq=hq)
     if upscaled_wh:
         img = _upscale_nonstatic_img(img_orig, upscaled_wh)
-    skel_pre = copy.deepcopy(skel) if upscaled_wh else None
+    skel_pre = _jcopy(skel) if upscaled_wh else None
 
     def _pack_variant(cur_env, cur_sk_obj, cur_at_obj, cur_tx_obj, cur_img, cur_skel, fmt_override=None):
         if kind == 'class' and not leader.get('static'):
@@ -2598,7 +2652,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         sk2 = max((d for d in tas2 if d.m_Name == sk_name), key=lambda d: len(_script_bytes(d)))
         at2 = next(d for d in tas2 if d.m_Name == base + '.atlas')
         tx2 = next(o.read() for o in env2.objects if o.type.name == 'Texture2D' and o.read().m_Name == base)
-        skel_retry = copy.deepcopy(skel_pre) if retry_img is not img_orig else skel_pre
+        skel_retry = _jcopy(skel_pre) if retry_img is not img_orig else skel_pre
         out, skel_bytes, atlas_str, pma_img = _pack_variant(env2, sk2, at2, tx2, retry_img, skel_retry)
         if retry_img is not img_orig and len(out) > budget:
             env3 = UnityPy.load(data_a)
@@ -3349,7 +3403,7 @@ def _build_uma_2state_face(sk, atts, slots, slot_pos, face_idx, page_np, fy0, fy
     fpos = slot_pos.get(fsn)
     if not fatt_src or not fpos or not fatt_src.get('triangles') or not fatt_src.get('uvs'):
         return None, None, None, {}
-    fatt_raw = copy.deepcopy(fatt_src)
+    fatt_raw = _jcopy(fatt_src)
     ft = fatt_raw['triangles']
     fuvs = fatt_raw['uvs']
     ft_list = [(ft[3 * k], ft[3 * k + 1], ft[3 * k + 2]) for k in range(len(ft) // 3)]
@@ -3465,7 +3519,7 @@ def _build_uma_2state_face(sk, atts, slots, slot_pos, face_idx, page_np, fy0, fy
         return fsn, fan, None, {}
 
     keep_set = {k for k in range(len(ft_list)) if w0_list[k] < 0 or k in f_ever}
-    fatt_closed = copy.deepcopy(fatt_raw)
+    fatt_closed = _jcopy(fatt_raw)
     sorted_tups = _sort_uma_face_layers(fatt_closed, fpos, page_np, fy0, fy1 - fy0, keep_set=keep_set)
     if not sorted_tups:
         return fsn, fan, None, {}
@@ -3517,7 +3571,7 @@ def _lift_uma_forehead_bangs(sk, atts, page_np, ref_match_dist, existing_names, 
                 while nsn in existing_names:
                     nsn += '_'
                 existing_names.add(nsn)
-                latt = copy.deepcopy(att)
+                latt = _jcopy(att)
                 _compact_mesh_att(att, stay_tups)
                 _compact_mesh_att(latt, lift_tups)
                 atts[nsn] = {nsn: latt}
@@ -3717,7 +3771,7 @@ def clean_uma_spine(sk, page_img, ref_img, meta):
                 while new_sn in existing_names:
                     new_sn += '_'
                 existing_names.add(new_sn)
-                new_att = copy.deepcopy(att)
+                new_att = _jcopy(att)
                 _compact_mesh_att(new_att, lift_tris)
                 atts[new_sn] = {new_sn: new_att}
                 front_slots.append(dict(s, name=new_sn, attachment=new_sn))
@@ -3753,7 +3807,7 @@ def clean_uma_spine(sk, page_img, ref_img, meta):
                 while new_sn in existing_names:
                     new_sn += '_'
                 existing_names.add(new_sn)
-                new_att = copy.deepcopy(att)
+                new_att = _jcopy(att)
                 _compact_mesh_att(new_att, hidden_tris)
                 atts[new_sn] = {new_sn: new_att}
                 back_slots.append(dict(s, name=new_sn, attachment=new_sn))
@@ -4442,7 +4496,7 @@ def _merge_spine(sv1, sk, bx0, by0, w, h):
     if base_an:
         for an in emote_like:
             if an in anims and an not in sk['animations']:
-                na = copy.deepcopy(anims[base_an])
+                na = _jcopy(anims[base_an])
                 for k in ('events',):
                     if k in anims[an]:
                         na[k] = anims[an][k]
@@ -5019,7 +5073,7 @@ def static_cutin(skel, img, atlas_text, wide_bg=False, center=None, cutin_scale=
         if not (ev_tl and any(k_.get('name') for k_ in ev_tl)):
             continue
         # build_skeleton 对同源动作可能是浅拷贝引用，拆成独立副本以免 a*/b* 互相覆盖
-        a = copy.deepcopy(a)
+        a = _jcopy(a)
         anims[an_name] = a
         dur = max((float(k_.get('time', 0.0)) for k_ in ev_tl), default=3.1333)
         tin = min(0.20, dur * 0.15)
@@ -5319,7 +5373,7 @@ def graft_fx(d, fx, wb_img, img, atlas_text, prefix='wbfx', max_h=8192):
                     'type': 'mesh', 'path': f'{prefix}_r{att_rect[ai]}', 'uvs': rel, 'triangles': at['tri'], 'vertices': verts}
     # 3) 动作：用到的二代进化动作里加特效的逐帧关键帧（各个动作先拆开，一代多个二代动作可能共用一个动画对象）
     for name, fa in use.items():
-        an = anims[name] = _copy.deepcopy(anims[name])
+        an = anims[name] = _jcopy(anims[name])
         fps, n, dur = fa['fps'], fa['n'], fa['dur']
         times = [round(min(dur, f / fps), 4) for f in range(n)]
         for si_s, tr in fa['tracks'].items():
@@ -5520,7 +5574,7 @@ def merge_bg(d, bg38, s, ox, oy, src_of):
         if not n.startswith('10_extra'):
             continue
         ba = banims.get(src_of.get(n) or '') or {}
-        an = d['animations'][n] = copy.deepcopy(an)
+        an = d['animations'][n] = _jcopy(an)
         if ba.get('bones'):
             an.setdefault('bones', {}).update(tl_bone(ba['bones']))
         if ba.get('slots'):
@@ -5686,21 +5740,20 @@ def classic_pfx(leader, place, anim_names, cutin_box=None):
 
 
 def _anim_duration(a):
-    """JSON 动画里最大的时间点（秒）。"""
+    """JSON 动画里最大的时间点（秒）。循环代替递归、只往字典和列表里钻（2026-12-11 提速，结果不变）。"""
     best = 0.0
-
-    def walk(x):
-        nonlocal best
+    stack = [a]
+    while stack:
+        x = stack.pop()
         if isinstance(x, dict):
             t = x.get('time')
             if isinstance(t, (int, float)):
-                best = max(best, float(t))
-            for v in x.values():
-                walk(v)
+                f = float(t)
+                if f > best:
+                    best = f
+            stack.extend(v for v in x.values() if isinstance(v, (dict, list)))
         elif isinstance(x, list):
-            for v in x:
-                walk(v)
-    walk(a)
+            stack.extend(v for v in x if isinstance(v, (dict, list)))
     return best
 
 
@@ -5732,7 +5785,7 @@ def inject_wb_events(skel, wb_skel, zero_evo=False, evo_keys=None):
         a = anims[an]
         t_cls = t_old.get(id(a))
         if id(a) in seen:
-            a = anims[an] = copy.deepcopy(a)
+            a = anims[an] = _jcopy(a)
         seen.add(id(a))
         a.pop('events', None)
         # 进化后版本（N_evol，2026-12-08）播的是同一句二代语音：按原名找事件
@@ -5812,13 +5865,13 @@ def _full_rect_sprite(tt):
     for i, (x, y) in enumerate(((x0, y1), (x1, y1), (x0, y0), (x1, y0))):
         off = starts[p['stream']] + i * strides[p['stream']] + p['offset']
         struct.pack_into('<3f' if p['dimension'] >= 3 else '<2f', raw, off, *((x, y, 0.0) if p['dimension'] >= 3 else (x, y)))
-    out = copy.deepcopy(tt)
+    out = _jcopy(tt)
     ro = out['m_RD']
     ro['m_VertexData']['m_VertexCount'] = n
     ro['m_VertexData']['m_DataSize'] = bytes(raw) if isinstance(vd['m_DataSize'], (bytes, bytearray)) else list(raw)
     ib = struct.pack('<6H', 0, 1, 2, 2, 1, 3)
     ro['m_IndexBuffer'] = ib if isinstance(rd['m_IndexBuffer'], (bytes, bytearray)) else list(ib)
-    sm = copy.deepcopy(rd['m_SubMeshes'][0])
+    sm = _jcopy(rd['m_SubMeshes'][0])
     sm.update(firstByte=0, indexCount=6, topology=0, baseVertex=0, firstVertex=0, vertexCount=n)
     if 'localAABB' in sm:
         sm['localAABB'] = {'m_Center': {'x': (x0 + x1) / 2, 'y': (y0 + y1) / 2, 'z': 0.0},
