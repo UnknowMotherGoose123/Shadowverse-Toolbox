@@ -20,7 +20,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = os.path.join(ROOT, 'svwb_skinswap')
 BIG = ['native/xxclaw.dll', 'data/wb_fx.zip', 'data/classic_bg.zip', 'data/classic_pfx.zip', 'data/classic_frames.zip']
 SKIP_DIRS = {'__pycache__'}
-SKIP_FILES = {'data/classic_idle.zip', '_build.py'}         # 不随工具分发（放在 exe 旁边）
+# 不随工具分发：赛马娘动画放在 exe 旁边；联动风格数据包（26 MB）2.5.4 起在发布页单独附一份，用户点按钮才下载（xstyle.py）
+SKIP_FILES = {'data/classic_idle.zip', 'data/xstyles.zip', '_build.py'}
 
 
 def build_number():

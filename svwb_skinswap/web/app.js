@@ -170,6 +170,7 @@ function onState(st) {
   renderSideCounts(st);
   renderRightPanel(st);
   renderTask(st.task);
+  renderXPack(st);
 
   if (st.logSeq !== S.logSeq) loadLogs();
 
@@ -178,7 +179,8 @@ function onState(st) {
     else if (st.result.seq !== S.resultSeq) {
       S.resultSeq = st.result.seq;
       const r = st.result;
-      const nm = { revert: '还原', restore: '恢复', apply: '替换', update: '更新', intlkey: '获取口令' }[r.kind] || '操作';
+      const nm = { revert: '还原', restore: '恢复', apply: '替换', update: '更新', intlkey: '获取口令', xstyles: '下载联动风格数据包' }[r.kind] || '操作';
+      if (r.ok && r.kind === 'xstyles') reloadStyleCards();
       if (r.ok && r.kind === 'update' && r.restart) showRestarting(r.version);
       else if (r.ok) toast('ok', `${nm}完成`, r.summary + (r.kind === 'apply' ? '。启动游戏即可看到效果。' : ''), 7000);
       else toast('err', `${nm}失败`, r.summary, 9000);
@@ -1412,6 +1414,34 @@ async function openStyles() {
   }
   renderStyles();
   softFocus($('#styleSearch'));
+}
+
+/* 联动风格数据包（哥斯拉、王者基多拉）：2.5.4 起不随工具分发，GitHub 发布页单独附一份，这里点按钮才下载（手机版不提供） */
+function renderXPack(st) {
+  const bar = $('#xpackBar');
+  if (!bar) return;
+  const x = st.xstylePack || {};
+  bar.hidden = !x.supported || !!x.have;
+  if (bar.hidden) return;
+  const busy = st.task && st.task.kind === 'xstyles';
+  $('#xpackText').innerHTML = (x.waiting
+    ? `<b>你选过 ${x.waiting} 张卡的联动风格，下载数据包后才会生效。</b>`
+    : '') + '国际服联动风格（哥斯拉、王者基多拉）需要另外下载数据包（约 26 MB），不下载也不影响其它风格。';
+  const btn = $('#xpackBtn');
+  btn.disabled = !!st.task;
+  btn.textContent = busy ? '正在下载…' : '下载联动风格数据包';
+}
+
+async function downloadXPack() {
+  try { onState(await api('/api/xstyles_download', {})); } catch (e) { fail(e); }
+}
+
+async function reloadStyleCards() {
+  // 数据包下好后风格列表要多出联动风格：重新读，已选的不动
+  S.styleCards = null;
+  if (S.tab !== 'style') return;
+  try { S.styleCards = (await api('/api/card_styles')).cards; } catch (e) { fail(e); return; }
+  renderStyles();
 }
 
 function renderStyles() {
@@ -3885,6 +3915,7 @@ function bind() {
   $('#fps120').addEventListener('change', onFpsToggle);
   $('#btnIntlKey').addEventListener('click', openIntl);
   $('#intlNo').addEventListener('click', closeIntl);
+  $('#xpackBtn').addEventListener('click', downloadXPack);
   $('#intlYes').addEventListener('click', doIntlKey);
   $('#autoRescan').addEventListener('change', async (e) => {
     const on = e.target.checked;

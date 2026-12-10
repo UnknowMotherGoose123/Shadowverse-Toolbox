@@ -331,6 +331,41 @@ def download_exe(info, dest, user_agent, progress=None):
         raise UpdateError(f'下载失败（{ex.args[0]}），请重试或打开更新页面手动下载')
 
 
+MAX_XSTYLES = 200 << 20                     # 联动风格数据包最大 200MB（现在约 26MB）
+
+
+def find_xstyles(user_agent, name='Shadowverse-Toolbox-xstyles.zip'):
+    """在最近的发布里找联动风格数据包附件（2.5.4 起每个版本都附一份，取最新的）。
+    返回 {'download', 'name', 'size', 'sha256', 'tag'}；没有就抛 UpdateError。"""
+    try:
+        rels = _json_get(_API_LIST, user_agent)
+    except UpdateError as ex:
+        raise UpdateError(f'连不上 GitHub（{ex.args[0]}）')
+    for d in rels if isinstance(rels, list) else []:
+        if d.get('draft'):
+            continue
+        for a in d.get('assets') or []:
+            if str(a.get('name') or '').lower() == name.lower():
+                digest = str(a.get('digest') or '')
+                return {'download': a.get('browser_download_url'), 'name': a.get('name'), 'size': a.get('size') or 0,
+                        'sha256': digest[7:].lower() if digest.lower().startswith('sha256:') else '',
+                        'tag': d.get('tag_name') or ''}
+    raise UpdateError('GitHub 发布页上还没有联动风格数据包')
+
+
+def download_xstyles(info, dest, user_agent, progress=None):
+    """下载 find_xstyles() 找到的数据包，校验大小和 SHA-256（GitHub 给的校验值）。"""
+    url = str(info.get('download') or '')
+    if not (url.lower().endswith('.zip') and url.startswith(DOWNLOAD_PREFIX)):
+        raise UpdateError('数据包地址不对')
+    if not info.get('sha256'):
+        raise UpdateError('数据包没有校验值，不能下载')
+    try:
+        return _download_one(url, info, dest, user_agent, progress, limit=MAX_XSTYLES, check_exe=False)
+    except UpdateError as ex:
+        raise UpdateError(f'下载联动风格数据包失败（{ex.args[0]}）')
+
+
 def download_patch(info, dest, user_agent, progress=None):
     """下载热更新包（check() 结果里的 info['patch']），校验大小和 SHA-256（必须有 GitHub 给的校验值）。"""
     p = info.get('patch') or {}

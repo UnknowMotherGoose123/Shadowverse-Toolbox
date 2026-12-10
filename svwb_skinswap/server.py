@@ -27,6 +27,7 @@ from . import thirdmod
 from . import stage as stagemod
 from . import gamefs
 from . import hotpatch
+from . import xstyle
 
 
 def _exe_stamp():
@@ -170,6 +171,7 @@ def _is_classic_patch(meta, n_leaders):
 class Backend:
     def __init__(self, data_dir, demo=False):
         self.data_dir = data_dir
+        xstyle.set_data_dir(data_dir)           # 下载的联动风格数据包放在数据目录（2.5.4 起不随工具分发）
         self.cfg_path = os.path.join(data_dir, 'config.json')
         self.cache_dir = os.path.join(data_dir, 'cache')
         self.demo = demo
@@ -593,6 +595,7 @@ class Backend:
                 'cardQuietApplied': self._card_quiet_applied(),
                 'cardStyle': {str(k): v for k, v in self._card_style().items()},
                 'cardStyleApplied': {str(k): v for k, v in self._card_style_applied().items()},
+                'xstylePack': self.xstyle_pack_state(),
                 'homeSwaps': [{'target': a, 'source': b} for a, b in self._home_pairs()],
                 'homeApplied': [{'target': a, 'source': b} for a, b in self._home_applied()],
                 'sleeves': [{'target': a, 'source': b} for a, b in self._sleeve_pairs()],
@@ -3194,6 +3197,44 @@ class Backend:
     def is_phone(self):
         return False                            # 手机版（svapp.py）改成 True
 
+    def xstyle_pack_state(self):
+        """卡牌风格页的「联动风格数据包」：supported 手机版为假（不提供联动风格）；have 有能用的数据包；
+        source download/bundled；waiting 选了联动风格但没有数据包、暂时不生效的卡数。"""
+        if self.is_phone():
+            return {'supported': False, 'have': False, 'source': '', 'waiting': 0}
+        have = xstyle.available()
+        waiting = 0 if have else sum(1 for v in self._card_style().values() if xstyle.looks_like_xstyle(v))
+        return {'supported': True, 'have': have, 'source': xstyle.source(), 'waiting': waiting}
+
+    def download_xstyles(self):
+        """卡牌风格页「下载联动风格数据包」：在 GitHub 最新发布里找附件 → 下载到数据目录 → 校验 → 换上。"""
+        if self.is_phone():
+            raise ApiError('手机版暂不提供联动风格')
+
+        def prog(done, total):
+            mb = done / 1048576
+            self._progress(done, total, f'{mb:.1f} / {total / 1048576:.1f} MB' if total else f'{mb:.1f} MB')
+
+        def fn():
+            ua = f'Shadowverse-Toolbox/{VERSION}'
+            self._progress(0, 0, '正在查找数据包…')
+            info = updates.find_xstyles(ua, xstyle.ASSET_NAME)
+            self.log(f'开始下载联动风格数据包（{info["tag"]}，{(info.get("size") or 0) / 1048576:.1f} MB）', 'info')
+            tmp = os.path.join(self.data_dir, xstyle.ZIP_NAME + '.download')
+            updates.download_xstyles(info, tmp, ua, prog)
+            try:
+                n = xstyle.install(tmp)
+            except ValueError as ex:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise ApiError(f'数据包不对：{ex}')
+            self.log(f'联动风格数据包已下载（{n} 个风格），在卡牌风格页选择后点「一键替换」生效', 'ok')
+            return f'已下载 {n} 个联动风格，选好后点「一键替换」生效', {}
+
+        return self._start_task('xstyles', '下载联动风格数据包', fn)
+
     def update_mode(self):
         """这次更新怎么装：'patch'（只下载热更新包，几 MB）/ 'full'（下载完整 exe）/ ''。"""
         info = self.app_update or {}
@@ -3694,6 +3735,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.set_mods_plan(body.get('items')))
             if path == '/api/mods/act':
                 return self._json(b.mod_action(body))
+            if path == '/api/xstyles_download':
+                return self._json(b.download_xstyles())
             if path == '/api/card_style':
                 return self._json(b.set_card_style(body.get('styles'), body.get('keepVoice'), body.get('voice'),
                                                    body.get('goldCards')))
