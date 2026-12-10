@@ -219,6 +219,54 @@ def _images(lines, backend):
         lines.append(f'测试本身出错：{ex!r}')
 
 
+XSTYLE_FOIL = ('Card/Materials/109241210_M', 'Card/Materials/109241211_M',
+               'Card/Materials/108041110_M', 'Card/Materials/108041111_M')
+
+
+def _xstyle_foil(lines, backend):
+    """联动风格闪卡（王者基多拉、哥斯拉）的卡面主图引用：材质里的 _MainTex 指向哪个包、第几个对象，和依赖表里的
+    卡图包实际的 CAB、贴图编号对不对得上（2026-12-10：手机上闪卡卡面全黑，电脑上模拟不出手机包的差别）。"""
+    _section(lines, '联动风格闪卡（卡面主图引用）')
+    sw = getattr(backend, 'sw', None)
+    if sw is None:
+        lines.append('游戏目录没有载入，跳过')
+        return
+    import UnityPy
+    from svwb_skinswap import gamefs
+    from svwb_skinswap.crypto import xor_file
+    from svwb_skinswap.texfit import _main_file, _cab_of
+    rows, deps = sw._rows(), sw._deps()
+
+    def load(name):
+        r = rows[name]
+        raw = gamefs.FS.read(sw._path(r['h']))
+        return raw, UnityPy.load(xor_file(raw, r['e']))
+    for n in XSTYLE_FOIL:
+        if n not in rows:
+            lines.append(f'{n}：索引里没有')
+            continue
+        try:
+            raw, env = load(n)
+            m = _main_file(env.file)
+            mat = next(o.read_typetree() for o in env.objects if o.type.name == 'Material')
+            mt = dict(mat['m_SavedProperties']['m_TexEnvs']).get('_MainTex', {}).get('m_Texture', {})
+            fid, pid = mt.get('m_FileID') or 0, mt.get('m_PathID')
+            cab = _cab_of(m.externals[fid - 1].path) if 0 < fid <= len(m.externals) else ('包内' if pid else '空')
+            nt = sum(1 for o in env.objects if o.type.name == 'Texture2D')
+            plat = getattr(m, '_m_target_platform', None)
+            lines.append(f'{n}：{len(raw) // 1024} KB，平台 {plat}，包内贴图 {nt} 张，主图 → {cab} 对象 {pid}')
+            for d in deps.get(n, ()):
+                if 'Card/Textures/' not in d or d not in rows:
+                    continue
+                _r, te = load(d)
+                tf = _main_file(te.file)
+                ids = [k for k, o in tf.objects.items() if o.type.name == 'Texture2D']
+                ok = tf.name.lower() == str(cab).lower() and pid in ids
+                lines.append(f'   卡图包 {d.split("/")[-1]}：{tf.name}，贴图 {ids} → {"对得上" if ok else "对不上"}')
+        except Exception as ex:
+            lines.append(f'{n}：读取出错 {ex!r}')
+
+
 def _image_kinds(lines, backend):
     """界面上所有预览图都走 /img/<种类>/<编号>：每种挑一个实际存在的资源，
     先在工具内部导出一次（看导出这步的报错），再经 App 自己的网页服务请求一次（看界面能不能拿到）。"""
@@ -327,6 +375,7 @@ def report(backend=None):
                lambda: _fps_tool(lines, backend),
                lambda: _images(lines, backend),
                lambda: _image_kinds(lines, backend),
+               lambda: _xstyle_foil(lines, backend),
                lambda: _game_dirs(lines, backend),
                lambda: _system(lines, pkgs),
                lambda: _logs(lines, backend)):

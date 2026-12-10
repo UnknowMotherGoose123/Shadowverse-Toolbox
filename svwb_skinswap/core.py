@@ -4812,27 +4812,39 @@ class SkinSwapper:
             report.append(f'卡牌风格：{n_fix} 个闪卡材质的卡面主图已对上卡图包里的贴图')
 
     def _xstyle_fix_tex_refs(self, files, rows):
-        """联动风格的闪卡材质里，卡面主图（_MainTex 等）引用的是卡图包（Card/Textures/…），包名对得上，但「包里第几个对象」
-        还是国际服那张卡图的编号，国服的卡图包里没有这个对象 → 主图是空的，卡面一片白、只剩粒子（2026-12-09 用户截图：
-        对手的闪卡王者基多拉纯白；哥斯拉闪卡、进化后的闪卡同样）。手机版的卡图包以手机原包为底，编号又不一样，所以按
-        这次实际要写进游戏的卡图包来对：引用的对象在包里找不到、而包里只有一张贴图时，改指向它。返回改了几个材质。"""
+        """联动风格的闪卡材质：卡面主图（_MainTex）要指到这张卡的卡图包里实际的贴图。
+        ① 包对上了、对象编号还是国际服那张卡图的（国服包里没有这个对象）→ 卡面纯白（2026-12-09 电脑截图）；
+        ② 手机版：材质是从电脑版转过来的，引用的是电脑版卡图包的 CAB，手机的卡图包 CAB 不一样 → 包都找不到，卡面全黑
+           （2026-12-10 手机截图，装了①的修复还是黑：之前的模拟拿电脑包当手机原包，CAB 一样，没测出来）。
+        所以不靠 CAB 认包：按材质的依赖表找卡图包（Card/Textures/…，没有就不动），主图引用对不上它时，「哪个包」和
+        「第几个对象」都改到它上面。卡图包的内容用这次要写进游戏的版本，没写的读游戏里现有的。返回改了几个材质。"""
         from .texfit import _main_file, _cab_of
-        tex = {}
-        for h, (na, enc) in list(files.items()):
-            if '/Card/Textures/' not in na or na not in rows:
-                continue
-            try:
-                plain = xor_file(enc, rows[na]['e'])
-                ids = [o.path_id for o in UnityPy.load(plain).objects if o.type.name == 'Texture2D']
-                for c in bundle_cabs(plain):
-                    tex[c.lower()] = ids
-            except Exception:
-                continue
-        if not tex:
-            return 0
+        import copy as _copy
+        deps = self._deps()
+        by_name = {na: h for h, (na, _e) in files.items()}
+        cache = {}
+
+        def tex_bundle(name):
+            """(主文件名 CAB-…, [贴图对象编号])；读不出返回 None。"""
+            if name not in cache:
+                res = None
+                try:
+                    plain = (xor_file(files[by_name[name]][1], rows[name]['e']) if name in by_name
+                             else self._read_orig(rows[name]))
+                    mf = _main_file(UnityPy.load(plain).file)
+                    res = (mf.name, [pid for pid, o in mf.objects.items() if o.type.name == 'Texture2D'])
+                except Exception:
+                    pass
+                cache[name] = res
+            return cache[name]
+
         fixed = 0
         for h, (na, enc) in list(files.items()):
             if not na.startswith(('Card/Materials/', 'Card/MaterialsLow/')) or na not in rows:
+                continue
+            texs = [(d, tex_bundle(d)) for d in deps.get(na, ()) if 'Card/Textures/' in d and d in rows]
+            texs = [(d, b) for d, b in texs if b and b[1]]
+            if not texs:
                 continue
             row = rows[na]
             try:
@@ -4844,14 +4856,36 @@ class SkinSwapper:
                         continue
                     tt = o.read_typetree()
                     hit = False
-                    for _k, v in tt['m_SavedProperties']['m_TexEnvs']:
+                    for k, v in tt['m_SavedProperties']['m_TexEnvs']:
+                        if k != '_MainTex':
+                            continue
                         t = v['m_Texture']
                         fid = t.get('m_FileID') or 0
-                        if 0 < fid <= len(m.externals):
-                            ids = tex.get(_cab_of(m.externals[fid - 1].path).lower())
-                            if ids and t['m_PathID'] not in ids and len(ids) == 1:
-                                t['m_PathID'] = ids[0]
-                                hit = True
+                        if not (0 < fid <= len(m.externals)) or not t.get('m_PathID'):
+                            continue
+                        cab = _cab_of(m.externals[fid - 1].path).lower()
+                        same = [b for _d, b in texs if b[0].lower() == cab]
+                        if same:
+                            target = same[0]
+                        elif len(texs) == 1:
+                            target = texs[0][1]
+                        else:
+                            continue
+                        tcab, ids = target
+                        if tcab.lower() != cab:
+                            # 指向目标卡图包的外部引用：已有就用，没有就加一条
+                            path = f'archive:/{tcab}/{tcab}'
+                            idx = next((i + 1 for i, e in enumerate(m.externals) if _cab_of(e.path).lower() == tcab.lower()), 0)
+                            if not idx:
+                                ne = _copy.copy(m.externals[fid - 1])
+                                ne.path = path
+                                m.externals.append(ne)
+                                idx = len(m.externals)
+                            t['m_FileID'] = idx
+                            hit = True
+                        if t['m_PathID'] not in ids and len(ids) == 1:
+                            t['m_PathID'] = ids[0]
+                            hit = True
                     if hit:
                         o.save_typetree(tt)
                         changed = True
