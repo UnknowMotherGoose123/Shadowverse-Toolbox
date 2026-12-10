@@ -10,7 +10,7 @@ import re
 import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.10-2'     # 生成算法有变化时改这里，让结果缓存失效（12-10-2 结算失败动作播完不再定格，在最后姿势上叠加待机动作（lose_then_idle）；12-10-1 骨骼改写成和原版一样的二进制 .skel（JSON 骨骼在游戏的异步加载里会静默失败，开局「未能正常跳转」）；12-09-1 对手进化结尾已经回到待机姿势时不再定住 0.4 秒（萝拉进化完「顿一下」），只差一点网格形变时过渡 0.1 秒；12-08-9 洛拉米亚我方进化时人物右移上移（EVO_TUNE）；赛马娘进化背景改回原版进化整帧（不用 192 像素的模糊背景层）；附件区域名按 path→name→附件名取（入场立绘图集精简误删 44 位一代的表情脸，开局「未能正常跳转」）+ 写骨骼前删掉找不到区域的附件 + 有剪裁附件时打开模型的剪裁开关（洛拉米亚进化绿条）；12-08-8 区域名两端的空格去掉（洛拉米亚、光辉妖精开局立绘和战斗模型加载失败）；12-08-7 称赞/道歉照官方怀旧皮肤对到一代 3/4 号（语音、动作、字幕一起换）；12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
+ALGO_VER = 'classic-2026.12.10-3'     # 生成算法有变化时改这里，让结果缓存失效（12-10-3 结算动作首尾 0.35 秒接上待机第一帧（bridge_to_idle，进结算、胜利接循环不再跳）；12-10-2 结算失败动作播完不再定格，在最后姿势上叠加待机动作（lose_then_idle）；12-10-1 骨骼改写成和原版一样的二进制 .skel（JSON 骨骼在游戏的异步加载里会静默失败，开局「未能正常跳转」）；12-09-1 对手进化结尾已经回到待机姿势时不再定住 0.4 秒（萝拉进化完「顿一下」），只差一点网格形变时过渡 0.1 秒；12-08-9 洛拉米亚我方进化时人物右移上移（EVO_TUNE）；赛马娘进化背景改回原版进化整帧（不用 192 像素的模糊背景层）；附件区域名按 path→name→附件名取（入场立绘图集精简误删 44 位一代的表情脸，开局「未能正常跳转」）+ 写骨骼前删掉找不到区域的附件 + 有剪裁附件时打开模型的剪裁开关（洛拉米亚进化绿条）；12-08-8 区域名两端的空格去掉（洛拉米亚、光辉妖精开局立绘和战斗模型加载失败）；12-08-7 称赞/道歉照官方怀旧皮肤对到一代 3/4 号（语音、动作、字幕一起换）；12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -700,6 +700,13 @@ def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None
             out[n] = lose_then_idle(src[a], src.get('idle'), d['bones'][0]['name'])
     if kind == 'class':
         add_evolved_variants(d, src, out, src_of)        # 一代「进化后立绘」（2026-12-08，只有带 z_ 动作的主战者）
+    # 结算动作首尾接上待机第一帧（游戏切结算是硬切，一代表演首尾对不上待机会跳一下，2026-12-10）
+    for n_ in list(out):
+        evo = n_.endswith(EVOLVED_SUFFIX)
+        b_ = n_[:-len(EVOLVED_SUFFIX)] if evo else n_
+        if b_ in RESULT_BRIDGE and out[n_] and src_of.get(b_) not in (None, 'idle'):
+            idl = out.get('00_idle' + EVOLVED_SUFFIX) if evo else None
+            out[n_] = bridge_to_idle(out[n_], idl or out.get('00_idle'), d.get('slots'))
     if kind == 'class' and 'idle' in src:
         d['_opp_lock'] = steady_opponent_evolve(d, out, src['idle'])
         d['_opp_tail'] = opp_tail_info(d, out)          # 要在并进背景、特效之前记（它们不算人物）
@@ -1494,6 +1501,147 @@ def lose_then_idle(neg, idle, root_bone, total=LOSE_IDLE_SECONDS):
                         cur.append(nf)
             cur[-1].pop('curve', None)
     return hold_end(out, root_bone, total=end)
+
+
+RESULT_BRIDGE = ('11_result_win', '12_result_lose_loop')
+RESULT_BRIDGE_SECONDS = 0.35          # 有的一代胜利表演第一帧和待机差几百像素，0.25 秒过渡像甩过去
+
+
+def _anim_timelines(a):
+    """动作里所有时间轴（关键帧列表）。"""
+    for k, v in a.items():
+        if k in ('bones', 'slots', 'path', 'physics') and isinstance(v, dict):
+            for x in v.values():
+                if isinstance(x, dict):
+                    for keys in x.values():
+                        if isinstance(keys, list):
+                            yield keys
+                elif isinstance(x, list):
+                    yield x
+        elif k in ('ik', 'transform') and isinstance(v, dict):
+            for keys in v.values():
+                if isinstance(keys, list):
+                    yield keys
+        elif k in ('attachments', 'deform') and isinstance(v, dict):
+            for sk in v.values():
+                for sl in (sk or {}).values():
+                    for at in (sl or {}).values():
+                        if isinstance(at, dict):
+                            for keys in at.values():
+                                if isinstance(keys, list):
+                                    yield keys
+                        elif isinstance(at, list):
+                            yield at
+        elif k in ('drawOrder', 'draworder', 'events') and isinstance(v, list):
+            yield v
+
+
+def _first0(keys):
+    """时间轴在 0 秒的那一帧（没有就 None）。"""
+    return keys[0] if keys and float(keys[0].get('time', 0)) <= 1e-6 else None
+
+
+def bridge_to_idle(anim, idle, slots, d=RESULT_BRIDGE_SECONDS):
+    """结算动作（11_result_win、12_result_lose_loop）首尾接上待机第一帧的姿势（2026-12-10 用户：「让一代的主战结算
+    跟二代主战一样，不要有卡动画的问题」）。游戏切结算动作是硬切（PlayResultMotion/PlayWinLoopMotion 过渡时间传 0）：
+    二代的结算动作首尾本来就是待机姿势，切换看不出来；一代的胜利/失败表演首尾和待机对不上，切进结算、胜利表演播完
+    切到胜利循环（= 待机）时人物会跳一下（12-09 采样：骨骼差 26～32 像素、表情图直接换掉）。
+    做法：整个动作往后挪 d 秒，开头 d 秒从待机第一帧过渡到表演第一帧，结尾再用 d 秒过渡回待机第一帧。
+    这样进入时和二代一样只差「待机当前时刻和第一帧」那一点，胜利表演接胜利循环、失败循环回到开头都对得上。
+    骨骼数值、插槽颜色、网格形变插值；换图在过渡中点切换；绘制顺序在开头/结尾切；事件、约束只跟着挪。
+    anim、idle 都不改（可能和别的动作名共用同一个 dict）。"""
+    if not anim or not idle:
+        return anim
+    out = copy.deepcopy(anim)
+    setup_att = {s_.get('name'): s_.get('attachment') for s_ in slots or [] if s_.get('name')}
+    setup_col = {s_.get('name'): s_.get('color', 'ffffffff') for s_ in slots or [] if s_.get('name')}
+    work = []          # (时间轴列表, 待机第一帧的值 {键: 值}, 换图?)
+
+    def ensure(container, key, default_frame):
+        cur = container.get(key)
+        if not cur:
+            cur = container[key] = [dict(default_frame, time=0)]
+        elif float(cur[0].get('time', 0)) > 1e-6:
+            cur.insert(0, dict(default_frame, time=0))     # 第一帧之前 Spine 用初始值，补成显式的一帧，挪动后语义不变
+        return cur
+    # 骨骼
+    ob = out.setdefault('bones', {})
+    ib = idle.get('bones') or {}
+    for bone in set(ob) | set(ib):
+        for tl in set((ob.get(bone) or {})) | set((ib.get(bone) or {})):
+            names = _ADD_TL.get(tl) or _MUL_TL.get(tl)
+            if not names:
+                continue
+            dflt = 1.0 if tl in _MUL_TL else 0.0
+            f0 = _first0((ib.get(bone) or {}).get(tl) or [])
+            v0 = {nm: float(f0.get(nm, dflt)) if f0 else dflt for nm in names}
+            cur = ensure(ob.setdefault(bone, {}), tl, {nm: dflt for nm in names})
+            work.append((cur, v0, False))
+    # 插槽：换图、颜色
+    os_ = out.setdefault('slots', {})
+    is_ = idle.get('slots') or {}
+    for slot in set(os_) | set(is_):
+        o_tl, i_tl = os_.get(slot) or {}, is_.get(slot) or {}
+        if 'attachment' in o_tl or 'attachment' in i_tl:
+            f0 = _first0(i_tl.get('attachment') or [])
+            a0 = f0.get('name') if f0 else setup_att.get(slot)
+            cur = ensure(os_.setdefault(slot, {}), 'attachment', {'name': setup_att.get(slot)})
+            work.append((cur, {'name': a0}, True))
+        if 'rgba' in o_tl or 'rgba' in i_tl:
+            f0 = _first0(i_tl.get('rgba') or [])
+            c0 = f0.get('color', 'ffffffff') if f0 else setup_col.get(slot, 'ffffffff')
+            cur = ensure(os_.setdefault(slot, {}), 'rgba', {'color': setup_col.get(slot, 'ffffffff')})
+            work.append((cur, {'color': c0}, False))
+    # 网格形变
+    oa = out.setdefault('attachments', {})
+    ia = idle.get('attachments') or {}
+    for sk in set(oa) | set(ia):
+        for sl in set(oa.get(sk) or {}) | set(ia.get(sk) or {}):
+            for at in set((oa.get(sk) or {}).get(sl) or {}) | set((ia.get(sk) or {}).get(sl) or {}):
+                o_at = ((oa.get(sk) or {}).get(sl) or {}).get(at)
+                i_at = ((ia.get(sk) or {}).get(sl) or {}).get(at)
+                if not (isinstance(o_at, (dict, type(None))) and isinstance(i_at, (dict, type(None)))):
+                    continue
+                if 'deform' not in (o_at or {}) and 'deform' not in (i_at or {}):
+                    continue
+                f0 = _first0((i_at or {}).get('deform') or [])
+                v0 = {k: copy.deepcopy(v) for k, v in (f0 or {}).items() if k in ('offset', 'vertices')}
+                holder = oa.setdefault(sk, {}).setdefault(sl, {}).setdefault(at, {})
+                cur = ensure(holder, 'deform', {})
+                work.append((cur, v0, 'deform'))
+    # 绘制顺序
+    i_do = _first0(idle.get('drawOrder') or [])
+    if out.get('drawOrder') or i_do:
+        if not out.get('drawOrder'):
+            out['drawOrder'] = [{'time': 0}]
+        elif float(out['drawOrder'][0].get('time', 0)) > 1e-6:
+            out['drawOrder'].insert(0, {'time': 0})
+        work.append((out['drawOrder'], {'offsets': copy.deepcopy(i_do['offsets'])} if i_do and i_do.get('offsets') else {},
+                     'order'))
+    # 整体往后挪 d 秒
+    for keys in _anim_timelines(out):
+        for k in keys:
+            k['time'] = round(float(k.get('time', 0)) + d, 5)
+            c = k.get('curve')
+            if isinstance(c, list):
+                for i in range(0, len(c) - 3, 4):
+                    c[i] = round(c[i] + d, 5)
+                    c[i + 2] = round(c[i + 2] + d, 5)
+    T = _anim_duration(out)
+    te = round(T + d, 5)
+    for cur, v0, kind in work:
+        first = cur[0]                                  # 挪动后在 d 秒的表演第一帧
+        if kind is True:                                # 换图：过渡中点切换
+            cur.insert(0, dict(v0, time=0))
+            cur.insert(1, {k: v for k, v in first.items() if k != 'curve'} | {'time': round(d / 2, 5)})
+        else:                                           # 数值 / 形变 / 绘制顺序：从待机第一帧过渡（线性）
+            cur.insert(0, dict(v0, time=0))
+        last = cur[-1]
+        last.pop('curve', None)
+        if float(last.get('time', 0)) < T - 1e-6:
+            cur.append({k: v for k, v in last.items() if k != 'curve'} | {'time': T})
+        cur.append(dict(copy.deepcopy(v0), time=round(T + d / 2, 5) if kind is True else te))
+    return out                                          # 数值时间轴都在 te 有一帧，时长就是 te
 
 
 def _scale_vertices(att, s):
