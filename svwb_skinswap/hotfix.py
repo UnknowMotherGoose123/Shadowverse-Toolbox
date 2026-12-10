@@ -835,10 +835,12 @@ def _pack_method_blob(maxs, lsig, code, eh=(), init_locals=True):
     return hdr + code + pad + eh_hdr + ebody
 
 
-def _rewrite_il(a, rva, insertions, extra_stack=0):
+def _rewrite_il(a, rva, insertions, extra_stack=0, eh_before=False):
     """在指定原 IL 偏移处前插字节块，自动重算短/长分支、switch 与 EH 表，返回打包好的新方法体字节。
     insertions: {orig_off: bytes_to_insert}（不能落在任何分支或 EH 的边界内部，也不能作为分支落地目标）。
-    extra_stack：插入的代码比原来多用的求值栈深度（加到 maxstack 上）。"""
+    extra_stack：插入的代码比原来多用的求值栈深度（加到 maxstack 上）。
+    eh_before：插入点正好是某个异常块的边界（比如插在 catch 的第一条指令前）时，边界指向插入代码的开头，
+    插入的代码归到后面那个块里（默认 False：边界跟着原指令走，插入的代码会落进前一个块的末尾）。"""
     m = _parse_method_blob(a, rva)
     insns = _decode_il(m['code'])
     ins_map = dict(insertions)
@@ -903,13 +905,16 @@ def _rewrite_il(a, rva, insertions, extra_stack=0):
             out += raw_b
 
     # 重算 EH 表偏移
+    def eh_off(o):
+        return off_map[o] - (len(ins_map[o]) if eh_before and o in ins_map else 0)
+
     new_eh = []
     for fl, to, tl, ho_, hl, ft in m['eh']:
-        nto = off_map[to]
-        ntl = off_map[to + tl] - nto
-        nho = off_map[ho_]
-        nhl = off_map[ho_ + hl] - nho
-        nft = off_map[ft] if fl == 1 else ft
+        nto = eh_off(to)
+        ntl = eh_off(to + tl) - nto
+        nho = eh_off(ho_)
+        nhl = eh_off(ho_ + hl) - nho
+        nft = eh_off(ft) if fl == 1 else ft
         new_eh.append((fl, nto, ntl, nho, nhl, nft))
     return _pack_method_blob(m['maxs'] + extra_stack, m['lsig'], bytes(out), new_eh, m.get('init_locals', True))
 
@@ -1631,6 +1636,55 @@ def _diag_row(a):
     return hits[0] if len(hits) == 1 else None
 
 
+# 第二处（2026-12-09 第四次被踢）：外层记下来的只是「空引用」。真正的原因在
+# LeaderSkinSpineObject.LoadResourceAsync 里：加载 Prefabs/LeaderSkin/vs_<皮肤> → GetSkeletonDataAsync → 实例化，
+# 整段包在 catch (Exception) { pop; LeaderSkinLoadLog.WriteOnLoadFailed(logPoint); UnloadResource(); return false; } 里，
+# 返回 false 后 BattleStartCutin.LoadLeaderAssetAsync 把 _spineObject 置空又接着用 → 空引用 → 弹那个框。
+# 同样在 pop 前插 `dup; call Debug.LogError`，把立绘加载失败的真实异常（Spine 的报错会带骨骼资源名）写进 Player.log。
+DIAG2_TYPE_PREFIX = '<LoadResourceAsync>d__'
+
+
+def _any_method_tok(a, tname, mname):
+    """类型 tname（不管命名空间；本程序集里定义的或从别的程序集引用的）上名为 mname 的方法令牌：
+    MethodDef（0x06）或 MemberRef（0x0A）。找不到或不唯一返回 None。"""
+    hits = []
+    for i, (_tns, tn, ml) in enumerate(a.types):
+        if tn != tname:
+            continue
+        hi = a.types[i + 1][2] if i + 1 < len(a.types) else a.n_methods + 1
+        hits += [0x06000000 | row for row in range(ml, hi) if a.method(row)[0] == mname]
+    st, sz, n, csz = a.mr
+    rd = lambda pos, k: struct.unpack_from('<H' if k == 2 else '<I', a.raw, pos)[0]
+    for i in range(n):
+        q = st + i * sz
+        cls = rd(q, csz)
+        if cls & 7 == 1 and a.string(rd(q + csz, a.sidx)) == mname and a.typeref(cls >> 3)[1] == tname:
+            hits.append(0x0A000000 | (i + 1))
+    return hits[0] if len(hits) == 1 else None
+
+
+def _diag2_site(a):
+    """(MethodDef 行, RVA, 插入位置)：立绘加载状态机里吞异常的 pop；找不到返回 None（只打第一处）。"""
+    wolf = _any_method_tok(a, 'LeaderSkinLoadLog', 'WriteOnLoadFailed')
+    if not wolf:
+        return None
+    found = []
+    for i, (_tns, tn, ml) in enumerate(a.types):
+        if not tn.startswith(DIAG2_TYPE_PREFIX):
+            continue
+        hi = a.types[i + 1][2] if i + 1 < len(a.types) else a.n_methods + 1
+        for row in range(ml, hi):
+            nm, rva = a.method(row)
+            if nm != 'MoveNext' or not rva:
+                continue
+            ins = _decode_il(_parse_method_blob(a, rva)['code'])
+            for j in range(len(ins) - 3):
+                if (ins[j][1] == b'\x26' and ins[j + 1][1] == b'\x02' and ins[j + 2][1][0] == 0x7B
+                        and ins[j + 3][1][0] == 0x28 and struct.unpack_from('<I', ins[j + 3][1], 1)[0] == wolf):
+                    found.append((row, rva, ins[j][0]))
+    return found[0] if len(found) == 1 else None
+
+
 def _diag_bodies(a):
     """诊断补丁的新方法体：[(MethodDef 行, 原 RVA, 新方法体)]。认不出代码抛 HotfixError。"""
     hit = _diag_row(a)
@@ -1649,13 +1703,24 @@ def _diag_bodies(a):
     if len(sites) != 1:
         raise HotfixError(f'开局过场里吞异常的位置和预期不一样（找到 {len(sites)} 处，游戏代码可能更新了，或已经打过补丁）')
     blob = _rewrite_il(a, rva, {sites[0]: b'\x25\x28' + struct.pack('<I', logs[0])}, extra_stack=1)
-    return [(row, rva, blob)]
+    out = [(row, rva, blob)]
+    s2 = _diag2_site(a)
+    if s2:
+        row2, rva2, at2 = s2
+        # 插在 catch 的第一条指令（pop）前：eh_before 让 catch 从插入的 dup 开始，异常对象在栈上
+        out.append((row2, rva2, _rewrite_il(a, rva2, {at2: b'\x25\x28' + struct.pack('<I', logs[0])},
+                                            extra_stack=1, eh_before=True)))
+    return out
 
 
 def _diag_in(a, info):
-    """尾部记录里有没有诊断补丁那一条。"""
+    """尾部记录里诊断补丁的几条是不是都在（旧版只有第一处的，算没打全，下次替换会补上第二处）。"""
     hit = _diag_row(a)
-    return bool(info and hit and any(row == hit[0] for row, _o, _n in info['entries']))
+    if not (info and hit):
+        return False
+    rows = {row for row, _o, _n in info['entries']}
+    s2 = _diag2_site(a)
+    return hit[0] in rows and (not s2 or s2[0] in rows)
 
 
 # ------------------------------------------------------------------ 一代主战者「进化后立绘」
