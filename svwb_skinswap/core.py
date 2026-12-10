@@ -4805,6 +4805,65 @@ class SkinSwapper:
                 done += 1
             stats['xstyle'] = stats.get('xstyle', 0) + done
             report.append(f'卡牌风格：{cname} 写入了 {done} 个文件' + (f'；跳过 {"、".join(skipped)}' if skipped else ''))
+        n_fix = self._xstyle_fix_tex_refs(files, rows)
+        if n_fix:
+            report.append(f'卡牌风格：{n_fix} 个闪卡材质的卡面主图已对上卡图包里的贴图')
+
+    def _xstyle_fix_tex_refs(self, files, rows):
+        """联动风格的闪卡材质里，卡面主图（_MainTex 等）引用的是卡图包（Card/Textures/…），包名对得上，但「包里第几个对象」
+        还是国际服那张卡图的编号，国服的卡图包里没有这个对象 → 主图是空的，卡面一片白、只剩粒子（2026-12-09 用户截图：
+        对手的闪卡王者基多拉纯白；哥斯拉闪卡、进化后的闪卡同样）。手机版的卡图包以手机原包为底，编号又不一样，所以按
+        这次实际要写进游戏的卡图包来对：引用的对象在包里找不到、而包里只有一张贴图时，改指向它。返回改了几个材质。"""
+        from .texfit import _main_file, _cab_of
+        tex = {}
+        for h, (na, enc) in list(files.items()):
+            if '/Card/Textures/' not in na or na not in rows:
+                continue
+            try:
+                plain = xor_file(enc, rows[na]['e'])
+                ids = [o.path_id for o in UnityPy.load(plain).objects if o.type.name == 'Texture2D']
+                for c in bundle_cabs(plain):
+                    tex[c.lower()] = ids
+            except Exception:
+                continue
+        if not tex:
+            return 0
+        fixed = 0
+        for h, (na, enc) in list(files.items()):
+            if not na.startswith(('Card/Materials/', 'Card/MaterialsLow/')) or na not in rows:
+                continue
+            row = rows[na]
+            try:
+                env = UnityPy.load(xor_file(enc, row['e']))
+                m = _main_file(env.file)
+                changed = False
+                for o in env.objects:
+                    if o.type.name != 'Material':
+                        continue
+                    tt = o.read_typetree()
+                    hit = False
+                    for _k, v in tt['m_SavedProperties']['m_TexEnvs']:
+                        t = v['m_Texture']
+                        fid = t.get('m_FileID') or 0
+                        if 0 < fid <= len(m.externals):
+                            ids = tex.get(_cab_of(m.externals[fid - 1].path).lower())
+                            if ids and t['m_PathID'] not in ids and len(ids) == 1:
+                                t['m_PathID'] = ids[0]
+                                hit = True
+                    if hit:
+                        o.save_typetree(tt)
+                        changed = True
+                if not changed:
+                    continue
+                f = env.file
+                out = f.save(packer=(int(f.dataflags), int(getattr(f, '_block_info_flags', 3))))
+                out = fit_size('bundle', out, row['l'], grow=True)
+                if out is not None:
+                    files[h] = (na, xor_file(out, row['e']))
+                    fixed += 1
+            except Exception as ex:
+                print(f'[国际服风格] 校正 {na} 的卡面引用失败：{ex!r}', flush=True)
+        return fixed
 
     # CardResourceMaster 里的语音列：VoiceBankName, PlayVoice, AttackVoice, EvoAttackVoice, EvolveVoice,
     # EvolveVoiceLifetime, DestroyVoice, EvoDestroyVoice, TokenDestroyVoice, SkillVoice, EvoSkillVoice, ActVoice

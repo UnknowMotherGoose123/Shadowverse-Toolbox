@@ -5,6 +5,8 @@
   2. 平台标记和游戏原包不一样  —— 2026-12-09 手机加载电脑平台的包，卡面消失
   3. 引用了游戏不会加载的包    —— 2026-12-09 闪卡材质引用的闪卡图层贴图没加载，卡面一片白/一片黑
   4. Spine 骨骼引用了图集里没有的区域 —— 2026-12-08 洛拉米亚、44 位一代表情脸，开局弹「未能正常跳转」
+  5. Spine 资源链：图集页要有材质贴图、骨骼资源指向包里的文本和图集、JSON 版本 4.2
+  6. 材质引用的对象在被引用的包里不存在 —— 2026-12-09 联动闪卡材质的卡面主图还是国际服的对象编号，卡面纯白
 
 不改游戏目录，也不动工具的数据目录（状态、备份放在临时目录；配置只读）。
 
@@ -78,11 +80,36 @@ def backend_for(data_dir):
 
 
 class Checker:
-    def __init__(self, sw):
+    def __init__(self, sw, written=None):
         self.sw = sw
         self.rows = sw._rows()
         self.deps = sw._deps()
         self._cabs = {}
+        self.written = written or {}        # 这次替换要写进游戏的包 {资源名: 明文}：查引用时以新内容为准
+        self._ids = {}
+
+    def _data(self, name):
+        if name in self.written:
+            return self.written[name]
+        try:
+            return self.sw._read_orig(self.rows[name])
+        except Exception:
+            return None
+
+    def objects_of_cab(self, name, cab):
+        """name 这个包里 CAB 为 cab 的序列化文件里的全部对象编号（读不出返回 None）。"""
+        key = (name, cab)
+        if key not in self._ids:
+            ids = None
+            try:
+                env = UnityPy.load(self._data(name))
+                for fname, f in env.file.files.items():
+                    if fname.lower() == cab and hasattr(f, 'objects'):
+                        ids = set(f.objects.keys())
+            except Exception:
+                pass
+            self._ids[key] = ids
+        return self._ids[key]
 
     def cabs(self, name):
         if name not in self._cabs:
@@ -132,7 +159,28 @@ class Checker:
         # 3. 外部引用都要能加载到
         own = {c.lower() for c in env.file.files.keys()}
         ok = own | self.loaded_with(name)
-        ext = {_cab_of(e.path).lower() for e in m.externals}
+        # 只算真正被对象引用的外部文件（并入共享包以后，引用表里会留下没人用的旧条目，游戏不会去加载它们）
+        used_fids = set()
+
+        def walk(x):
+            if isinstance(x, dict):
+                if 'm_FileID' in x and 'm_PathID' in x:
+                    if x['m_FileID'] and x['m_PathID']:
+                        used_fids.add(x['m_FileID'])
+                    return
+                for v in x.values():
+                    walk(v)
+            elif isinstance(x, list):
+                for v in x:
+                    walk(v)
+        for o in objs:
+            if o.type.name in ('Texture2D', 'TextAsset', 'AudioClip', 'Mesh'):
+                continue
+            try:
+                walk(o.read_typetree())
+            except Exception:
+                pass
+        ext = {_cab_of(m.externals[i - 1].path).lower() for i in used_fids if 0 < i <= len(m.externals)}
         miss = sorted(c for c in ext - ok if c.startswith('cab-') and not c.startswith(ALWAYS_LOADED))
         if miss:
             probs.append(f'引用了 {len(miss)} 个游戏不会随它加载的包（贴图/材质会缺）：{", ".join(miss[:4])}'
@@ -184,6 +232,39 @@ class Checker:
                     probs.append(f'{nm}：骨骼资源没有骨骼文本')
                 if not tt['atlasAssets'] or any(local(x) is None for x in tt['atlasAssets']):
                     probs.append(f'{nm}：骨骼资源的图集资源不在包里')
+
+        # 6. 材质引用的外部对象要真的存在（按这次写进游戏的新内容查）
+        dep_names = set()
+        todo = [name]
+        while todo:
+            n_ = todo.pop()
+            for d in self.deps.get(n_, ()):
+                if d in self.rows and d not in dep_names:
+                    dep_names.add(d)
+                    todo.append(d)
+        cab_owner = {}
+        for d in dep_names:
+            for c in self.cabs(d):
+                cab_owner[c] = d
+        for o in objs:
+            if o.type.name != 'Material':
+                continue
+            try:
+                tt = o.read_typetree()
+            except Exception:
+                continue
+            for k_, v_ in tt['m_SavedProperties']['m_TexEnvs']:
+                t_ = v_['m_Texture']
+                fid = t_.get('m_FileID') or 0
+                if not (0 < fid <= len(m.externals)) or not t_.get('m_PathID'):
+                    continue
+                cab = _cab_of(m.externals[fid - 1].path).lower()
+                owner = cab_owner.get(cab)
+                if not owner:
+                    continue
+                ids = self.objects_of_cab(owner, cab)
+                if ids is not None and t_['m_PathID'] not in ids:
+                    probs.append(f'材质 {tt.get("m_Name")} 的 {k_} 引用的对象在 {owner} 里不存在（显示成一片白）')
 
         # 4. Spine：JSON 骨骼引用的区域都要在图集里
         texts = {}
@@ -242,6 +323,14 @@ def main():
             print('  替换报告：', line.strip()[:160])
     ck = Checker(sw)
     byh = {r['h']: n for n, r in ck.rows.items()}
+    written = {}
+    for op, path, data in wrote:
+        nm_ = byh.get(os.path.basename(path)) if data is not None else None
+        if nm_:
+            p_ = xor_file(data, ck.rows[nm_]['e'])
+            if p_.startswith(b'UnityFS'):
+                written[nm_] = p_
+    ck.written = written
     n_ok = n_bad = n_skip = 0
     for op, path, data in wrote:
         if data is None:
