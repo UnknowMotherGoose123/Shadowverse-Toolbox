@@ -57,6 +57,15 @@ def _basic(lines, backend):
         B = jclass('android.os.Build')
         V = jclass('android.os.Build$VERSION')
         lines.append(f'设备：{B.MANUFACTURER} {B.MODEL}（安卓 {V.RELEASE}，SDK {V.SDK_INT}）')
+        try:      # 2026-12-10：看不出手机上装的是哪个安装包（状态栏等外壳修复只在新安装包里）
+            app = jclass('com.chaquo.python.Python').getPlatform().getApplication()
+            pi = app.getPackageManager().getPackageInfo(app.getPackageName(), 0)
+            fit = any(m.getName() == 'fitBars' for m in jclass('io.github.svtoolbox.MainActivity').getDeclaredMethods())
+            lines.append(f'安装包：{pi.versionName}（{pi.versionCode}），'
+                         f'{time.strftime("%Y-%m-%d %H:%M", time.localtime(pi.lastUpdateTime / 1000))} 安装，'
+                         f'状态栏留位置：{"有" if fit else "没有"}')
+        except Exception as ex:
+            lines.append(f'安装包：读不了（{ex}）')
     except Exception as ex:
         lines.append(f'设备：读不了（{ex}）')
     try:

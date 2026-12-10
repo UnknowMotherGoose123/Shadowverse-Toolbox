@@ -10,7 +10,7 @@ import re
 import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.10-1'     # 生成算法有变化时改这里，让结果缓存失效（12-10-1 骨骼改写成和原版一样的二进制 .skel（JSON 骨骼在游戏的异步加载里会静默失败，开局「未能正常跳转」）；12-09-1 对手进化结尾已经回到待机姿势时不再定住 0.4 秒（萝拉进化完「顿一下」），只差一点网格形变时过渡 0.1 秒；12-08-9 洛拉米亚我方进化时人物右移上移（EVO_TUNE）；赛马娘进化背景改回原版进化整帧（不用 192 像素的模糊背景层）；附件区域名按 path→name→附件名取（入场立绘图集精简误删 44 位一代的表情脸，开局「未能正常跳转」）+ 写骨骼前删掉找不到区域的附件 + 有剪裁附件时打开模型的剪裁开关（洛拉米亚进化绿条）；12-08-8 区域名两端的空格去掉（洛拉米亚、光辉妖精开局立绘和战斗模型加载失败）；12-08-7 称赞/道歉照官方怀旧皮肤对到一代 3/4 号（语音、动作、字幕一起换）；12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
+ALGO_VER = 'classic-2026.12.10-2'     # 生成算法有变化时改这里，让结果缓存失效（12-10-2 结算失败动作播完不再定格，在最后姿势上叠加待机动作（lose_then_idle）；12-10-1 骨骼改写成和原版一样的二进制 .skel（JSON 骨骼在游戏的异步加载里会静默失败，开局「未能正常跳转」）；12-09-1 对手进化结尾已经回到待机姿势时不再定住 0.4 秒（萝拉进化完「顿一下」），只差一点网格形变时过渡 0.1 秒；12-08-9 洛拉米亚我方进化时人物右移上移（EVO_TUNE）；赛马娘进化背景改回原版进化整帧（不用 192 像素的模糊背景层）；附件区域名按 path→name→附件名取（入场立绘图集精简误删 44 位一代的表情脸，开局「未能正常跳转」）+ 写骨骼前删掉找不到区域的附件 + 有剪裁附件时打开模型的剪裁开关（洛拉米亚进化绿条）；12-08-8 区域名两端的空格去掉（洛拉米亚、光辉妖精开局立绘和战斗模型加载失败）；12-08-7 称赞/道歉照官方怀旧皮肤对到一代 3/4 号（语音、动作、字幕一起换）；12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -657,7 +657,7 @@ def add_evolved_variants(d, src, out, src_of):
         z = 'z_' + a if 'z_' + a in src else 'z_idle'     # 一代没有进化后版本的动作用进化后待机顶上，不露出进化前的样子
         za = src[z]
         if a != 'idle' and n.lower().endswith('_loop'):
-            za = hold_end(copy.deepcopy(za), root)         # 和普通版本一样：结算循环动作播一遍停住
+            za = lose_then_idle(za, src.get('z_idle') or src.get('idle'), root)   # 和普通版本一样：表演完接待机叠加
         out[n + EVOLVED_SUFFIX] = za
         added.append(n + EVOLVED_SUFFIX)
     have = {s.get('name') for s in d.get('skins') or []}
@@ -695,8 +695,9 @@ def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None
         out[n] = src[a] if a else {}
         if a and a != 'idle' and n.lower().endswith('_loop'):
             # 结算的 12_result_lose_loop 二代是循环播放的；一代的失败动作是一段完整的表演，循环起来就是一遍遍重做
-            # （2026-12-01 用户反馈「结算会循环播放战败动画」）→ 播一遍后停在最后一帧
-            out[n] = hold_end(copy.deepcopy(src[a]), d['bones'][0]['name'])
+            # （2026-12-01 用户反馈「结算会循环播放战败动画」）→ 播一遍，之后在最后的姿势上叠加待机动作
+            # （2026-12-10：只停在最后一帧，结算界面里人物不动，用户觉得卡住了）
+            out[n] = lose_then_idle(src[a], src.get('idle'), d['bones'][0]['name'])
     if kind == 'class':
         add_evolved_variants(d, src, out, src_of)        # 一代「进化后立绘」（2026-12-08，只有带 z_ 动作的主战者）
     if kind == 'class' and 'idle' in src:
@@ -1419,6 +1420,80 @@ def hold_end(anim, root_bone, total=HOLD_SECONDS):
     else:
         bt['rotate'] = [{'time': 0, 'value': 0}, {'time': total, 'value': 0}]
     return anim
+
+
+LOSE_IDLE_SECONDS = 60.0     # 失败表演后叠加待机动作，拉到这么长才循环（结算界面一般停不了这么久；90 秒时骨骼多 260KB～1.3MB）
+_ADD_TL = {'rotate': ('value',), 'translate': ('x', 'y'), 'translatex': ('value',), 'translatey': ('value',),
+           'shear': ('x', 'y'), 'shearx': ('value',), 'sheary': ('value',)}
+_MUL_TL = {'scale': ('x', 'y'), 'scalex': ('value',), 'scaley': ('value',)}
+
+
+def lose_then_idle(neg, idle, root_bone, total=LOSE_IDLE_SECONDS):
+    """结算失败循环（12_result_lose_loop）：一代的失败表演原样播一遍，之后停在最后的姿势上、叠加待机动作的骨骼变化
+    （呼吸、头发、衣摆），重复到 total 秒左右才循环。2026-12-10 用户：「一代的主战还是有卡结算后的结算动画的问题」——
+    以前用 hold_end 停在最后一帧，结算界面里人物一动不动，像卡住了；二代原版这里是 6～13 秒一轮、一直在动的循环。
+    叠加：旋转/位移/错切 = 失败末值 + (待机(t) − 待机(0))，缩放按比例；曲线控制点的时间跟着平移、数值同样换算。
+    插槽（眨眼换图、颜色）、网格形变、绘制顺序、约束不叠加，保持失败表演最后的样子（表情不被待机的眼睛盖掉）。
+    待机太短/没有、或表演本身已经很长时，退回 hold_end。neg、idle 都不改（可能和别的动作名共用同一个 dict）。"""
+    import math
+    tn = _anim_duration(neg)
+    ti = _anim_duration(idle) if idle else 0.0
+    if not idle or ti < 0.5 or tn >= total - ti:
+        return hold_end(copy.deepcopy(neg), root_bone)
+    reps = max(1, int(math.ceil((total - tn) / ti)))
+    end = round(tn + reps * ti, 5)
+    out = copy.deepcopy(neg)
+    obones = out.setdefault('bones', {})
+    for bone, tls in (idle.get('bones') or {}).items():
+        for tl, keys in (tls or {}).items():
+            names = _ADD_TL.get(tl) or _MUL_TL.get(tl)
+            if not names or not keys:
+                continue
+            mul = tl in _MUL_TL
+            dflt = 1.0 if mul else 0.0
+            ob = obones.setdefault(bone, {})
+            cur = ob.get(tl)
+            if cur:
+                base = [float(cur[-1].get(nm, dflt)) for nm in names]
+            else:
+                # 失败表演不动这根骨骼（播放时就是初始姿势）：从初始值开始
+                base = [dflt] * len(names)
+                cur = ob[tl] = [dict({'time': 0}, **{nm: dflt for nm in names})]
+            f0 = keys[0]
+            i0 = ([float(f0.get(nm, dflt)) for nm in names] if float(f0.get('time', 0)) <= 1e-6
+                  else [dflt] * len(names))
+
+            def conv(v, j, base=base, i0=i0, mul=mul):
+                if mul:
+                    return base[j] * v / i0[j] if abs(i0[j]) > 1e-6 else base[j]
+                return base[j] + (v - i0[j])
+            cur[-1].pop('curve', None)              # 最后一帧到呼吸段开头数值不变，用直线
+            if float(cur[-1].get('time', 0)) < tn - 1e-6:
+                cur.append(dict({'time': round(tn, 5)}, **{nm: base[j] for j, nm in enumerate(names)}))
+            for r in range(reps):
+                off = tn + r * ti
+                for f in keys:
+                    t = round(off + float(f.get('time', 0)), 5)
+                    nf = {'time': t}
+                    for j, nm in enumerate(names):
+                        nf[nm] = round(conv(float(f.get(nm, dflt)), j), 5)
+                    c = f.get('curve')
+                    if isinstance(c, list) and len(c) >= 4 * len(names):
+                        c = list(c)
+                        for j in range(len(names)):
+                            c[4 * j] = round(c[4 * j] + off, 5)
+                            c[4 * j + 2] = round(c[4 * j + 2] + off, 5)
+                            c[4 * j + 1] = round(conv(c[4 * j + 1], j), 5)
+                            c[4 * j + 3] = round(conv(c[4 * j + 3], j), 5)
+                        nf['curve'] = c
+                    elif c == 'stepped':
+                        nf['curve'] = c
+                    if abs(float(cur[-1].get('time', 0)) - t) < 1e-6:
+                        cur[-1] = nf                # 同一时刻（上一轮的末帧 = 这一轮的首帧）只留一帧
+                    else:
+                        cur.append(nf)
+            cur[-1].pop('curve', None)
+    return hold_end(out, root_bone, total=end)
 
 
 def _scale_vertices(att, s):

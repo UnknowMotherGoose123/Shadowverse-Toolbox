@@ -112,7 +112,7 @@ img { user-select: none; -webkit-user-drag: none; }
 
 :focus-visible { outline: 2px solid var(--violet-hi); outline-offset: 2px; }
 
-.app { height: 100vh; display: flex; flex-direction: column; }
+.app { height: 100vh; display: flex; flex-direction: column; padding-top: var(--sbar, 0px); }   /* --sbar：手机旧安装包给状态栏让位（app.js applyBarPad） */
 
 /* ============================== 按钮 ============================== */
 .btn {
@@ -1531,7 +1531,7 @@ img { user-select: none; -webkit-user-drag: none; }
   #btnMore .tab-dot { top: 6px; right: 6px; }
   .app.mmenu-open #btnMore { color: var(--acc-text); border-color: rgba(var(--acc-rgb), .5); background: rgba(var(--acc-rgb), .1); }
   /* 「⋮」下拉菜单：原来的顶栏按钮竖着排 */
-  .top-actions { display: none; position: fixed; top: 54px; right: 8px; left: auto; z-index: 62; width: auto; min-width: 190px; margin: 0;
+  .top-actions { display: none; position: fixed; top: calc(54px + var(--sbar, 0px)); right: 8px; left: auto; z-index: 62; width: auto; min-width: 190px; margin: 0;
     flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 2px; padding: 6px; border-radius: 14px;
     border: 1px solid var(--line2); background: var(--panel-solid); box-shadow: 0 16px 40px rgba(0, 0, 0, .45); }
   .app.mmenu-open .top-actions { display: flex; }

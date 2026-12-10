@@ -596,6 +596,7 @@ class Backend:
                 'cardStyle': {str(k): v for k, v in self._card_style().items()},
                 'cardStyleApplied': {str(k): v for k, v in self._card_style_applied().items()},
                 'xstylePack': self.xstyle_pack_state(),
+                'barPad': self.bar_pad(),
                 'homeSwaps': [{'target': a, 'source': b} for a, b in self._home_pairs()],
                 'homeApplied': [{'target': a, 'source': b} for a, b in self._home_applied()],
                 'sleeves': [{'target': a, 'source': b} for a, b in self._sleeve_pairs()],
@@ -3196,6 +3197,37 @@ class Backend:
 
     def is_phone(self):
         return False                            # 手机版（svapp.py）改成 True
+
+    def bar_pad(self):
+        """手机版顶部要给状态栏让出的高度（网页像素）。2026-12-10 用户：手机版顶栏还是被状态栏压住。
+        安卓 15 起、安装包目标 SDK ≥ 35 时界面强制铺满全屏；12-08 起的安装包外壳自己留边（MainActivity.fitBars），
+        更早的安装包没有，又只能装更新包的人就一直被压住：这时由网页自己往下让。外壳有 fitBars 时返回 0，不会让两遍。"""
+        if not self.is_phone():
+            return 0
+        if getattr(self, '_bar_pad', None) is None:
+            pad = 0
+            try:
+                from java import jclass
+                act = jclass('io.github.svtoolbox.MainActivity')
+                fit = any(m.getName() == 'fitBars' for m in act.getDeclaredMethods())
+                app = jclass('com.chaquo.python.Python').getPlatform().getApplication()
+                sdk = jclass('android.os.Build$VERSION').SDK_INT
+                target = app.getApplicationInfo().targetSdkVersion
+                try:
+                    pi = app.getPackageManager().getPackageInfo(app.getPackageName(), 0)
+                    shell = f'{pi.versionName}（{pi.versionCode}），{time.strftime("%m-%d %H:%M", time.localtime(pi.lastUpdateTime / 1000))} 安装'
+                except Exception:
+                    shell = '读不了'
+                self.log(f'手机安装包 {shell}；外壳{"已" if fit else "没有"}给状态栏留位置（系统 SDK {sdk}，目标 SDK {target}）', 'info')
+                if not fit and sdk >= 35 and target >= 35:
+                        res = app.getResources()
+                        i = res.getIdentifier('status_bar_height', 'dimen', 'android')
+                        if i:
+                            pad = int(round(res.getDimensionPixelSize(i) / res.getDisplayMetrics().density))
+            except Exception as ex:
+                self.log(f'读取状态栏高度失败：{ex!r}', 'debug')
+            self._bar_pad = pad
+        return self._bar_pad
 
     def xstyle_pack_state(self):
         """卡牌风格页的「联动风格数据包」：supported 手机版为假（不提供联动风格）；have 有能用的数据包；

@@ -171,6 +171,7 @@ function onState(st) {
   renderRightPanel(st);
   renderTask(st.task);
   renderXPack(st);
+  document.documentElement.style.setProperty('--sbar', `${Number(st.barPad) || 0}px`);
 
   if (st.logSeq !== S.logSeq) loadLogs();
 
