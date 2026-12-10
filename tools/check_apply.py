@@ -68,7 +68,18 @@ def skel_regions(data):
                 if flags & 16:
                     v, p = _uvarint(raw, p)
                     path = strs[v - 1] if v else None
-                out.add(path or name)
+                base = path or name
+                if flags & 64:
+                    # 序列帧附件：区域名是 路径 + 帧号（按 digits 位补零，从 start 开始，共 count 帧）
+                    if flags & 32:
+                        p += 4
+                    count, p = _uvarint(raw, p)
+                    start, p = _uvarint(raw, p)
+                    digits, p = _uvarint(raw, p)
+                    for i in range(count):
+                        out.add(base + str(start + i).zfill(digits))
+                    continue
+                out.add(base)
     return out
 
 
