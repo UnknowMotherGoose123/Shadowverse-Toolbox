@@ -1829,7 +1829,7 @@ class SkinSwapper:
     def revert_all(self):
         """把本工具改过的缓存文件原样拷回。被游戏重新下载/更新过的文件不动。"""
         self._wait_precompute(None)
-        with self._io_lock:
+        with self._io_lock, gamefs.buffered():      # 游戏代码文件改好几遍只写一次
             return self._revert_locked()
 
     def _revert_locked(self):
@@ -1925,7 +1925,7 @@ class SkinSwapper:
         only：只替换这些组（{'skin:A', 'home:A', 'cards'}），其它组的文件原样不动（见 _apply_locked）。"""
         swaps = self._norm_swaps(swaps)
         self._wait_precompute(swaps, progress)
-        with self._io_lock:
+        with self._io_lock, gamefs.buffered():      # 游戏代码文件先还原再分几步打补丁：攒到最后，内容变了才写一次
             return self._apply_locked(swaps, progress, set(only) if only is not None else None)
 
     @staticmethod
@@ -1950,6 +1950,88 @@ class SkinSwapper:
             if is_skin_asset(name, a):
                 return f'skin:{a}'
         return None
+
+    def _revert_code_locked(self):
+        """整体替换前只还原游戏代码补丁（和 _revert_locked 里代码那部分一样），文件记录不动。"""
+        n = 0
+        if self.state.get('hotfix'):
+            n += self._code_patch().revert(self.state['hotfix'])
+            self.state['hotfix'] = {}
+        if not self.is_intl():
+            try:
+                n += parkpatch.revert(self.data_dir)
+            except Exception:
+                pass
+            self.state['park'] = []
+            self._phone_sync()
+        try:
+            for p in hotfix.repair(self.data_dir):
+                self.log(f'已修复游戏代码 {p}：判断高级异画的函数入口损坏（会导致打开牌组/手牌时卡死）')
+        except Exception:
+            pass
+        self._save_state()
+        return n
+
+    def _settle_files(self):
+        """整体替换前核对上次写进游戏的文件：游戏里还是工具写的那份、备份也在的，返回它们的哈希（留着不还原）；
+        被游戏换掉或备份丢了的，和整体还原时一样：不拷回、删备份、去掉记录。"""
+        files = self.state.get('files', {})
+        intact = set()
+        for h, rec in list(files.items()):
+            p, bp = self._path(h), self._backup_path(h)
+            ok = False
+            if os.path.exists(bp):
+                try:
+                    exp = rec.get('size')
+                    n = gamefs.FS.getsize(p)
+                    if n >= 0 and (exp is None or n == exp):
+                        ok = sha1(gamefs.FS.read(p)) == rec.get('new')
+                except OSError:
+                    ok = False
+            if ok:
+                intact.add(h)
+                continue
+            if os.path.exists(bp):
+                os.remove(bp)
+            self._mirror_drop(h)
+            files.pop(h, None)
+        self._save_state()
+        return intact
+
+    def quick_intact(self):
+        """上次整体替换写进游戏的文件和改过的游戏代码，都还是写完时的样子吗（只比修改时间和大小，几毫秒）。
+        备份也要都在。旧记录没有 stat 的一律当不确定（返回 False）。"""
+        files = self.state.get('files') or {}
+        code = self.state.get('code_stat') or {}
+        if not files and not code:
+            return False
+        try:
+            for h, rec in files.items():
+                st = rec.get('stat')
+                if not st or list(gamefs.FS.stat_key(self._path(h)) or []) != list(st):
+                    return False
+                if not os.path.exists(self._backup_path(h)):
+                    return False
+            for p, st in code.items():
+                if list(gamefs.FS.stat_key(p) or []) != list(st or []):
+                    return False
+        except OSError:
+            return False
+        return True
+
+    def code_files(self):
+        """替换可能改的游戏代码文件（热更新程序集各副本、乐园小人那份、国际服 GameAssembly.dll）。"""
+        ps = set((self.state.get('hotfix') or {}).keys())
+        try:
+            ps.update(self._code_patch().copies(self.data_dir))
+        except Exception:
+            pass
+        if not self.is_intl():
+            try:
+                ps.update(parkpatch.copies(self.data_dir))
+            except Exception:
+                pass
+        return sorted(ps)
 
     def _restore_file(self, h, rec, p, bp):
         """把本工具改过的文件还原成替换前的样子（备份原样拷回；替换前是别的 Mod 改过的，就回到 Mod 版）。"""
@@ -1988,8 +2070,13 @@ class SkinSwapper:
         prev = json.loads(json.dumps(self.state or {}))
         keep = {}                       # 部分替换时没选中、原样保留的文件记录
         saved = None                    # 部分替换时临时换掉的设置（结束后恢复）
+        self._intact = None             # 整体替换时：上次写的、还完好的文件（见 _settle_files）
         if only is None:
-            self.revert_all()
+            # 2026-12-11 提速：不再整体还原（几百个文件从备份拷回、删备份，算完再备份、全部重写）。
+            # 只还原游戏代码补丁；上次写进去、现在还完好的文件留在游戏里（原版在备份里，_read_orig 读备份），
+            # 写入时内容没变的跳过，不再生成的才还原（见 _apply_inner 的写入段）。
+            self._revert_code_locked()
+            self._intact = self._settle_files()
             eff = swaps
             sel = swaps
         else:
@@ -2268,24 +2355,48 @@ class SkinSwapper:
                 park_done = []
             self._park_done = park_done
             self._phone_sync()
+            intact = getattr(self, '_intact', None) or set()
+            old_files = self.state.get('files', {})
+            n_same = 0
             for h, (name, enc) in files.items():
                 p, bp = self._path(h), self._backup_path(h)
-                foreign = (self.state.get('files', {}).get(h) or {}).get('foreign', False)
-                if not os.path.exists(bp):
-                    gamefs.FS.copy_out(p, bp)
-                    foreign = os.path.getsize(bp) != (rows.get(name) or {}).get('l', -1)    # 底子是别的 Mod 改过的
-                    if self.mirror_dir:
-                        with open(bp, 'rb') as fp:
-                            self._mirror_put(h, fp.read())
-                gamefs.FS.write_atomic(p, enc)
-                written[h] = {'name': name, 'new': sha1(enc), 'group': 'master' if name == MASTER_NAME else groups.get(h)}
+                rec = old_files.get(h) or {}
+                foreign = rec.get('foreign', False)
+                new_sha = sha1(enc)
+                if h in intact and os.path.exists(bp):
+                    # 上次写的还在游戏里、原版在备份里：内容一样就不用再写（2026-12-11 提速）
+                    if rec.get('new') == new_sha:
+                        n_same += 1
+                    else:
+                        gamefs.FS.write_atomic(p, enc)
+                else:
+                    if not os.path.exists(bp):
+                        gamefs.FS.copy_out(p, bp)
+                        foreign = os.path.getsize(bp) != (rows.get(name) or {}).get('l', -1)    # 底子是别的 Mod 改过的
+                        if self.mirror_dir:
+                            with open(bp, 'rb') as fp:
+                                self._mirror_put(h, fp.read())
+                    gamefs.FS.write_atomic(p, enc)
+                written[h] = {'name': name, 'new': new_sha, 'group': 'master' if name == MASTER_NAME else groups.get(h),
+                              # 写完时的（修改时间, 大小）：下次方案没变时只比它就知道文件还在（quick_intact）
+                              'stat': list(gamefs.FS.stat_key(p) or [])}
                 if foreign:
                     written[h]['foreign'] = True
                 if len(enc) != (rows.get(name) or {}).get('l', len(enc)):
                     written[h]['size'] = len(enc)      # 实验开关写入的更大文件：记下实际大小，_file_ok 认它
+            # 上次写过、这次不再生成的文件：拷回原版（部分替换时没选中的组 keep 不动）
+            stale = [h for h in intact if h not in files and h not in keep]
+            n_back = self._revert_files(stale)
+            if intact:
+                self.log(f'替换：{n_same} 个文件和游戏里一样没重写，还原了 {n_back} 个不再替换的文件', 'debug')
         finally:
+            # 中途出错时，还没处理到的「上次写的文件」仍在游戏里、备份也在：记录要留着，不然以后没法还原
+            _int = getattr(self, '_intact', None) or set()
+            self._intact = None
+            _cur = self.state.get('files', {})
+            leftover = {h: _cur[h] for h in _int if h in _cur and h not in written}
             fresh = [v for v in written.values() if v['name'] != MASTER_NAME]
-            written = dict(keep, **written)
+            written = dict(keep, **leftover, **written)
             self.state = {'engine': 'inplace', 'files': written, 'applied': [swap_record(*s) for s in swaps],
                           'grow': bool(self.allow_grow),
                           'card_art': [int(c) for c in self.card_art] if MASTER_NAME in
@@ -5638,6 +5749,9 @@ class SkinSwapper:
                 return True, f'游戏更新替换了已改的资源（{moved[0]}）'
         for h, rec in files.items():
             p = self._path(h)
+            st = rec.get('stat')
+            if st and list(gamefs.FS.stat_key(p) or []) == list(st):
+                continue            # 修改时间和大小都和写完时一样：没被动过，不用读整个文件算校验值（2026-12-11 提速）
             try:
                 cur = gamefs.FS.read(p)
             except OSError:

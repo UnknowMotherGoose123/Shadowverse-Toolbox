@@ -78,6 +78,133 @@ class LocalFS:
 FS = LocalFS()
 
 
+class _WriteBuffer:
+    """把一部分游戏文件（match 认出来的）的写入先攒在内存里，读的时候先读攒着的，结束时只把内容真的变了的写回。
+    2026-12-11 提速：每次替换游戏代码 View.bytes（18 MB）先还原、再分几步打补丁，每一步都整个写一遍，
+    内容多半和替换前一样（一次替换要写 12 次、180 MB）。其它操作照原样转给 base。"""
+
+    def __init__(self, base, match):
+        self._base, self._match, self._buf = base, match, {}
+
+    def __getattr__(self, name):
+        return getattr(self._base, name)
+
+    def _k(self, p):
+        p = str(p)
+        return os.path.normcase(os.path.abspath(p)) if self._match(p) else None
+
+    def _get(self, p):
+        k = self._k(p)
+        return (k, self._buf[k]) if k in self._buf else (k, False)
+
+    def getsize(self, p):
+        k, v = self._get(p)
+        if v is False:
+            return self._base.getsize(p)
+        return -1 if v[1] is None else len(v[1])
+
+    def exists(self, p):
+        k, v = self._get(p)
+        return self._base.exists(p) if v is False else v[1] is not None
+
+    def isfile(self, p):
+        k, v = self._get(p)
+        return self._base.isfile(p) if v is False else v[1] is not None
+
+    def stat_key(self, p):
+        k, v = self._get(p)
+        if v is False:
+            return self._base.stat_key(p)
+        import zlib
+        return None if v[1] is None else ('buffered', len(v[1]), zlib.crc32(v[1]))
+
+    def read(self, p):
+        k, v = self._get(p)
+        if v is False:
+            return self._base.read(p)
+        if v[1] is None:
+            raise FileNotFoundError(p)
+        return v[1]
+
+    def write_atomic(self, p, data):
+        k = self._k(p)
+        if k is None:
+            return self._base.write_atomic(p, data)
+        self._buf[k] = (str(p), bytes(data))
+
+    def copy_out(self, src, dst):
+        k, v = self._get(src)
+        if v is False:
+            return self._base.copy_out(src, dst)
+        if v[1] is None:
+            raise FileNotFoundError(src)
+        with open(dst, 'wb') as fp:
+            fp.write(v[1])
+
+    def copy_in(self, src, dst):
+        k = self._k(dst)
+        if k is None:
+            return self._base.copy_in(src, dst)
+        with open(src, 'rb') as fp:
+            self._buf[k] = (str(dst), fp.read())
+
+    def remove(self, p):
+        k = self._k(p)
+        if k is None:
+            return self._base.remove(p)
+        self._buf[k] = (str(p), None)
+
+    def flush(self):
+        """攒着的写回游戏目录：内容和现在游戏里的一样就不写。返回实际写了几个。"""
+        n = 0
+        for k, (p, data) in list(self._buf.items()):
+            if data is None:
+                if self._base.getsize(p) >= 0:
+                    self._base.remove(p)
+                    n += 1
+                continue
+            try:
+                cur = self._base.read(p) if self._base.getsize(p) == len(data) else None
+            except OSError:
+                cur = None
+            if cur != data:
+                self._base.write_atomic(p, data)
+                n += 1
+            self._buf.pop(k, None)
+        return n
+
+
+def is_code_file(p):
+    """游戏代码类文件（热更新程序集 *.bytes、国际服 GameAssembly.dll、手机热更新版本号 *.txt）。
+    资源缓存 dat 里的文件是哈希名、没有扩展名，不算。"""
+    return os.path.basename(str(p)).lower().endswith(('.bytes', '.dll', '.txt'))
+
+
+class buffered:
+    """with gamefs.buffered(is_code_file): ... —— 期间 FS 换成写入缓冲，结束时写回（嵌套时只有最外层生效）。"""
+
+    def __init__(self, match=is_code_file):
+        self.match = match
+        self.wb = None
+        self.base = None
+
+    def __enter__(self):
+        global FS
+        if isinstance(FS, _WriteBuffer):
+            return FS
+        self.base = FS
+        self.wb = FS = _WriteBuffer(self.base, self.match)
+        return self.wb
+
+    def __exit__(self, *exc):
+        global FS
+        if self.wb is None:
+            return False
+        FS = self.base
+        self.wb.flush()
+        return False
+
+
 def set_backend(fs):
     global FS
     FS = fs

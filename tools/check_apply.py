@@ -403,6 +403,8 @@ def _run(tmp):
     wrote = sandbox(game)
     logs = []
     sw = SkinSwapper(game, tmp, log=lambda m, level='info': logs.append((level, m)))
+    # 整体替换会跳过内容没变的文件（2026-12-11 提速）；检查要看到所有输出，这里当作上次写的都不在了，全部重写
+    sw._settle_files = lambda: set()
     # 沙箱的状态是空的，替换时读「原版」会读到游戏里已经被工具改过的文件（来源皮肤、主数据都是改过的）：
     # 工具备份里有的文件一律用备份里的原版（只读，备份目录不写）
     import glob as _glob

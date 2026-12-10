@@ -2666,10 +2666,70 @@ class Backend:
             if self.task:
                 self.task.update(done=k, total=n, text=text)
 
+    def _apply_fp(self, swaps):
+        """整体替换的「输入指纹」：配置、方案、游戏资源索引、各数据包、工具代码版本。都一样，替换结果就一样。"""
+        import hashlib
+        h = hashlib.sha1()
+
+        def add(x):
+            h.update(json.dumps(x, sort_keys=True, ensure_ascii=False, default=str).encode('utf-8'))
+            h.update(b'\0')
+
+        def stat(p):
+            try:
+                st = os.stat(p)
+                return [p, st.st_size, st.st_mtime_ns]
+            except OSError:
+                return [p, None]
+        add(self.cfg)
+        add([list(x) if isinstance(x, (list, tuple)) else x for x in swaps])
+        add([VERSION, list(hotpatch.running_key()) if hasattr(hotpatch, 'running_key') else None])
+        add(gamefs.FS.stat_key(self.sw.meta))
+        add([stat(p) for p in self._classic_paths()])
+        add(stat(os.path.join(self.data_dir, 'xstyles.zip')))
+        try:
+            z = classic._classic_idle_zip()
+            add(stat(getattr(z, 'filename', None) or '') if z else None)
+        except Exception:
+            add('idle?')
+        for d in ('classic', 'sleeve1', 'mods', 'stages', 'custom_cards'):
+            root = os.path.join(self.data_dir, d)
+            for dp, _dn, fns in sorted(os.walk(root)):
+                for fn in sorted(fns):
+                    add(stat(os.path.join(dp, fn)))
+        if getattr(sys, 'frozen', False) is False:
+            # 直接跑源码时（开发）：代码改了版本号不变，按源码内容算
+            here = os.path.dirname(os.path.abspath(__file__))
+            for fn in sorted(os.listdir(here)):
+                if fn.endswith('.py'):
+                    add(stat(os.path.join(here, fn)))
+        return h.hexdigest()
+
     def _do_apply(self, swaps, only=None):
         if self.demo:
             return self._demo_apply(swaps)
+        fp = None
+        if only is None:
+            # 2026-12-11 提速：方案、配置、游戏资源、工具版本都没变，上次写的文件和游戏代码也都原样在 → 不用重做
+            try:
+                fp = self._apply_fp(swaps)
+                if fp == self.sw.state.get('fp') and self.sw.quick_intact():
+                    self._progress(1, 1, '完成')
+                    summary = '游戏里已经是这个替换方案（设置、游戏资源、工具版本都没变），这次没有需要改的'
+                    self.log(summary, 'ok')
+                    return summary, {k: 0 for k in ('changed', 'labels', 'skipped', 'failed', 'too_big', 'no_target')}
+            except Exception as ex:
+                self.log(f'快速检查失败，照常替换：{ex}', 'debug')
+                fp = None
         changed, report = self.sw.apply(swaps, progress=self._progress, only=only)
+        if fp:
+            try:
+                if self._apply_fp(swaps) == fp:          # 替换期间设置没被改过才记
+                    self.sw.state['fp'] = fp
+                    self.sw.state['code_stat'] = {p: list(gamefs.FS.stat_key(p) or []) for p in self.sw.code_files()}
+                    self.sw._save_state()
+            except Exception as ex:
+                self.log(f'记录替换指纹失败：{ex}', 'debug')
         for line in report:
             self.log(line.strip(), 'info')
         st = getattr(self.sw, 'last_stats', {}) or {}
