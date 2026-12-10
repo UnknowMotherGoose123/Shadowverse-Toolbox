@@ -174,7 +174,8 @@ class Checker:
                 for v in x:
                     walk(v)
         for o in objs:
-            if o.type.name in ('Texture2D', 'TextAsset', 'AudioClip', 'Mesh'):
+            # AssetBundle 对象的预加载表会列出全部外部依赖，被引用的包没加载时那一项只是空着，不影响显示
+            if o.type.name in ('Texture2D', 'TextAsset', 'AudioClip', 'Mesh', 'AssetBundle'):
                 continue
             try:
                 walk(o.read_typetree())
