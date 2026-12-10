@@ -1463,10 +1463,12 @@ def _foil_fix_edits(raw, unpatch=False):
 # 新函数体和尾部记录写在最后一个节末尾（和普卡闪卡同样的做法），MethodDef 的 RVA 指过去；还原时指回、清零。
 # 第 1 版对方也用了我方那组（GetHighRankEvolveAspectRatioSetting）：对面和我用同一个皮肤、在名单里时，对面进化的卡牌
 # 按我方的路径摆，看不到对面的进化动画（2026-12-06 用户反馈）。第 2 版对方改用对方那组；认到第 1 版就重打。
-EVO_MAGIC_BEG = b'SVWBEVOC2'
-EVO_MAGIC_END = b'2COVEBWVS'
-EVO_MAGICS = ((b'SVWBEVOC1', b'1COVEBWVS', 1), (EVO_MAGIC_BEG, EVO_MAGIC_END, 2))
 EVO_VER = 3                     # 3（2026-12-10）：第二处诊断补丁也记下出错时在加载的皮肤（leaderSkinId）
+# 尾部记录的标记带着版本号（SVWBEVOC<版本>）：读回来的版本就是写的时候的 EVO_VER。
+# 2026-12-11 修：版本升到 3 时标记还停在 2，读回来永远是 2 < 3，每次启动都提示「工具更新了游戏代码补丁，需要重新替换」。
+EVO_MAGIC_BEG = b'SVWBEVOC%d' % EVO_VER
+EVO_MAGIC_END = b'%dCOVEBWVS' % EVO_VER
+EVO_MAGICS = tuple((b'SVWBEVOC%d' % v, b'%dCOVEBWVS' % v, v) for v in range(1, EVO_VER + 1))
 EVO_SITES = (('GetEvolveAspectRatioSetting', 'get_AllyLeaderView', 'GetHighRankEvolveAspectRatioSetting'),
              ('GetOpponentEvolveAspectRatioSetting', 'get_OppoLeaderView', 'GetOpponentHighRankEvolveAspectRatioSetting'))
 EVO_MAX_IDS = 4000
@@ -1844,6 +1846,9 @@ def _zevo_bodies(a):
     em = _zemote_body(a, contains[0], strs[ZEVO_SUFFIX])
     if em:
         out.append(em)
+        tx = _zemote_text_body(a, contains[0])
+        if tx:
+            out.append(tx)
     return out
 
 
@@ -1932,8 +1937,52 @@ def _zemote_body(a, contains_tok, evol_tok):
         return None
 
 
+# 进化后字幕的兜底（2026-12-11 用户转来的截图：进化后字幕显示成「ET_excite_1000001306」）：OnEmote 补丁在游戏代码里，
+# 带偏移的那组标签在主数据里。游戏登录时会悄悄下载新的主数据（不出更新界面），新主数据是原版的、没有这组标签，
+# 补丁却还在，GetLocalizedText 查不到就把标签名原样显示出来。改 BattleEmoteNotification.GetEmoteText(名字, 皮肤ID)：
+#     text = GetLocalizedText(string.Format("ET_{0}_{1}", 名字, 皮肤ID));
+#     皮肤ID ≥ 偏移 且 text 里含标签名（没查到）→ 皮肤ID -= 偏移，按原皮肤再查一次（显示普通形态的字幕）
+# 不用局部变量（加局部变量签名要新建 StandAloneSig），靠 dup 和改参数（starg）完成。
+ZEMOTE_TEXT_TYPE = ('Wizard2.View', 'BattleEmoteNotification')
+ZEMOTE_TEXT_METHOD = 'GetEmoteText'
+
+
+def _zemote_text_rows(a):
+    """BattleEmoteNotification.GetEmoteText 各个重载的 MethodDef 行。"""
+    return [r for r, (nm, rva) in a.methods_of(*ZEMOTE_TEXT_TYPE).items() if nm == ZEMOTE_TEXT_METHOD and rva]
+
+
+def _zemote_text_body(a, contains_tok):
+    """进化后字幕兜底的 (MethodDef 行, 原 RVA, 新方法体)；认不出原代码（游戏更新了、已经打过）返回 None。"""
+    T = lambda t: struct.pack('<I', t)                                       # noqa: E731
+    found = []
+    for row in _zemote_text_rows(a):
+        rva = a.method(row)[1]
+        try:
+            m = _parse_method_blob(a, rva)
+            ops = [x[1] for x in _decode_il(m['code'])]
+        except HotfixError:
+            continue
+        # 原代码：ldstr "ET_{0}_{1}"; ldarg.1; ldarg.2; box Int32; call String.Format; call GetLocalizedText; ret
+        if (not m['eh'] and len(ops) == 7 and ops[0][:1] == b'\x72' and ops[1] == b'\x03' and ops[2] == b'\x04'
+                and ops[3][:1] == b'\x8c' and ops[4][:1] == b'\x28' and ops[5][:1] == b'\x28' and ops[6] == b'\x2a'):
+            found.append((row, rva, ops))
+    if len(found) != 1:
+        return None
+    row, rva, ops = found[0]
+    key = ops[0] + b'\x03\x04' + ops[3] + ops[4]                            # string.Format("ET_{0}_{1}", 名字, 皮肤ID)
+    normal = key + ops[5]                                                    # GetLocalizedText(key)
+    back = b'\x04\x20' + T(ZEVO_LABEL_OFFSET) + b'\x59\x10\x02'             # 皮肤ID -= 偏移（starg.s 2）
+    evo = (normal + b'\x25' + key + b'\x6f' + T(contains_tok)                # text; text.Contains(key)
+           + b'\x2c' + bytes([1 + len(back) + len(normal)])                 # 不含（查到了）→ RET，栈上是 text
+           + b'\x26' + back)                                                # 没查到：丢掉 text，皮肤ID 减回去
+    head = b'\x04\x20' + T(ZEVO_LABEL_OFFSET) + b'\x32' + bytes([len(evo)])  # 皮肤ID < 偏移 → 直接按原逻辑查
+    code = head + evo + normal + b'\x2a'
+    return row, rva, _pack_method_blob(5, 0, code, init_locals=False)
+
+
 def _zevo_in(a, info):
-    """尾部记录里有没有「进化后立绘」补丁那一条（游戏代码认得出 OnEmote 时，进化后字幕那条也要在）。"""
+    """尾部记录里有没有「进化后立绘」补丁那一条（游戏代码认得出 OnEmote 时，进化后字幕那条和字幕兜底那条也要在）。"""
     hit = _zevo_row(a)
     if not (info and hit):
         return False
@@ -1941,12 +1990,15 @@ def _zevo_in(a, info):
     if hit[0] not in rows:
         return False
     em = _zemote_row(a)
-    if not em or em[0] in rows:
-        return True
-    # 旧版补丁只有立绘那条：认得出 OnEmote 原代码就算没打全（要重打）；认不出就是本来打不上，不算缺
     contains = a.memberref_toks('System', 'String', 'Contains', b'\x20\x01\x02\x0e')
-    strs = _us_tokens(a, (ZEVO_SUFFIX,))
-    return not (contains and strs and _zemote_body(a, contains[0], strs[ZEVO_SUFFIX]))
+    if em and em[0] not in rows:
+        # 旧版补丁只有立绘那条：认得出 OnEmote 原代码就算没打全（要重打）；认不出就是本来打不上，不算缺
+        strs = _us_tokens(a, (ZEVO_SUFFIX,))
+        return not (contains and strs and _zemote_body(a, contains[0], strs[ZEVO_SUFFIX]))
+    if em and not any(r in rows for r in _zemote_text_rows(a)):
+        # 2026-12-11 以前的补丁没有字幕兜底：认得出 GetEmoteText 原代码就算没打全
+        return not (contains and _zemote_text_body(a, contains[0]))
+    return True
 
 
 def _evo_apply_raw(raw, ids, diag=False, zevo=False):

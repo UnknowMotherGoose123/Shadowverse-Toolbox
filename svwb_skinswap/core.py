@@ -5622,6 +5622,20 @@ class SkinSwapper:
             return True, '工具改成放不下时直接写入更大的文件（画质更好），需要重新替换一次'
         if not self.allow_grow and any(r.get('size') for r in files.values()):
             return True, '关闭了「允许写入比原文件大的文件」，需要重新替换一次（压回原文件大小）'
+        # 游戏下载新版资源时存成新的哈希文件、资源索引改指过去，工具写过的旧文件原样留着——只比文件内容会一直说「仍然有效」。
+        # 2026-12-11 用户转来的截图：游戏登录时悄悄换了主数据（不出更新界面），卡牌风格、异画、名字全变回原版，
+        # 进化后字幕显示成「ET_excite_1000001306」，工具启动检查却说替换仍然有效。所以先看索引还指不指向写过的文件。
+        try:
+            cur_rows = self._rows()
+        except Exception:
+            cur_rows = None
+        if cur_rows:
+            moved = [rec.get('name') for h, rec in files.items()
+                     if (r := cur_rows.get(rec.get('name'))) is not None and r.get('h') != h]
+            if MASTER_NAME in moved:
+                return True, '游戏下载了新的主数据（卡牌风格、卡面异画、主战者名字和字幕会变回原版），需要重新替换一次'
+            if moved:
+                return True, f'游戏更新替换了已改的资源（{moved[0]}）'
         for h, rec in files.items():
             p = self._path(h)
             try:
