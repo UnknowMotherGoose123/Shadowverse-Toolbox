@@ -4778,15 +4778,25 @@ class SkinSwapper:
                     data = self._xstyle_merge_deps(data, f, na, rows, skipped)
                     fitted = fit_size('bundle', data, dst['l'], grow=True)
                 else:
-                    room = pck_room(dst['l'])
-                    if room is not None and len(data) <= room:
-                        fitted, why = forge_pck(data + b'\x00' * (dst['l'] - len(data)), len(data), dst)
-                    else:
-                        L = pck_grow_len(len(data))
-                        fitted, why = forge_pck(data + b'\x00' * (L - len(data)), len(data), dict(dst, l=L))
+                    # 伪造校验值很慢（2026-12-09 测时：热缓存替换 183 秒里 169 秒在这里，每次都重算），结果缓存起来；
+                    # 命中时再核对一次校验值（xxHash64，很快），对不上就重算
+                    ckey = hashlib.sha1('|'.join([FIT_CACHE_VER, 'xstyle-pck', na, dst['h'], str(dst['l']), str(dst['e']),
+                                                    str(dst['c']), hashlib.sha1(data).hexdigest()]).encode()).hexdigest()
+                    hit = self._cache_get(ckey)
+                    fitted = hit[0] if hit is not None else None
+                    if fitted is not None and checksum(xor_file(fitted, dst['e'])) != dst['c']:
+                        fitted = None
                     if fitted is None:
-                        skipped.append(f'{short(na)}（{why}）')
-                        continue
+                        room = pck_room(dst['l'])
+                        if room is not None and len(data) <= room:
+                            fitted, why = forge_pck(data + b'\x00' * (dst['l'] - len(data)), len(data), dst)
+                        else:
+                            L = pck_grow_len(len(data))
+                            fitted, why = forge_pck(data + b'\x00' * (L - len(data)), len(data), dict(dst, l=L))
+                        if fitted is None:
+                            skipped.append(f'{short(na)}（{why}）')
+                            continue
+                        self._cache_put(ckey, (fitted, [], {}))
                 if fitted is None:
                     skipped.append(f'{short(na)}（写不进去）')
                     continue

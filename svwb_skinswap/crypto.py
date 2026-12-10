@@ -3,6 +3,11 @@ import struct
 
 BASE_KEY = bytes.fromhex("532B4631E4A7B9473E7CFB")
 
+try:
+    import numpy as _np
+except ImportError:        # 没有 numpy 时用大整数异或
+    _np = None
+
 
 def _keystream(e: int) -> bytes:
     k = struct.pack('<q', e)
@@ -19,6 +24,10 @@ def xor_file(data: bytes, e: int) -> bytes:
     # vectorised XOR via int.from_bytes on a repeated keystream (start phase = 256 % n)
     phase = 256 % n
     rep = (ks[phase:] + ks[:phase])
+    if _np is not None:
+        # numpy 按字节异或，比大整数快约 5 倍（2026-12-09 测时：一次替换要加解密 450 个文件）
+        a = _np.frombuffer(body, dtype=_np.uint8)
+        return bytes(data[:256]) + (a ^ _np.resize(_np.frombuffer(rep, dtype=_np.uint8), a.size)).tobytes()
     full = (rep * (len(body) // n + 1))[:len(body)]
     x = int.from_bytes(body, 'little') ^ int.from_bytes(full, 'little')
     return bytes(data[:256]) + x.to_bytes(len(body), 'little')

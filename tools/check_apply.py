@@ -1,0 +1,219 @@
+"""替换结果检查（沙箱回放）：按工具当前的配置跑一遍真实的替换流程，写游戏目录的操作全部拦下不写，
+再逐个检查「本来要写进游戏」的文件。检查项都来自真实出过的问题：
+
+  1. 资源包读不出来            —— 2026-12-09 联动数据包按 lz4 保存、补零后读不出
+  2. 平台标记和游戏原包不一样  —— 2026-12-09 手机加载电脑平台的包，卡面消失
+  3. 引用了游戏不会加载的包    —— 2026-12-09 闪卡材质引用的闪卡图层贴图没加载，卡面一片白/一片黑
+  4. Spine 骨骼引用了图集里没有的区域 —— 2026-12-08 洛拉米亚、44 位一代表情脸，开局弹「未能正常跳转」
+
+不改游戏目录，也不动工具的数据目录（状态、备份放在临时目录；配置只读）。
+
+用法：
+    python tools/check_apply.py <游戏目录> [工具数据目录]
+工具数据目录默认 %LOCALAPPDATA%\\SVWBSkinSwap（读里面的 config.json）。有问题时退出码为 1。
+新出了问题、修好以后，把它的检查加到这里（check_bundle 里加一项），下次改动前跑一遍。
+"""
+import os
+import sys
+import tempfile
+import time
+import threading
+import warnings
+from collections import deque
+
+warnings.filterwarnings('ignore')
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..'))
+
+import UnityPy  # noqa: E402
+from svwb_skinswap import gamefs, classic  # noqa: E402
+from svwb_skinswap.core import SkinSwapper, bundle_cabs  # noqa: E402
+from svwb_skinswap.crypto import xor_file  # noqa: E402
+from svwb_skinswap.texfit import _main_file, _cab_of  # noqa: E402
+from svwb_skinswap.server import Backend  # noqa: E402
+
+# 所有包都会用到、游戏启动就加载的共享着色器包（两个平台同名）
+ALWAYS_LOADED = ('cab-71818e85',)
+
+
+def sandbox(game):
+    """拦下 gamefs 里写游戏目录的操作，返回记录列表 [(操作, 路径, 数据或 None)]。"""
+    wrote = []
+    F = gamefs.FS
+    real = {k: getattr(F, k) for k in ('write_atomic', 'copy_in', 'remove', 'makedirs')}
+    root = os.path.abspath(game).lower()
+
+    def guard(name):
+        def f(p, *a, **k):
+            target = a[0] if name == 'copy_in' and a else p
+            if os.path.abspath(str(target)).lower().startswith(root):
+                data = None
+                if name == 'write_atomic' and a and isinstance(a[0], (bytes, bytearray)):
+                    data = bytes(a[0])
+                elif name == 'copy_in':
+                    with open(p, 'rb') as fp:
+                        data = fp.read()
+                wrote.append((name, str(target), data))
+                return None
+            return real[name](p, *a, **k)
+        return f
+    for k in real:
+        setattr(F, k, guard(k))
+    return wrote
+
+
+def backend_for(data_dir):
+    """只借用 Backend 读配置、拼替换方案的那几个方法（不起线程、不写配置）。"""
+    b = Backend.__new__(Backend)
+    b.data_dir = data_dir
+    b.cfg_path = os.path.join(data_dir, 'config.json')
+    b.cache_dir = os.path.join(data_dir, 'cache')
+    b.demo = False
+    b.lock = threading.RLock()
+    b.logs = deque(maxlen=50)
+    b.log_seq = 0
+    b.log = lambda *a, **k: None
+    b.cfg = b._load_cfg()
+    return b
+
+
+class Checker:
+    def __init__(self, sw):
+        self.sw = sw
+        self.rows = sw._rows()
+        self.deps = sw._deps()
+        self._cabs = {}
+
+    def cabs(self, name):
+        if name not in self._cabs:
+            try:
+                data = self.sw._read_orig(self.rows[name])
+                self._cabs[name] = {c.lower() for c in bundle_cabs(data)} if data else set()
+            except Exception:
+                self._cabs[name] = set()
+        return self._cabs[name]
+
+    def loaded_with(self, name):
+        """加载 name 时游戏会一起加载的包（meta 依赖表，递归）里的全部 CAB。"""
+        seen, todo, out = set(), [name], set()
+        while todo:
+            n = todo.pop()
+            for d in self.deps.get(n, ()):
+                if d in seen or d not in self.rows:
+                    continue
+                seen.add(d)
+                out |= self.cabs(d)
+                todo.append(d)
+        return out
+
+    def check_bundle(self, name, data):
+        """返回问题列表（字符串）。"""
+        probs = []
+        try:
+            env = UnityPy.load(data)
+            m = _main_file(env.file)
+            objs = list(env.objects)
+            for o in objs:
+                o.read_typetree()
+        except Exception as ex:
+            return [f'资源包读不出来：{ex!r}'[:200]]
+
+        # 2. 平台标记
+        try:
+            orig = self.sw._read_orig(self.rows[name])
+            if orig:
+                om = _main_file(UnityPy.load(orig).file)
+                if getattr(om, '_m_target_platform', None) != getattr(m, '_m_target_platform', None):
+                    probs.append(f'平台标记 {getattr(m, "_m_target_platform", None)}，游戏原包是 '
+                                 f'{getattr(om, "_m_target_platform", None)}（加载不了）')
+        except Exception:
+            pass
+
+        # 3. 外部引用都要能加载到
+        own = {c.lower() for c in env.file.files.keys()}
+        ok = own | self.loaded_with(name)
+        ext = {_cab_of(e.path).lower() for e in m.externals}
+        miss = sorted(c for c in ext - ok if c.startswith('cab-') and not c.startswith(ALWAYS_LOADED))
+        if miss:
+            probs.append(f'引用了 {len(miss)} 个游戏不会随它加载的包（贴图/材质会缺）：{", ".join(miss[:4])}'
+                         + ('…' if len(miss) > 4 else ''))
+
+        # 4. Spine：JSON 骨骼引用的区域都要在图集里
+        texts = {}
+        for o in objs:
+            if o.type.name == 'TextAsset':
+                t = o.read()
+                s = t.m_Script
+                texts[t.m_Name] = s if isinstance(s, str) else bytes(s).decode('utf-8', 'ignore')
+        atlases = [v for k, v in texts.items() if k.endswith('.atlas')]
+        if atlases:
+            import json
+            have = set().union(*(classic.atlas_region_names(a) for a in atlases))
+            for k, v in texts.items():
+                if not k.endswith('.json') or not v.lstrip().startswith('{'):
+                    continue
+                try:
+                    skel = json.loads(v)
+                except Exception:
+                    continue
+                skins = skel.get('skins') or []
+                if isinstance(skins, dict):
+                    skins = [{'attachments': x} for x in skins.values()]
+                bad = set()
+                for sk in skins:
+                    for slot in (sk.get('attachments') or {}).values():
+                        for an, a in (slot or {}).items():
+                            if isinstance(a, dict) and a.get('type', 'region') in ('region', 'mesh'):
+                                r = classic.attachment_region(a, an).strip()
+                                if r not in have:
+                                    bad.add(r)
+                if bad:
+                    probs.append(f'Spine 骨骼 {k} 有 {len(bad)} 个区域图集里没有（整个骨骼会加载失败）：'
+                                 + '、'.join(sorted(bad)[:5]))
+        return probs
+
+
+def main():
+    game = sys.argv[1]
+    data_dir = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.environ.get('LOCALAPPDATA', '.'), 'SVWBSkinSwap')
+    t0 = time.time()
+    wrote = sandbox(game)
+    tmp = tempfile.mkdtemp(prefix='svwb_check_')
+    logs = []
+    sw = SkinSwapper(game, tmp, log=lambda m, level='info': logs.append((level, m)))
+    b = backend_for(data_dir)
+    b._sync_sw(sw)
+    swaps = b._engine_swaps()
+    print(f'按 {b.cfg_path} 的配置在沙箱里替换（{len(swaps)} 组换皮，状态放在 {tmp}）……', flush=True)
+    changed, report = sw.apply(swaps)
+    for line in report:
+        if any(w in line for w in ('失败', '出错', '跳过', '可能')):
+            print('  替换报告：', line.strip()[:160])
+    ck = Checker(sw)
+    byh = {r['h']: n for n, r in ck.rows.items()}
+    n_ok = n_bad = n_skip = 0
+    for op, path, data in wrote:
+        if data is None:
+            continue
+        name = byh.get(os.path.basename(path))
+        if not name:
+            n_skip += 1
+            continue
+        plain = xor_file(data, ck.rows[name]['e'])
+        if not plain.startswith(b'UnityFS'):
+            n_skip += 1                    # 语音包、视频、主数据等不是资源包的文件
+            continue
+        probs = ck.check_bundle(name, plain)
+        if probs:
+            n_bad += 1
+            for p in probs:
+                print(f'✗ {name}：{p}')
+        else:
+            n_ok += 1
+    print(f'检查了 {n_ok + n_bad} 个资源包：{n_bad} 个有问题；另有 {n_skip} 个不是资源包的文件没查。'
+          f'用时 {time.time() - t0:.0f} 秒')
+    sys.exit(1 if n_bad else 0)
+
+
+if __name__ == '__main__':
+    main()
