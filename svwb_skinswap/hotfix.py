@@ -1466,7 +1466,7 @@ def _foil_fix_edits(raw, unpatch=False):
 EVO_MAGIC_BEG = b'SVWBEVOC2'
 EVO_MAGIC_END = b'2COVEBWVS'
 EVO_MAGICS = ((b'SVWBEVOC1', b'1COVEBWVS', 1), (EVO_MAGIC_BEG, EVO_MAGIC_END, 2))
-EVO_VER = 2
+EVO_VER = 3                     # 3（2026-12-10）：第二处诊断补丁也记下出错时在加载的皮肤（leaderSkinId）
 EVO_SITES = (('GetEvolveAspectRatioSetting', 'get_AllyLeaderView', 'GetHighRankEvolveAspectRatioSetting'),
              ('GetOpponentEvolveAspectRatioSetting', 'get_OppoLeaderView', 'GetOpponentHighRankEvolveAspectRatioSetting'))
 EVO_MAX_IDS = 4000
@@ -1664,7 +1664,7 @@ def _any_method_tok(a, tname, mname):
 
 
 def _diag2_site(a):
-    """(MethodDef 行, RVA, 插入位置)：立绘加载状态机里吞异常的 pop；找不到返回 None（只打第一处）。"""
+    """(MethodDef 行, RVA, 插入位置, leaderSkinId 字段令牌或 None)：立绘加载状态机里吞异常的 pop；找不到返回 None（只打第一处）。"""
     wolf = _any_method_tok(a, 'LeaderSkinLoadLog', 'WriteOnLoadFailed')
     if not wolf:
         return None
@@ -1681,7 +1681,19 @@ def _diag2_site(a):
             for j in range(len(ins) - 3):
                 if (ins[j][1] == b'\x26' and ins[j + 1][1] == b'\x02' and ins[j + 2][1][0] == 0x7B
                         and ins[j + 3][1][0] == 0x28 and struct.unpack_from('<I', ins[j + 3][1], 1)[0] == wolf):
-                    found.append((row, rva, ins[j][0]))
+                    # 同一个状态机里 leaderSkinId 字段（ldarg.0; ldfld 它）：出错时把在加载的皮肤也打出来
+                    fld = None
+                    for k in range(len(ins) - 1):
+                        if ins[k][1] == b'\x02' and ins[k + 1][1][0] == 0x7B:
+                            tok = struct.unpack_from('<I', ins[k + 1][1], 1)[0]
+                            if tok >> 24 == 0x04:
+                                try:
+                                    if a.field(tok & 0xFFFFFF)[0] == 'leaderSkinId':
+                                        fld = tok
+                                        break
+                                except HotfixError:
+                                    pass
+                    found.append((row, rva, ins[j][0], fld))
     return found[0] if len(found) == 1 else None
 
 
@@ -1706,10 +1718,13 @@ def _diag_bodies(a):
     out = [(row, rva, blob)]
     s2 = _diag2_site(a)
     if s2:
-        row2, rva2, at2 = s2
-        # 插在 catch 的第一条指令（pop）前：eh_before 让 catch 从插入的 dup 开始，异常对象在栈上
-        out.append((row2, rva2, _rewrite_il(a, rva2, {at2: b'\x25\x28' + struct.pack('<I', logs[0])},
-                                            extra_stack=1, eh_before=True)))
+        row2, rva2, at2, fld2 = s2
+        # 插在 catch 的第一条指令（pop）前：eh_before 让 catch 从插入的 dup 开始，异常对象在栈上。
+        # dup; call LogError（异常）；再 ldarg.0; ldfld leaderSkinId; call LogError（在加载哪个皮肤，如 vs_1203）
+        code = b'\x25\x28' + struct.pack('<I', logs[0])
+        if fld2:
+            code += b'\x02\x7B' + struct.pack('<I', fld2) + b'\x28' + struct.pack('<I', logs[0])
+        out.append((row2, rva2, _rewrite_il(a, rva2, {at2: code}, extra_stack=1, eh_before=True)))
     return out
 
 
