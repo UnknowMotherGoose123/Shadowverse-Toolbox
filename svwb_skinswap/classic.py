@@ -10,7 +10,7 @@ import re
 import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.08-9'     # 生成算法有变化时改这里，让结果缓存失效（12-08-9 洛拉米亚我方进化时人物右移上移（EVO_TUNE）；赛马娘进化背景改回原版进化整帧（不用 192 像素的模糊背景层）；附件区域名按 path→name→附件名取（入场立绘图集精简误删 44 位一代的表情脸，开局「未能正常跳转」）+ 写骨骼前删掉找不到区域的附件 + 有剪裁附件时打开模型的剪裁开关（洛拉米亚进化绿条）；12-08-8 区域名两端的空格去掉（洛拉米亚、光辉妖精开局立绘和战斗模型加载失败）；12-08-7 称赞/道歉照官方怀旧皮肤对到一代 3/4 号（语音、动作、字幕一起换）；12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
+ALGO_VER = 'classic-2026.12.09-1'     # 生成算法有变化时改这里，让结果缓存失效（12-09-1 对手进化结尾已经回到待机姿势时不再定住 0.4 秒（萝拉进化完「顿一下」），只差一点网格形变时过渡 0.1 秒；12-08-9 洛拉米亚我方进化时人物右移上移（EVO_TUNE）；赛马娘进化背景改回原版进化整帧（不用 192 像素的模糊背景层）；附件区域名按 path→name→附件名取（入场立绘图集精简误删 44 位一代的表情脸，开局「未能正常跳转」）+ 写骨骼前删掉找不到区域的附件 + 有剪裁附件时打开模型的剪裁开关（洛拉米亚进化绿条）；12-08-8 区域名两端的空格去掉（洛拉米亚、光辉妖精开局立绘和战斗模型加载失败）；12-08-7 称赞/道歉照官方怀旧皮肤对到一代 3/4 号（语音、动作、字幕一起换）；12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -949,6 +949,7 @@ def steady_opponent_evolve(d, anims, idle):
 # 接着照播待机，播到待机循环的边界、并且不早于原来的动作结尾和游戏的 2.5 秒；游戏切回待机时正好接上待机开头，看不出切换。
 # 并进来的特效、一代背景（不是人物的插槽）在原来的结尾时刻回到初始状态（和以前切回待机时一样消失）。我方进化不动。
 OPP_TAIL_BLEND = 0.4
+OPP_TAIL_BLEND_SMALL = 0.1      # 只差一点网格形变时的过渡（3 帧，看不出停顿）
 OPP_TAIL_MIN_END = 2.6          # 游戏至少等 2.5 秒才切回待机：动作比这短，人也会定在最后一帧
 _BONE_DEFAULT = {'rotate': {'value': 0.0}, 'translate': {'x': 0.0, 'y': 0.0}, 'scale': {'x': 1.0, 'y': 1.0},
                  'shear': {'x': 0.0, 'y': 0.0}, 'translatex': {'value': 0.0}, 'translatey': {'value': 0.0},
@@ -1043,6 +1044,71 @@ def _tail_steps(etl, itl, first_default, t0, tm, t1, L, loops):
         for k in ik:
             _push_key(out, {**{f: v for f, v in k.items() if f != 'time'}, 'time': round(_kt(k) + t1 + n * L, 5)})
     return out
+
+
+# 一代动作结尾和待机首帧算「同一个姿势」的误差：角度（度）、位移（单位）、缩放/切变/约束混合（比例）、网格顶点（单位）
+POSE_EPS = {'rotate': 1.0, 'translate': 1.0, 'translatex': 1.0, 'translatey': 1.0, 'scale': 0.01, 'scalex': 0.01,
+            'scaley': 0.01, 'shear': 1.0, 'shearx': 1.0, 'sheary': 1.0}
+
+
+def _first_vals(tl, default):
+    """时间轴在 0 时刻的值（第一个关键帧不在 0 时刻、或没有时间轴时用初始值）。"""
+    if tl and _kt(tl[0]) <= 1e-6:
+        return {**default, **_vals(tl[0])}
+    return dict(default)
+
+
+def _last_vals(tl, default, t0):
+    ks = [k for k in (tl or []) if _kt(k) <= t0 + 1e-6]
+    return {**default, **_vals(ks[-1])} if ks else dict(default)
+
+
+def _pose_gap(a, idle, body_b, body_s, t0, setup):
+    """人物在一代动作 t0 时刻的姿势和待机首帧差多少：2 差得明显（骨骼数值、插槽显示的图、网格形变超过 30 单位），
+    1 只有小幅网格形变，0 一样。setup：{插槽: 初始显示的图}。"""
+    level = 0
+    ab, ib = a.get('bones') or {}, idle.get('bones') or {}
+    for bn in body_b:
+        et, it = ab.get(bn) or {}, ib.get(bn) or {}
+        for kind in set(et) | set(it):
+            dflt = _BONE_DEFAULT.get(kind)
+            if dflt is None:
+                continue
+            e, i = _last_vals(et.get(kind), dflt, t0), _first_vals(it.get(kind), dflt)
+            for f, dv in dflt.items():
+                ev, iv = e.get(f, dv), i.get(f, dv)
+                if isinstance(ev, (int, float)) and isinstance(iv, (int, float)):
+                    dv_ = float(ev) - float(iv)
+                    if kind == 'rotate':
+                        dv_ = (dv_ + 180.0) % 360.0 - 180.0          # 转了整圈算同一个角度
+                    if abs(dv_) > POSE_EPS.get(kind, 1.0):
+                        return 2
+    asl, isl = a.get('slots') or {}, idle.get('slots') or {}
+    for sn in body_s:
+        et, it = asl.get(sn) or {}, isl.get(sn) or {}
+        if 'attachment' in et or 'attachment' in it:
+            d0 = {'name': setup.get(sn)}
+            if _last_vals(et.get('attachment'), d0, t0).get('name') != _first_vals(it.get('attachment'), d0).get('name'):
+                return 2
+    idf = idle.get('attachments') or idle.get('deform') or {}
+    for skn, ss in (a.get('attachments') or a.get('deform') or {}).items():
+        for sn, aa in ss.items():
+            if sn not in body_s:
+                continue
+            for an, tt in aa.items():
+                e = _last_vals(tt.get('deform') if isinstance(tt, dict) else None, {}, t0)
+                i = _first_vals((((idf.get(skn) or {}).get(sn) or {}).get(an) or {}).get('deform'), {})
+                ev = [0.0] * int(e.get('offset', 0)) + list(e.get('vertices') or [])
+                iv = [0.0] * int(i.get('offset', 0)) + list(i.get('vertices') or [])
+                n = max(len(ev), len(iv))
+                ev += [0.0] * (n - len(ev))
+                iv += [0.0] * (n - len(iv))
+                mx = max([abs(x - y) for x, y in zip(ev, iv)] or [0.0])
+                if mx > 30.0:
+                    return 2
+                if mx > 1.0:
+                    level = 1
+    return level
 
 
 def _settled(etl, itl, default, t0):
@@ -1202,10 +1268,6 @@ def settle_opponent_evolve(skel):
             continue
         a = copy.deepcopy(a0)                   # 同一个一代动作可能被我方进化共用，拆开再改
         d_orig = _anim_duration(a)
-        t1 = t0 + OPP_TAIL_BLEND
-        tm = t0 + OPP_TAIL_BLEND / 2
-        end_need = max(d_orig, OPP_TAIL_MIN_END)
-        loops = max(1, math.ceil((end_need - t1) / L - 1e-6)) if L > 1e-3 else 0
         # 插槽先分类：只在进化造型里显示的部件（狐狸尾巴、进化后的袖子……）淡出、只在待机里显示的从透明淡入；
         # 两边都显示、只是换了图（表情等）的在过渡中点换
         asl, isl = a.setdefault('slots', {}), idle.get('slots') or {}
@@ -1229,6 +1291,15 @@ def settle_opponent_evolve(skel):
         # 骨骼：过渡到待机首帧；只带着淡出（或一直看不见）部件的骨骼原地不动，
         # 不然部件会一边淡出一边甩回它在待机里的停放位置（雪华的狐狸形态部件停在一百多单位外）
         keep_moving = _bones_used(skel, shown, _active_constraints(skel, a, idle, t0))
+        # 一代动作结尾已经回到待机首帧的姿势、也没有要淡入淡出的部件时不留过渡（2026-12-09 用户：对手的萝拉进化完
+        # 「顿一下」——萝拉的对手进化本来就收在待机姿势，0.4 秒的过渡什么都不用变，人物原地定住 12 帧）。
+        # 只比较看得见的部件用到的骨骼：进化形态专用部件（EX_*）、特效骨骼停在哪里都看不见
+        gap = 2 if fades else _pose_gap(a, idle, body_b & keep_moving, shown, t0, {k: v.get('attachment') for k, v in slot_of.items()})
+        blend = (1 / 30, OPP_TAIL_BLEND_SMALL, OPP_TAIL_BLEND)[gap]
+        t1 = t0 + blend
+        tm = t0 + blend / 2
+        end_need = max(d_orig, OPP_TAIL_MIN_END)
+        loops = max(1, math.ceil((end_need - t1) / L - 1e-6)) if L > 1e-3 else 0
         ab, ib = a.setdefault('bones', {}), idle.get('bones') or {}
         for bn in body_b:
             et, it = ab.get(bn) or {}, ib.get(bn) or {}
