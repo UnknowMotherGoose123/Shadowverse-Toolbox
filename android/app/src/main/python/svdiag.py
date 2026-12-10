@@ -318,6 +318,8 @@ def _image_kinds(lines, backend):
                 lines.append(f'      网页服务：请求失败 {ex!r}')
     if not port:
         lines.append('   （没拿到网页服务的端口，跳过网页服务测试）')
+    import shutil
+    shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _game_dirs(lines, backend):

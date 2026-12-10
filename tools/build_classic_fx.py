@@ -6,6 +6,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,11 +17,18 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 
 def main(game, core_js, out=None):
+    tmp = tempfile.mkdtemp(prefix='wbfx_')
+    try:
+        _build(game, core_js, out, tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _build(game, core_js, out, tmp):
     import re
     import UnityPy
     from svwb_skinswap import core, classic
     out = out or os.path.join(os.path.dirname(HERE), 'svwb_skinswap', 'data', 'wb_fx.zip')
-    tmp = tempfile.mkdtemp(prefix='wbfx_')
     sw = core.SkinSwapper(game, os.path.join(tmp, 'state'), log=lambda *a: None)
     rows = sw._rows()
     names = sorted(n for n in rows if re.fullmatch(r'Prefabs/LeaderSkin/class_\d+', n))

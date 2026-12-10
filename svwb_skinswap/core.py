@@ -4498,8 +4498,15 @@ class SkinSwapper:
         self._xstyle_list(out, cm, lab, rows, tex)
         return out
 
+    def xstyles_supported(self):
+        """国际服联动风格（哥斯拉、王者基多拉）只在电脑版提供。2026-12-10 用户：手机上闪卡、非闪卡卡面都显示不出来
+        （引用、格式、着色器开关都对得上也不行），手机版先去掉。"""
+        return self._platform() != 'Android'
+
     def _xstyle_list(self, out, cm, lab, rows, tex):
         """把数据包里的国际服风格加进风格列表（2026-12-08，哥斯拉·巴哈姆特）。国服这张卡本来没有风格就新加一条。"""
+        if not self.xstyles_supported():
+            return
         for sid, st in xstyle.styles().items():
             cid = int(st['card'])
             c = cm.get(cid)
@@ -4559,6 +4566,8 @@ class SkinSwapper:
     def xstyles_effective(self):
         """实际生效的国际服风格 {卡 ID: 说明}：选了国际服风格，而且这张卡没有同时选动态异画、自定义卡面
         （它们改的是同一批文件，以它们为准）。"""
+        if not self.xstyles_supported():
+            return {}          # 手机版不提供：以前选过的也不写，下次替换时先还原，装过的文件回到原版
         art = {int(x) for x in self.card_art}
         custom = {int(k) for k in norm_custom_cards(self.custom_cards)}
         out = {}

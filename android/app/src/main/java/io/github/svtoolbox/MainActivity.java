@@ -66,13 +66,54 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** 闪退时把原因写到 files/crash.txt，下次打开在准备页显示（2026-12-08 新版闪退、拿不到日志）。 */
+    private static void installCrashLog(Activity a) {
+        final java.io.File f = new java.io.File(a.getExternalFilesDir(null), "crash.txt");
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        if (prev != null && prev.getClass().getName().startsWith(MainActivity.class.getName())) return;
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread th, Throwable e) {
+                try (java.io.PrintWriter w = new java.io.PrintWriter(new java.io.FileOutputStream(f))) {
+                    w.println(new java.util.Date() + "  线程 " + th.getName() + "  安卓 " + android.os.Build.VERSION.SDK_INT
+                            + "  " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
+                    e.printStackTrace(w);
+                } catch (Throwable ignored) {
+                }
+                if (prev != null) prev.uncaughtException(th, e);
+            }
+        });
+    }
+
+    private String takeCrashLog() {
+        java.io.File f = new java.io.File(getExternalFilesDir(null), "crash.txt");
+        if (!f.isFile()) return null;
+        try {
+            byte[] b = java.nio.file.Files.readAllBytes(f.toPath());
+            f.renameTo(new java.io.File(f.getPath() + ".seen"));
+            return new String(b, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         current = this;
+        installCrashLog(this);
         if (!Python.isStarted()) Python.start(new AndroidPlatform(this));
         Python.getInstance().getModule("svboot").callAttr("setup", getExternalFilesDir(null).getAbsolutePath());
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
+                // 界面是深色的：状态栏、导航栏图标用浅色
+                getWindow().getInsetsController().setSystemBarsAppearance(0,
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        } catch (Throwable ignored) {
+        }
         showSetup();
         Shizuku.addRequestPermissionResultListener(permListener);
         Shizuku.addBinderReceivedListenerSticky(binderListener);
@@ -136,7 +177,9 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(log);
         root.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-        setContentView(root);
+        setContentView(fitBars(root));
+        String crash = takeCrashLog();
+        if (crash != null) say("上次闪退的原因（截图发给作者）：\n" + crash);
     }
 
     private void setAction(String text, Runnable r) {
@@ -243,7 +286,7 @@ public class MainActivity extends Activity {
             }
         });
         web.addJavascriptInterface(new Bridge(), "SvApp");   // 网页只加载本机 127.0.0.1 的界面
-        setContentView(web);
+        setContentView(fitBars(web));
         web.loadUrl(home);
         starting = false;
     }
@@ -277,6 +320,18 @@ public class MainActivity extends Activity {
             }
         }
 
+        /** 更新窗口的「打开更新页面」：用系统浏览器打开，只放行本仓库在 GitHub 上的页面。 */
+        @android.webkit.JavascriptInterface
+        public boolean openUrl(String url) {
+            if (url == null || !url.startsWith("https://github.com/UnknowMotherGoose123/Shadowverse-Toolbox")) return false;
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
         @android.webkit.JavascriptInterface
         public void share(String text) {
             runOnUiThread(() -> {
@@ -293,6 +348,52 @@ public class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- 工具
+    /**
+     * 新版安卓（目标 SDK 35 起）强制界面铺满全屏，内容会画到状态栏和底部手势条下面
+     * （2026-12-08 用户截图：顶栏被状态栏盖住）。套一层容器，按系统给的状态栏 / 导航栏 / 刘海 / 输入法高度留出边距，
+     * 空出来的地方用和界面一样的深色。旧版安卓系统自己会让开，这里拿到的边距是 0，不受影响。
+     */
+    private View fitBars(View content) {
+        try {
+            return fitBarsImpl(content);
+        } catch (Throwable t) {
+            say("留出状态栏位置失败（" + t + "），按原样显示");
+            if (content.getParent() instanceof ViewGroup) ((ViewGroup) content.getParent()).removeView(content);
+            return content;
+        }
+    }
+
+    private View fitBarsImpl(View content) {
+        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+        box.setBackgroundColor(Color.rgb(18, 20, 28));
+        box.addView(content, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        box.setOnApplyWindowInsetsListener((v, insets) -> {
+            try {
+                int l, t, r, b;
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets bars = insets.getInsets(
+                            android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                    android.graphics.Insets ime = insets.getInsets(android.view.WindowInsets.Type.ime());
+                    l = bars.left;
+                    t = bars.top;
+                    r = bars.right;
+                    b = Math.max(bars.bottom, ime.bottom);     // 打字时输入法弹出来，界面让到输入法上面
+                } else {
+                    l = insets.getSystemWindowInsetLeft();
+                    t = insets.getSystemWindowInsetTop();
+                    r = insets.getSystemWindowInsetRight();
+                    b = insets.getSystemWindowInsetBottom();
+                }
+                v.setPadding(l, t, r, b);
+            } catch (Throwable ignored) {
+            }
+            return insets;
+        });
+        box.requestApplyInsets();
+        return box;
+    }
+
     private boolean installed(String pkg) {
         try {
             getPackageManager().getPackageInfo(pkg, 0);

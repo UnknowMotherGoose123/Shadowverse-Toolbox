@@ -350,6 +350,8 @@ def start(data_dir):
     """启动界面服务，返回端口号（重复调用直接返回已启动的端口）。"""
     if _started.get('port'):
         return _started['port']
+    import svboot
+    svboot.activate_hotpatch()               # 要在导入 svwb_skinswap（包括 svfs 里的 gamefs）之前
     if not GameFs.ready() and not GameFs.bind(10000):
         raise RuntimeError('Shizuku 文件服务没有启动')
     import svfs
