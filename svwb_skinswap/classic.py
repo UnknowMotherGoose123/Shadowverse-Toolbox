@@ -10,7 +10,7 @@ import re
 import threading
 
 SPINE_VERSION = '4.2.38'
-ALGO_VER = 'classic-2026.12.09-1'     # 生成算法有变化时改这里，让结果缓存失效（12-09-1 对手进化结尾已经回到待机姿势时不再定住 0.4 秒（萝拉进化完「顿一下」），只差一点网格形变时过渡 0.1 秒；12-08-9 洛拉米亚我方进化时人物右移上移（EVO_TUNE）；赛马娘进化背景改回原版进化整帧（不用 192 像素的模糊背景层）；附件区域名按 path→name→附件名取（入场立绘图集精简误删 44 位一代的表情脸，开局「未能正常跳转」）+ 写骨骼前删掉找不到区域的附件 + 有剪裁附件时打开模型的剪裁开关（洛拉米亚进化绿条）；12-08-8 区域名两端的空格去掉（洛拉米亚、光辉妖精开局立绘和战斗模型加载失败）；12-08-7 称赞/道歉照官方怀旧皮肤对到一代 3/4 号（语音、动作、字幕一起换）；12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
+ALGO_VER = 'classic-2026.12.10-1'     # 生成算法有变化时改这里，让结果缓存失效（12-10-1 骨骼改写成和原版一样的二进制 .skel（JSON 骨骼在游戏的异步加载里会静默失败，开局「未能正常跳转」）；12-09-1 对手进化结尾已经回到待机姿势时不再定住 0.4 秒（萝拉进化完「顿一下」），只差一点网格形变时过渡 0.1 秒；12-08-9 洛拉米亚我方进化时人物右移上移（EVO_TUNE）；赛马娘进化背景改回原版进化整帧（不用 192 像素的模糊背景层）；附件区域名按 path→name→附件名取（入场立绘图集精简误删 44 位一代的表情脸，开局「未能正常跳转」）+ 写骨骼前删掉找不到区域的附件 + 有剪裁附件时打开模型的剪裁开关（洛拉米亚进化绿条）；12-08-8 区域名两端的空格去掉（洛拉米亚、光辉妖精开局立绘和战斗模型加载失败）；12-08-7 称赞/道歉照官方怀旧皮肤对到一代 3/4 号（语音、动作、字幕一起换）；12-08-6 二次换算时共用的动作只缩放一次（放在怀旧巴巴洛丝等比例不同的目标上，受伤动作被乘 5 遍、一代巴巴洛丝受击时脸部扭曲）；12-08-5 双形态语音：圣辉女剑士进化后表情/投降/胜利改播进化形态台词（语音包加 *_evol 新事件，进化后动作改事件名，数据在 data/classic_evo_voice.zip）；12-08-2 圣辉女剑士等带 z_ 动作的一代主战者加进化后版本动作 *_evol（配合 hotfix 进化后立绘补丁）；12-08-3 进化后再进化（第 4 次 / 豪华皮肤第 2 次起播 10_extra_a1）也加进化后版本，不再闪回面罩放下；12-07：全9赛马娘vcol真修嘴+仅赛马娘进化缩放1.32 + 东海帝皇60fps待机/30fps表情；-9 待机帧统一裁切偶数对齐消抖 + 仅赛马娘结算放大底部贴齐；-10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）；12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）；-4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸））
 
 
 # ------------------------------------------------------------------ Spine 3.8 JSON → 4.2 JSON
@@ -367,6 +367,24 @@ def rename_atlas_page(atlas_text, new_page, size=None):
 
 def dumps(d):
     return json.dumps(d, ensure_ascii=False, separators=(',', ':'))
+
+
+def skeleton_payload(skel, base):
+    """写进游戏的骨骼：(资源名, TextAsset 内容)。默认转成和原版一样的二进制 base.skel（2026-12-10：游戏在线程池里异步
+    加载 JSON 骨骼会静默失败，开局弹「未能正常跳转」；原版 223 个立绘/模型全是二进制）。转不了时退回 JSON（base.json），
+    写日志。TextAsset 的内容在 UnityPy 里是字符串，二进制按 surrogateescape 放进去，保存时原样写回字节。"""
+    from . import skelbin
+    clean = {k: v for k, v in skel.items() if not str(k).startswith('_')}
+    try:
+        return base + '.skel', skelbin.json_to_skel(clean).decode('utf-8', 'surrogateescape')
+    except Exception as ex:
+        print(f'[一代主战者] {base}：骨骼转二进制失败（{ex!r}），这一个还用 JSON', flush=True)
+        return base + '.json', dumps(skel)
+
+
+def payload_name(payload, base):
+    """skeleton_payload 生成的内容对应的资源名（重试时沿用）。"""
+    return base + ('.json' if str(payload).lstrip().startswith('{') else '.skel')
 
 
 # ------------------------------------------------------------------ 数据包（.svpack）
@@ -2314,7 +2332,6 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
                     cur_img, cur_page, _n = graft_fx(cur_skel, pf[0], pf[1], cur_img, cur_page, prefix='p1fx', max_h=16384 if hq else 8192)
                 except Exception as ex:
                     print(f'[一代主战者] 一代粒子特效移植失败：{ex!r}', flush=True)
-        cur_sk_obj.m_Name = base + '.json'
         if kind == 'class':
             settle_opponent_evolve(cur_skel)
             if str(leader.get('id') or '') in UMA_IDS:
@@ -2325,7 +2342,8 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         if gone:
             print(f'[一代主战者] {base}：{len(gone)} 个附件的图集区域不存在，已去掉（{", ".join(sorted({g[3] for g in gone})[:6])}）', flush=True)
         enable_clipping(cur_env, cur_skel)
-        sk_bytes = dumps(cur_skel)
+        sk_name_out, sk_bytes = skeleton_payload(cur_skel, base)
+        cur_sk_obj.m_Name = sk_name_out
         cur_sk_obj.m_Script = sk_bytes
         cur_sk_obj.save()
         at_str = rename_atlas_page(cur_page, base + '.png')
@@ -2368,7 +2386,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         sk2 = max((d for d in tas2 if d.m_Name == sk_name), key=lambda d: len(_script_bytes(d)))
         at2 = next(d for d in tas2 if d.m_Name == base + '.atlas')
         tx2 = next(o.read() for o in env2.objects if o.type.name == 'Texture2D' and o.read().m_Name == base)
-        sk2.m_Name = base + '.json'
+        sk2.m_Name = payload_name(skel_bytes, base)
         sk2.m_Script = skel_bytes
         sk2.save()
         at2.m_Script = atlas_str
@@ -2390,7 +2408,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
             sk3 = max((d for d in tas3 if d.m_Name == sk_name), key=lambda d: len(_script_bytes(d)))
             at3 = next(d for d in tas3 if d.m_Name == base + '.atlas')
             tx3 = next(o.read() for o in env3.objects if o.type.name == 'Texture2D' and o.read().m_Name == base)
-            sk3.m_Name = base + '.json'
+            sk3.m_Name = payload_name(skel_bytes, base)
             sk3.m_Script = skel_bytes
             sk3.save()
             at3.m_Script = atlas_str

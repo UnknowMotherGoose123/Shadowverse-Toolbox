@@ -16,6 +16,7 @@
 新出了问题、修好以后，把它的检查加到这里（check_bundle 里加一项），下次改动前跑一遍。
 """
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -33,6 +34,43 @@ from svwb_skinswap.core import SkinSwapper, bundle_cabs  # noqa: E402
 from svwb_skinswap.crypto import xor_file  # noqa: E402
 from svwb_skinswap.texfit import _main_file, _cab_of  # noqa: E402
 from svwb_skinswap.server import Backend  # noqa: E402
+
+def _uvarint(b, p):
+    v = shift = 0
+    while True:
+        x = b[p]
+        p += 1
+        v |= (x & 0x7F) << shift
+        shift += 7
+        if not x & 0x80:
+            return v, p
+
+
+def skel_regions(data):
+    """二进制 4.2 骨骼里所有带贴图的附件（区域、网格、链接网格）实际用的图集区域名（有路径用路径，否则用附件名）。"""
+    from svwb_skinswap import spine as _sp
+    sk = _sp.Skel(data)
+    strs = sk.strings
+    out = set()
+    for s in sk.skins:
+        for _slot, atts in s['slots'].items():
+            for key_ref, a in atts.items():
+                raw = a.raw
+                flags = raw[0]
+                if flags & 7 not in (0, 2, 3):
+                    continue
+                name = strs[key_ref - 1] if key_ref else None
+                p = 1
+                if flags & 8:
+                    v, p = _uvarint(raw, p)
+                    name = strs[v - 1] if v else None
+                path = None
+                if flags & 16:
+                    v, p = _uvarint(raw, p)
+                    path = strs[v - 1] if v else None
+                out.add(path or name)
+    return out
+
 
 # 所有包都会用到、游戏启动就加载的共享着色器包（两个平台同名）
 ALWAYS_LOADED = ('cab-71818e85',)
@@ -268,16 +306,29 @@ class Checker:
                     probs.append(f'材质 {tt.get("m_Name")} 的 {k_} 引用的对象在 {owner} 里不存在（显示成一片白）')
 
         # 4. Spine：JSON 骨骼引用的区域都要在图集里
-        texts = {}
+        texts, skels = {}, {}
         for o in objs:
             if o.type.name == 'TextAsset':
                 t = o.read()
                 s = t.m_Script
+                if t.m_Name.endswith('.skel'):
+                    skels[t.m_Name] = s.encode('utf-8', 'surrogateescape') if isinstance(s, str) else bytes(s)
+                    continue
                 texts[t.m_Name] = s if isinstance(s, str) else bytes(s).decode('utf-8', 'ignore')
         atlases = [v for k, v in texts.items() if k.endswith('.atlas')]
         if atlases:
             import json
             have = set().union(*(classic.atlas_region_names(a) for a in atlases))
+            # 二进制骨骼（2026-12-10 起一代主战者也写成二进制）：区域名按原样比（运行库读图集时去掉两端空格，引用不去）
+            for k, v in skels.items():
+                try:
+                    bad = {r for r in skel_regions(v) if r not in have}
+                except Exception as ex:
+                    probs.append(f'Spine 骨骼 {k} 解析不了：{ex!r}'[:200])
+                    continue
+                if bad:
+                    probs.append(f'Spine 骨骼 {k} 有 {len(bad)} 个区域图集里没有（整个骨骼会加载失败）：'
+                                 + '、'.join(repr(x) for x in sorted(bad)[:5]))
             for k, v in texts.items():
                 if not k.endswith('.json') or not v.lstrip().startswith('{'):
                     continue
@@ -297,7 +348,7 @@ class Checker:
                     for slot in (sk.get('attachments') or {}).values():
                         for an, a in (slot or {}).items():
                             if isinstance(a, dict) and a.get('type', 'region') in ('region', 'mesh'):
-                                r = classic.attachment_region(a, an).strip()
+                                r = classic.attachment_region(a, an)
                                 if r not in have:
                                     bad.add(r)
                 if bad:
@@ -306,12 +357,38 @@ class Checker:
         return probs
 
 
+def sweep_stale_temp(hours=12):
+    """删掉系统临时目录里超过 hours 小时没动过的 svwb_* 文件夹：以前的检查、测试脚本跑完没清理，
+    每个几百 MB，几天就能堆满 C 盘。只动 svwb_ 开头的，正在用的（最近改过的）不碰。"""
+    root = tempfile.gettempdir()
+    cut = time.time() - hours * 3600
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return
+    for n in names:
+        p = os.path.join(root, n)
+        try:
+            if n.startswith('svwb_') and os.path.isdir(p) and not os.path.islink(p) and os.path.getmtime(p) < cut:
+                shutil.rmtree(p, ignore_errors=True)
+        except OSError:
+            pass
+
+
 def main():
+    sweep_stale_temp()
+    tmp = tempfile.mkdtemp(prefix='svwb_check_')
+    try:
+        _run(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _run(tmp):
     game = sys.argv[1]
     data_dir = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.environ.get('LOCALAPPDATA', '.'), 'SVWBSkinSwap')
     t0 = time.time()
     wrote = sandbox(game)
-    tmp = tempfile.mkdtemp(prefix='svwb_check_')
     logs = []
     sw = SkinSwapper(game, tmp, log=lambda m, level='info': logs.append((level, m)))
     b = backend_for(data_dir)
