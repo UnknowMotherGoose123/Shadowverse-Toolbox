@@ -165,7 +165,7 @@ img { user-select: none; -webkit-user-drag: none; }
   background: linear-gradient(90deg, transparent, rgba(233, 185, 73, .45) 30%, rgba(var(--acc-rgb), .45) 70%, transparent);
 }
 .brand { display: flex; align-items: center; gap: 12px; flex: none; }
-.brand-icon { width: 36px; height: 36px; border-radius: 9px; }
+.brand-icon { width: 44px; height: 44px; border-radius: 9px; }
 .brand-title { font-size: 17px; font-weight: 700; letter-spacing: .06em; white-space: nowrap; }
 .brand-sub { font-family: var(--num); font-size: 10px; letter-spacing: .22em; color: var(--text3); margin-top: -2px; white-space: nowrap; }
 .ver-chip {
@@ -489,7 +489,7 @@ img { user-select: none; -webkit-user-drag: none; }
 .dialog h2 { margin: 0 0 6px; font-size: 20px; }
 .dialog-sub { margin: 0 0 18px; color: var(--text2); font-size: 13px; }
 .dialog code { font-family: var(--num); background: rgba(var(--fg-rgb), .07); padding: 1px 6px; border-radius: 5px; color: var(--text); }
-.dialog-icon { width: 52px; height: 52px; border-radius: 14px; margin-bottom: 14px; }
+.dialog-icon { width: 72px; height: 72px; border-radius: 14px; margin-bottom: 14px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 .detected { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
 .detected-loading { display: flex; align-items: center; gap: 10px; color: var(--text3); font-size: 13px; padding: 6px 0; }
@@ -694,7 +694,7 @@ img { user-select: none; -webkit-user-drag: none; }
   .app { height: auto; min-height: 100vh; }
   .topbar { height: auto; flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
   .brand-text, #demoBadge { display: none; }
-  .brand-icon { width: 30px; height: 30px; }
+  .brand-icon { width: 36px; height: 36px; }
   .dir-chip { flex: 1 1 0; max-width: none; height: 32px; }
   .tabs { order: 10; width: 100%; overflow-x: auto; scrollbar-width: none; }
   .tabs::-webkit-scrollbar { display: none; }
@@ -1360,7 +1360,7 @@ img { user-select: none; -webkit-user-drag: none; }
   .help-phone { display: none; }
   .topbar { height: 56px; background: var(--topbar-bg); }
   .brand-sub { display: none; }
-  .brand-icon { width: 30px; height: 30px; border-radius: 8px; }
+  .brand-icon { width: 44px; height: 44px; border-radius: 8px; }
   .side { width: 188px; padding: 14px 10px 14px; background: var(--topbar-bg); border-right: 1px solid var(--line); }
   .side .tabs { gap: 2px; overflow-y: auto; min-height: 0; scrollbar-width: none; }
   .side .tabs::-webkit-scrollbar { display: none; }
