@@ -31,6 +31,7 @@ from .texfit import repaint_bundle, repaint_bundle_image, shrink_bundle, merge_c
 from concurrent.futures import ThreadPoolExecutor, as_completed  # noqa: E402
 import threading  # noqa: E402
 from .texfit import estimate_lzma_size  # noqa: E402
+from . import texfit as _texfit  # noqa: E402
 from .master import MasterMemory  # noqa: E402
 from . import wwise  # noqa: E402
 from . import spine  # noqa: E402
@@ -692,6 +693,42 @@ from .usm import Cancelled, _check  # noqa: E402,F401  后台预计算的取消�
 
 
 FIT_CACHE_VER = 'fit-2026.12.04-1'      # 处理算法有变化时改这里，让旧缓存失效（12-04：战斗模型补齐缺少的动作）
+CLASSIC_WORKERS_MAX = 6                 # 一代主战者同时生成几项（电脑版；手机版内存小，一项一项做）。12-10 实测 3→6 线程快约 8%（骨骼转换、打包受 GIL 限制）
+CLASSIC_WORKER_GB = 2.0                 # 每项生成大约占的内存（超分大图、扩色、编码），可用内存不够就少开几个
+
+
+def _free_mem_gb():
+    """Windows 可用物理内存（GB），读不到返回 None。"""
+    if os.name != 'nt':
+        return None
+    try:
+        import ctypes
+
+        class _MS(ctypes.Structure):
+            _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong),
+                        ('ullTotalPhys', ctypes.c_ulonglong), ('ullAvailPhys', ctypes.c_ulonglong),
+                        ('ullTotalPageFile', ctypes.c_ulonglong), ('ullAvailPageFile', ctypes.c_ulonglong),
+                        ('ullTotalVirtual', ctypes.c_ulonglong), ('ullAvailVirtual', ctypes.c_ulonglong),
+                        ('ullAvailExtendedVirtual', ctypes.c_ulonglong)]
+        m = _MS()
+        m.dwLength = ctypes.sizeof(_MS)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            return m.ullAvailPhys / 1024 ** 3
+    except Exception:
+        pass
+    return None
+
+
+def _classic_workers(n):
+    if os.name != 'nt' or n <= 1:
+        return 1
+    w = min(CLASSIC_WORKERS_MAX, n, max(1, (os.cpu_count() or 2) // 2))
+    free = _free_mem_gb()
+    if free:
+        w = max(1, min(w, int(free // CLASSIC_WORKER_GB)))
+    return w
+
+
 FIT_CACHE_LIMIT = 3 * 1024 ** 3          # 结果缓存最多占 3GB，超出删最久没用的
 
 
@@ -811,6 +848,7 @@ class SkinSwapper:
         self.state_path = os.path.join(state_dir, f'state_{key}.json')
         self.backup_dir = os.path.join(state_dir, BACKUP_DIRNAME, key)
         self.cache_dir = os.path.join(state_dir, 'fitcache')
+        _texfit.set_encode_cache(os.path.join(state_dir, 'texcache'))   # 贴图编码结果按内容缓存（和生成算法版本无关）
         self._io_lock = threading.RLock()      # 读写游戏文件互斥：替换/还原 与 后台预计算 不能同时进行
         self._meta_cache_lock = threading.Lock()
         self._pre_lock = threading.Lock()
@@ -2873,6 +2911,7 @@ class SkinSwapper:
                 total -= size
         except OSError:
             pass
+        _texfit.prune_encode_cache()
 
     # ------------------------------------------------------------ 初代（怀旧服）主战者
     @staticmethod
@@ -3348,7 +3387,7 @@ class SkinSwapper:
         # 第二遍：没命中缓存的并行生成。原来一项一项串行做，三位一代主战者首次生成要两三分钟（2026-12-05 用户：替换太慢）。
         # 数据包读取有锁；手机版内存小，仍然一项一项做
         todo = [i for i in range(len(jobs)) if i not in hits]
-        workers = min(3, max(1, (os.cpu_count() or 2) // 2)) if os.name == 'nt' else 1
+        workers = _classic_workers(len(todo))
         label = {}
         for i in todo:
             c_, nm_, a_, na_ = jobs[i][:4]

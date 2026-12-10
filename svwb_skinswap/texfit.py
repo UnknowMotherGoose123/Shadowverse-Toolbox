@@ -123,7 +123,106 @@ def _bc7_parallel(img: Image.Image) -> bytes:
     return b''.join(j.result() for j in jobs)
 
 
+# 贴图编码结果缓存（2026-12-10 用户：「再给我的工具优化100倍速度」）。一代主战者生成方式（classic.ALGO_VER）一改，
+# 整套结果缓存失效，几百张贴图要全部重新编码（冷生成 172 秒里编码占 77 秒），可这些图大多一个像素都没变。
+# 这里按「编码器版本 + 格式 + 尺寸 + 像素」做键缓存编码结果，和生成算法版本无关；同一张图下次直接取。
+# 改了编码方式（etcpak / BC7 / ASTC 的参数）要把 ENC_CACHE_VER 加一。
+ENC_CACHE_VER = 'enc-1'
+ENC_CACHE_MIN_PIXELS = 128 * 128            # 小图编码本来就快，不缓存（省得一堆小文件）
+ENC_CACHE_LIMIT = 1024 ** 3                 # 最多占 1GB，超出删最久没用的
+_ENC_CACHE = {'dir': None, 'writes': 0}
+_ENC_LOCK = threading.Lock()
+
+
+def set_encode_cache(path):
+    """启用编码缓存（工具数据目录下的 texcache）；None 关闭。"""
+    _ENC_CACHE['dir'] = path or None
+
+
+def _enc_cache_key(img, fmt):
+    import hashlib
+    h = hashlib.sha1(f'{ENC_CACHE_VER}|{int(fmt)}|{img.mode}|{img.width}x{img.height}'.encode())
+    h.update(img.tobytes())
+    return h.hexdigest()
+
+
+def prune_encode_cache(limit=ENC_CACHE_LIMIT):
+    d = _ENC_CACHE['dir']
+    if not d:
+        return
+    try:
+        items = []
+        with os.scandir(d) as it:
+            for e in it:
+                if e.name.endswith(CACHE_EXTS):
+                    st = e.stat()
+                    items.append((st.st_mtime, st.st_size, e.path))
+        total = sum(x[1] for x in items)
+        for _, size, path in sorted(items):
+            if total <= limit:
+                break
+            try:
+                os.remove(path)
+                total -= size
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+CACHE_EXTS = ('.tex', '.pta')                # 贴图编码 / 一代语音 PTADPCM 编码（classic.pt_encode）
+
+
+def cache_get(key, ext):
+    """按内容缓存（texcache 目录）里取一项，没有返回 None。"""
+    d = _ENC_CACHE['dir']
+    if not d:
+        return None
+    path = os.path.join(d, key + ext)
+    try:
+        with open(path, 'rb') as fp:
+            data = fp.read()
+    except OSError:
+        return None
+    try:
+        os.utime(path)                      # 记为最近用过
+    except OSError:
+        pass
+    return data
+
+
+def cache_put(key, ext, data):
+    d = _ENC_CACHE['dir']
+    if not d:
+        return
+    path = os.path.join(d, key + ext)
+    try:
+        os.makedirs(d, exist_ok=True)
+        tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
+        with open(tmp, 'wb') as fp:
+            fp.write(data)
+        os.replace(tmp, path)               # 原子替换：并行线程写同一项也不会读到半截
+        with _ENC_LOCK:
+            _ENC_CACHE['writes'] += 1
+            due = _ENC_CACHE['writes'] % 50 == 0
+        if due:
+            prune_encode_cache()
+    except OSError:
+        pass
+
+
 def encode_image(img: Image.Image, fmt) -> bytes:
+    if not _ENC_CACHE['dir'] or img.width * img.height < ENC_CACHE_MIN_PIXELS:
+        return _encode_image(img, fmt)
+    key = _enc_cache_key(img, fmt)
+    data = cache_get(key, '.tex')
+    if data is None:
+        data = _encode_image(img, fmt)
+        cache_put(key, '.tex', data)
+    return data
+
+
+def _encode_image(img: Image.Image, fmt) -> bytes:
     if int(fmt) == BC7 and img.width % 4 == 0 and img.height % 4 == 0 and img.width * img.height >= 2048 * 2048:
         try:
             return _bc7_parallel(img.convert('RGBA'))
