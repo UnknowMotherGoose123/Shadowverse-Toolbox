@@ -90,6 +90,7 @@ _install_fast_lzma()
 # etcpak 编码时不释放 GIL，多线程没用；大纹理切成横条交给子进程并行编码（结果与单进程逐字节一致）
 BC7 = 25
 _pool = None
+POOL_OK = True      # 一代生成的子进程里关掉（core._classic_job），不然子进程里再开进程池，进程套进程
 _pool_lock = threading.Lock()
 
 
@@ -170,7 +171,7 @@ def prune_encode_cache(limit=ENC_CACHE_LIMIT):
         pass
 
 
-CACHE_EXTS = ('.tex', '.pta')                # 贴图编码 / 一代语音 PTADPCM 编码（classic.pt_encode）
+CACHE_EXTS = ('.tex', '.pta', '.fit', '.cm', '.cmb')        # 贴图编码 / 一代语音 PTADPCM 编码（classic.pt_encode）/ 资源包定长（core.fit_size）
 
 
 def cache_get(key, ext):
@@ -223,7 +224,8 @@ def encode_image(img: Image.Image, fmt) -> bytes:
 
 
 def _encode_image(img: Image.Image, fmt) -> bytes:
-    if int(fmt) == BC7 and img.width % 4 == 0 and img.height % 4 == 0 and img.width * img.height >= 2048 * 2048:
+    if (POOL_OK and int(fmt) == BC7 and img.width % 4 == 0 and img.height % 4 == 0
+            and img.width * img.height >= 2048 * 2048):
         try:
             return _bc7_parallel(img.convert('RGBA'))
         except Exception:

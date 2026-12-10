@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed  # noqa: E402
 import threading  # noqa: E402
 from .texfit import estimate_lzma_size  # noqa: E402
 from . import texfit as _texfit  # noqa: E402
+from . import filememo  # noqa: E402  游戏代码补丁按内容缓存
 from .master import MasterMemory  # noqa: E402
 from . import wwise  # noqa: E402
 from . import spine  # noqa: E402
@@ -694,6 +695,7 @@ from .usm import Cancelled, _check  # noqa: E402,F401  后台预计算的取消�
 
 FIT_CACHE_VER = 'fit-2026.12.04-1'      # 处理算法有变化时改这里，让旧缓存失效（12-04：战斗模型补齐缺少的动作）
 CLASSIC_WORKERS_MAX = 6                 # 一代主战者同时生成几项（电脑版；手机版内存小，一项一项做）。12-10 实测 3→6 线程快约 8%（骨骼转换、打包受 GIL 限制）
+CLASSIC_PROCS = os.name == 'nt'         # 一代生成的重活交给子进程（电脑版；手机版本来就一项一项做）
 CLASSIC_WORKER_GB = 2.0                 # 每项生成大约占的内存（超分大图、扩色、编码），可用内存不够就少开几个
 
 
@@ -729,6 +731,67 @@ def _classic_workers(n):
     return w
 
 
+_CHILD_PACKS = {}
+
+
+def _classic_job(t):
+    """一代主战者的一项生成，可以在子进程里跑（2026-12-11 提速：线程受 GIL 限制，5 位一代几乎是轮流算的）。
+    t：只含可序列化数据的 dict（子进程里按 paths 重新打开数据包）。返回 dict：
+    class/vs → {'out': 改写后的包}（定长在主进程做）；image → {'fitted', 'notes', 'img_fail'}；voice → {'fitted', 'notes'}。"""
+    if t.get('child'):
+        _texfit.POOL_OK = False
+        if t.get('enc_dir'):
+            _texfit.set_encode_cache(t['enc_dir'])
+        key = tuple(t['paths'])
+        pk = _CHILD_PACKS.get(key)
+        if pk is None:
+            pk = _CHILD_PACKS[key] = classic.Pack(list(t['paths']))
+    else:
+        pk = t['pk']
+    L = pk.leaders[t['cid']]
+    kind, data_a, dst, na, grow = t['kind'], t['data_a'], t['dst'], t['na'], t['grow']
+    notes = []
+    if kind in ('class', 'vs'):
+        out = classic.rewrite_spine_bundle(data_a, kind, L, pk, t['head'], budget=dst['l'] * (4 if grow else 1),
+                                           hq=grow, adjust=t['adjust'], evo_voice=t['evo_voice'])
+        return {'out': out, 'notes': notes}
+    if kind == 'image':
+        fitted, img_fail = None, False
+        mk = t.get('mk') or classic.image_for(na, L, pk)
+        for sc, bits in ((1, 0), (0.95, 0), (0.9, 0), (0.85, 0), (0.8, 0), (0.7, 0), (0.6, 0), (0.5, 0),
+                         (1, 6), (1, 5), (1, 4), (0.7, 4), (0.5, 3), (0.4, 3), (0.3, 3), (0.25, 2)):
+            out = classic.paint_bundle(data_a, mk, bits, sc)
+            if out is None:
+                img_fail = True
+                break
+            fitted = fit_size('bundle', out, dst['l'], grow)
+            if fitted is not None:
+                if len(fitted) > dst['l']:
+                    notes.append(f'{short(na)}：比原文件大（{len(fitted) >> 10} KB，原 {dst["l"] >> 10} KB），'
+                                 '直接写入更大的文件，画质不降')
+                if sc < 1 or bits:
+                    notes.append(f'{short(na)}：' + '、'.join(
+                        ([f'分辨率降到 {round(sc * 100)}%（显示大小不变）'] if sc < 1 else [])
+                        + ([f'颜色精度降到每通道 {bits} 位'] if bits else [])) + '，以放进原文件')
+                break
+        return {'fitted': fitted, 'notes': notes, 'img_fail': img_fail}
+    room = pck_room(dst['l'])
+    out = (classic.rewrite_voice_pck(data_a, t['a'], L, pk, log=notes.append, limit=None if grow else room)
+           if room or grow else None)
+    if room is None and not grow:
+        notes.append('语音：这个皮肤的语音包长度没法让游戏的校验通过，保留了二代原语音')
+    prow = dst
+    if grow and out and (room is None or len(out) > room):
+        prow = dict(dst, l=pck_grow_len(len(out)))
+        notes.append(f'语音：比原文件大（{prow["l"] >> 10} KB，原 {dst["l"] >> 10} KB），直接写入更大的文件，音质不降')
+    fitted = fit_size('pck', out, prow['l']) if out else None
+    if fitted is not None:
+        fitted, why = forge_pck(fitted, len(out), prow)
+        if fitted is None:
+            notes.append(f'语音：{why}，保留了二代原语音')
+    return {'fitted': fitted, 'notes': notes}
+
+
 FIT_CACHE_LIMIT = 3 * 1024 ** 3          # 结果缓存最多占 3GB，超出删最久没用的
 
 
@@ -738,13 +801,26 @@ def fit_size(kind, plain: bytes, size: int, grow=False):
     这样不用降分辨率/颜色精度。能放下时照旧补零到原大小，尽量少改文件大小。"""
     if len(plain) > size and kind == 'bundle':
         orig = plain
-        try:
-            env = UnityPy.load(plain)
-            plain = env.file.save(packer='lzma')
-        except Exception:
-            return orig if grow else None
-        if len(plain) > size and grow:
-            return orig                    # 用原来的 LZ4 版本：游戏原包都是 LZ4，读得快
+        # 放不下时要整包按 LZMA 重存一遍试试（几十毫秒到一秒），结果只取决于内容和大小：按内容缓存（2026-12-11 提速）
+        ckey = hashlib.sha1(f'fit-1|{size}|{int(bool(grow))}|'.encode() + hashlib.sha1(orig).digest()).hexdigest()
+        hit = _texfit.cache_get(ckey, '.fit')
+        if hit is not None:
+            if hit[:1] == b'O':
+                return orig
+            if hit[:1] == b'N':
+                return None
+            plain = hit[1:]
+        else:
+            try:
+                env = UnityPy.load(plain)
+                plain = env.file.save(packer='lzma')
+            except Exception:
+                _texfit.cache_put(ckey, '.fit', b'O' if grow else b'N')
+                return orig if grow else None
+            if len(plain) > size and grow:
+                _texfit.cache_put(ckey, '.fit', b'O')
+                return orig                    # 用原来的 LZ4 版本：游戏原包都是 LZ4，读得快
+            _texfit.cache_put(ckey, '.fit', b'L' + plain if len(plain) <= size else b'N')
     if len(plain) > size and kind == 'master':
         # 主数据放不下时，把最大的几张表重新用高强度 LZ4 压一遍（内容不变，只是压缩率更高），
         # 通常能腾出几百 KB。典型场景：暗金卡框要往 CardStyleResource 里补几百行。
@@ -1955,17 +2031,17 @@ class SkinSwapper:
         """整体替换前只还原游戏代码补丁（和 _revert_locked 里代码那部分一样），文件记录不动。"""
         n = 0
         if self.state.get('hotfix'):
-            n += self._code_patch().revert(self.state['hotfix'])
+            n += filememo.call(self._code_patch().__name__ + '.revert', self._code_patch().revert, self.state['hotfix'])
             self.state['hotfix'] = {}
         if not self.is_intl():
             try:
-                n += parkpatch.revert(self.data_dir)
+                n += filememo.call('park.revert', parkpatch.revert, self.data_dir)
             except Exception:
                 pass
             self.state['park'] = []
             self._phone_sync()
         try:
-            for p in hotfix.repair(self.data_dir):
+            for p in filememo.call('hotfix.repair', hotfix.repair, self.data_dir):
                 self.log(f'已修复游戏代码 {p}：判断高级异画的函数入口损坏（会导致打开牌组/手牌时卡死）')
         except Exception:
             pass
@@ -1982,10 +2058,14 @@ class SkinSwapper:
             ok = False
             if os.path.exists(bp):
                 try:
-                    exp = rec.get('size')
-                    n = gamefs.FS.getsize(p)
-                    if n >= 0 and (exp is None or n == exp):
-                        ok = sha1(gamefs.FS.read(p)) == rec.get('new')
+                    st = rec.get('stat')
+                    if st and list(gamefs.FS.stat_key(p) or []) == list(st):
+                        ok = True           # 修改时间和大小都和写完时一样：不用读整个文件算校验值
+                    else:
+                        exp = rec.get('size')
+                        n = gamefs.FS.getsize(p)
+                        if n >= 0 and (exp is None or n == exp):
+                            ok = sha1(gamefs.FS.read(p)) == rec.get('new')
                 except OSError:
                     ok = False
             if ok:
@@ -2134,10 +2214,10 @@ class SkinSwapper:
                     keep[h] = dict(rec, group=g) if g else dict(rec)
             self._revert_files(drop)
             if self.state.get('hotfix'):
-                self._code_patch().revert(self.state['hotfix'])
+                filememo.call(self._code_patch().__name__ + '.revert', self._code_patch().revert, self.state['hotfix'])
                 self.state['hotfix'] = {}
             try:
-                hotfix.repair(self.data_dir)
+                filememo.call('hotfix.repair', hotfix.repair, self.data_dir)
             except Exception:
                 pass
             self._save_state()
@@ -2288,8 +2368,8 @@ class SkinSwapper:
                 # 暗金卡框：战场上只按 StyleId 查表改成带 CardId 校验，阻止未装备风格的普通卡变暗金框；
                 # 普卡变闪卡：仅拦截指定场景的视觉展示与全金卡组牌堆特效，不动抽卡包与合成数据
                 patch = self._code_patch()
-                code_rec, bad, skipped = patch.apply(
-                    self.data_dir,
+                code_rec, bad, skipped = filememo.call(
+                    patch.__name__ + '.apply', patch.apply, self.data_dir,
                     card=bool(card_code and has_master),
                     home=bool(home_voice and has_master),
                     frame_gold=bool(gold_code and has_master),
@@ -2335,7 +2415,7 @@ class SkinSwapper:
                 report.append('乐园小人：国际服没有热更新代码，「无变身套装替换」这次没有生效')
             if not self.is_intl():
                 try:
-                    n_pk, pk_bad, pk_skip = parkpatch.apply(self.data_dir, park_rules)
+                    n_pk, pk_bad, pk_skip = filememo.call('park.apply', parkpatch.apply, self.data_dir, park_rules)
                     for p0, why in pk_bad:
                         report.append(f'乐园小人：认不出游戏代码 {p0}（{why}），「无变身套装替换」没生效')
                     for p0, why in pk_skip:
@@ -3420,80 +3500,63 @@ class SkinSwapper:
                     hits[idx] = hit
             seq.append(('end', a, cid, nm))
 
-        def gen(job):
+        def task(job, child, pk):
+            """这一项的生成参数（_classic_job 用）；child=True 时只放能传进子进程的数据。"""
             cid, nm, a, na, dst, kind, mk_override, base, head, key = job
+            data_a = base if base else self._read_orig(dst)
+            if data_a is None:
+                raise RuntimeError('读不到原文件')
+            t = {'kind': kind, 'cid': cid, 'na': na, 'a': a, 'dst': dict(dst), 'data_a': data_a, 'head': head,
+                 'grow': bool(self.allow_grow), 'evo_voice': evo_voice_ok.get(a, True),
+                 'adjust': self.classic_adjust_for(cid, kind) if kind in ('class', 'vs') else None}
+            if child:
+                t.update(child=True, paths=list(getattr(pk, 'paths', None) or [pk.path]),
+                         enc_dir=_texfit._ENC_CACHE['dir'])
+            else:
+                t.update(pk=pk, mk=mk_override)
+            return t
+
+        def finish(job, res, strict):
+            """_classic_job 的结果 → (明文, 日志, 统计)；class/vs 在这里定长。strict：图片没画出来就报错（好重试）。"""
+            na, dst, kind = job[3], job[4], job[5]
+            notes = list(res.get('notes') or [])
+            if kind in ('class', 'vs'):
+                fitted = self._fit_bundle(res['out'], dst['l'], na, notes, None, 0, 1)
+            else:
+                fitted = res.get('fitted')
+            if strict and kind == 'image' and fitted is None and res.get('img_fail'):
+                raise RuntimeError('图片没有生成出来')
+            # 语音放不下时 rewrite_voice_pck 已写明原因（保留原语音），不再算“放不进原文件”
+            return (fitted, notes, {'kept': 1} if kind == 'voice' and fitted is None else {})
+
+        def gen(job):
+            na = job[3]
             pk = self.classic_pack
-            L = pk.leaders[cid]
             hit = None
             for attempt in (0, 1):
-                notes = []
                 try:
-                    data_a = base if base else self._read_orig(dst)
-                    if data_a is None:
-                        raise RuntimeError('读不到原文件')
-                    if kind in ('class', 'vs'):
-                        out = classic.rewrite_spine_bundle(data_a, kind, L, pk, head,
-                                                         budget=dst['l'] * (4 if self.allow_grow else 1),
-                                                         hq=self.allow_grow, adjust=self.classic_adjust_for(cid, kind),
-                                                         evo_voice=evo_voice_ok.get(a, True))
-                        fitted = self._fit_bundle(out, dst['l'], na, notes, None, 0, 1)
-                    elif kind == 'image':
-                        # 放不进原文件时逐级退让：先降分辨率（显示大小不变），再降颜色精度
-                        fitted, img_fail = None, False
-                        mk = mk_override or classic.image_for(na, L, pk)
-                        for sc, bits in ((1, 0), (0.95, 0), (0.9, 0), (0.85, 0), (0.8, 0), (0.7, 0), (0.6, 0), (0.5, 0),
-                                         (1, 6), (1, 5), (1, 4), (0.7, 4), (0.5, 3),
-                                         # 原文件特别小的（如 1603 的对战记录小头像 16 KB）再往下降
-                                         (0.4, 3), (0.3, 3), (0.25, 2)):
-                            out = classic.paint_bundle(data_a, mk, bits, sc)
-                            if out is None:
-                                img_fail = True          # 图片没画出来（不是放不下）
-                                break
-                            fitted = fit_size('bundle', out, dst['l'], self.allow_grow)
-                            if fitted is not None:
-                                if len(fitted) > dst['l']:
-                                    notes.append(f'{short(na)}：比原文件大（{len(fitted) >> 10} KB，原 {dst["l"] >> 10} KB），'
-                                                 '直接写入更大的文件，画质不降')
-                                if sc < 1 or bits:
-                                    notes.append(f'{short(na)}：' + '、'.join(
-                                        ([f'分辨率降到 {round(sc * 100)}%（显示大小不变）'] if sc < 1 else [])
-                                        + ([f'颜色精度降到每通道 {bits} 位'] if bits else [])) + '，以放进原文件')
-                                break
-                    else:
-                        # 必须放进原文件大小（游戏按索引里登记的大小读，变大的语音包整包无声）；放不下保留原语音
-                        # 末尾留 8 字节伪造校验值（游戏会核对语音包的哈希）
-                        room = pck_room(dst['l'])
-                        grow = self.allow_grow        # 实验开关：不限大小（最高采样率），放不下就加长文件
-                        out = (classic.rewrite_voice_pck(data_a, a, L, pk, log=notes.append, limit=None if grow else room)
-                               if room or grow else None)
-                        if room is None and not grow:
-                            notes.append('语音：这个皮肤的语音包长度没法让游戏的校验通过，保留了二代原语音')
-                        prow = dst
-                        if grow and out and (room is None or len(out) > room):
-                            prow = dict(dst, l=pck_grow_len(len(out)))
-                            notes.append(f'语音：比原文件大（{prow["l"] >> 10} KB，原 {dst["l"] >> 10} KB），'
-                                         '直接写入更大的文件，音质不降')
-                        fitted = fit_size('pck', out, prow['l']) if out else None
-                        if fitted is not None:
-                            fitted, why = forge_pck(fitted, len(out), prow)
-                            if fitted is None:
-                                notes.append(f'语音：{why}，保留了二代原语音')
-                    # 语音放不下时 rewrite_voice_pck 已写明原因（保留原语音），不再算“放不进原文件”
-                    hit = (fitted, notes, {'kept': 1} if kind == 'voice' and fitted is None else {})
-                    if attempt == 0 and kind == 'image' and fitted is None and img_fail:
-                        raise RuntimeError('图片没有生成出来')
+                    hit = finish(job, _classic_job(task(job, False, pk)), attempt == 0)
                     break
                 except Exception as ex:
                     import traceback
                     print(f'[一代主战者] {na} 第 {attempt + 1} 次生成失败：\n' + traceback.format_exc(), flush=True)
-                    hit = (None, notes + [f'失败：{na}：{ex}'], {'failed': 1})
+                    hit = (None, [f'失败：{na}：{ex}'], {'failed': 1})
                     if attempt == 0:
                         try:
                             pk = classic.Pack(getattr(pk, 'paths', pk.path))      # 换一个新的文件句柄重读（保留叠加补充包）
-                            L = pk.leaders[cid]
                         except Exception:
                             break
             return hit
+
+        proc = None
+
+        def gen_child(job):
+            """交给子进程生成（真正多核同时算）；子进程出任何问题都退回本进程线程里按原来的方式做。"""
+            try:
+                return finish(job, proc.submit(_classic_job, task(job, True, self.classic_pack)).result(), True)
+            except Exception as ex:
+                print(f'[一代主战者] {job[3]} 子进程生成失败，改在本进程里做：{ex!r}', flush=True)
+                return gen(job)
 
         # 第二遍：没命中缓存的并行生成。原来一项一项串行做，三位一代主战者首次生成要两三分钟（2026-12-05 用户：替换太慢）。
         # 数据包读取有锁；手机版内存小，仍然一项一项做
@@ -3506,14 +3569,29 @@ class SkinSwapper:
         if progress and todo:
             progress(total - 1, total, label[todo[0]])
         if workers > 1 and len(todo) > 1:
-            with ThreadPoolExecutor(max_workers=workers) as ex:
-                futs = {ex.submit(gen, jobs[i]): i for i in todo}
-                for fut in as_completed(futs):
-                    i = futs[fut]
-                    hits[i] = fut.result()
-                    self._cache_put(jobs[i][9], hits[i])
-                    if progress:
-                        progress(total - 1, total, label[i])
+            # 2026-12-11 提速：重活交给子进程（线程受 GIL 限制，几位一代几乎是轮流算的）；用了临时画法函数的
+            # 几项图（选择界面边框）传不进子进程，照旧在线程里做
+            child = [i for i in todo if jobs[i][6] is None] if CLASSIC_PROCS else []
+            if len(child) > 1:
+                try:
+                    from concurrent.futures import ProcessPoolExecutor
+                    proc = ProcessPoolExecutor(max_workers=min(workers, len(child)))
+                except Exception as ex:
+                    print(f'[一代主战者] 开不了子进程，改用线程：{ex!r}', flush=True)
+                    proc = None
+            try:
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    futs = {ex.submit(gen_child if proc is not None and i in child else gen, jobs[i]): i
+                            for i in todo}
+                    for fut in as_completed(futs):
+                        i = futs[fut]
+                        hits[i] = fut.result()
+                        self._cache_put(jobs[i][9], hits[i])
+                        if progress:
+                            progress(total - 1, total, label[i])
+            finally:
+                if proc is not None:
+                    proc.shutdown(wait=True, cancel_futures=True)
         else:
             for i in todo:
                 if progress:
@@ -4901,8 +4979,8 @@ class SkinSwapper:
                     continue
                 data = xstyle.read(f['member'])
                 if f['kind'] == 'bundle':
-                    data_a = self._read_orig(dst)
                     if phone:
+                        data_a = self._read_orig(dst)
                         # 手机版（安卓）：数据包是电脑版国际服做的、电脑平台的资源包，安卓游戏加载不了（2026-12-09 用户：
                         # 手机版王者基多拉卡面消失）。贴图包改成以手机里这张卡自己的包为底，插画按手机包原来的格式重新编码；
                         # 特效包（用户：「手机版特效包也换啊」）把平台标记改成安卓、里面的贴图转成手机包用的格式
@@ -4934,6 +5012,20 @@ class SkinSwapper:
                         groups[dst['h']] = None
                         done += 1
                         continue
+                    # 结果只取决于数据包里这一项、目标原包（哈希名即内容）、要并进来的依赖包：整项按这些缓存（2026-12-11 提速，
+                    # 以前每次替换都要读原包核对结构、合并依赖、试压缩，两个联动风格约 1.3 秒）
+                    need = sorted((d, rows[d]['h']) for d in (f.get('deps') or ()) if d in rows)
+                    bkey = hashlib.sha1('|'.join([FIT_CACHE_VER, 'xstyle-bundle-1', na, dst['h'], str(dst['l']),
+                                                    hashlib.sha1(data).hexdigest(), json.dumps(f.get('cab')),
+                                                    json.dumps(need), json.dumps(sorted(self._deps().get(na, ())))
+                                                    ]).encode()).hexdigest()
+                    hit = self._cache_get(bkey)
+                    if hit is not None and hit[0] is not None:
+                        files[dst['h']] = (na, xor_file(hit[0], dst['e']))
+                        groups[dst['h']] = None
+                        done += 1
+                        continue
+                    data_a = self._read_orig(dst)
                     try:
                         cabs_a = bundle_cabs(data_a) if data_a else None
                     except Exception:
@@ -4941,8 +5033,11 @@ class SkinSwapper:
                     if f.get('cab') and cabs_a and sorted(cabs_a) != sorted(f['cab']):
                         skipped.append(f'{short(na)}（游戏里这个文件的结构和数据包不一样）')
                         continue
+                    n_sk = len(skipped)
                     data = self._xstyle_merge_deps(data, f, na, rows, skipped)
                     fitted = fit_size('bundle', data, dst['l'], grow=True)
+                    if fitted is not None and len(skipped) == n_sk and cabs_a is not None:
+                        self._cache_put(bkey, (fitted, [], {}))
                 else:
                     # 伪造校验值很慢（2026-12-09 测时：热缓存替换 183 秒里 169 秒在这里，每次都重算），结果缓存起来；
                     # 命中时再核对一次校验值（xxHash64，很快），对不上就重算
@@ -5011,6 +5106,17 @@ class SkinSwapper:
             if not texs:
                 continue
             row = rows[na]
+            # 按材质内容 + 用到的卡图包（要写进去的按内容、没写的按哈希名）缓存结果（2026-12-11 提速）
+            tid = [(d, hashlib.sha1(files[by_name[d]][1]).hexdigest() if d in by_name else rows[d]['h'])
+                   for d in sorted(deps.get(na, ())) if 'Card/Textures/' in d and d in rows]
+            tkey = hashlib.sha1('|'.join([FIT_CACHE_VER, 'xstyle-tex-1', na, hashlib.sha1(enc).hexdigest(),
+                                            json.dumps(tid)]).encode()).hexdigest()
+            hit = self._cache_get(tkey)
+            if hit is not None:
+                if hit[0]:
+                    files[h] = (na, hit[0])
+                    fixed += 1
+                continue
             try:
                 env = UnityPy.load(xor_file(enc, row['e']))
                 m = _main_file(env.file)
@@ -5054,6 +5160,7 @@ class SkinSwapper:
                         o.save_typetree(tt)
                         changed = True
                 if not changed:
+                    self._cache_put(tkey, (b'', [], {}))
                     continue
                 f = env.file
                 out = f.save(packer=(int(f.dataflags), int(getattr(f, '_block_info_flags', 3))))
@@ -5061,6 +5168,7 @@ class SkinSwapper:
                 if out is not None:
                     files[h] = (na, xor_file(out, row['e']))
                     fixed += 1
+                    self._cache_put(tkey, (files[h][1], [], {}))
             except Exception as ex:
                 print(f'[国际服风格] 校正 {na} 的卡面引用失败：{ex!r}', flush=True)
         return fixed
