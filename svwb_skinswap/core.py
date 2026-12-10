@@ -272,7 +272,7 @@ _UI_TPL_LOCK = threading.Lock()     # SkinSwapper._ui_frame_template（选择界
 #  14：显示成异画的卡，卡牌风格行（CardStyleResource）也指向异画资源（装了风格的卡原来卡面空白，只比主数据）
 #  15：显示成异画的卡，初始卡组里的副本（StarterCardIdMapper 映射到它的卡）也一起换（原来没效果，只比主数据）
 #  16：暗金卡框补的「没装风格」行只借卡框，卡面用卡自己的（原来没装风格的暗金卡被显示成风格插画，只比主数据）
-APPLY_LOGIC = 16
+APPLY_LOGIC = 16          # 2026-12-10 名字/字幕改从原版标签取没有加一：只影响互换、链式换皮，加一会让所有用一代的人都被提示重新替换
 # 国际服 LeaderSkinMaster 少一列，2026-12-06 以前按国服下标读写（SkinType/BaseSkinId 错位，改主数据时写错列）。
 # 修好后国际服替换过的要重新替换一次（替换总是从原版备份重新生成，重做就对了）；国服不受影响，不用重做。
 LSM_COLS_FIX = 1
@@ -2254,6 +2254,8 @@ class SkinSwapper:
                           {v['name'] for v in written.values()} else [],
                           'card_style': {str(k): int(v) for k, v in self.card_style.items()} if MASTER_NAME in
                           {v['name'] for v in written.values()} else {},
+                          # 这次实际写进去的国际服联动风格（手机版 12-10 起不提供，用它判断要不要提示重新替换恢复原版）
+                          'xstyles': sorted(self.xstyles_effective()),
                           'card_style_keepvoice': self.keepvoice_effective() if MASTER_NAME in
                           {v['name'] for v in written.values()} else [],
                           'card_quiet': sorted(int(c) for c in self.card_quiet if int(c) in {int(x) for x in self.card_art})
@@ -5537,7 +5539,7 @@ class SkinSwapper:
                     act = hotfix._active_copy([st['path'] for st in sts])
                     if any(st['path'] == act and st.get('evo') == 'patched'
                            and st.get('evo_ver', hotfix.EVO_VER) < hotfix.EVO_VER for st in sts):
-                        return True, '工具修复了一代进化动画（对面和你用同一个皮肤时看不到对面的进化动画），需要重新替换一次'
+                        return True, '工具更新了游戏代码补丁（一代进化动画、开局诊断等），需要重新替换一次'
                     if any(st['path'] == act and (st.get('evo') != 'patched'
                                                   or sorted(st.get('evo_ids') or []) != want_evo) for st in sts):
                         return True, '游戏更新了代码文件，一代进化动画需要重新替换一次'
@@ -5568,8 +5570,14 @@ class SkinSwapper:
             return True, '工具更新了一代主战者的生成方式（赛马娘进化、待机动画等），需要重新替换一次'
         if self.state.get('classic') and self.classic_pack and self.state.get('classic_ident') != self.classic_pack.ident:
             return True, '一代主战者数据包已更新，需要重新替换一次'
+        if not self.xstyles_supported():
+            written_x = self.state.get('xstyles')
+            if written_x is None:      # 旧版做的替换没记：选过联动风格就当写过
+                written_x = [k for k, v in (self.state.get('card_style') or {}).items() if xstyle.is_xstyle(v)]
+            if written_x:
+                return True, '手机版暂时去掉了国际服联动风格（哥斯拉、王者基多拉卡面显示不出来），需要重新替换一次恢复原版卡面'
         if self.logic_stale():
-            return True, '工具更新了替换方式（修复了卡牌风格不生效等问题），需要重新替换一次'
+            return True, '工具更新了替换方式（修复了换皮后名字、字幕可能拿错等问题），需要重新替换一次'
         files = self.state.get('files', {})
         if self.allow_grow and not self.state.get('grow') and files:
             return True, '工具改成放不下时直接写入更大的文件（画质更好），需要重新替换一次'
