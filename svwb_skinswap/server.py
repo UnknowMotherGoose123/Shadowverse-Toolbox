@@ -3347,35 +3347,66 @@ class Backend:
         return False                            # 手机版（svapp.py）改成 True
 
     def bar_pad(self):
-        """手机版顶部要给状态栏让出的高度（网页像素）。2026-12-10 用户：手机版顶栏还是被状态栏压住。
-        安卓 15 起、安装包目标 SDK ≥ 35 时界面强制铺满全屏；12-08 起的安装包外壳自己留边（MainActivity.fitBars），
-        更早的安装包没有，又只能装更新包的人就一直被压住：这时由网页自己往下让。外壳有 fitBars 时返回 0，不会让两遍。"""
+        """手机版顶部要给状态栏让出的高度（网页像素）。
+        2026-12-10 用户：手机版顶栏被状态栏压住。当时按「外壳有没有 fitBars」猜：旧外壳才由网页让位。
+        2026-12-11 用户：2.5.3（外壳有 fitBars）还是被压住——外壳换成网页界面时新容器挂上窗口前就请求了留边，
+        系统不一定再把状态栏高度发给它，边距就是 0。所以不再猜，直接量：网页控件顶端在屏幕上的位置比状态栏低多少，
+        被压住多少就让多少；外壳自己留好了边时量出来是 0，不会让两遍。量的结果每 2 秒更新一次。"""
         if not self.is_phone():
             return 0
-        if getattr(self, '_bar_pad', None) is None:
-            pad = 0
-            try:
-                from java import jclass
-                act = jclass('io.github.svtoolbox.MainActivity')
-                fit = any(m.getName() == 'fitBars' for m in act.getDeclaredMethods())
-                app = jclass('com.chaquo.python.Python').getPlatform().getApplication()
+        now = time.time()
+        cached = getattr(self, '_bar_pad_t', None)
+        if cached and now - cached[0] < 2:
+            return cached[1]
+        pad = 0
+        try:
+            from java import jclass, jarray, jint
+            Cls = jclass('java.lang.Class').forName('io.github.svtoolbox.MainActivity')
+            fa = Cls.getDeclaredField('current')
+            fa.setAccessible(True)
+            act = fa.get(None)
+            web = None
+            if act is not None:
+                fw = Cls.getDeclaredField('web')
+                fw.setAccessible(True)
+                web = fw.get(act)
+            if web is not None and web.isAttachedToWindow():
+                loc = jarray(jint)(2)
+                web.getLocationOnScreen(loc)
+                res = act.getResources()
+                rid = res.getIdentifier('status_bar_height', 'dimen', 'android')
+                sb = res.getDimensionPixelSize(rid) if rid else 0
                 sdk = jclass('android.os.Build$VERSION').SDK_INT
-                target = app.getApplicationInfo().targetSdkVersion
+                if sdk >= 30:
+                    try:                                  # 刘海屏的实际高度可能比 dimen 里写的大
+                        T = jclass('android.view.WindowInsets$Type')
+                        ins = web.getRootWindowInsets()
+                        if ins is not None:
+                            sb = max(sb, ins.getInsets(T.statusBars() | T.displayCutout()).top)
+                    except Exception:
+                        pass
+                over = sb - int(loc[1])
+                if over > 2:
+                    pad = int(round(over / res.getDisplayMetrics().density))
+            if not getattr(self, '_bar_pad_logged', False):
+                self._bar_pad_logged = True
                 try:
+                    app = jclass('com.chaquo.python.Python').getPlatform().getApplication()
                     pi = app.getPackageManager().getPackageInfo(app.getPackageName(), 0)
-                    shell = f'{pi.versionName}（{pi.versionCode}），{time.strftime("%m-%d %H:%M", time.localtime(pi.lastUpdateTime / 1000))} 安装'
+                    shell = f'{pi.versionName}（{pi.versionCode}）'
+                    sdk = jclass('android.os.Build$VERSION').SDK_INT
+                    target = app.getApplicationInfo().targetSdkVersion
                 except Exception:
-                    shell = '读不了'
-                self.log(f'手机安装包 {shell}；外壳{"已" if fit else "没有"}给状态栏留位置（系统 SDK {sdk}，目标 SDK {target}）', 'info')
-                if not fit and sdk >= 35 and target >= 35:
-                        res = app.getResources()
-                        i = res.getIdentifier('status_bar_height', 'dimen', 'android')
-                        if i:
-                            pad = int(round(res.getDimensionPixelSize(i) / res.getDisplayMetrics().density))
-            except Exception as ex:
-                self.log(f'读取状态栏高度失败：{ex!r}', 'debug')
-            self._bar_pad = pad
-        return self._bar_pad
+                    shell, sdk, target = '读不了', '?', '?'
+                self.log(f'手机安装包 {shell}，系统 SDK {sdk}，目标 SDK {target}；顶栏被状态栏压住 {pad} 像素'
+                         + ('，网页自己往下让' if pad else ''), 'info')
+        except Exception as ex:
+            self.log(f'量状态栏位置失败：{ex!r}', 'debug')
+        prev = getattr(self, '_bar_pad_t', None)
+        if prev and prev[1] != pad:
+            self.log(f'顶栏让位从 {prev[1]} 改成 {pad} 像素（外壳的留边刚生效或状态栏变了）', 'debug')
+        self._bar_pad_t = (now, pad)
+        return pad
 
     def xstyle_pack_state(self):
         """卡牌风格页的「联动风格数据包」：supported 手机版为假（不提供联动风格）；have 有能用的数据包；

@@ -391,6 +391,18 @@ public class MainActivity extends Activity {
             return insets;
         });
         box.requestApplyInsets();
+        // 2026-12-11 用户：2.5.3 还是被状态栏压住。换成网页界面时 setContentView 换上新容器，上面这次请求发生在
+        // 挂上窗口之前，系统不一定再把状态栏高度发给新容器（边距一直是 0）。挂上窗口后再请求一次
+        box.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                v.requestApplyInsets();
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+            }
+        });
         return box;
     }
 
