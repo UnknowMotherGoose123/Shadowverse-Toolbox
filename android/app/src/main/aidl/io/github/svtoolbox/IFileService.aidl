@@ -34,4 +34,9 @@ interface IFileService {
     // Read-only diagnostics for a package: "dumpsys package" version lines and
     // "logcat -d" lines about hotfix / HybridCLR / frame rate. Fixed commands only.
     String diag(String pkg) = 10;
+
+    // Force-stop the game ("am force-stop --user <userId> <pkg>", run as shell), for
+    // "close the game now and apply". Only Shadowverse packages are accepted.
+    // Returns "" when the command ran, otherwise the reason it did not.
+    String forceStop(String pkg, int userId) = 11;
 }

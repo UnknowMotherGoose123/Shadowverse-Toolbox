@@ -120,6 +120,41 @@ public class FileService extends IFileService.Stub {
         }
     }
 
+    /**
+     * 「现在关闭游戏并替换」：以 shell 身份 am force-stop（和系统设置里的「强行停止」一样）。
+     * 只认影之诗的包名（带 yzs 或 shadowverse：国服 com.netease.yzs*、日服/国际服 *Shadowverse*），
+     * 比 Python 端找游戏目录的规则更窄（不认单独的 cygames），免得误选了别的 Cygames 游戏时把它结束。
+     * 返回空字符串表示命令执行了；游戏是否真的退出由调用方接着用 isRunning 看。
+     */
+    @Override
+    public String forceStop(String pkg, int userId) {
+        if (pkg == null || !pkg.matches("[A-Za-z0-9._]+")) return "包名不合法";
+        String low = pkg.toLowerCase(java.util.Locale.ROOT);
+        if (!(low.contains("yzs") || low.contains("shadowverse"))) {
+            return "只能关闭影之诗：" + pkg;
+        }
+        if (userId < 0) userId = 0;
+        try {
+            ProcessBuilder pb = new ProcessBuilder("am", "force-stop", "--user", String.valueOf(userId), pkg);
+            pb.redirectErrorStream(true);
+            java.lang.Process p = pb.start();
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            try (java.io.InputStream in = p.getInputStream()) {
+                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            }
+            int code = p.waitFor();
+            String out = bo.toString("UTF-8").trim();
+            if (code != 0) return "am force-stop 返回 " + code + (out.isEmpty() ? "" : "：" + out);
+            // 进程退出要一点时间：最多等 3 秒，免得界面立刻刷新时还显示「游戏正在运行」
+            for (int i = 0; i < 15 && isRunning(pkg); i++) Thread.sleep(200);
+            return "";
+        } catch (Exception e) {
+            return "执行 am force-stop 失败：" + e;
+        }
+    }
+
     private static String run(String... cmd) throws Exception {
         java.lang.Process p = Runtime.getRuntime().exec(cmd);
         java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();

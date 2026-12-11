@@ -292,15 +292,21 @@ class Backend:
         self.task = None
         self.result = None
         self.result_seq = 0
+        self._lost_pend = None
+        self._lost_kind = None
+        self._lost_pending_notice()     # 要在载入游戏目录（_start_catalogue）之前取出标记
         self.logs = deque(maxlen=1500)
         self.log_seq = 0
         self.log_file = os.path.join(self.data_dir, 'recent.log')
         self.running = None
         # 2026-12-11 游戏开着时点「一键替换」/「全部还原」：记下待办，后台看到游戏退出后自动开始（以前只报错让人干等）。
-        # 只在电脑版用：手机上工具结束不了游戏进程，也没法可靠地在后台一直等着，保持原来的报错。
+        # 2026-12-11 手机版也开：外壳的文件服务能查游戏进程（pidof），从最近任务里划掉游戏就算关闭；
+        # 工具被切到后台时安卓可能把它冻住，回到工具后接着等、接着开始。「现在关闭游戏」手机上要新外壳（见 can_close）。
         # 待办只留一个（再点会覆盖），只放内存：工具关了就作废，免得下次打开时突然自己开始替换
-        self.can_wait = os.name == 'nt' and not demo
-        self.pending = None         # {'kind': 'apply'|'revert', 'groups', 'clear_plan', 'label', 'since', 'closing'}
+        self.can_wait = (os.name == 'nt' or self.is_phone()) and not demo
+        self._can_close = None
+        # {'kind': 'apply'|'revert', 'groups', 'clear_plan', 'label', 'since', 'closing'}；赋值走 pending 属性（手机版顺带记标记）
+        self._pending = None
         # 2026-12-11 复核：连续几轮没看到游戏进程（游戏自己重启、启动器退出到游戏起来之间有一两秒空档，单看一轮会误判成已关闭）
         self.gone_rounds = 0
         self.gone_since = None
@@ -482,8 +488,10 @@ class Backend:
                     if name:
                         busy = bool(self.task) and self.task.get('kind') == 'intlkey'
                         if not busy:            # 取口令时游戏是我们自己启动的，不用提示退出
-                            self.log(f'检测到游戏正在运行（{name}），' + ('游戏关闭后才能替换/还原，可以在工具里选等它关闭后自动开始'
-                                                                  if self.can_wait else '替换/还原前请先退出游戏'), 'warn')
+                            self.log(f'检测到游戏正在运行（{name}），' + (
+                                ('游戏关闭（从最近任务里划掉）后才能替换/还原，可以在工具里选等它关闭后自动开始'
+                                 if self.is_phone() else '游戏关闭后才能替换/还原，可以在工具里选等它关闭后自动开始')
+                                if self.can_wait else '替换/还原前请先退出游戏'), 'warn')
                     elif self.sw:
                         self.log('游戏已退出', 'info')
                 if name:
@@ -496,7 +504,9 @@ class Backend:
                     # 2026-12-11 复核：点了「现在关闭游戏」30 秒游戏还在，别一直显示「正在关闭游戏」，退回普通等待并提示手动关
                     p['closing'] = False
                     p['close_failed'] = True
-                    self.log(f'游戏 30 秒还没关掉（{name}），请手动关闭游戏，关掉后会自动{p["label"]}', 'warn')
+                    how = ('请从最近任务里划掉游戏（或在系统设置里强行停止；开了应用双开的话，另一份游戏也要关掉）'
+                           if self.is_phone() else '请手动关闭游戏')
+                    self.log(f'游戏 30 秒还没关掉（{name}），{how}，关掉后会自动{p["label"]}', 'warn')
             if exited:
                 self.refresh_meta()
                 self.keep_fps()
@@ -687,8 +697,10 @@ class Backend:
                          'persist': self.sw.persist if self.sw else None,
                          'error': self.game_error, 'running': self.running,
                          'launcher': bool(self.launcher),
-                         # 2026-12-11 canWait：电脑版游戏开着时可以「等游戏关闭后自动替换」；pending：记下的待办
-                         'canWait': self.can_wait, 'pending': self._pending_info()},
+                         # 2026-12-11 canWait：游戏开着时可以「等游戏关闭后自动替换」；pending：记下的待办
+                         # canClose：能「现在关闭游戏」（电脑版；手机版要外壳的文件服务有 forceStop）；phone：界面按手机说法提示
+                         'canWait': self.can_wait, 'canClose': self.can_close(), 'phone': self.is_phone(),
+                         'pending': self._pending_info()},
                 'options': {'autoRescan': bool(self.cfg.get('auto_rescan', True)),
                             'diagBattle': bool(self.cfg.get('diag_battle', False))},
                 'ui': dict(self.cfg.get('ui') or {}, bg=self._bg_ver()),
@@ -1311,9 +1323,12 @@ class Backend:
                                 self.log(f'已修复游戏代码（{p}）：卡面异画补丁会让对战一匹配到人就报错退回主页', 'ok')
                 except Exception as ex:
                     self.log(f'检查游戏代码时出错：{ex}', 'debug')
+            started = False
             if sw is self.sw and (self._engine_swaps() or self._applied_all()) \
                     and not (self.meta_info and self.meta_info.get('broken')):
-                self.auto_check(allow_apply=auto_check and self.cfg.get('auto_rescan', True))
+                started = self.auto_check(allow_apply=auto_check and self.cfg.get('auto_rescan', True))
+            if sw is self.sw:
+                self._report_lost_pending(bool(started))
             if sw is self.sw and not self.running:
                 self._backup_game_logs()
             self._prewarm(sw)
@@ -3321,6 +3336,81 @@ class Backend:
         return self._start_task('revert', '还原', self._do_revert, user=not from_pending)
 
     # ------------------------------------------------------------ 游戏开着时：等关闭后自动替换/还原（2026-12-11）
+    @property
+    def pending(self):
+        return self._pending
+
+    @pending.setter
+    def pending(self, v):
+        self._pending = v
+        self._sync_pending_mark(v)
+
+    def _sync_pending_mark(self, p):
+        """2026-12-11 复核：手机上工具退到后台、前台开着游戏时，系统常会把工具进程杀掉，内存里的待办就没了；
+        用户回到工具看到的是重新启动的工具，没有任何提示，以为已经换好。待办本身仍然不落盘（免得下次打开突然自己替换），
+        只在配置里记一个标记，下次启动时看到标记就提示一次「上次的自动替换没执行，请再点一次」。电脑版不用。"""
+        if self.demo or not self.is_phone():
+            return
+        mark = {'kind': p['kind'], 'label': p['label'], 'since': p['since']} if p else None
+        if self.cfg.get('pending_mark') == mark:
+            return
+        if mark:
+            self.cfg['pending_mark'] = mark
+        else:
+            self.cfg.pop('pending_mark', None)
+        try:
+            self._save_cfg()
+        except Exception as ex:
+            self.log(f'记录待办标记失败：{ex}', 'debug')
+
+    def _lost_pending_notice(self):
+        """启动时取出上次留下的待办标记（工具在等游戏关闭时被关掉了）。先不提示：
+        2026-12-11 复核：同一次启动里，载入游戏目录后的启动检查（auto_check）可能已经按方案自动重新替换了，
+        这时再弹「没有执行，请再点一次」就和正在走的进度条相反；上次等的是「全部还原」时，自动替换还会把要撤掉的方案写回去。
+        所以记在 _lost_pend 里，auto_check 据此决定（还原待办时这次不自动替换），载入完再由 _report_lost_pending 说清楚。"""
+        self._lost_pend = self.cfg.pop('pending_mark', None)
+        # 这次启动里一直保留（提示用的 _lost_pend 提示完就清）：兜底计时器先提示了，auto_check 照样不把要撤掉的方案写回
+        self._lost_kind = (self._lost_pend or {}).get('kind')
+        if not self._lost_pend:
+            return
+        try:
+            self._save_cfg()
+        except Exception:
+            pass
+        # 兜底：游戏目录一直没载入好（目录没选、读失败），载入流程不会走到 _report_lost_pending，过一会儿也要提示
+        self._lost_timer(90.0)
+
+    def _lost_timer(self, delay):
+        def fire():
+            if getattr(self, 'loading', False) and self._lost_pend:
+                self._lost_timer(30.0)          # 目录还在载入（手机第一次读得慢）：等载入流程自己提示
+                return
+            self._report_lost_pending(False)
+        t = threading.Timer(delay, fire)
+        t.daemon = True
+        t.start()
+
+    def _report_lost_pending(self, auto_started):
+        """auto_started：启动检查已经按整个方案自动开始了替换。只提示一次。"""
+        with self.lock:
+            mark, self._lost_pend = getattr(self, '_lost_pend', None), None
+        if not mark:
+            return
+        label = mark.get('label') or '替换'
+        if mark.get('kind') != 'revert' and auto_started:
+            self.log(f'上次选了「游戏关闭后自动{label}」，但还没等到游戏关闭工具就被关掉了；'
+                     f'这次打开时启动检查已经按整个方案自动重新替换', 'info')
+            return
+        btn = '全部还原' if mark.get('kind') == 'revert' else '一键替换'
+        again = f'请退出游戏后再点一次「{btn}」。' if self.running else f'请再点一次「{btn}」。'
+        summary = (f'上次选了「游戏关闭后自动{label}」，但还没等到游戏关闭，工具就被关掉了'
+                   f'（多半是在后台被系统回收），这次{label}没有执行。{again}')
+        self.log(summary, 'warn')
+        with self.lock:
+            self.result_seq += 1
+            self.result = {'seq': self.result_seq, 'kind': mark.get('kind') or 'apply', 'ok': False,
+                           'summary': summary, 'auto': True, 'startup': True, 'time': time.time()}
+
     def _pending_info(self):
         p = self.pending
         if not p:
@@ -3345,6 +3435,9 @@ class Backend:
             raise ApiError('不支持的操作')
         if kind not in ('apply', 'revert'):
             raise ApiError('不支持的操作')
+        if action == 'close' and not self.can_close():
+            raise ApiError('这个版本的手机 App 不能直接关闭游戏（要装新版 APK）。请从最近任务里划掉游戏，'
+                           '或选「游戏关闭后自动开始」')
         if groups is not None and (not isinstance(groups, list) or not groups):
             raise ApiError('先勾选要替换的项')
         self._require_game()
@@ -3365,14 +3458,61 @@ class Backend:
         if action == 'close':
             self._close_game(name)
         else:
-            self.log(f'游戏正在运行（{name}），关闭后会自动{label}', 'info')
+            tip = '（从最近任务里划掉游戏就算关闭，回到工具后会接着开始）' if self.is_phone() else ''
+            self.log(f'游戏正在运行（{name}），关闭后会自动{label}{tip}', 'info')
         return self.state()
+
+    def can_close(self):
+        """能不能「现在关闭游戏」：电脑版按 PID 结束进程；手机版要外壳的文件服务有 forceStop（这之后打的新版 APK），
+        旧版 APK 只装了更新包时没有，界面就不显示这个按钮。"""
+        if self.demo:
+            return False
+        if not self.is_phone():
+            return os.name == 'nt'
+        if self._can_close is None:
+            try:
+                from java import jclass
+                self._can_close = hasattr(jclass('io.github.svtoolbox.GameFs'), 'forceStop')
+            except Exception:
+                self._can_close = False
+        return self._can_close
+
+    def _mark_close_failed(self):
+        with self.lock:
+            if self.pending:
+                self.pending['closing'] = False
+                self.pending['close_failed'] = True
+
+    def _close_game_phone(self, name):
+        """手机版「现在关闭游戏」：文件服务以 shell 身份执行 am force-stop（和系统设置里的「强行停止」一样）。
+        包名和用户（应用双开是 999 等）从游戏目录 /storage/emulated/<用户>/Android/data/<包名>/ 里取；
+        文件服务那边只认影之诗的包名，别的应用一律不结束。"""
+        gd = str(self.cfg.get('game_dir') or '')
+        m = re.search(r'/Android/data/([A-Za-z0-9._]+)', gd)
+        if not m:
+            self._mark_close_failed()
+            raise ApiError('认不出游戏的包名，请从最近任务里划掉游戏，关掉后会自动开始')
+        pkg = m.group(1)
+        u = re.search(r'/storage/emulated/(\d+)/', gd)
+        user = int(u.group(1)) if u else 0
+        self.log(f'正在关闭游戏（强行停止 {pkg}），关闭后自动开始{self.pending["label"] if self.pending else "替换"}', 'warn')
+        try:
+            from java import jclass
+            why = str(jclass('io.github.svtoolbox.GameFs').forceStop(pkg, user) or '')
+        except Exception as ex:
+            why = str(ex) or '原因不明'
+        if why:
+            self._mark_close_failed()
+            self.log(f'没能关闭游戏 {pkg}：{why}', 'warn')
+            raise ApiError(f'没能关闭游戏（{why}）。请从最近任务里划掉游戏，关掉后会自动开始')
 
     def _close_game(self, name):
         """结束游戏进程；退出后由 _watch_game 接着开始待办。
         2026-12-11 复核：以前按进程名 taskkill /IM，game_running() 的名字规则很宽（含「影之诗」「shadowverse」就算），
         名字像游戏的第三方小程序（记牌器、助手之类）会被误杀，真游戏却还开着；/IM 还会把同名进程全结束。
         现在只结束可执行文件在当前游戏目录下、名字也像游戏的进程，按 PID 结束；找不到就不结束，让用户自己关。"""
+        if self.is_phone():
+            return self._close_game_phone(name)
         procs = [(pid, path) for pid, path in _procs_under(self.cfg.get('game_dir') or '')
                  if is_game_proc_name(os.path.basename(path))]
         if not procs:
@@ -3485,31 +3625,36 @@ class Backend:
         return {'need': need, 'reason': why, 'state': self.state()}
 
     def auto_check(self, allow_apply=True):
-        """载入后自动检查替换是否仍然有效；开启了自动扫描时，需要就自动重新替换。"""
+        """载入后自动检查替换是否仍然有效；开启了自动扫描时，需要就自动重新替换。返回是否自动开始了替换。"""
         swaps = self._engine_swaps()
         if not self.sw:
-            return
+            return False
+        if getattr(self, '_lost_kind', None) == 'revert' and allow_apply:
+            # 上次等着「游戏关闭后自动还原」时工具被关掉了：别把要撤掉的方案又整套写回游戏
+            allow_apply = False
         try:
             need, why = self._needs_update(swaps)
         except Exception as ex:
             self.log(f'自动扫描失败：{ex}', 'error')
-            return
+            return False
         self._set_health(need, why)
         if not need:
             if swaps:
                 self.log('启动检查：替换仍然有效，没有新增资源', 'ok')
-            return
+            return False
         self.log(f'启动检查：{why}', 'warn')
         if not allow_apply or not swaps:
             self.log('点“一键替换”即可重新应用', 'warn')
-            return
+            return False
         if self.running and not self.demo:
             self.log('游戏正在运行，暂不自动更新；退出游戏后点“一键替换”', 'warn')
-            return
+            return False
         try:
             self._start_task('apply', '自动更新', lambda: self._do_apply(swaps))
+            return True
         except ApiError as ex:
             self.log(str(ex), 'warn')
+        return False
 
     def _name(self, sid):
         for s in self.skins:

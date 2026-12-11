@@ -184,8 +184,11 @@ function onState(st) {
   if (st.logSeq !== S.logSeq) loadLogs();
 
   if (st.result) {
-    if (S.resultSeq === null) S.resultSeq = st.result.seq;
-    else if (st.result.seq !== S.resultSeq) {
+    if (S.resultSeq === null) {
+      S.resultSeq = st.result.seq;
+      // 打开页面时已经有的结果按旧结果跳过，只有「上次的自动替换没执行」（startup）要弹，见 showLostPend
+      if (st.result.startup) showLostPend(st.result);
+    } else if (st.result.seq !== S.resultSeq) {
       S.resultSeq = st.result.seq;
       const r = st.result;
       const nm = { revert: '还原', restore: '恢复', import: '导入', apply: '替换', update: '更新', intlkey: '获取口令', xstyles: '下载联动风格数据包' }[r.kind] || '操作';
@@ -201,6 +204,7 @@ function onState(st) {
       } else if (r.ok) toast('ok', `${nm}完成`, r.summary + (r.kind === 'apply' ? '。启动游戏即可看到效果。' : ''), 7000);
       // 复核 2026-12-11：「游戏关闭后自动替换/还原」没能开始（r.auto）时用户多半没盯着工具，
       // 9 秒自动消失就等于没提示，界面和成功了一样。这种一直留着，点一下才关
+      else if (r.startup) showLostPend(r);
       else if (r.auto) toast('err', `自动${nm}没能开始`, r.summary + '（点这里关闭）', 0);
       else toast('err', `${nm}失败`, r.summary, 9000);
     }
@@ -227,6 +231,14 @@ function renderDir(st) {
   setDot(st.task ? 'busy' : g.ok ? 'ok' : g.dir ? 'err' : '');
 }
 
+// 复核 2026-12-11：手机上「游戏关闭后自动替换」等着时工具被系统杀掉，重开后后台载入完游戏目录记一条（startup）。
+// 页面打开时可能已经在了（按常规会被当成旧结果跳过），所以首次加载也要弹；同一条只弹一次（页面重载不重复）
+function showLostPend(r) {
+  if (localStorage.getItem('svLostPend') === String(r.time)) return;
+  localStorage.setItem('svLostPend', String(r.time));
+  toast('warn', `上次的自动${r.kind === 'revert' ? '还原' : '替换'}没有执行`, r.summary + '（点这里关闭）', 0);
+}
+
 function renderBanners(st) {
   const run = st.game.running;
   const pend = st.game.pending;
@@ -234,18 +246,27 @@ function renderBanners(st) {
   $('#bannerRunning').hidden = !run || !!pend;
   if (run) {
     $('#runningName').textContent = run;
-    $('#runningHint').textContent = st.game.canWait
-      ? '替换和还原会在游戏关闭后进行，点「一键替换」可以选等它关闭后自动开始。'
-      : '替换和还原需要先完全退出游戏。';
+    $('#runningHint').textContent = !st.game.canWait
+      ? '替换和还原需要先完全退出游戏。'
+      : st.game.phone
+        ? '替换和还原要等游戏关闭（在最近任务里划掉）后进行，点「一键替换」可以选等它关闭后自动开始。'
+        : '替换和还原会在游戏关闭后进行，点「一键替换」可以选等它关闭后自动开始。';
   }
   $('#bannerWait').hidden = !pend;
   if (pend) {
     // 复核 2026-12-11：「现在关闭游戏」没关掉（30 秒还在、或认不出游戏进程）时后台退回普通等待，这里提示手动关
-    $('#waitText').textContent = pend.closing && run
+    // 2026-12-11 手机版：从最近任务里划掉游戏才算关闭；工具在后台可能被系统冻住，回到工具才会接着开始
+    const ph = !!st.game.phone;
+    // 复核 2026-12-11：游戏已经查不到了，但后台要连续几轮（约 8 秒）确认才开始，这几秒别再叫人去划掉游戏
+    $('#waitText').textContent = !run
+      ? `游戏已关闭，几秒后自动开始${pend.label}…`
+      : pend.closing
       ? `正在关闭游戏，关闭后自动${pend.label}…`
-      : pend.closeFailed && run
-        ? `没能关掉游戏，请手动关闭，关掉后自动${pend.label}…`
-        : `等游戏关闭后自动${pend.label}…`;
+      : pend.closeFailed
+        ? (ph ? `没能关掉游戏，请在最近任务里划掉游戏，关掉后自动${pend.label}…`
+          : `没能关掉游戏，请手动关闭，关掉后自动${pend.label}…`)
+        : (ph ? `等游戏关闭后自动${pend.label}：在最近任务里划掉游戏，回到这里就开始`
+          : `等游戏关闭后自动${pend.label}…`);
   }
   $('#bannerExe').hidden = !st.exeReplaced;
   const env = st.envProblem;
@@ -1423,9 +1444,11 @@ async function doApply() {
 }
 
 /* ------------------------------------------------------------------ 游戏开着时替换/还原（2026-12-11） */
-// 以前游戏开着时只报错「请先退出游戏」，人得盯着等关完再回来点。电脑版改成弹窗三选一：
-// 游戏关闭后自动开始 / 现在关闭游戏再开始 / 取消。手机版（canWait 为假）照旧报错，不显示这些按钮
-const WAIT = { kind: 'apply', body: {}, name: '' };
+// 以前游戏开着时只报错「请先退出游戏」，人得盯着等关完再回来点。改成弹窗三选一：
+// 游戏关闭后自动开始 / 现在关闭游戏再开始 / 取消。
+// 手机版也有（2026-12-11）：「现在关闭游戏」要新版 APK（canClose），只装了更新包的旧 APK 不显示这个按钮；
+// canWait 为假（演示模式等）时照旧报错
+const WAIT = { kind: 'apply', body: {}, name: '', phone: false };
 async function runOrWait(kind, body) {
   const st = S.state;
   const canWait = !!(st && st.game && st.game.canWait);
@@ -1442,6 +1465,9 @@ function openWait(kind, body, name) {
   WAIT.kind = kind;
   WAIT.body = body || {};
   WAIT.name = name || '';
+  const g = (S.state && S.state.game) || {};
+  WAIT.phone = !!g.phone;
+  $('#waitKill').hidden = !g.canClose;
   const w = waitWord();
   $('#waitYes').textContent = `游戏关闭后自动${w}`;
   $('#waitKill').textContent = `现在关闭游戏并${w}`;
@@ -1456,13 +1482,17 @@ function waitStep(n) {
   $('#waitStep2').hidden = n !== 2;
   if (n === 2) {
     $('#waitTitle').textContent = '直接关闭游戏？';
-    $('#waitSub').textContent = `会直接结束游戏进程${WAIT.name ? `（${WAIT.name}）` : ''}，正在打的对局会中断。`
-      + `游戏关掉后马上开始${w}。`;
+    $('#waitSub').textContent = (WAIT.phone
+      ? '会强行停止游戏（和系统设置里的「强行停止」一样），正在打的对局会中断。'
+      : `会直接结束游戏进程${WAIT.name ? `（${WAIT.name}）` : ''}，正在打的对局会中断。`)
+      + `游戏关掉后几秒内开始${w}。`;
     $('#waitBack').focus();
   } else {
     $('#waitTitle').textContent = '游戏正在运行';
     // 复核 2026-12-11：标题已经是「游戏正在运行」，正文别再重复一遍；带上进程名，说清要等什么
-    $('#waitSub').textContent = WAIT.name ? `${WAIT.name} 还开着，${w}要等它关闭后进行。` : `${w}要在游戏关闭后进行，选一种：`;
+    $('#waitSub').textContent = WAIT.phone
+      ? `游戏还开着，${w}要等它关闭后进行。选「游戏关闭后自动${w}」后，在最近任务里划掉游戏，再回到这里就会开始。`
+      : WAIT.name ? `${WAIT.name} 还开着，${w}要等它关闭后进行。` : `${w}要在游戏关闭后进行，选一种：`;
   }
 }
 function closeWait() { $('#waitOverlay').hidden = true; }
@@ -1476,7 +1506,8 @@ async function doWait(action) {
     // 弹窗开着时游戏刚好关了，后台会直接开始，就不用再提示「会等」
     if (st.game && st.game.pending) {
       if (action === 'close') toast('info', '正在关闭游戏', `关掉后自动开始${w}。`, 5000);
-      else toast('info', `游戏关闭后自动${w}`, '顶部可以随时取消。', 5000);
+      else toast('info', `游戏关闭后自动${w}`, WAIT.phone ? '在最近任务里划掉游戏，再回到这里就会开始。顶部可以随时取消。'
+        : '顶部可以随时取消。', WAIT.phone ? 8000 : 5000);
     }
   } catch (e) { fail(e); }
 }

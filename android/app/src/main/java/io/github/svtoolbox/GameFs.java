@@ -55,7 +55,7 @@ public final class GameFs {
         }
     };
 
-    static final int SERVICE_REV = 2;     // 1：加了只读的 diag(pkg)；2：diag 的日志过滤改了
+    static final int SERVICE_REV = 3;     // 1：加了只读的 diag(pkg)；2：diag 的日志过滤改了；3：加了 forceStop
 
     static Shizuku.UserServiceArgs args() {
         return new Shizuku.UserServiceArgs(new ComponentName(BuildConfig.APPLICATION_ID, FileService.class.getName()))
@@ -125,6 +125,22 @@ public final class GameFs {
             return s.diag(pkg);
         } catch (Exception e) {
             return "文件服务不支持诊断（可能还是旧版服务，重启 Shizuku 或重新打开 App 后再试）：" + e;
+        }
+    }
+
+    /**
+     * 「现在关闭游戏」：强行停止游戏（am force-stop，以 shell 身份）。返回空字符串表示命令执行了，否则是原因。
+     * Python 端用 hasattr(GameFs, 'forceStop') 判断外壳支不支持，旧外壳（只装了更新包）不显示这个按钮。
+     */
+    public static String forceStop(String pkg, int userId) {
+        IFileService s = svc;
+        if (s == null) return "文件服务没有启动";
+        try {
+            String r = s.forceStop(pkg, userId);
+            // 新服务从不返回 null；旧服务（没有这个方法）不认事务码时代理读到的是 null，当成不支持
+            return r == null ? "文件服务不支持关闭游戏（可能还是旧版服务，重启 Shizuku 或重新打开 App 后再试）" : r;
+        } catch (Exception e) {
+            return "文件服务不支持关闭游戏（可能还是旧版服务，重启 Shizuku 或重新打开 App 后再试）：" + e;
         }
     }
 
