@@ -49,7 +49,7 @@ def exe_replaced():
 from . import hotfix
 from . import hotfix_intl
 from .core import (
-    SkinSwapper, detect_game_dirs, find_persistent, game_running,
+    SkinSwapper, detect_game_dirs, find_persistent, game_running, is_game_proc_name,
     norm_faces, norm_styles, norm_parts, norm_custom_cards, custom_cards_sig, norm_foil_scenes, xstyles_missing_pack,
     FOIL_SCENE_LABELS, swap_list, swap_record, PART_KEYS, SLEEVE_PARTS, MASTER_NAME,
 )
@@ -149,7 +149,13 @@ def note_known_dir(path, data_dir, game='', key=''):
         items = [x for x in load_known_dirs(path)
                  if not (os.path.normcase(os.path.abspath(x['dir'])) == nd and x.get('key', '') == key)]
         items.insert(0, {'dir': os.path.abspath(data_dir), 'game': game, 'key': key, 'time': int(time.time())})
-        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+        parent = os.path.dirname(path) or '.'
+        if not os.path.isdir(parent):
+            # 2026-12-11 复核：便携版（数据在 exe 旁的 data 里）别为了这个记录去新建 %LOCALAPPDATA%\SVWBSkinSwap，
+            # 不在当前数据目录以外凭空留下文件夹；那个文件夹已经有了（用过安装版）才写，两边照样能互相看到
+            if os.path.normcase(os.path.abspath(parent)) != os.path.normcase(os.path.abspath(data_dir)):
+                return
+            os.makedirs(parent, exist_ok=True)
         tmp = path + f'.{os.getpid()}.tmp'
         with open(tmp, 'w', encoding='utf-8') as fp:
             json.dump(items[:30], fp, ensure_ascii=False, indent=1)
@@ -169,6 +175,47 @@ def other_data_dirs(path, data_dir, phone=False):
             seen.add(k)
             out.append(d)
     return out
+
+
+def _procs_under(dir_path):
+    """可执行文件在 dir_path 下的进程 [(pid, 完整路径)]（2026-12-11：「现在关闭游戏」按 PID 精确结束用）。
+    拿不到路径的进程（权限不够等）跳过：宁可不结束、让用户自己关，也不按名字乱杀。"""
+    if os.name != 'nt' or not dir_path or not os.path.isdir(dir_path):
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                   ctypes.POINTER(wintypes.DWORD)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.K32EnumProcesses.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        arr = (wintypes.DWORD * 8192)()
+        got = wintypes.DWORD()
+        if not k32.K32EnumProcesses(arr, ctypes.sizeof(arr), ctypes.byref(got)):
+            return []
+        root = os.path.normcase(os.path.abspath(dir_path)).rstrip('\\/') + os.sep
+        own = os.getpid()
+        out = []
+        for pid in arr[:got.value // ctypes.sizeof(wintypes.DWORD)]:
+            if not pid or pid == own:
+                continue
+            h = k32.OpenProcess(0x1000, False, pid)      # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                continue
+            try:
+                buf = ctypes.create_unicode_buffer(1024)
+                size = wintypes.DWORD(1024)
+                if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) and \
+                        os.path.normcase(os.path.abspath(buf.value)).startswith(root):
+                    out.append((int(pid), buf.value))
+            finally:
+                k32.CloseHandle(h)
+        return out
+    except Exception:
+        return []
 
 
 def _free_gb(path):
@@ -255,6 +302,11 @@ class Backend:
         # 待办只留一个（再点会覆盖），只放内存：工具关了就作废，免得下次打开时突然自己开始替换
         self.can_wait = os.name == 'nt' and not demo
         self.pending = None         # {'kind': 'apply'|'revert', 'groups', 'clear_plan', 'label', 'since', 'closing'}
+        # 2026-12-11 复核：连续几轮没看到游戏进程（游戏自己重启、启动器退出到游戏起来之间有一两秒空档，单看一轮会误判成已关闭）
+        self.gone_rounds = 0
+        self.gone_since = None
+        # 用户手动开始替换/还原的次数：_run_pending 据此判断「正在执行」是不是被用户抢先了（那样待办就作废，不放回去）
+        self.user_task_seq = 0
         self.img_locks = {}
         self.prewarm = {'done': 0, 'total': 0}
         self.demo_applied = []
@@ -431,15 +483,29 @@ class Backend:
                     if name:
                         busy = bool(self.task) and self.task.get('kind') == 'intlkey'
                         if not busy:            # 取口令时游戏是我们自己启动的，不用提示退出
-                            self.log(f'检测到游戏正在运行（{name}），替换/还原前请先退出游戏', 'warn')
+                            self.log(f'检测到游戏正在运行（{name}），' + ('游戏关闭后才能替换/还原，可以在工具里选等它关闭后自动开始'
+                                                                  if self.can_wait else '替换/还原前请先退出游戏'), 'warn')
                     elif self.sw:
                         self.log('游戏已退出', 'info')
+                if name:
+                    self.gone_rounds, self.gone_since = 0, None
+                else:
+                    self.gone_rounds += 1
+                    self.gone_since = self.gone_since or time.time()
+                p = self.pending
+                if p and p.get('closing') and name and time.time() - p.get('closing_at', p['since']) > 30:
+                    # 2026-12-11 复核：点了「现在关闭游戏」30 秒游戏还在，别一直显示「正在关闭游戏」，退回普通等待并提示手动关
+                    p['closing'] = False
+                    p['close_failed'] = True
+                    self.log(f'游戏 30 秒还没关掉（{name}），请手动关闭游戏，关掉后会自动{p["label"]}', 'warn')
             if exited:
                 self.refresh_meta()
                 self.keep_fps()
                 self._backup_game_logs()
-            if not name and self.pending:
-                # 放在退出后的收尾（资源索引、120 帧、备份日志）之后：先让这些做完，替换再开始，免得互相占着任务
+            if (not name and self.pending and self.gone_rounds >= 2
+                    and time.time() - (self.gone_since or time.time()) >= 8):
+                # 放在退出后的收尾（资源索引、120 帧、备份日志）之后：先让这些做完，替换再开始，免得互相占着任务。
+                # 2026-12-11 复核：连续几轮、前后至少 8 秒都没看到游戏进程才开始，躲开游戏自己重启、启动器拉起游戏之间的空档
                 self._run_pending()
             self.quit_event.wait(4)
 
@@ -799,12 +865,13 @@ class Backend:
                     changed = True
             if changed:
                 self.skins_ver += 1
+                self._bump_thumbs()
         if info and info['elsewhere']:
             e = info['elsewhere']
             who = '、'.join(e['skins'][:12]) + ('…' if len(e['skins']) > 12 else '')
             self.log(f'有 {e["n"]} 个游戏文件是本工具在「{e["dir"]}」里做的替换（当前数据目录里没有记录）'
                      + (f'，涉及主战者：{who}' if who else '') + ('，包括游戏主数据' if e['master'] else '')
-                     + '。点顶部的「导入那份替换记录」接过来，之后就能照常还原和替换。', 'warn')
+                     + '。点顶部的「导入之前的替换记录」后就能照常还原和替换。', 'warn')
         if info and other:
             who = '、'.join(info['skins'][:12]) + ('…' if len(info['skins']) > 12 else '')
             self.log(f'有 {len(other)} 个游戏文件被改过、但这份工具数据里没有替换记录（可能是别的 Mod，也可能是本工具在别的文件夹里做的替换）'
@@ -813,7 +880,7 @@ class Backend:
                      '想换回原版可以点顶部的「一键还原原版」，从官方资源服务器下载原版覆盖这些文件。', 'warn')
 
     def import_elsewhere(self):
-        """把本工具在别的数据目录里做的替换记录和备份导入当前数据目录（横幅上的「导入那份替换记录」）。"""
+        """把本工具在别的数据目录里做的替换记录和备份导入当前数据目录（横幅上的「导入之前的替换记录」）。"""
         self._require_game()                           # 只拷记录和备份、不写游戏文件：游戏开着也能导入（正在执行的任务由 _start_task 拦）
         sw = self.sw
         fi = self.foreign_info or {}
@@ -825,10 +892,24 @@ class Backend:
 
         def fn():
             n = sw.import_elsewhere(ew['state'], ew['key'], progress=self._progress)
+            info = getattr(sw, 'last_import', None) or {}
             self._note_dir(sw)
-            summary = (f'已从「{ew["dir"]}」导入 {n} 个文件的替换记录和备份，这些文件之后可以照常还原和替换'
-                       if n else '那份替换记录里的文件已经不在游戏里了（被游戏更新或还原过），没有可导入的')
-            self.log(summary, 'ok' if n else 'warn')
+            hm, hs = info.get('hotfix_merged', 0), info.get('hotfix_skipped', 0)
+            if n:
+                summary = f'已从「{ew["dir"]}」导入 {n} 个文件的替换记录和备份，这些文件之后可以照常还原和替换'
+            elif info.get('already'):
+                # 2026-12-11 复核：导入前就开始的扫描晚一步写回，横幅又冒出来、再点一次时，别说成「已经不在游戏里了」
+                summary = '那份替换记录已经导入过了，不用再导入'
+            else:
+                summary = '那份替换记录里的文件已经不在游戏里了（被游戏更新或还原过），没有可导入的'
+            # 2026-12-11 复核：游戏代码补丁（异画、暗金框等）的记录也按文件合并过来，「全部还原」才能一起撤掉；说清合并了几条
+            if hm:
+                summary += f'；游戏代码补丁的记录接过来 {hm} 条'
+            if hs:
+                summary += f'；另有 {hs} 条代码补丁记录和当前记录是同一个文件，没有接，要彻底恢复原版请用那份工具点「全部还原」'
+            self.log(summary, 'ok' if n or info.get('already') else 'warn')
+            if n:
+                self._bump_thumbs()                    # 这些皮肤的缩略图要换成原版：换个地址，别用浏览器缓存里替换后的旧图
             self._start_catalogue(False)               # 重新读列表：导入后这些皮肤按备份里的原版显示，也会重新扫描
             return summary, {}
         return self._start_task('import', '导入替换记录', fn)
@@ -847,6 +928,7 @@ class Backend:
             done, fail = sw.restore_foreign(progress=self._progress)
             left = sw.foreign_scan()
             self._set_foreign(left, sw=sw)
+            self._bump_thumbs()                        # 还原成原版后缩略图变了：换个地址，别用浏览器缓存的 Mod 版旧图
             summary = f'已把 {done} 个没有替换记录的文件还原成官方原版'
             if fail:
                 summary += f'，{len(fail)} 个没能下载到原版（检查网络后再试）'
@@ -1266,7 +1348,19 @@ class Backend:
     # ------------------------------------------------------------ catalogue / preview / images
     def skins_payload(self):
         with self.lock:
-            return {'ver': self.skins_ver, 'loading': self.loading, 'skins': self.skins}
+            return {'ver': self.skins_ver, 'loading': self.loading, 'skins': self.skins,
+                    'thumbVer': int(self.cfg.get('thumb_ver') or 0)}
+
+    def _bump_thumbs(self):
+        """主战者缩略图的版本号加一（2026-12-11 复核）：导入别处的替换记录、Mod 标记变化、一键还原原版后，
+        同一个皮肤的缩略图内容变了，可 /img/thumb/<id> 有 24 小时浏览器缓存，界面会接着显示旧图。
+        前端把这个版本号拼进图片地址；存在配置里，重开工具后也不会退回到以前缓存过的地址。"""
+        with self.lock:
+            self.cfg['thumb_ver'] = int(self.cfg.get('thumb_ver') or 0) + 1
+            try:
+                self._save_cfg()
+            except OSError:
+                pass
 
     def preview(self, a, b):
         self._require_game()
@@ -2849,14 +2943,22 @@ class Backend:
         if self.task:
             raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
 
-    def _start_task(self, kind, label, fn):
+    def _start_task(self, kind, label, fn, user=False):
         if exe_replaced():
             raise ApiError(EXE_REPLACED_MSG, 409)
+        dropped = None
         with self.lock:
             if self.task:
                 raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
             self.task = {'kind': kind, 'label': label, 'done': 0, 'total': 0, 'text': '准备中…',
                          'started': time.time()}
+            if user and kind in ('apply', 'revert'):
+                # 2026-12-11 复核：用户自己点了一键替换/全部还原/只替换选中的，之前记下的「游戏关闭后自动…」就作废，
+                # 不然手动替换完，待办里的还原照样跑，刚换上的又被撤掉（反过来也一样）
+                self.user_task_seq += 1
+                dropped, self.pending = self.pending, None
+        if dropped:
+            self.log(f'已经手动开始{label}，之前记下的「游戏关闭后自动{dropped["label"]}」取消了', 'info')
 
         def run():
             ok, summary, extra = True, '', {}
@@ -3116,16 +3218,17 @@ class Backend:
         stale = bool(self.sw.logic_stale()) if self.sw else False
         return {'groups': out, 'stale': stale}
 
-    def apply(self, groups=None):
+    def apply(self, groups=None, from_pending=False):
+        """from_pending：是 _run_pending（游戏关闭后自动开始）调用的，不是用户点的。"""
         if groups is not None:
-            return self.apply_only(groups)
+            return self.apply_only(groups, from_pending)
         self._require_game()
         self._require_idle()
         swaps = self._engine_swaps()
         self._sync_classic(self.sw)
         if (not swaps and not self._has_cards() and not self._classic_plan() and not self._avatar()
                 and not self._stages()):
-            return self._start_task('revert', '还原', self._do_revert)
+            return self._start_task('revert', '还原', self._do_revert, user=not from_pending)
         art = self._card_art()
         sty = self._card_style()
         self.log('开始替换：' + '，'.join([(f'主页插画 {self._home_name(a)} → {self._home_name(b)}' if parts == ('home',) else
@@ -3142,9 +3245,9 @@ class Backend:
                                          + ([f'自定义卡面 {len(self._custom_cards())} 张'] if self._custom_cards() else [])
                                          + ([f'战场背景 {len(self._stages())} 个场地'] if self._stages() else [])
                                          + [f'一代主战者 {self._classic_name(c)} → {self._name(a)}' for a, c in self._classic_plan()]), 'info')
-        return self._start_task('apply', '替换', lambda: self._do_apply(swaps))
+        return self._start_task('apply', '替换', lambda: self._do_apply(swaps), user=not from_pending)
 
-    def apply_only(self, groups):
+    def apply_only(self, groups, from_pending=False):
         """只替换选中的组，其它组在游戏里的文件原样不动。"""
         self._require_game()
         self._require_idle()
@@ -3158,9 +3261,9 @@ class Backend:
         self._sync_classic(self.sw)
         self.log('只替换选中的：' + '，'.join(('取消 ' if valid[k]['status'] == 'remove' else '') + valid[k]['label']
                                              for k in only), 'info')
-        return self._start_task('apply', '替换', lambda: self._do_apply(swaps, only))
+        return self._start_task('apply', '替换', lambda: self._do_apply(swaps, only), user=not from_pending)
 
-    def revert(self, clear_plan=True):
+    def revert(self, clear_plan=True, from_pending=False):
         self._require_game()
         self._require_idle()
         if clear_plan:
@@ -3193,7 +3296,7 @@ class Backend:
                 self._prune_custom_card_files()
                 self._prune_stage_files()
                 self._save_cfg()
-        return self._start_task('revert', '还原', self._do_revert)
+        return self._start_task('revert', '还原', self._do_revert, user=not from_pending)
 
     # ------------------------------------------------------------ 游戏开着时：等关闭后自动替换/还原（2026-12-11）
     def _pending_info(self):
@@ -3201,6 +3304,7 @@ class Backend:
         if not p:
             return None
         return {'kind': p['kind'], 'label': p['label'], 'since': p['since'], 'closing': p['closing'],
+                'closeFailed': bool(p.get('close_failed')),
                 'groups': len(p['groups']) if p['groups'] is not None else 0}
 
     def when_closed(self, action, kind=None, groups=None, clear_plan=True):
@@ -3229,9 +3333,11 @@ class Backend:
         label = '还原' if kind == 'revert' else '替换'
         with self.lock:
             old = self.pending
+            now = time.time()
             self.pending = {'kind': kind, 'groups': [str(k) for k in groups] if groups is not None else None,
-                            'clear_plan': bool(clear_plan), 'label': label, 'since': time.time(),
-                            'closing': action == 'close', 'how': action}
+                            'clear_plan': bool(clear_plan), 'label': label, 'since': now,
+                            'closing': action == 'close', 'closing_at': now, 'how': action}
+            self.gone_rounds, self.gone_since = 0, None
         if old:
             self.log(f'等游戏关闭后自动进行的操作改成了：{label}（之前是{old["label"]}）', 'info')
         if action == 'close':
@@ -3241,13 +3347,26 @@ class Backend:
         return self.state()
 
     def _close_game(self, name):
-        """结束 game_running() 认出的那个游戏进程（按进程名）；退出后由 _watch_game 接着开始待办。"""
-        own = os.path.basename(sys.executable).lower()
-        if not name or name.lower() == own:
+        """结束游戏进程；退出后由 _watch_game 接着开始待办。
+        2026-12-11 复核：以前按进程名 taskkill /IM，game_running() 的名字规则很宽（含「影之诗」「shadowverse」就算），
+        名字像游戏的第三方小程序（记牌器、助手之类）会被误杀，真游戏却还开着；/IM 还会把同名进程全结束。
+        现在只结束可执行文件在当前游戏目录下、名字也像游戏的进程，按 PID 结束；找不到就不结束，让用户自己关。"""
+        procs = [(pid, path) for pid, path in _procs_under(self.cfg.get('game_dir') or '')
+                 if is_game_proc_name(os.path.basename(path))]
+        if not procs:
+            with self.lock:
+                if self.pending:
+                    self.pending['closing'] = False
+                    self.pending['close_failed'] = True
+            self.log(f'没在游戏目录下找到正在运行的游戏进程（检测到的是 {name}），没有结束任何进程', 'warn')
             raise ApiError('认不出游戏进程，请手动关掉游戏，关掉后会自动开始')
-        self.log(f'正在关闭游戏（结束进程 {name}），关闭后自动开始{self.pending["label"] if self.pending else "替换"}', 'warn')
+        names = '、'.join(sorted({os.path.basename(p) for _, p in procs}))
+        self.log(f'正在关闭游戏（结束进程 {names}），关闭后自动开始{self.pending["label"] if self.pending else "替换"}', 'warn')
+        cmd = ['taskkill', '/F']
+        for pid, _ in procs:
+            cmd += ['/PID', str(pid)]
         try:
-            r = subprocess.run(['taskkill', '/F', '/IM', name], capture_output=True, text=True,
+            r = subprocess.run(cmd, capture_output=True, text=True,
                                encoding='mbcs', errors='ignore', timeout=20,
                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             ok, why = r.returncode == 0, (r.stderr or r.stdout or '').strip()
@@ -3257,7 +3376,8 @@ class Backend:
             with self.lock:
                 if self.pending:
                     self.pending['closing'] = False
-            self.log(f'没能结束游戏进程 {name}：{why}', 'warn')
+                    self.pending['close_failed'] = True
+            self.log(f'没能结束游戏进程 {names}：{why}', 'warn')
             raise ApiError(f'没能关闭游戏（{why or "原因不明"}）。请手动关掉游戏，关掉后会自动开始')
 
     def _run_pending(self):
@@ -3266,6 +3386,7 @@ class Backend:
             p = self.pending
             if not p or self.task:
                 return              # 有别的任务（比如退出时自动重开 120 帧）在跑：下一轮再来
+            seq = self.user_task_seq
         try:
             again = game_running()
         except Exception:
@@ -3281,24 +3402,43 @@ class Backend:
             if self.meta_info and self.meta_info.get('broken'):
                 raise ApiError('游戏把资源索引重置了，先点顶部的「一键恢复」')
             if p['kind'] == 'apply':
-                self.apply(p['groups'])
+                self.apply(p['groups'], from_pending=True)
             else:
-                self.revert(clear_plan=p['clear_plan'])
+                self.revert(clear_plan=p['clear_plan'], from_pending=True)
         except ApiError as ex:
             msg = str(ex)
-            if msg.startswith('正在执行'):
+            if msg.startswith('正在执行') or (ex.data or {}).get('code') == 'game_running':
                 with self.lock:
-                    if self.pending is None:
-                        self.pending = p        # 刚好被别的任务抢先：放回去，下一轮再试
+                    if self.user_task_seq != seq:
+                        # 2026-12-11 复核：是用户自己点了替换/还原抢在前面，待办作废，别放回去等它跑完又执行一遍
+                        drop = True
+                    else:
+                        drop = False
+                        if self.pending is None:
+                            self.pending = p        # 被后台别的任务抢先，或者游戏又起来了：放回去，下一轮再试
+                            self.gone_rounds, self.gone_since = 0, None
+                if drop:
+                    self.log(f'已经手动开始了替换/还原，之前记下的「游戏关闭后自动{label}」不再执行', 'info')
                 return
-            self.log(f'游戏关闭后自动{label}没能开始：{msg}', 'warn')
+            self._pending_failed(p, msg)
             return
         except Exception as ex:
-            self.log(f'游戏关闭后自动{label}没能开始：{ex}', 'error')
             self.log(traceback.format_exc(), 'debug')
+            self._pending_failed(p, str(ex))
             return
         how = f'现在关闭游戏并{label}' if p.get('how') == 'close' else f'游戏关闭后自动{label}'
         self.log(f'游戏已关闭，已自动开始{label}（之前选了「{how}」）', 'ok')
+
+    def _pending_failed(self, p, msg):
+        """2026-12-11 复核：自动替换/还原没能开始时，以前只写一条日志，顶部「等游戏关闭后…」横幅一消失，
+        用户以为已经换好了。现在按任务失败记一条结果，界面弹红色的「替换失败 / 还原失败」。"""
+        label = p['label']
+        summary = f'游戏已关闭，但自动{label}没能开始：{msg}'
+        self.log(summary, 'error')
+        with self.lock:
+            self.result_seq += 1
+            self.result = {'seq': self.result_seq, 'kind': p['kind'], 'ok': False, 'summary': summary,
+                           'time': time.time()}
 
     def _needs_update(self, swaps):
         if self.demo:

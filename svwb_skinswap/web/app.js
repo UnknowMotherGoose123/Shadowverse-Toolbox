@@ -26,6 +26,7 @@ const S = {
   skins: [],
   byId: new Map(),
   skinsVer: -1,
+  thumbVer: 0,
   cls: 'all',
   q: '',
   quick: new Set(),
@@ -52,7 +53,7 @@ const S = {
   planSig: '',
   banOff: null,          // 关掉的顶部提示：{ 提示 id: 内容指纹 }，存在 localStorage（2026-12-11）
   banMuted: {},          // 现在该出现、但被关掉了的提示（顶栏「⚠ N 条提示」的 N）
-  ppOpen: false,         // 电脑版「③ 替换部位」是否展开成开关（默认一行摘要）
+  ppOpen: null,          // 电脑版「③ 替换部位」是否展开成开关；null = 按默认（有要紧说明时展开，否则一行摘要）
 };
 
 /* ------------------------------------------------------------------ 偏好 */
@@ -236,9 +237,12 @@ function renderBanners(st) {
   }
   $('#bannerWait').hidden = !pend;
   if (pend) {
+    // 复核 2026-12-11：「现在关闭游戏」没关掉（30 秒还在、或认不出游戏进程）时后台退回普通等待，这里提示手动关
     $('#waitText').textContent = pend.closing && run
       ? `正在关闭游戏，关闭后自动${pend.label}…`
-      : `等游戏关闭后自动${pend.label}…`;
+      : pend.closeFailed && run
+        ? `没能关掉游戏，请手动关闭，关掉后自动${pend.label}…`
+        : `等游戏关闭后自动${pend.label}…`;
   }
   $('#bannerExe').hidden = !st.exeReplaced;
   const env = st.envProblem;
@@ -265,38 +269,50 @@ function renderBanners(st) {
   }
   // 游戏文件被改过、当前数据目录里又没有替换记录：一键从官方资源服务器下载原版写回游戏。
   // 2026-12-11 不再断言「不是本工具改的」：便携版和安装版各用一份数据、或数据目录被清过时，本工具自己的替换也没有记录。
-  // 后端在用过的数据目录里找到对得上的记录时（fo.elsewhere），先说那部分是本工具在哪个文件夹做的，给「导入那份替换记录」
+  // 后端在用过的数据目录里找到对得上的记录时（fo.elsewhere），先说那部分是本工具之前替换的，给「导入之前的替换记录」
+  // 2026-12-11 复核：横幅压成一两句（1366×768 下原来要折五六行，把皮肤网格往下挤）；文件夹路径和完整名单放进鼠标悬停提示。
+  // 只有本工具自己的替换、没有别人的 Mod 时（fo.n 为 0），不再显示「一键还原原版」：那时它唯一的作用是把自己的替换覆盖掉
   const fo = st.foreign;
   const ew = fo && fo.elsewhere;
   let fText = '';
-  const whoOf = (skins, master) => {
-    const who = skins.slice(0, 6).join('、') + (skins.length > 6 ? ` 等 ${skins.length} 位主战者` : '');
-    return (who ? `：${who}` : '') + (master ? (who ? '，以及游戏主数据' : '：游戏主数据') : '');
+  let fTip = '';
+  const nameOnly = (x) => String(x).replace(/\(#\d+\)$/, '');
+  const whoShort = (skins, master) => {
+    const who = skins.slice(0, 2).map(nameOnly).join('、') + (skins.length > 2 ? ' 等' : '');
+    return who ? `（主战者：${who}）` : master ? '（游戏主数据）' : '';
   };
+  const whoFull = (skins, master) => skins.join('、') + (master ? (skins.length ? '，以及游戏主数据' : '游戏主数据') : '');
   if (ew) {
-    fText = `这 ${ew.n} 个游戏文件是本工具在「${ew.dir}」里做的替换${whoOf(ew.skins, ew.master)}。`
-      + '当前这份工具数据里没有记录，点「导入那份替换记录」接过来，之后就能照常还原和替换。';
+    fText = `这 ${ew.n} 个文件是本工具之前替换的${whoShort(ew.skins, ew.master)}，记录在另一个文件夹里。`
+      + '点「导入之前的替换记录」后就能照常还原和替换。';
+    fTip = `替换记录在：${ew.dir}\n涉及：${whoFull(ew.skins, ew.master) || '—'}`;
     if (fo.n) {
-      fText += `另有 ${fo.n} 个文件被改过、哪份记录里都没有${whoOf(fo.skins, fo.master)}（可能是别的 Mod）。`;
+      fText += `另有 ${fo.n} 个文件改过但没有记录（可能是别的 Mod）。`;
+      fTip += `\n没有记录的：${whoFull(fo.skins, fo.master) || '—'}\n「一键还原原版」会下载官方原版覆盖这些文件，之前替换的也会被覆盖。`;
     }
-    fText += '「一键还原原版」会从官方服务器下载原版覆盖这些文件，本工具在别处做的替换也会被覆盖。';
   } else if (fo) {
-    fText = `有 ${fo.n} 个游戏文件被改过，但这份工具数据里没有替换记录${whoOf(fo.skins, fo.master)}`
-      + '（可能是别的 Mod，也可能是本工具在别的文件夹里做的替换）。列表和替换都按改过的版本来（卡片上标了「Mod」）。'
-      + '「一键还原原版」会从官方服务器下载原版覆盖这些文件；如果是本工具在别处做的替换，也会被覆盖。';
+    fText = `有 ${fo.n} 个游戏文件改过、工具里没有替换记录${whoShort(fo.skins, fo.master)}，可能是别的 Mod。`
+      + '列表按改过的样子显示（标了「Mod」），「一键还原原版」会下载官方原版覆盖它们。';
+    fTip = `涉及：${whoFull(fo.skins, fo.master) || '—'}\n如果是本工具在别的文件夹里做的替换，一键还原原版也会把它覆盖。`;
   }
   S.banMuted.foreign = !!fo && banIsOff('foreign', fText);
   const showF = !!fo && !S.banMuted.foreign;
   $('#bannerForeign').hidden = !showF;
   if (showF) {
     $('#foreignText').textContent = fText;
+    $('#foreignText').title = fTip;
     $('#btnRestoreForeign').disabled = !!run || !!st.task;
+    $('#btnRestoreForeign').hidden = !!ew && !fo.n;
     $('#btnImportElsewhere').hidden = !ew;
     $('#btnImportElsewhere').disabled = !!st.task;
+    if (ew) $('#btnImportElsewhere').title = `把「${ew.dir}」里的替换记录和原版备份复制过来，之后这些文件可以照常还原和替换`;
     // 有可导入的记录时导入是主按钮（金色），一键还原原版退成普通按钮，免得顺手点了把自己的替换覆盖掉
     $('#btnRestoreForeign').classList.toggle('btn-gold', !ew);
   }
   const h = st.health;
+  // 2026-12-11 复核：「替换需要更新」的原因都是固定句子，按内容记住「已关掉」会让下次游戏更新、原因一字不差时再也不弹。
+  // 已经重新替换过（need 变成假）就把关掉的记录删掉，下次需要更新时当新提示弹出来
+  if (h && !h.need && banOffMap().health) banSetOff('health', null);
   const needH = !!(h && h.need && st.plan.length && !st.dirty && !st.task);
   S.banMuted.health = needH && banIsOff('health', h.reason || '');
   const showH = needH && !S.banMuted.health;
@@ -349,6 +365,7 @@ async function loadSkins(ver) {
   try {
     const d = await api('/api/skins');
     S.skinsVer = d.ver;
+    S.thumbVer = d.thumbVer || 0;
     S.skins = d.skins || [];
     S.byId = new Map(S.skins.map((s) => [s.id, s]));
     if (S.a && !S.byId.has(S.a)) S.a = null;
@@ -365,6 +382,17 @@ async function loadSkins(ver) {
     S.skinsVer = -1;
     fail(e);
   }
+}
+
+/* 主战者缩略图地址（2026-12-11 复核）：带上后端的缩略图版本号。导入别处的替换记录、一键还原原版后同一张图的内容变了，
+   /img/thumb/<id> 有 24 小时浏览器缓存，地址不变就会接着显示替换后的旧图。Mod / 别处替换的另加参数，和原版那份分开缓存 */
+function thumbSrc(id) {
+  const s = S.byId && S.byId.get(String(id));
+  const q = [];
+  if (S.thumbVer) q.push(`v=${S.thumbVer}`);
+  if (s && s.mod) q.push('mod=1');
+  else if (s && s.elsewhere) q.push('ew=1');
+  return `/img/thumb/${id}${q.length ? `?${q.join('&')}` : ''}`;
 }
 
 /* 地址栏参数（?a=1202&b=1203&cls=3）：方便直接打开某一组，只在首次加载时生效 */
@@ -476,11 +504,11 @@ function renderGrid() {
     else if (S.b === s.id) tag = '<span class="tag tag-b">换成</span>';
     else if (!s.downloaded) tag = '<span class="tag tag-dl">未下载</span>';
     else if (inPlan.has(s.id)) tag = '<span class="tag tag-plan">方案中</span>';
-    b.innerHTML = `<img class="thumb" loading="lazy" decoding="async" alt="" src="/img/thumb/${s.id}${s.mod ? '?mod=1' : s.elsewhere ? '?ew=1' : ''}">` +
+    b.innerHTML = `<img class="thumb" loading="lazy" decoding="async" alt="" src="${thumbSrc(s.id)}">` +
       `<span class="shade"></span><span class="feats">${feats.join('')}</span>${tag}` +
       // 重名皮肤：立绘左下角贴一个小编号（电脑版卡片底栏只放得下名字；手机版名字下面本来就有编号，样式里隐藏这个）
       (dup.has(s.name) ? `<span class="dup-badge" title="有同名皮肤，用编号区分">#${s.id}</span>` : '') +
-      `<span class="info"><span class="nm">${esc(s.name)}</span>${s.mod ? '<span class="mod-tag" title="游戏里这个皮肤的文件被改过、这份工具数据里没有替换记录（可能是别的 Mod），显示的是改过的版本">Mod</span>' : s.elsewhere ? '<span class="mod-tag mod-tag-ew" title="本工具在别的数据文件夹里替换过这个皮肤，显示的是替换后的样子；点顶部「导入那份替换记录」后显示原版">别处替换</span>' : ''}<span class="sub"><span class="cl">${esc(s.clsName)}</span><span class="id">#${s.id}</span></span></span>`;
+      `<span class="info"><span class="nm">${esc(s.name)}</span>${s.mod ? '<span class="mod-tag" title="游戏里这个皮肤的文件被改过、这份工具数据里没有替换记录（可能是别的 Mod），显示的是改过的版本">Mod</span>' : s.elsewhere ? '<span class="mod-tag mod-tag-ew" title="本工具在别的数据文件夹里替换过这个皮肤，显示的是替换后的样子；本工具之前替换过这个皮肤，记录在另一个文件夹里，显示的是替换后的样子；点顶部「导入之前的替换记录」后显示原版">别处替换</span>' : ''}<span class="sub"><span class="cl">${esc(s.clsName)}</span><span class="id">#${s.id}</span></span></span>`;
     const img = b.firstChild;
     img.addEventListener('error', () => {
       const ph = document.createElement('span');
@@ -636,7 +664,9 @@ function renderPicker() {
   const pn = S.previewNotes || { notes: [], hi: 0 };
   // 2026-12-11：1366×768 笔记本上，一排部位开关 + 两三行说明把皮肤网格挤得只剩一行半。
   // 默认只显示一行摘要（大多数人不改部位），点「修改」才展开开关和说明；换一组皮肤时重新收起（见 loadPreview）
-  const open = !!S.ppOpen && p.categories.length > 0;
+  // 复核 2026-12-11：有要紧说明（金色那几条，比如「战斗边框会一起勾选」「主页插画会保持原样」）时默认展开——
+  // 电脑版右侧不显示 #keepNote，收起时这些说明完全看不到；只有普通说明时才收成「· N 条说明」
+  const open = (S.ppOpen === null ? pn.hi > 0 : !!S.ppOpen) && p.categories.length > 0;
   $('#pParts').classList.toggle('pp-collapsed', !open);
   edit.hidden = !p.categories.length;
   edit.textContent = open ? '收起' : '修改';
@@ -860,7 +890,7 @@ async function loadPreview() {
   }
   const key = `${a}>${b}`;
   if (key === S.previewKey && S.preview) { renderPreview(); return; }
-  if (key !== S.previewKey) S.ppOpen = false;     // 换了一组：「替换部位」重新收成一行摘要（2026-12-11）
+  if (key !== S.previewKey) S.ppOpen = null;      // 换了一组：「替换部位」回到默认（一行摘要，有要紧说明时展开）（2026-12-11）
   S.previewKey = key;
   const seq = ++S.previewSeq;
   $('#preview').hidden = true;
@@ -1127,10 +1157,11 @@ function renderActions(st) {
   if (!planN && !appliedN) { disabled = true; btn.title = '先在上方选好两侧皮肤并加入方案'; }
   // 2026-12-11 统一用词：主操作只叫「一键替换」。方案清空后点它是把游戏里生效的替换撤掉——复核 2026-12-11：
   // 原来写「一键替换（撤销全部替换）」，同一个按钮上又替换又撤销，旁边还有「全部还原」，分不清。直接写它实际做的事
+  // 复核 2026-12-11 第二轮：「撤销游戏里的替换」不在统一用词里，旁边又有做同一件事的「全部还原」。
+  // 方案清空、游戏里还有替换时，主按钮就叫「全部还原」，点了走同一个确认框（doApply 里打开 openConfirm）
   else if (!planN && appliedN) {
-    label = '撤销游戏里的替换';
-    btn.title = '方案已经清空，点这里把游戏里还生效的替换撤掉、恢复原样。和「全部还原」结果一样，'
-      + '区别只在「全部还原」还会清空方案——现在方案已经是空的。';
+    label = '全部还原';
+    btn.title = '方案已经清空，点这里把游戏里还生效的替换撤掉、恢复原样';
   }
   else if (st.dirty) { label = '一键替换'; btn.title = ''; }
   else if (st.health && st.health.need) { label = '重新替换'; btn.title = st.health.reason; }
@@ -1176,7 +1207,9 @@ function renderMbar(st) {
   $('#mbarApply').disabled = btn.disabled;
   // 2026-12-11 统一用词：主操作电脑、手机都叫「一键替换」（原来手机叫「应用」，说明里两种叫法混着用）；
   // 4 个字和以前的「重新替换」「重新应用」一样长，360 像素宽的手机底栏放得下。已生效时「已生效」由左边状态显示
-  $('#mbarApplyText').textContent = (!parts.length && btn.disabled) || st.dirty ? '一键替换' : '重新替换';
+  // 复核 2026-12-11：方案清空、游戏里还有替换时，电脑上的主按钮叫「全部还原」（renderActions 先于这里跑），手机底栏跟着一样
+  $('#mbarApplyText').textContent = $('#applyText').textContent === '全部还原' ? '全部还原'
+    : (!parts.length && btn.disabled) || st.dirty ? '一键替换' : '重新替换';
 }
 
 /* 手机换皮分三页：'pick'（第 1、2 步，只有列表）/ 'review'（第 3 步确认页，只有这一组、预览和方案）。
@@ -1410,7 +1443,8 @@ function waitStep(n) {
     $('#waitBack').focus();
   } else {
     $('#waitTitle').textContent = '游戏正在运行';
-    $('#waitSub').textContent = `游戏正在运行。${w}要在游戏关闭后进行。`;
+    // 复核 2026-12-11：标题已经是「游戏正在运行」，正文别再重复一遍；带上进程名，说清要等什么
+    $('#waitSub').textContent = WAIT.name ? `${WAIT.name} 还开着，${w}要等它关闭后进行。` : `${w}要在游戏关闭后进行，选一种：`;
   }
 }
 function closeWait() { $('#waitOverlay').hidden = true; }
@@ -1785,8 +1819,11 @@ function renderStyleFilters() {
 }
 
 const STYLE_COMPACT_STORE = 'svwb.styleCompact';
+// 复核 2026-12-11：多了职业、筛选两行后，矮屏（1366×768）普通模式只露两张半卡。没存过偏好、窗口不高于 820 时默认一屏多张
 function styleCompactOn() {
-  try { return localStorage.getItem(STYLE_COMPACT_STORE) === '1'; } catch (e) { return false; }
+  let v = null;
+  try { v = localStorage.getItem(STYLE_COMPACT_STORE); } catch (e) { /* 忽略 */ }
+  return v === null ? window.innerHeight <= 820 : v === '1';
 }
 
 /* 批量（2026-12-11）：只作用于当前筛选结果。只改选的风格；暗金框、保留原版语音是逐张的设置，不跟着批量改。
@@ -1795,15 +1832,17 @@ function styleBatch(kind) {
   const list = styleFiltered();
   if (!list.length) return;
   if (kind === 'first') {
-    // 「风格 1」= 列表里排第一个的风格；它的卡面没下载（按钮是灰的、点不了）就取下一个能选的，一个都没有就跳过
+    // 「第一个风格」= 列表里排第一个的风格；它的卡面没下载（按钮是灰的、点不了）就取下一个能选的，一个都没有就跳过。
+    // 复核 2026-12-11：页面上没有「风格 1」这个叫法，按钮、确认框、提示统一说「第一个风格」
     const pick = list.map((c) => [c, (c.styles || []).find((s) => s.downloaded)]);
     const ok = pick.filter(([, s]) => s);
+    if (!ok.length) { toast('warn', '筛选出的卡风格卡面都还没下载'); return; }
     const change = ok.filter(([c, s]) => Number(S.styleSel[c.id] || 0) !== s.sid);
-    if (!change.length) { toast('ok', '筛选出的卡都已经是风格 1 了'); return; }
-    if (change.length > 20 && !confirm(`给筛选出的 ${change.length} 张卡都选上第一个风格？\n暗金框、语音设置不变。`)) return;
+    if (!change.length) { toast('ok', '筛选出的卡都已经换成第一个风格了'); return; }
+    if (change.length > 20 && !confirm(`把筛选出的 ${change.length} 张卡都换成第一个风格？\n暗金框、语音设置不变。`)) return;
     change.forEach(([c, s]) => { S.styleSel[c.id] = s.sid; });
     const skip = list.length - ok.length;
-    toast('ok', `已给 ${change.length} 张卡选上风格 1`, (skip ? `${skip} 张的风格卡面还没下载，没改。` : '') + '点「一键替换」生效。');
+    toast('ok', `已把 ${change.length} 张卡换成第一个风格`, (skip ? `${skip} 张的风格卡面还没下载，没改。` : '') + '点「一键替换」生效。');
   } else {
     const change = list.filter((c) => S.styleSel[c.id]);
     if (!change.length) { toast('ok', '筛选出的卡都已经是原版了'); return; }
@@ -1864,7 +1903,8 @@ function renderStyles() {
     && !$('#stylePack').value && !$('#styleHasVoice').checked && !$('#styleHasGold').checked ? '还没有选任何风格' : '没有符合条件的卡'}</div>`;
   $('#styleCount').textContent = `已选 ${Object.keys(S.styleSel).length} 张 / 共 ${all.length} 张有风格`
     + (gsel.size ? ` · 暗金框 ${gsel.size} 张` : '');
-  $('#styleShown').textContent = filtering ? `筛选后 ${list.length} 张` : `全部 ${list.length} 张`;
+  // 复核 2026-12-11：没筛选时「全部 N 张」和上面的「共 N 张有风格」重复，省出宽度免得筛选行折行
+  $('#styleShown').textContent = filtering ? `筛选后 ${list.length} 张` : '';
   $('#styleBatchFirst').disabled = $('#styleBatchOrig').disabled = !list.length;
 }
 
@@ -2628,7 +2668,7 @@ function renderClassic() {
       : '普通皮肤：没有专属边框，放一代主战者后不显示一代边框（要边框请选标「可带边框」的豪华皮肤）';
     const mark = (id) => fr.has(id) ? '<i class="face-mark frame-ok">可带边框</i>' : sp.has(id) ? '<i class="face-mark">通用进化</i>' : '';
     grid.innerHTML = list.length ? list.map((s) => `<button type="button" class="home-tile${pk.a === s.id ? ' is-a' : ''}" data-id="${s.id}" title="${esc(s.name + '：' + tip(s.id))}">
-      <img src="/img/thumb/${s.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(s.id) ? '<i class="face-mark">已选</i>' : mark(s.id)}${skinDup(s.id) ? `<span class="dup-l">${dupNameHtml(s.name, s.id)}</span>` : `<span>${esc(s.name)}</span>`}</button>`).join('')
+      <img src="${thumbSrc(s.id)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(s.id) ? '<i class="face-mark">已选</i>' : mark(s.id)}${skinDup(s.id) ? `<span class="dup-l">${dupNameHtml(s.name, s.id)}</span>` : `<span>${esc(s.name)}</span>`}</button>`).join('')
       : '<div class="plan-empty">没有找到皮肤（皮肤的模型要先在游戏里下载）</div>';
     $('#classicCount').textContent = wantFrame ? `能带边框的 ${list.length} 个`
       : `可放的皮肤 ${list.length} 个（能带边框 ${[...fr].filter((x) => S.classicTargets.has(x)).length} 个）`;
@@ -3247,7 +3287,7 @@ function renderModsPane() {
   const usedTargets = new Set(plan.map((p) => p.target));
   const skins = (S.skins || []).filter((s) => s.downloaded && (!q || s.name.toLowerCase().includes(q) || s.id.includes(q)));
   $('#modTargetGrid').innerHTML = skins.length ? skins.map((s) => `<button type="button" class="home-tile face-tile${pk.a === s.id ? ' is-a' : ''}${usedTargets.has(s.id) ? ' is-cc' : ''}" data-id="${s.id}" title="${esc(s.name)} (${s.id})">
-      <img src="/img/thumb/${s.id}" alt="" loading="lazy">${usedTargets.has(s.id) ? '<i class="cc-badge">已配</i>' : ''}${skinDup(s.id) ? `<span class="dup-l">${dupNameHtml(s.name, s.id)}</span>` : `<span>${esc(s.name)}</span>`}</button>`).join('')
+      <img src="${thumbSrc(s.id)}" alt="" loading="lazy">${usedTargets.has(s.id) ? '<i class="cc-badge">已配</i>' : ''}${skinDup(s.id) ? `<span class="dup-l">${dupNameHtml(s.name, s.id)}</span>` : `<span>${esc(s.name)}</span>`}</button>`).join('')
     : '<div class="plan-empty">没有找到已下载的目标主战者</div>';
 }
 
@@ -3902,7 +3942,10 @@ function bind() {
     togglePart(c.dataset.key, S.off.has(c.dataset.key));
     renderPreview();
   });
-  $('#ppEdit').addEventListener('click', () => { S.ppOpen = !S.ppOpen; renderPicker(); });
+  $('#ppEdit').addEventListener('click', () => {
+    S.ppOpen = $('#ppEdit').getAttribute('aria-expanded') !== 'true';   // 按现在看到的展开/收起反过来（默认展开时 ppOpen 还是 null）
+    renderPicker();
+  });
   $('#ppAll').addEventListener('click', (e) => {
     if (!S.preview) return;
     S.off = e.currentTarget.dataset.all === '1' ? new Set() : new Set(S.preview.categories.map((c) => c.key));

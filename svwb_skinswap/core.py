@@ -403,6 +403,24 @@ def find_persistent(game_dir):
     return None
 
 
+def is_game_proc_name(name, own=''):
+    """按进程名判断是不是游戏本体（2026-12-11 从 game_running 拆出来：「现在关闭游戏」也用同一套规则挑要结束的进程）。"""
+    low = (name or '').lower()
+    if not low:
+        return False
+    if (own and low == own) or '换皮' in name or '工具' in name or 'skinswap' in low or 'toolbox' in low:
+        return False          # 本工具自己（Shadowverse-Toolbox / 旧名“影之诗WB换皮工具”）、独立的“影之诗WB帧率工具”
+    if ('制作器' in name or 'mod' in low or 'maker' in low or '导出' in name or '数据' in name
+            or 'export' in low or 'dump' in low):
+        # 「影之诗数据导出-模拟器版.exe」也一样（2026-12-10 排查工具日志：开着它时提示「检测到游戏正在运行」）
+        # 「影之诗Mod制作器.exe」等配套小工具（2026-12-08：开着 Mod 制作器时被当成游戏在运行，
+        # 120 帧开关、替换、还原全被拦住，用户以为「PC 的 120 帧功能失效了」）
+        return False
+    if low.startswith(('unitycrashhandler', 'unicrashreporter', 'crashhunter', 'crashpad', 'werfault')):
+        return False          # Unity 崩溃报告/错误上报进程，游戏退出后可能还挂一会儿
+    return '影之诗' in name or 'shadowverse' in low
+
+
 def game_running():
     """返回正在运行的游戏进程名，没有则 None。"""
     try:
@@ -412,22 +430,10 @@ def game_running():
         out = subprocess.run(['tasklist', '/fo', 'csv', '/nh'], capture_output=True, text=True,
                              encoding='mbcs', errors='ignore', timeout=10,
                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
-        skip = ('unitycrashhandler', 'unicrashreporter', 'crashhunter', 'crashpad', 'werfault')
         for line in out.splitlines():
             parts = [x.strip('"') for x in line.split('","')]
             name = parts[0] if parts else ''
-            low = name.lower()
-            if low == own or '换皮' in name or '工具' in name or 'skinswap' in low or 'toolbox' in low:
-                continue          # 本工具自己（Shadowverse-Toolbox / 旧名“影之诗WB换皮工具”）、独立的“影之诗WB帧率工具”
-            if ('制作器' in name or 'mod' in low or 'maker' in low or '导出' in name or '数据' in name
-                    or 'export' in low or 'dump' in low):
-                # 「影之诗数据导出-模拟器版.exe」也一样（2026-12-10 排查工具日志：开着它时提示「检测到游戏正在运行」）
-                # 「影之诗Mod制作器.exe」等配套小工具（2026-12-08：开着 Mod 制作器时被当成游戏在运行，
-                # 120 帧开关、替换、还原全被拦住，用户以为「PC 的 120 帧功能失效了」）
-                continue
-            if low.startswith(skip):
-                continue          # Unity 崩溃报告/错误上报进程，游戏退出后可能还挂一会儿
-            if '影之诗' in name or 'shadowverse' in low:
+            if is_game_proc_name(name, own):
                 return name
     except Exception:
         pass
@@ -1628,7 +1634,14 @@ class SkinSwapper:
             raise RuntimeError('那份替换记录就在当前数据目录里，不用导入')
         with self._io_lock:
             src, items = self.elsewhere_plan(src_state, src_key)
+            # 给界面写总结用：already = 那边的记录里当前已经有的文件数；hotfix_* = 游戏代码补丁记录合并了几条、跳过几条
+            self.last_import = {'n': len(items), 'already': 0, 'hotfix_merged': 0, 'hotfix_skipped': 0}
             if not items:
+                sf = src.get('files') if isinstance(src.get('files'), dict) else {}
+                mine = self.state.get('files', {})
+                self.last_import['already'] = sum(1 for h in sf if h in mine)
+                if self.last_import['already'] and self._merge_hotfix(src):
+                    self._save_state()      # 以前导入时没接代码补丁记录的，再点一次能补上
                 return 0
             total = sum(x[3] for x in items)
             os.makedirs(self.backup_dir, exist_ok=True)
@@ -1671,6 +1684,13 @@ class SkinSwapper:
                         if k not in ('files', 'fp'):
                             self.state[k] = v
                     files = self.state.setdefault('files', {})
+                    src_hf = src.get('hotfix')
+                    self.last_import['hotfix_merged'] = len(src_hf) if isinstance(src_hf, dict) else 0
+                else:
+                    # 2026-12-11 复核：当前目录已经替换过（常见：换了目录后以为是别人的 Mod，照样点了「一键替换」），
+                    # 以前就不接那边的代码补丁记录，「全部还原」撤不掉那边打的补丁，和「之后可以照常还原」对不上。
+                    # 现在按文件合并：那边有、当前没有的接过来；同一个文件两边都有记录的不动（记录的偏移各算各的，混不得）
+                    self._merge_hotfix(src)
                 for h, rec, _sp, _sz in items:
                     files[h] = rec
                 self._save_state()
@@ -1705,6 +1725,20 @@ class SkinSwapper:
                       '_foreign_files_seen', '_foreign_master_said', '_rows_cache', '_asset_idx_cache'):
                 self.__dict__.pop(k, None)
             return len(items)
+
+    def _merge_hotfix(self, src):
+        """把那份状态里当前没有的游戏代码补丁记录（按文件路径）合并进 self.state['hotfix']，返回合并的条数。
+        还原时会先核对游戏文件里还是补丁后的字节（hotfix.revert），过时的记录不会误改文件。"""
+        src_hf = src.get('hotfix') if isinstance(src.get('hotfix'), dict) else {}
+        cur = self.state.get('hotfix') if isinstance(self.state.get('hotfix'), dict) else {}
+        add = {k: v for k, v in src_hf.items() if k not in cur}
+        info = getattr(self, 'last_import', None)
+        if isinstance(info, dict):
+            info['hotfix_merged'] = len(add)
+            info['hotfix_skipped'] = sum(1 for k, v in src_hf.items() if k in cur and cur[k] != v)
+        if add:
+            self.state['hotfix'] = dict(cur, **add)
+        return len(add)
 
     def _read_orig(self, row):
         """读取资源「替换前」的内容（解密后）：本工具没改过的按游戏里现有的那份，改过的按备份。

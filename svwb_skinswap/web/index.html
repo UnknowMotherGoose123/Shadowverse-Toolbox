@@ -173,7 +173,7 @@
   <div class="banner banner-warn" id="bannerForeign" hidden>
     <svg class="ico"><use href="#i-warn"/></svg>
     <span id="foreignText"></span>
-    <button class="btn btn-sm btn-gold" id="btnImportElsewhere" type="button" hidden title="把本工具在那个文件夹里做的替换记录和原版备份复制到当前数据目录，之后这些文件可以照常还原和替换">导入那份替换记录</button>
+    <button class="btn btn-sm btn-gold" id="btnImportElsewhere" type="button" hidden title="把之前的替换记录和原版备份复制过来，之后这些文件可以照常还原和替换">导入之前的替换记录</button>
     <button class="btn btn-sm btn-gold" id="btnRestoreForeign" type="button" title="从官方服务器下载原版，覆盖这些没有替换记录的文件（本工具在别的文件夹里做的替换也会被覆盖）。有记录的替换不在这里还原，那些用「全部还原」">一键还原原版</button>
     <button class="icon-btn banner-x" id="bannerForeignX" type="button" aria-label="收起提示" title="收起：内容不变就不再弹出，顶栏留个小标记，点它能再打开"><svg class="ico"><use href="#i-close"/></svg></button>
   </div>
@@ -577,7 +577,7 @@
     <div class="dialog dialog-confirm dialog-wait" role="alertdialog" aria-modal="true" aria-labelledby="waitTitle">
       <div class="confirm-icon"><svg class="ico"><use href="#i-game"/></svg></div>
       <h2 id="waitTitle">游戏正在运行</h2>
-      <p class="dialog-sub" id="waitSub">游戏正在运行。替换要在游戏关闭后进行。</p>
+      <p class="dialog-sub" id="waitSub">替换要在游戏关闭后进行，选一种：</p>
       <div class="dialog-actions wait-actions" id="waitStep1">
         <button class="btn btn-gold" id="waitYes" type="button">游戏关闭后自动替换</button>
         <button class="btn btn-danger-ghost" id="waitKill" type="button">现在关闭游戏并替换</button>
@@ -703,14 +703,14 @@
       <div class="card-tools style-filters">
         <select id="stylePack" class="face-class" aria-label="卡包"><option value="">全部卡包</option></select>
         <select id="styleSelFilter" class="face-class" aria-label="已选 / 未选">
-          <option value="">已选和未选</option><option value="sel">只看已选</option><option value="unsel">只看未选</option>
+          <option value="">已选/未选：全部</option><option value="sel">只看已选</option><option value="unsel">只看未选</option>
         </select>
         <label class="style-only" title="只看有风格带专属语音的卡"><input type="checkbox" id="styleHasVoice">带语音</label>
         <label class="style-only" title="只看官方有暗金框版本、可以打开暗金框的卡"><input type="checkbox" id="styleHasGold">有暗金框</label>
-        <label class="style-only" title="一行放多张小卡片，点一张展开选风格"><input type="checkbox" id="styleCompact">紧凑</label>
+        <label class="style-only" title="一行放多张小卡片，点一张展开选风格"><input type="checkbox" id="styleCompact">一屏多张</label>
         <span class="style-batch">
           <span class="card-count" id="styleShown"></span>
-          <button class="btn btn-sm btn-ghost" id="styleBatchFirst" type="button" title="给下面筛选出来的卡都选上第一个风格（暗金框、语音设置不动）">全部选风格 1</button>
+          <button class="btn btn-sm btn-ghost" id="styleBatchFirst" type="button" title="把下面筛选出来的卡都换成第一个风格（暗金框、语音设置不动）">都换成第一个风格</button>
           <button class="btn btn-sm btn-ghost" id="styleBatchOrig" type="button" title="把下面筛选出来的卡都改回原版插画（暗金框、语音设置不动）">全部改回原版</button>
         </span>
       </div>
