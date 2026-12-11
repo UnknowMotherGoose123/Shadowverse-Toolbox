@@ -4576,12 +4576,16 @@ class SkinSwapper:
         return n
 
     def card_art_list(self):
-        """可以换成动态异画的卡：[{id: 普通卡 ID, hp: 高级异画卡 ID, name}]。"""
+        """可以换成动态异画的卡：[{id: 普通卡 ID, hp: 高级异画卡 ID, name, downloaded, tex}]。
+        tex：普通卡的卡面贴图编号（走 /img/cardtex/<tex>，和卡面互换页同一个缩略图接口），没有就是 0。
+        2026-12-11：异画页原来用卡组列表的横条图（log_<id>0），太窄认不出是哪张卡，改成网格显示普通卡的卡面插画——
+        用普通版而不用异画版，是因为玩家认得的是自己手里那张普通卡，而且普通卡贴图一般都已下载，异画的不一定。"""
         rows = self._rows()
         mm = self._master(rows)
         if not mm:
             return []
         cm = {r[0]: r for r in mm.table('CardMaster')}
+        crm = {r[0]: r for r in mm.table('CardResourceMaster')}
         lab, _ = self._labels(rows)
         out = []
         for r in mm.table('HighPremiumCard'):
@@ -4591,7 +4595,9 @@ class SkinSwapper:
             base = hp[6]
             res = str(hp[2])
             ok = all(self._file_ok(rows[n]) for n in (f'Card/Materials/{res}_2_M', f'Prefabs/Foil/{res}') if n in rows)
-            out.append({'id': base, 'hp': hp[0], 'name': lab.get(f'CN_{base}') or r[1], 'downloaded': ok})
+            bres = crm.get((cm.get(base) or [0, 0, None])[2])
+            tex = bres[1] if bres and (self.TEX_PREFIX + str(bres[1])) in rows else 0
+            out.append({'id': base, 'hp': hp[0], 'name': lab.get(f'CN_{base}') or r[1], 'downloaded': ok, 'tex': tex})
         return out
 
     def home_list(self):

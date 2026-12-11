@@ -1446,15 +1446,18 @@ function renderCards() {
   const q = $('#cardSearch').value.trim();
   const all = S.cards || [];
   const list = all.filter((c) => !q || c.name.includes(q) || String(c.id).includes(q));
+  // 2026-12-11：原来一行一张、缩略图是卡组列表的横条图（很窄，认不出是哪张卡），改成和卡面互换页一样的网格：
+  // 竖版卡面小图（同一个 /img/cardtex 接口），名字在下面，选中的描金边 + 右上角打勾；「入场立绘」按钮放在名字下面，
+  // 没选中时只隐藏不拿掉（visibility），勾选/取消时格子高度不跳。整个格子是 label，点哪里都能勾选。
   $('#cardList').innerHTML = list.length ? list.map((c) => {
     const on = S.cardSel.has(c.id);
-    const tip = c.downloaded ? '' : '这张卡的异画资源还没下载：先在游戏里打开一次这张卡的异画（商店/收藏），再回来勾选';
+    const tip = c.downloaded ? `${c.name}（#${c.id}）` : '这张卡的异画资源还没下载：先在游戏里打开一次这张卡的异画（商店/收藏），再回来勾选';
     const quiet = S.cardQuiet.has(c.id);
-    return `<label class="card-item${on ? ' on' : ''}${c.downloaded ? '' : ' off'}" title="${esc(tip)}">
+    return `<label class="art-tile${on ? ' on' : ''}${c.downloaded ? '' : ' off'}" title="${esc(tip)}">
       <input type="checkbox" data-id="${c.id}"${on ? ' checked' : ''}${c.downloaded ? '' : ' disabled'}>
-      <img src="/img/card/${c.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
-      <span class="nm">${esc(c.name)}<small>#${c.id}</small>
-        <button type="button" class="quiet-btn${quiet ? ' off' : ''}" data-quiet="${c.id}" title="${esc(QUIET_TIP)}">入场立绘：${quiet ? '关' : '开'}</button></span>
+      <span class="art-img">${c.tex ? `<img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ''}<i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}</span>
+      <span class="art-nm">${esc(c.name)}</span>
+      <button type="button" class="quiet-btn${quiet ? ' off' : ''}" data-quiet="${c.id}" title="${esc(QUIET_TIP)}">入场立绘：${quiet ? '关' : '开'}</button>
     </label>`;
   }).join('') : '<div class="plan-empty">没有找到这张卡</div>';
   $('#cardCount').textContent = `已选 ${S.cardSel.size} / ${all.length}`;
@@ -4240,7 +4243,7 @@ function bind() {
     const id = Number(e.target.dataset.id);
     if (!id) return;
     if (e.target.checked) S.cardSel.add(id); else S.cardSel.delete(id);
-    e.target.closest('.card-item').classList.toggle('on', e.target.checked);
+    e.target.closest('.art-tile').classList.toggle('on', e.target.checked);
     $('#cardCount').textContent = `已选 ${S.cardSel.size} / ${(S.cards || []).length}`;
     saveCards();
   });
