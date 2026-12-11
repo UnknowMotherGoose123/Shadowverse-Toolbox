@@ -2924,7 +2924,9 @@ function renderVersion(st) {
 
 async function onVersionClick() {
   const u = (S.state && S.state.appUpdate) || {};
-  if (u.checking) return;
+  // 2026-12-11 用户：手机上点更新没反应。检查还没结束时以前直接忽略这次点击，连 GitHub 慢的人就像按钮坏了
+  if (u.checking) { S.verManual = true; toast('info', '正在检查新版本…', '连 GitHub 比较慢时要等十几秒，查完会提示结果。'); return; }
+  if (S.state && S.state.task && S.state.task.kind === 'update') { S.taskBg = false; renderTask(S.state.task); return; }
   try {
     if (u.newer) { openUpdate(); return; }
     S.verManual = true;

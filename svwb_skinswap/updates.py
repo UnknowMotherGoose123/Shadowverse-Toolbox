@@ -8,6 +8,7 @@
 """
 import ctypes
 import hashlib
+import time
 import json
 import os
 import re
@@ -73,14 +74,14 @@ def _header_num(w, r, which):
 
 
 @contextmanager
-def _request(url, user_agent, accept='*/*', timeout_ms=8000):
+def _request(url, user_agent, accept='*/*', timeout_ms=8000, extra=''):
     """发 GET 并收到响应头，产出 (读一块的函数, 状态码, Content-Length 或 None)。
     重定向（GitHub 的下载地址会跳到 release-assets.githubusercontent.com）由 WinHTTP 自动跟随。"""
     m = re.match(r'^https://([^/]+)(/.*)?$', url)
     if not m:
         raise UpdateError('只支持 https 地址')
     if os.name != 'nt':
-        with _request_urllib(url, user_agent, accept, timeout_ms) as res:
+        with _request_urllib(url, user_agent, accept, timeout_ms, extra) as res:
             yield res
         return
     host, path = m.group(1), m.group(2) or '/'
@@ -96,7 +97,7 @@ def _request(url, user_agent, accept='*/*', timeout_ms=8000):
         r = c and w.WinHttpOpenRequest(c, 'GET', path, None, None, None, WINHTTP_FLAG_SECURE)
         if not r:
             raise UpdateError(f'连接失败（{ctypes.get_last_error()}）')
-        headers = f'Accept: {accept}\r\n'
+        headers = f'Accept: {accept}\r\n' + (f'{extra}\r\n' if extra else '')
         if not w.WinHttpSendRequest(r, headers, len(headers), None, 0, 0, 0) or not w.WinHttpReceiveResponse(r, None):
             err = ctypes.get_last_error()
             hint = '，连不上 GitHub（可能需要代理）' if err in (12002, 12007, 12029, 12030) else ''
@@ -120,11 +121,15 @@ def _request(url, user_agent, accept='*/*', timeout_ms=8000):
 
 
 @contextmanager
-def _request_urllib(url, user_agent, accept, timeout_ms):
+def _request_urllib(url, user_agent, accept, timeout_ms, extra=''):
     """非 Windows（手机版）：urllib 版的 _request。"""
     import urllib.error
     import urllib.request
-    req = urllib.request.Request(url, headers={'User-Agent': user_agent, 'Accept': accept})
+    hdr = {'User-Agent': user_agent, 'Accept': accept}
+    if extra and ':' in extra:
+        k, v = extra.split(':', 1)
+        hdr[k.strip()] = v.strip()
+    req = urllib.request.Request(url, headers=hdr)
     try:
         r = urllib.request.urlopen(req, timeout=max(1, timeout_ms / 1000))
     except urllib.error.HTTPError as ex:
@@ -277,31 +282,64 @@ def _allowed(url):
     return url.lower().endswith('.exe') and url.startswith((DOWNLOAD_PREFIX, OLD_DOWNLOAD_PREFIX))
 
 
+DL_TRIES = 8                                 # 一次下载最多连几次（断了从断开的位置接着下）
+DL_STALL_MS = 60000                          # 连续这么久收不到数据才算这一次断了
+
+
 def _download_one(url, info, dest, user_agent, progress, limit=MAX_EXE, check_exe=True):
+    """下载到 dest，校验大小、SHA-256（和 exe 文件头）。
+    2026-12-11 用户：有人反馈点更新弹失败。朋友的日志里连 GitHub 下载只有每秒十几 KB（28.9 MB 的更新包下了 26 分钟），
+    以前只要有一次 30 秒收不到数据就整个失败、下了的全扔掉。现在断了自动重连，用 Range 从断开的位置接着下
+    （服务器不支持续传就从头下），最多连 DL_TRIES 次；每次重连之间等几秒。"""
     want = int(info.get('size') or 0)
     sha = hashlib.sha256()
     done = 0
+    total = want
+    last_err = None
     try:
-        with _request(url, user_agent, 'application/octet-stream', timeout_ms=30000) as (read, status, length):
-            if status != 200:
-                raise UpdateError(f'返回 {status}')
-            total = want or length or 0
-            if total > limit:
-                raise UpdateError('文件大小不对')
-            with open(dest, 'wb') as fp:
-                while True:
-                    chunk = read()
-                    if not chunk:
+        with open(dest, 'wb') as fp:
+            for attempt in range(DL_TRIES):
+                if attempt:
+                    time.sleep(min(2 * attempt, 8))
+                before = done
+                try:
+                    rng = f'Range: bytes={done}-' if done else ''
+                    with _request(url, user_agent, 'application/octet-stream', timeout_ms=DL_STALL_MS, extra=rng) \
+                            as (read, status, length):
+                        if done and status == 200:            # 不支持续传：从头再来
+                            fp.seek(0)
+                            fp.truncate()
+                            sha = hashlib.sha256()
+                            done = before = 0
+                        elif status not in (200, 206) or (status == 206 and not done):
+                            raise UpdateError(f'返回 {status}')
+                        if not total and length and status == 200:
+                            total = length
+                        if total > limit:
+                            raise UpdateError('文件大小不对')
+                        while True:
+                            chunk = read()
+                            if not chunk:
+                                break
+                            done += len(chunk)
+                            if done > limit or (total and done > total):
+                                raise UpdateError('文件比预期大')
+                            fp.write(chunk)
+                            sha.update(chunk)
+                            if progress:
+                                progress(done, total)
+                    if not total or done >= total:
                         break
-                    done += len(chunk)
-                    if done > limit or (total and done > total):
-                        raise UpdateError('文件比预期大')
-                    fp.write(chunk)
-                    sha.update(chunk)
-                    if progress:
-                        progress(done, total)
+                    last_err = UpdateError(f'连接中途断开（{done} / {total} 字节）')
+                except UpdateError as ex:
+                    if str(ex.args[0]).startswith(('文件比预期大', '文件大小不对')) or \
+                            (str(ex.args[0]).startswith('返回 ') and done == 0 and attempt >= 1):
+                        raise
+                    last_err = ex
+                if done == before and attempt >= 3 and done == 0:
+                    break                                     # 连了几次一个字节都没收到：别再耗着了
         if want and done != want:
-            raise UpdateError(f'下载不完整（{done} / {want} 字节）')
+            raise last_err or UpdateError(f'下载不完整（{done} / {want} 字节）')
         if info.get('sha256') and sha.hexdigest() != info['sha256']:
             raise UpdateError('校验不通过（SHA-256 不一致）')
         if check_exe:
@@ -377,4 +415,5 @@ def download_patch(info, dest, user_agent, progress=None):
     try:
         return _download_one(url, p, dest, user_agent, progress, limit=MAX_PATCH, check_exe=False)
     except UpdateError as ex:
-        raise UpdateError(f'下载更新包失败（{ex.args[0]}）')
+        raise UpdateError(f'下载更新包失败（{ex.args[0]}）。连 GitHub 太慢或连不上时，可以在浏览器里下载这个更新包'
+                          f'（{p.get("name") or "Shadowverse-Toolbox-v…-patch-r….zip"}），再点「从文件安装更新包」选它（电脑版也可以直接拖进工具窗口）')
