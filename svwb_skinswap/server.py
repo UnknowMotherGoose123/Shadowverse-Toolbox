@@ -50,7 +50,7 @@ from . import hotfix
 from . import hotfix_intl
 from .core import (
     SkinSwapper, detect_game_dirs, find_persistent, game_running,
-    norm_faces, norm_styles, norm_parts, norm_custom_cards, custom_cards_sig, norm_foil_scenes,
+    norm_faces, norm_styles, norm_parts, norm_custom_cards, custom_cards_sig, norm_foil_scenes, xstyles_missing_pack,
     FOIL_SCENE_LABELS, swap_list, swap_record, PART_KEYS, SLEEVE_PARTS, MASTER_NAME,
 )
 
@@ -2716,6 +2716,7 @@ class Backend:
                 if fp == self.sw.state.get('fp') and self.sw.quick_intact():
                     self._progress(1, 1, '完成')
                     summary = '游戏里已经是这个替换方案（设置、游戏资源、工具版本都没变），这次没有需要改的'
+                    summary += self._xstyle_missing_note()
                     self.log(summary, 'ok')
                     return summary, {k: 0 for k in ('changed', 'labels', 'skipped', 'failed', 'too_big', 'no_target')}
             except Exception as ex:
@@ -2744,8 +2745,15 @@ class Backend:
             summary += f' · {st["skipped"]} 个未下载已跳过'
         if st.get('failed'):
             summary += f' · {st["failed"]} 个失败'
+        summary += self._xstyle_missing_note()
         self.log(summary + '。启动游戏即可看到效果', 'ok')
         return summary, {k: st.get(k, 0) for k in ('changed', 'labels', 'skipped', 'failed', 'too_big', 'no_target')}
+
+    def _xstyle_missing_note(self):
+        """替换结果的一句话总结里带上缺数据包的联动风格（2026-12-11）：以前这些卡悄悄保持原版，总结照样报「替换完成」。
+        详细的卡名和做法在替换报告（core 里写的那行）里。"""
+        n = len(self._xstyle_missing())
+        return f' · {n} 张联动风格卡缺数据包、保持原版（到「卡牌风格」页下载）' if n else ''
 
     def _do_revert(self):
         if self.demo:
@@ -3293,10 +3301,24 @@ class Backend:
         """卡牌风格页的「联动风格数据包」：supported 手机版为假（不提供联动风格）；have 有能用的数据包；
         source download/bundled；waiting 选了联动风格但没有数据包、暂时不生效的卡数。"""
         if self.is_phone():
-            return {'supported': False, 'have': False, 'source': '', 'waiting': 0}
+            return {'supported': False, 'have': False, 'source': '', 'waiting': 0, 'missingSel': [], 'missingNames': []}
         have = xstyle.available()
         waiting = 0 if have else sum(1 for v in self._card_style().values() if xstyle.looks_like_xstyle(v))
-        return {'supported': True, 'have': have, 'source': xstyle.source(), 'waiting': waiting}
+        # 2026-12-11：missingSel = 替换时真会因为缺数据包保持原版的卡（选了动态异画/自定义卡面的那几张本来就不写联动风格，
+        # 不算），右栏和顶部提示按它提醒；missingNames 是对应的卡名，顺序一致。数据包下好后自动变空。
+        miss = self._xstyle_missing()
+        return {'supported': True, 'have': have, 'source': xstyle.source(), 'waiting': waiting,
+                'missingSel': [str(c) for c in miss], 'missingNames': [self._card_name(c) for c in miss]}
+
+    def _xstyle_missing(self):
+        """选了联动风格、因为缺数据包这次替换会保持原版的卡 ID（按配置算，不用等游戏目录读好）。手机版不提供联动风格，给空。"""
+        if self.is_phone():
+            return []
+        try:
+            return xstyles_missing_pack(self._card_style(), self._card_art(), self._custom_cards())
+        except Exception as ex:
+            self.log(f'检查联动风格数据包失败：{ex!r}', 'debug')
+            return []
 
     def download_xstyles(self):
         """卡牌风格页「下载联动风格数据包」：在 GitHub 最新发布里找附件 → 下载到数据目录 → 校验 → 换上。"""

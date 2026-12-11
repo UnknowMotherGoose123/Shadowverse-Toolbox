@@ -222,6 +222,27 @@ def custom_cards_sig(d):
             for k, v in nc.items()]
 
 
+def xstyles_missing_pack(card_style, card_art=(), custom_cards=None):
+    """选了国际服联动风格、但因为没有联动风格数据包（或数据包太旧、里面没有这个风格）而不会生效的卡 ID（升序列表）。
+
+    2026-12-11：2.5.4 起数据包要在卡牌风格页单独下载，没下载时替换会悄悄跳过这些卡还报成功，用户以为换上了。
+    替换报告、状态栏、顶部提示都按这里的结果提醒。同一张卡选了动态异画/自定义卡面的不算——那是有意以它们为准，
+    有没有数据包这张卡都不会写联动风格（和 SkinSwapper.xstyles_effective 的规则一致）。
+    只看配置和数据包，不读游戏文件；平台（手机版不提供联动风格）由调用方判断。"""
+    art = set()
+    for x in card_art or ():
+        try:
+            art.add(int(x))
+        except (TypeError, ValueError):
+            pass
+    custom = {int(k) for k in norm_custom_cards(custom_cards)}
+    out = []
+    for cid, sid in norm_styles(card_style).items():
+        if xstyle.looks_like_xstyle(sid) and xstyle.get(sid) is None and cid not in art and cid not in custom:
+            out.append(cid)
+    return sorted(out)
+
+
 IMAGE_KINDS = {
     'thumb': [('UI/LeaderSkinThumbnail/utx_base_leaderskin_thumbnail_{id}', (342, 370)),
               ('UI/ClassChar/utx_pict_leader_{id}_00', (370, 370))],
@@ -2471,8 +2492,13 @@ class SkinSwapper:
                             report.append(f'卡面：{len(self.card_art)} 张卡显示成动态异画（普通版和闪卡版都换）')
                             if self.quiet_effective():
                                 report.append(f'卡面：其中 {len(self.quiet_effective())} 张关掉了入场立绘演出')
-                        if self.card_style:
-                            report.append(f'卡牌风格：{len(self.card_style)} 张卡换成了指定的风格')
+                        # 2026-12-11：只算真正生效的。联动风格（8 位编号）没写进去的（缺数据包、手机版不提供、
+                        # 同一张卡以动态异画/自定义卡面为准）不算，以前把它们也算进来，缺包时报告还说换成了。
+                        x_eff = self.xstyles_effective()
+                        n_style = sum(1 for c, s in (self.card_style or {}).items()
+                                      if not xstyle.looks_like_xstyle(s) or int(c) in x_eff)
+                        if n_style:
+                            report.append(f'卡牌风格：{n_style} 张卡换成了指定的风格')
                         if self.names:
                             report.append(f'卡牌改名：{len(self.names)} 张卡的卡名已改')
                         if self.avatar and getattr(self, '_avatar_rows', 0):
@@ -2484,6 +2510,16 @@ class SkinSwapper:
                                           + (f'，其中 {self._face_names} 张名字也换了' if getattr(self, '_face_names', 0) else ''))
                         for a, b in getattr(self, 'faces_skipped', []):
                             report.append(f'卡面互换：{a} 是随从（有进化后的卡面），{b} 没有进化卡面，这组跳过了')
+        # 2026-12-11：选了联动风格但没下载数据包的卡，替换时只能保持原版。放在主数据那段外面：哪怕这次主数据没改，也要告诉用户。
+        x_miss = self.xstyles_missing()
+        if x_miss:
+            try:
+                x_lab = self._labels(rows)[0]
+            except Exception:
+                x_lab = {}         # 只是报告里的卡名，读不到就写卡 ID，别因此让替换失败
+            x_names = '、'.join(str(x_lab.get(f'CN_{c}') or c) for c in x_miss)
+            report.append(f'卡牌风格：{x_names} 选的是联动风格，但还没有下载联动风格数据包，这次保持原版；'
+                          f'到「卡牌风格」页点「下载联动风格数据包」，下载好后再点「一键替换」')
 
         # 写入：先备份原文件，再原子替换
         if progress:
@@ -5000,6 +5036,13 @@ class SkinSwapper:
             if st and int(cid) == int(st['card']) and int(cid) not in art and int(cid) not in custom:
                 out[int(cid)] = st
         return out
+
+    def xstyles_missing(self):
+        """选了联动风格但缺数据包、这次替换会保持原版的卡 ID 列表（2026-12-11，见 xstyles_missing_pack）。
+        手机版本来就不提供联动风格（xstyles_effective 直接不写），不算缺包，返回空。"""
+        if not self.xstyles_supported():
+            return []
+        return xstyles_missing_pack(self.card_style, self.card_art, self.custom_cards)
 
     def _xstyle_layout(self, mm):
         """国际服风格的插画构图和原卡不同：这张卡的资源行（普通、闪卡……）里立绘缩放/偏移换成风格的。"""

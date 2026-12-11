@@ -597,6 +597,11 @@ img { user-select: none; -webkit-user-drag: none; }
 .xpack-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line2); background: rgba(var(--fg-rgb), .04); font-size: 12.5px; color: var(--text2); }
 .xpack-bar span { flex: 1; line-height: 1.5; }
 .xpack-bar b { color: var(--gold-text2); }
+/* 2026-12-11：选了联动风格却缺数据包（替换时会保持原版）时下载条改成警告色，更醒目；窄屏上按钮换行到下面 */
+.xpack-bar.warn { border-color: rgba(255, 182, 72, .45); background: rgba(255, 182, 72, .1); flex-wrap: wrap; }
+.xpack-bar.warn b, .xpack-warn { color: var(--warn); }
+.xpack-bar.warn span { min-width: 220px; }
+.rp-line.warn { border-color: rgba(255, 182, 72, .45); }
 .style-list { display: grid; gap: 8px; max-height: 56vh; overflow: auto; padding-right: 4px; }
 .style-card { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: rgba(var(--fg-rgb), .03); }
 .style-card.on { border-color: rgba(233, 185, 73, .55); }

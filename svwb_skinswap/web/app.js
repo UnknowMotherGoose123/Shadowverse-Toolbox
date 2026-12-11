@@ -585,6 +585,12 @@ function rpFeatures(st) {
   const nSty = n(st.cardStyle), nGold = n(st.frameGoldCards);
   push(card, 'style', 'i-frame', nSty || !nGold ? `卡牌风格 ${nSty} 张${nGold ? ` · 暗金框 ${nGold} 张` : ''}` : `卡牌风格 · 暗金框 ${nGold} 张`,
     nSty + nGold, '#dotStyle');
+  // 2026-12-11：选了联动风格却没下载数据包，替换后这几张保持原版，以前这里照样显示「已生效」。改成标出要处理，点这行去卡牌风格页
+  const xm = xMissing(st), sf = card.find((f) => f.tab === 'style');
+  if (sf && xm.ids.length) {
+    sf.warn = `${xm.ids.length} 张联动风格缺数据包`;
+    sf.warnTip = `${xm.names.join('、')} 选的是联动风格，还没有下载联动风格数据包，替换时会保持原版。点这里到卡牌风格页下载`;
+  }
   push(card, 'name', 'i-pen', `卡牌改名 ${n(st.names)} 张`, n(st.names), '#dotName');
   push(card, 'sleeve', 'i-layers', sl.length === 1 ? `卡背 ${sleeveName(sl[0].target)} → ${sleeveName(sl[0].source)}` : `卡背 ${sl.length} 个`, sl.length, '#dotSleeve');
   push(other, 'home', 'i-home', `主页插画 ${n(st.homeSwaps)} 张`, n(st.homeSwaps), '#dotHome');
@@ -615,7 +621,9 @@ function renderRightPanel(st) {
   const sec = (title, n, inner) => `<div class="rp-sec"><div class="rp-sec-h"><span>${title}</span><b>${n}</b></div>${inner}</div>`;
   const line = (f) => {
     if (!f.ok && !f.noCount) wait++;
-    return `<button type="button" class="rp-line" data-go="${f.tab}"><svg class="ico"><use href="#${f.icon}"/></svg><span class="rp-line-t">${esc(f.title)}</span>${rpStatus(f.ok, st)}<svg class="ico rp-go"><use href="#i-arrow"/></svg></button>`;
+    // 有问题（联动风格缺数据包）时状态位显示问题本身：不管应用没应用，不下载数据包这几张都换不上；没应用的照样算进「N 项未应用」
+    const status = f.warn ? `<em class="rs redo">${esc(f.warn)}</em>` : rpStatus(f.ok, st);
+    return `<button type="button" class="rp-line${f.warn ? ' warn' : ''}" data-go="${f.tab}"${f.warnTip ? ` title="${esc(f.warnTip)}"` : ''}><svg class="ico"><use href="#${f.icon}"/></svg><span class="rp-line-t">${esc(f.title)}</span>${status}<svg class="ico rp-go"><use href="#i-arrow"/></svg></button>`;
   };
   const out = [];
   // 方案行的「名字 → 名字」（2026-12-11）：每边名字后面跟小号灰色编号，名字太长只省略名字，编号和箭头不被挤掉。
@@ -672,9 +680,10 @@ function renderRightPanel(st) {
   const badge = $('#rpBadge');
   const any = st.plan.length || cpl.length || card.length || other.length || removed.length || cap.length;
   const redo = !!(st.health && st.health.need && !st.dirty);
+  const warnN = card.concat(other).filter((f) => f.warn).length;   // 2026-12-11：联动风格缺数据包时别再显示「全部已生效」
   badge.hidden = !any;
-  badge.className = 'rp-badge' + (wait ? ' wait' : redo ? ' redo' : ' ok');
-  badge.innerHTML = `<i></i>${wait ? `${wait} 项未应用` : redo ? '需要重新替换' : '全部已生效'}`;
+  badge.className = 'rp-badge' + (wait ? ' wait' : redo || warnN ? ' redo' : ' ok');
+  badge.innerHTML = `<i></i>${wait ? `${wait} 项未应用` : redo ? '需要重新替换' : warnN ? `${warnN} 项需要处理` : '全部已生效'}`;
 }
 async function setSwapEvo(target, on) {
   try { onState(await api('/api/swap_evo', { target, on })); } catch (e) { fail(e); }
@@ -1378,6 +1387,9 @@ function renderCardStyle(st) {
   else if (same) sum.innerHTML = `<span class="on">${segs.join(' + ')} 已生效</span>`;
   else if (!segs.length) sum.innerHTML = '已全部恢复原版 · 点「一键替换」生效';
   else sum.innerHTML = `<span class="on">已选 ${segs.join(' + ')}</span> · 点「一键替换」生效`;
+  // 2026-12-11：缺联动风格数据包的那几张不会生效，别只写「已生效」
+  const xm = xMissing(st);
+  if (xm.ids.length) sum.innerHTML += ` · <b class="xpack-warn">${xm.ids.length} 张联动风格缺数据包</b>`;
   $('#btnCardStyle').disabled = !st.game.ok || !!st.task;
   $('#dotStyle').hidden = same;
 }
@@ -1443,19 +1455,55 @@ async function openStyles() {
 }
 
 /* 联动风格数据包（哥斯拉、王者基多拉）：2.5.4 起不随工具分发，GitHub 发布页单独附一份，这里点按钮才下载（手机版不提供） */
+/* 选了联动风格、但因为没下载数据包（或数据包里没有这个风格）替换时会保持原版的卡（2026-12-11）。
+   后端按配置算好放在 xstylePack.missingSel / missingNames；同一张卡选了卡面异画/自定义卡面的不算，手机版恒为空 */
+function xMissing(st) {
+  const x = (st && st.xstylePack) || {};
+  const ids = x.supported ? (x.missingSel || []) : [];
+  return { ids, names: ids.map((id, i) => (x.missingNames || [])[i] || String(id)) };
+}
+
 function renderXPack(st) {
+  renderXPackBanner(st);
   const bar = $('#xpackBar');
   if (!bar) return;
   const x = st.xstylePack || {};
-  bar.hidden = !x.supported || !!x.have;
+  const xm = xMissing(st);
+  // 有数据包但里面没有选中的风格（数据包旧了）也要显示，好重新下载
+  bar.hidden = !x.supported || (!!x.have && !xm.ids.length);
   if (bar.hidden) return;
+  bar.classList.toggle('warn', xm.ids.length > 0);    // 有卡因此换不上时更醒目
   const busy = st.task && st.task.kind === 'xstyles';
-  $('#xpackText').innerHTML = (x.waiting
-    ? `<b>你选过 ${x.waiting} 张卡的联动风格，下载数据包后才会生效。</b>`
-    : '') + '国际服联动风格（哥斯拉、王者基多拉）需要另外下载数据包（约 26 MB），不下载也不影响其它风格。';
+  $('#xpackText').innerHTML = (xm.ids.length
+    ? `<b>你选了 ${xm.ids.length} 张联动风格卡（${esc(xm.names.join('、'))}），${x.have ? '现有的数据包里没有这些风格' : '还没有下载数据包'}，替换时这几张会保持原版。下载好后再点「一键替换」。</b>`
+    : x.waiting ? `<b>你选过 ${x.waiting} 张卡的联动风格，下载数据包后才会生效。</b>` : '')
+    + '国际服联动风格（哥斯拉、王者基多拉）需要另外下载数据包（约 26 MB），不下载也不影响其它风格。';
   const btn = $('#xpackBtn');
   btn.disabled = !!st.task;
   btn.textContent = busy ? '正在下载…' : '下载联动风格数据包';
+}
+
+/* 页面顶部的「联动风格缺数据包」提示（2026-12-11）：选了联动风格又没下载数据包时，以前只有卡牌风格页有一行字，
+   替换还报成功，用户以为换上了。关掉后这次不再出现；数据包下好（missingSel 变空）自动消失 */
+function renderXPackBanner(st) {
+  const ban = $('#bannerXpack');
+  if (!ban) return;
+  const xm = xMissing(st);
+  ban.hidden = !xm.ids.length || !!S.xpackBannerHidden;
+  if (ban.hidden) return;
+  const x = st.xstylePack || {};
+  $('#xpackBanText').textContent = `你选了 ${xm.ids.length} 张联动风格卡（${xm.names.join('、')}），`
+    + `${x.have ? '现有的联动风格数据包里没有这些风格' : '还没有下载联动风格数据包'}，这几张卡替换时会保持原版。`;
+  const busy = st.task && st.task.kind === 'xstyles';
+  const btn = $('#xpackBanBtn');
+  btn.disabled = !!st.task;
+  btn.textContent = busy ? '正在下载…' : '去下载';
+}
+
+/* 顶部提示的「去下载」：跳到卡牌风格页（能看到下载条和进度，下好后顺手选风格、点一键替换），同时直接开始下载 */
+function xpackBannerGo() {
+  setTab('style');
+  if (!(S.state && S.state.task)) downloadXPack();
 }
 
 async function downloadXPack() {
@@ -3952,6 +4000,8 @@ function bind() {
   $('#btnIntlKey').addEventListener('click', openIntl);
   $('#intlNo').addEventListener('click', closeIntl);
   $('#xpackBtn').addEventListener('click', downloadXPack);
+  $('#xpackBanBtn').addEventListener('click', xpackBannerGo);
+  $('#bannerXpackX').addEventListener('click', () => { S.xpackBannerHidden = true; $('#bannerXpack').hidden = true; });
   $('#intlYes').addEventListener('click', doIntlKey);
   $('#autoRescan').addEventListener('change', async (e) => {
     const on = e.target.checked;
