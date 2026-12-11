@@ -2518,8 +2518,13 @@ class SkinSwapper:
             except Exception:
                 x_lab = {}         # 只是报告里的卡名，读不到就写卡 ID，别因此让替换失败
             x_names = '、'.join(str(x_lab.get(f'CN_{c}') or c) for c in x_miss)
-            report.append(f'卡牌风格：{x_names} 选的是联动风格，但还没有下载联动风格数据包，这次保持原版；'
-                          f'到「卡牌风格」页点「下载联动风格数据包」，下载好后再点「一键替换」')
+            # 复核 2026-12-11：数据包下载过、但版本旧没有这个风格时也会走到这里，不能一律说「还没有下载」
+            if xstyle.available():
+                report.append(f'卡牌风格：{x_names} 选的是联动风格，但现有的联动风格数据包里没有这些风格，这次保持原版；'
+                              f'到「卡牌风格」页重新下载最新的数据包，下载好后再点「一键替换」')
+            else:
+                report.append(f'卡牌风格：{x_names} 选的是联动风格，但还没有下载联动风格数据包，这次保持原版；'
+                              f'到「卡牌风格」页点「下载联动风格数据包」，下载好后再点「一键替换」')
 
         # 写入：先备份原文件，再原子替换
         if progress:

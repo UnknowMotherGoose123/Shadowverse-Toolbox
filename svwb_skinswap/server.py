@@ -2493,8 +2493,9 @@ class Backend:
 
     # 2026-12-11 把 .svpack 直接拖进电脑版窗口导入。数据包很大（高清主包约 2.9 GB），浏览器拿不到文件的本地路径，
     # 只能把文件内容传过来：界面用 fetch 把 File 直接当请求体（浏览器边读边发，不进内存），这里每次读 8 MB
-    # 写进数据目录的 classic 文件夹（不整个读进内存），写完校验，返回路径。登记仍走 import_classic：
-    # 文件已经在 classic 文件夹里，import_classic 会原地使用、不再复制一遍。
+    # 写进数据目录的 classic 文件夹（不整个读进内存），写完校验后马上登记（_activate_classic），全程占着任务。
+    # 以前是全部传完再另调 /api/classic/import 登记：中途哪个文件出错，前面传好的几 GB 就没人认领地留在数据目录；
+    # 两次上传之间任务是空的，这时点「导入数据包…」或「移除补充包」还会把刚传上来、没登记的文件当旧包删掉（复核 2026-12-11）。
     def classic_upload_check(self, name, size):
         """真正上传前先问一下：正忙、或数据目录放不下就直接说，免得传了几十秒才报错。"""
         if exe_replaced():
@@ -2519,7 +2520,9 @@ class Backend:
         return {'ok': True}
 
     def receive_classic_upload(self, rfile, n, name):
-        """边收边写一代数据包，返回存好的路径。接收期间占着任务（界面显示进度条，也挡住同时替换/导入）。"""
+        """边收边写一代数据包，校验后在同一个任务里登记，返回 (路径, 登记结果的一句话)。
+        接收和登记期间一直占着任务（界面显示进度条，也挡住同时替换/导入/移除补充包）；
+        任何一步失败都删掉这次的文件，不留没人认领的数据包。"""
         self.classic_upload_check(name, n)
         dst_dir = os.path.join(self.data_dir, 'classic')
         stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -2559,15 +2562,22 @@ class Backend:
             except Exception as ex:
                 raise ApiError(f'「{name}」不是有效的一代主战者数据包：{ex}')
             os.replace(tmp, dst)
-            ok = True
             self.log(f'已接收拖入的数据包：{name}（{n >> 20} MB）', 'info')
-            return dst
+            self._progress(n, n, '正在登记数据包…')
+            msg, _ = self._activate_classic([(dst, name)])
+            ok = True
+            return dst, msg
         finally:
             if not ok:
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
+                for p in (tmp, dst):
+                    # 已经登记进配置的（登记做到一半才出错）别删，不然配置指着一个不存在的文件
+                    if p == dst and any(os.path.normcase(os.path.abspath(x)) == os.path.normcase(os.path.abspath(dst))
+                                        for x in self._classic_paths()):
+                        continue
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
             with self.lock:
                 self.task = None
 
@@ -2796,9 +2806,10 @@ class Backend:
                 if fp == self.sw.state.get('fp') and self.sw.quick_intact():
                     self._progress(1, 1, '完成')
                     summary = '游戏里已经是这个替换方案（设置、游戏资源、工具版本都没变），这次没有需要改的'
+                    xm = self._xstyle_missing_extra(summary)
                     summary += self._xstyle_missing_note()
                     self.log(summary, 'ok')
-                    return summary, {k: 0 for k in ('changed', 'labels', 'skipped', 'failed', 'too_big', 'no_target')}
+                    return summary, {**{k: 0 for k in ('changed', 'labels', 'skipped', 'failed', 'too_big', 'no_target')}, **xm}
             except Exception as ex:
                 self.log(f'快速检查失败，照常替换：{ex}', 'debug')
                 fp = None
@@ -2825,15 +2836,28 @@ class Backend:
             summary += f' · {st["skipped"]} 个未下载已跳过'
         if st.get('failed'):
             summary += f' · {st["failed"]} 个失败'
+        xm = self._xstyle_missing_extra(summary)
         summary += self._xstyle_missing_note()
-        self.log(summary + '。启动游戏即可看到效果', 'ok')
-        return summary, {k: st.get(k, 0) for k in ('changed', 'labels', 'skipped', 'failed', 'too_big', 'no_target')}
+        self.log(summary + ('。启动游戏即可看到效果' if not xm else ''), 'ok')
+        return summary, {**{k: st.get(k, 0) for k in ('changed', 'labels', 'skipped', 'failed', 'too_big', 'no_target')}, **xm}
 
     def _xstyle_missing_note(self):
         """替换结果的一句话总结里带上缺数据包的联动风格（2026-12-11）：以前这些卡悄悄保持原版，总结照样报「替换完成」。
-        详细的卡名和做法在替换报告（core 里写的那行）里。"""
+        详细的卡名和做法在替换报告（core 里写的那行）里。
+        复核 2026-12-11：下载过但数据包旧、里面没有这些风格的，不能说成「缺数据包」，和界面、替换报告的两种说法对齐。"""
         n = len(self._xstyle_missing())
-        return f' · {n} 张联动风格卡缺数据包、保持原版（到「卡牌风格」页下载）' if n else ''
+        if not n:
+            return ''
+        if xstyle.available():
+            return f' · {n} 张联动风格卡在现有数据包里没有、保持原版（到「卡牌风格」页重新下载）'
+        return f' · {n} 张联动风格卡缺数据包、保持原版（到「卡牌风格」页下载）'
+
+    def _xstyle_missing_extra(self, base):
+        """替换结果里给界面的标记（复核 2026-12-11）：有联动风格卡没换上时，界面不再弹绿色的「替换完成」一闪而过，
+        改成警告提示、先说没换上的卡。xstyleMissing 张数，xstyleHave 有没有数据包（决定说「重新下载」还是「下载」），
+        baseSummary 不带缺包那句的总结（界面把它放在后面）。没有缺的给空字典，结果和以前一样。"""
+        n = len(self._xstyle_missing())
+        return {'xstyleMissing': n, 'xstyleHave': xstyle.available(), 'baseSummary': base} if n else {}
 
     def _do_revert(self):
         if self.demo:
@@ -3770,7 +3794,8 @@ class Handler(BaseHTTPRequestHandler):
                 return b
         rd = _Counted(self.rfile)
         try:
-            return {'path': self.backend.receive_classic_upload(rd, n, name or '数据包'), 'name': name}
+            path, msg = self.backend.receive_classic_upload(rd, n, name or '数据包')
+            return {'path': path, 'name': name, 'msg': msg}
         except ApiError:
             # 不读完就回错误，浏览器还在发送时会被重置连接、只看到「上传中断」；本机回环读完剩下的很快
             left = n - rd.got

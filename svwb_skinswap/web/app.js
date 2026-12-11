@@ -183,7 +183,14 @@ function onState(st) {
       const nm = { revert: '还原', restore: '恢复', apply: '替换', update: '更新', intlkey: '获取口令', xstyles: '下载联动风格数据包' }[r.kind] || '操作';
       if (r.ok && r.kind === 'xstyles') reloadStyleCards();
       if (r.ok && r.kind === 'update' && r.restart) showRestarting(r.version);
-      else if (r.ok) toast('ok', `${nm}完成`, r.summary + (r.kind === 'apply' ? '。启动游戏即可看到效果。' : ''), 7000);
+      else if (r.ok && r.kind === 'apply' && r.xstyleMissing > 0) {
+        // 复核 2026-12-11：有联动风格卡没换上时别再弹绿色的「替换完成」7 秒就消失、缺包那句还埋在资源统计后面，
+        // 用户只看到「成功」。改成警告：标题直接说没换上，正文先说原因和去哪下载，统计放后面，停久一点（点一下可关）
+        const why = r.xstyleHave ? '现有的联动风格数据包里没有这些风格，到「卡牌风格」页重新下载最新的数据包'
+          : '还没有下载联动风格数据包，到「卡牌风格」页下载';
+        toast('warn', `替换完成，但有 ${r.xstyleMissing} 张联动风格卡没换上`,
+          `${why}，下载好后再点「一键替换」。其它的已经换好：${r.baseSummary || r.summary}`, 20000);
+      } else if (r.ok) toast('ok', `${nm}完成`, r.summary + (r.kind === 'apply' ? '。启动游戏即可看到效果。' : ''), 7000);
       else toast('err', `${nm}失败`, r.summary, 9000);
     }
   } else if (S.resultSeq === null) S.resultSeq = 0;
@@ -588,8 +595,12 @@ function rpFeatures(st) {
   // 2026-12-11：选了联动风格却没下载数据包，替换后这几张保持原版，以前这里照样显示「已生效」。改成标出要处理，点这行去卡牌风格页
   const xm = xMissing(st), sf = card.find((f) => f.tab === 'style');
   if (sf && xm.ids.length) {
-    sf.warn = `${xm.ids.length} 张联动风格缺数据包`;
-    sf.warnTip = `${xm.names.join('、')} 选的是联动风格，还没有下载联动风格数据包，替换时会保持原版。点这里到卡牌风格页下载`;
+    // 复核 2026-12-11：标题的张数只算能换上的，缺包的单独在右边警告里说，两边加起来才是选了的总数
+    const okN = nSty - xm.ids.length;
+    sf.title = okN > 0 ? `卡牌风格 ${okN} 张${nGold ? ` · 暗金框 ${nGold} 张` : ''}` : `卡牌风格${nGold ? ` · 暗金框 ${nGold} 张` : ''}`;
+    sf.warn = `${xm.ids.length} ${xm.short}`;
+    sf.warnTip = `${xm.names.join('、')} 选的是联动风格，${xm.have ? '现有的联动风格数据包里没有这些风格' : '还没有下载联动风格数据包'}，替换时会保持原版。`
+      + `点这里到卡牌风格页${xm.have ? '重新' : ''}下载`;
   }
   push(card, 'name', 'i-pen', `卡牌改名 ${n(st.names)} 张`, n(st.names), '#dotName');
   push(card, 'sleeve', 'i-layers', sl.length === 1 ? `卡背 ${sleeveName(sl[0].target)} → ${sleeveName(sl[0].source)}` : `卡背 ${sl.length} 个`, sl.length, '#dotSleeve');
@@ -1002,8 +1013,13 @@ function renderActions(st) {
     + (st.homeApplied || []).length + (st.cardFacesApplied || []).length + Object.keys(st.customCardsApplied || {}).length + (st.modApplied || []).length + classicApplied(st).length;
   let label = '一键替换', disabled = blocked;
   if (!planN && !appliedN) { disabled = true; btn.title = '先在上方选好两侧皮肤并加入方案'; }
-  // 2026-12-11 统一用词：主操作只叫「一键替换」，方案清空后点它是把游戏里生效的替换撤掉（原来这里写「应用」）
-  else if (!planN && appliedN) { label = '一键替换（撤销全部替换）'; btn.title = ''; }
+  // 2026-12-11 统一用词：主操作只叫「一键替换」。方案清空后点它是把游戏里生效的替换撤掉——复核 2026-12-11：
+  // 原来写「一键替换（撤销全部替换）」，同一个按钮上又替换又撤销，旁边还有「全部还原」，分不清。直接写它实际做的事
+  else if (!planN && appliedN) {
+    label = '撤销游戏里的替换';
+    btn.title = '方案已经清空，点这里把游戏里还生效的替换撤掉、恢复原样。和「全部还原」结果一样，'
+      + '区别只在「全部还原」还会清空方案——现在方案已经是空的。';
+  }
   else if (st.dirty) { label = '一键替换'; btn.title = ''; }
   else if (st.health && st.health.need) { label = '重新替换'; btn.title = st.health.reason; }
   else { label = '已生效 · 重新替换'; btn.title = '替换已生效；游戏更新后也可以点这里重新替换'; }
@@ -1384,14 +1400,16 @@ function renderCardStyle(st) {
   const g = st.frameGoldCards || [], gd = st.frameGoldApplied || [];
   const same = styleKey(sel) === styleKey(done) && JSON.stringify(g) === JSON.stringify(gd);
   const segs = (n ? [`${n} 张风格`] : []).concat(g.length ? [`暗金框 ${g.length} 张`] : []);
+  // 2026-12-11：缺联动风格数据包的那几张不会生效，别只写「已生效」。复核 2026-12-11：「已生效」的张数也要扣掉它们，
+  // 以前写「卡牌风格 N 张 已生效 · M 张缺数据包」，N 里含着 M，同一行自相矛盾
+  const xm = xMissing(st), m = xm.ids.length;
+  const segsOk = (n - m > 0 ? [`${n - m} 张风格`] : []).concat(g.length ? [`暗金框 ${g.length} 张`] : []);
   const sum = $('#cardStyleSum');
   if (!n && !nd && !g.length && !gd.length) sum.textContent = '把卡显示成联动、Q 版等其它卡牌风格';
-  else if (same) sum.innerHTML = `<span class="on">${segs.join(' + ')} 已生效</span>`;
+  else if (same) sum.innerHTML = segsOk.length ? `<span class="on">${segsOk.join(' + ')} 已生效</span>` : '';
   else if (!segs.length) sum.innerHTML = '已全部恢复原版 · 点「一键替换」生效';
   else sum.innerHTML = `<span class="on">已选 ${segs.join(' + ')}</span> · 点「一键替换」生效`;
-  // 2026-12-11：缺联动风格数据包的那几张不会生效，别只写「已生效」
-  const xm = xMissing(st);
-  if (xm.ids.length) sum.innerHTML += ` · <b class="xpack-warn">${xm.ids.length} 张联动风格缺数据包</b>`;
+  if (m) sum.innerHTML += `${sum.innerHTML ? ' · ' : ''}<b class="xpack-warn">${same ? '' : '其中 '}${m} ${xm.short}、换不上</b>`;
   $('#btnCardStyle').disabled = !st.game.ok || !!st.task;
   $('#dotStyle').hidden = same;
 }
@@ -1462,7 +1480,10 @@ async function openStyles() {
 function xMissing(st) {
   const x = (st && st.xstylePack) || {};
   const ids = x.supported ? (x.missingSel || []) : [];
-  return { ids, names: ids.map((id, i) => (x.missingNames || [])[i] || String(id)) };
+  // have：有数据包、只是里面没有这些风格（旧数据包）；短标签据此说「缺数据包」还是「数据包里没有」（复核 2026-12-11）
+  const have = !!x.have;
+  return { ids, have, names: ids.map((id, i) => (x.missingNames || [])[i] || String(id)),
+    short: have ? '张联动风格数据包里没有' : '张联动风格缺数据包' };
 }
 
 function renderXPack(st) {
@@ -1476,9 +1497,11 @@ function renderXPack(st) {
   if (bar.hidden) return;
   bar.classList.toggle('warn', xm.ids.length > 0);    // 有卡因此换不上时更醒目
   const busy = st.task && st.task.kind === 'xstyles';
+  // 复核 2026-12-11：去掉了「你选过 N 张卡的联动风格，下载数据包后才会生效」那个分支：N（waiting）把同时选了
+  // 动态异画/自定义卡面的卡也算进去，这些卡下好数据包也不会用联动风格，话是错的；会生效的都在 missingSel 里
   $('#xpackText').innerHTML = (xm.ids.length
     ? `<b>你选了 ${xm.ids.length} 张联动风格卡（${esc(xm.names.join('、'))}），${x.have ? '现有的数据包里没有这些风格' : '还没有下载数据包'}，替换时这几张会保持原版。下载好后再点「一键替换」。</b>`
-    : x.waiting ? `<b>你选过 ${x.waiting} 张卡的联动风格，下载数据包后才会生效。</b>` : '')
+    : '')
     + '国际服联动风格（哥斯拉、王者基多拉）需要另外下载数据包（约 26 MB），不下载也不影响其它风格。';
   const btn = $('#xpackBtn');
   btn.disabled = !!st.task;
@@ -1491,7 +1514,8 @@ function renderXPackBanner(st) {
   const ban = $('#bannerXpack');
   if (!ban) return;
   const xm = xMissing(st);
-  ban.hidden = !xm.ids.length || !!S.xpackBannerHidden;
+  // 复核 2026-12-11：在卡牌风格页时页内已经有变成警告色的下载条，顶部再挂一条几乎一样的话和第二个下载按钮显得乱，只留页内的
+  ban.hidden = !xm.ids.length || !!S.xpackBannerHidden || S.tab === 'style';
   if (ban.hidden) return;
   const x = st.xstylePack || {};
   $('#xpackBanText').textContent = `你选了 ${xm.ids.length} 张联动风格卡（${xm.names.join('、')}），`
@@ -1654,6 +1678,7 @@ function setTab(t) {
   $('#planSummary').classList.toggle('on', t === 'plan');
   $('#btnSettings').classList.toggle('on', t === 'settings');
   renderMNav();
+  if (S.state) renderXPackBanner(S.state);    // 进出卡牌风格页时顶部联动风格提示要跟着藏/显（复核 2026-12-11）
   if (t === 'settings') { renderSwatches(); loadProfiles(); }
   S.paneInit = !!(S.state && S.state.game.ok);
   if (S.paneInit) {
@@ -1954,7 +1979,8 @@ function renderHomes() {
   slotB.querySelector('b').textContent = pk.b ? homeName(pk.b) : '点下面的插画';
   const ok = pk.a.filter((x) => x !== pk.b);
   $('#homeAdd').disabled = !ok.length || !pk.b;
-  $('#homeAdd').textContent = ok.length > 1 && pk.b ? `加入 ${ok.length} 组` : '加入';
+  // 复核 2026-12-11：各页加入按钮统一叫「加入方案」，和主战者换皮、一代主战者页一样
+  $('#homeAdd').textContent = ok.length > 1 && pk.b ? `加入方案（${ok.length} 组）` : '加入方案';
   $('#homePairs').innerHTML = S.homeSel.map((p, i) => {
     const borrow = !homeVoice(p.target) && homeVoice(p.source);
     return `<span class="home-pair">${esc(homeName(p.target))} → ${esc(homeName(p.source))}${borrow ? '<em class="home-borrow" title="原插画没有语音，替换后直接播放来源插画的语音和台词">借用语音</em>' : ''}<button type="button" data-del="${i}" title="移除">×</button></span>`;
@@ -2040,7 +2066,7 @@ function renderSleeves() {
   slotB.querySelector('b').textContent = pk.b ? sleeveName(pk.b) : '点下面的卡背';
   const ok = pk.a.filter((x) => x !== pk.b);
   $('#sleeveAdd').disabled = !ok.length || !pk.b;
-  $('#sleeveAdd').textContent = ok.length > 1 && pk.b ? `加入 ${ok.length} 组` : '加入';
+  $('#sleeveAdd').textContent = ok.length > 1 && pk.b ? `加入方案（${ok.length} 组）` : '加入方案';   // 统一叫「加入方案」（复核 2026-12-11）
   $('#sleevePairs').innerHTML = S.sleeveSel.map((p, i) => `<span class="home-pair">${esc(sleeveName(p.target))} → ${esc(sleeveName(p.source))}<button type="button" data-del="${i}" title="移除">×</button></span>`).join('');
   const q = $('#sleeveSearch').value.trim();
   const animOnly = $('#sleeveAnimOnly').checked;
@@ -2129,8 +2155,10 @@ async function openClassic() {
       : '点「导入数据包…」选文件，或直接把 .svpack 拖进窗口';
     $('#classicPackText').innerHTML = '<b>还没有导入一代主战者数据包</b><ul class="classic-empty">'
       + '<li><b>是什么：</b>.svpack 文件，装着怀旧服（一代）主战者的立绘、动画、语音和台词，工具用它把一代主战者放进二代。</li>'
-      + '<li><b>去哪找：</b>由工具作者单独发，不在 GitHub 发布页（文件名类似「影之诗一代主战者数据包-高清-v2.svpack」）；补充包可以叠加导入。</li>'
-      + `<li><b>怎么用：</b>${how} → 选「我装备的」二代皮肤和一代主战者 → 加入方案 → ${IN_APP ? '点底部的「一键替换」' : '一键替换'}。</li></ul>`;
+      // 复核 2026-12-11：渠道不在工具里公开，写成照着能做的「向谁要」；「补充包可以叠加」是用法，挪到「怎么用」；
+      // 「怎么用」按页面上「① 我装备的 / ② 换成」两个格子来说，按钮名统一加「」
+      + '<li><b>去哪找：</b>向工具作者或把工具发给你的人要，工具的更新页面里没有（文件名类似「影之诗一代主战者数据包-高清-v2.svpack」）。</li>'
+      + `<li><b>怎么用：</b>${how}（补充包可以和主包一起导入，也可以之后再追加）→「我装备的」选二代皮肤，「换成」选一代主战者 → 点「加入方案」→ 点${IN_APP ? '底部的' : ''}「一键替换」。</li></ul>`;
   }
   $('#classicImport').textContent = pk ? '导入 / 追加数据包…' : '导入数据包…';
   $('#classicImport').title = '可按住 Ctrl 多选，或先导入完整主包再追加补充包（无需重下 2.6G 主包）';
@@ -2323,7 +2351,7 @@ function renderClassicAdjGrid() {
   const adj = ((S.state || {}).classic || {}).adjust || {};
   let list = (S.classic || []).filter((L) => (!onlyUsed || used.has(L.id) || done(L.id)) && (!q || L.name.includes(q) || L.nameJp.includes(q) || L.id.includes(q)));
   list = list.filter((L) => done(L.id)).concat(list.filter((L) => !done(L.id) && used.has(L.id)), list.filter((L) => !done(L.id) && !used.has(L.id)));
-  const where = (id) => done(id) ? ' · 已替换在 ' + onSkin[id].map(wbName).join('、') + ' 上' : '';
+  const where = (id) => done(id) ? ' · 已替换在 ' + onSkin[id].map((x) => wbName(x)).join('、') + ' 上' : '';
   const top = grid.scrollTop;
   grid.innerHTML = list.length ? list.map((L) => `<button type="button" class="home-tile${S.classicAdjId === L.id ? ' is-b' : ''}" data-id="${L.id}" title="${esc(L.name + ' · ' + L.clsName + where(L.id) + (used.has(L.id) ? ' · 在方案里' : '') + (adj[L.id] ? ' · 调整过位置' : ''))}">
       <img src="/classic/head/${L.id}.webp" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${done(L.id) ? '<i class="face-mark frame-ok">已替换</i>' : adj[L.id] ? '<i class="face-mark frame-ok">已调整</i>' : used.has(L.id) ? '<i class="face-mark">方案中</i>' : ''}${classicTileName(L)}</button>`).join('')
@@ -2966,7 +2994,13 @@ async function doInstall() {
 const PATCH_MAX = 64 * 1048576;          // 和 server.Handler.UPLOAD_MAX 一致
 async function installPatchFile(f) {
   if (!f) return;
-  if (!/\.zip$/i.test(f.name || '')) {
+  // 2026-12-11：手机上从 QQ / 微信 / 网盘转存的文件常被改名（.zip.1、扩展名丢了），以前光看名字就拒了。
+  // 名字不是 .zip 时再看文件开头是不是 zip（PK\x03\x04），是就交给后台按内容检查
+  let isZip = /\.zip$/i.test(f.name || '');
+  if (!isZip && f.size >= 4 && f.size <= PATCH_MAX) {
+    try { const h = new Uint8Array(await f.slice(0, 4).arrayBuffer()); isZip = h[0] === 0x50 && h[1] === 0x4b && h[2] === 3 && h[3] === 4; } catch (e) { /* 读不了就按名字判断 */ }
+  }
+  if (!isZip) {
     toast('warn', '这不是更新包', `更新包是 Shadowverse-Toolbox-v…-patch-r….zip，「${f.name}」不是。`, 7000);
     return;
   }
@@ -2994,18 +3028,24 @@ async function installPatchFile(f) {
   } finally { if (t) t.remove(); }
 }
 /* 2026-12-11 一代主战者数据包（.svpack）也能直接拖进电脑版窗口导入。数据包很大（高清主包约 2.9 GB），
-   绝不能 arrayBuffer() 读进内存：fetch 直接拿 File 当请求体，浏览器边读边发；后台边收边写到数据目录
-   （server.receive_classic_upload，收的时候占着「导入数据包」任务，进度条照常显示），全部收完再走
-   /api/classic/import 登记（文件已在数据目录里，原地使用不再复制）。 */
+   绝不能 arrayBuffer() 读进内存：fetch 直接拿 File 当请求体，浏览器边读边发；后台边收边写到数据目录，
+   收完马上在同一个任务里登记（server.receive_classic_upload，进度条照常显示）。
+   一次拖多个时：先把每个文件的文件头都查完、再按总大小问一次放不放得下，然后才开始传；一个传完登记好再传下一个，
+   中途失败时前面的已经登记、能用，这个文件后台会删掉，不会留下没人认领的几 GB（复核 2026-12-11）。
+   按大小从大到小传：主包先登记，补充包后面叠上去，提示也更顺。 */
 async function importClassicFiles(fs) {
   if (S.state && S.state.task) { toast('warn', '请稍候', `正在执行：${S.state.task.label}，完成后再导入数据包`); return; }
-  const paths = [];
+  const files = Array.from(fs).sort((x, y) => y.size - x.size);
+  let msg = '', done = 0;
   try {
-    for (const f of fs) {
+    for (const f of files) {
       // 数据包是 zip：先看开头两个字节（只读 4 字节），不是的话不用白传几 GB
       const head = new Uint8Array(await f.slice(0, 4).arrayBuffer().catch(() => { throw new Error(`读取「${f.name}」失败`); }));
-      if (head[0] !== 0x50 || head[1] !== 0x4b) throw new Error(`「${f.name}」不是有效的一代主战者数据包`);
-      await api('/api/classic/upload_check', { name: f.name, size: f.size });       // 正忙 / 放不下先说，不用传完才报错
+      if (head[0] !== 0x50 || head[1] !== 0x4b) throw new Error(`「${f.name}」不是有效的一代主战者数据包，这次一个都没有导入`);
+    }
+    const total = files.reduce((n, f) => n + f.size, 0);
+    await api('/api/classic/upload_check', { name: files.length > 1 ? `这 ${files.length} 个数据包` : files[0].name, size: total });   // 正忙 / 放不下先说
+    for (const f of files) {
       let res;
       try {
         res = await fetch('/api/classic/upload', {
@@ -3016,12 +3056,16 @@ async function importClassicFiles(fs) {
       let data = null;
       try { data = await res.json(); } catch (e) { /* 非 JSON */ }
       if (!res.ok || !data || !data.path) throw new Error((data && data.error) || `请求失败（${res.status}）`);
-      paths.push(data.path);
+      msg = data.msg || msg;
+      done++;
     }
-    onState(await api('/api/classic/import', { paths }));     // 和点「导入数据包…」选文件同一套登记流程
+    toast('ok', '已导入数据包', msg, 7000);
     if (S.tab !== 'classic') setTab('classic');
   } catch (e) {
-    toast('err', '没有导入数据包', e.message || String(e), 9000);
+    toast('err', done ? `导入了 ${done} 个，后面的没导入` : '没有导入数据包',
+      (e.message || String(e)) + (done ? `。前面 ${done} 个已经能用，只要重新拖剩下的` : ''), 9000);
+  } finally {
+    try { onState(await api('/api/state')); } catch (e) { /* 下次轮询会更新 */ }
   }
 }
 function initPatchDrop() {
@@ -3042,7 +3086,8 @@ function initPatchDrop() {
     zip: ['松开安装更新包', 'Shadowverse-Toolbox-v…-patch-r….zip，装好后自动重新打开'],
     pack: ['松开导入一代主战者数据包', '.svpack 主包和补充包可以一起拖'],
     any: ['松开导入', '工具更新包（.zip）或一代主战者数据包（.svpack）'],
-    bad: ['这里只能拖入更新包或一代数据包', '更新包 .zip 一次一个；一代主战者数据包 .svpack 可以多个'],
+    // 复核 2026-12-11：写全「一代主战者数据包」，免得和一代卡背数据包（.svsleeve，不能从这里拖）混
+    bad: ['这里只能拖入更新包或一代主战者数据包', '更新包 .zip 一次一个；一代主战者数据包 .svpack 可以多个'],
   };
   const show = (on, e) => {
     if (!on) { mask.hidden = true; return; }
@@ -3062,6 +3107,12 @@ function initPatchDrop() {
     depth = 0; show(false);
     const fs = Array.from(e.dataTransfer.files || []);
     if (!fs.length) return;
+    // 复核 2026-12-11：一代卡背数据包（.svsleeve）拖着时类型也是空的、遮罩显示「松开导入」，松手后以前只报「不支持」，
+    // 用户不知道该去哪导。单独说去哪里导（卡背数据包导入要选文件、登记方式不同，这里不接）
+    if (fs.some((f) => /\.svsleeve$/i.test(f.name || ''))) {
+      toast('warn', '一代卡背数据包不能拖进来', '请到「卡背」页点「导入一代卡背…」，选这个文件导入。', 8000);
+      return;
+    }
     const packs = fs.filter((f) => /\.svpack$/i.test(f.name || ''));
     if (packs.length === fs.length) { importClassicFiles(fs); return; }
     if (packs.length) { toast('warn', '请分开拖', '一代主战者数据包（.svpack）要单独拖进来，不要和别的文件一起拖。', 6000); return; }
@@ -3619,7 +3670,7 @@ function bind() {
           S.sleevePick.b = 'mod:' + r.imported;
           if (S.sleevePick.a.length) S.sleevePick.slot = 'b';
           $('#sleeveGen').value = '';
-          toast('ok', '卡背 Mod 已导入', '已经选在「换成」，再点「我装备的」卡背、点「加入」');
+          toast('ok', '卡背 Mod 已导入', '已经选在「换成」，再点「我装备的」卡背、点「加入方案」');
         } else {
           toast('info', '这是主战者 Mod', '已导入，到「第三方 Mod」页里用');
         }
@@ -4165,7 +4216,7 @@ function avatarRender() {
     const pic = col ? `<span class="avatar-pair-pic">${costumeColorImg(dst, col)}</span>` : '';
     return `<div class="home-pair"><span>${lab(slot)}：<b>${nm(slot, src)}</b></span><svg class="ico home-arrow"><use href="#i-arrow"/></svg><span>${pic}<b>${nm(slot, dst, true)}</b>${col ? `（第 ${esc(col)} 种配色）` : ''}</span><button type="button" class="btn btn-ghost btn-sm" data-i="${i}">删除</button></div>`;
   }).join('')
-    : '<p class="dialog-sub">还没有替换。选好两套后点「加入」。</p>';
+    : '<p class="dialog-sub">还没有替换。选好两套后点「加入方案」。</p>';
   box.querySelectorAll('button[data-i]').forEach((b) => b.addEventListener('click', async () => {
     const [slot, src] = AVATAR.list[+b.dataset.i] || [];
     AVATAR.list.splice(+b.dataset.i, 1);
@@ -4214,7 +4265,7 @@ function morphRender() {
         + `<div class="morph-item-pic">${morphCosImg(v)}</div>`
         + `<div class="morph-item-t"><small>显示成</small><b>${esc(avatarShort(c))}</b><small>第 ${esc(col || '1')} 种配色</small></div>`
         + `<button type="button" class="btn btn-ghost btn-sm" data-i="${i}">删除</button></div>`;
-    }).join('') : '<p class="dialog-sub">还没有设置。先点一件上衣，再点要变成的套装，然后点「加入」。</p>';
+    }).join('') : '<p class="dialog-sub">还没有设置。先点一件上衣，再点要变成的套装，然后点「加入方案」。</p>';
     box.querySelectorAll('button[data-i]').forEach((b) => b.addEventListener('click', async () => {
       AVATAR.list.splice(+b.dataset.i, 1);
       avatarRender();

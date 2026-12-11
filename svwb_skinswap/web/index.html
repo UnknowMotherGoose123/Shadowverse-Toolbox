@@ -693,7 +693,7 @@
   <div class="overlay" id="avatarOverlay" hidden>
     <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="avatarTitle">
       <h2 id="avatarTitle">乐园小人</h2>
-      <p class="dialog-sub">乐园里的变身套装：先在上面一排点你穿着的套装，再在下面一排点想让它显示成的套装，然后点「加入」。以后穿这套时，小人的模型、配色、体型、语音和专属动作都会显示成另一套。名字和游戏里一致；标「未上架」的是游戏数据里有、但还没开放获取的套装。只改你电脑上的显示，改动自动保存，点右边的「一键替换」生效，「全部还原」恢复。</p>
+      <p class="dialog-sub">乐园里的变身套装：先在上面一排点你穿着的套装，再在下面一排点想让它显示成的套装，然后点「加入方案」。以后穿这套时，小人的模型、配色、体型、语音和专属动作都会显示成另一套。名字和游戏里一致；标「未上架」的是游戏数据里有、但还没开放获取的套装。只改你电脑上的显示，改动自动保存，点右边的「一键替换」生效，「全部还原」恢复。</p>
       <div class="avatar-costume" id="avatarCostume">
         <div class="avatar-costume-row">
           <b>穿着的套装</b>
@@ -709,7 +709,7 @@
         </div>
         <div class="home-pick avatar-costume-act">
           <span class="avatar-pick-text" id="avatarPickText"></span>
-          <button type="button" class="btn btn-gold btn-sm" id="avatarAdd">加入</button>
+          <button type="button" class="btn btn-gold btn-sm" id="avatarAdd">加入方案</button>
         </div>
       </div>
       <button type="button" class="morph-entry" id="morphOpen">
@@ -733,7 +733,7 @@
         </div>
         <div class="home-pick avatar-costume-act">
           <span class="avatar-pick-text" id="emotePickText"></span>
-          <button type="button" class="btn btn-gold btn-sm" id="emoteAdd">加入</button>
+          <button type="button" class="btn btn-gold btn-sm" id="emoteAdd">加入方案</button>
         </div>
       </div>
       <details class="avatar-parts" id="avatarParts">
@@ -743,7 +743,7 @@
           <select id="avatarSrc" class="face-class" aria-label="原模型"></select>
           <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
           <select id="avatarDst" class="face-class" aria-label="显示成"></select>
-          <button type="button" class="btn btn-ghost btn-sm" id="avatarPartAdd">加入</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="avatarPartAdd">加入方案</button>
         </div>
       </details>
       <div class="home-pairs" id="avatarList"></div>
@@ -778,7 +778,7 @@
         </div>
         <div class="home-pick avatar-costume-act">
           <span class="avatar-pick-text" id="morphPickText"></span>
-          <button type="button" class="btn btn-gold btn-sm" id="morphAdd">加入</button>
+          <button type="button" class="btn btn-gold btn-sm" id="morphAdd">加入方案</button>
         </div>
       </div>
       <b class="avatar-morph-title">已设置的</b>
@@ -801,7 +801,7 @@
           <label title="同时加一组反方向的：两张卡互相显示成对方的卡面"><input type="checkbox" id="faceBoth">双向互换</label>
           <label id="faceFoilLbl" title="来源卡有动态异画时：显示成它的异画，带人物动画和异画专属的入场立绘"><input type="checkbox" id="faceFoil" checked>用异画</label>
         </div>
-        <button type="button" class="btn btn-gold btn-sm" id="faceAdd" disabled>加入</button>
+        <button type="button" class="btn btn-gold btn-sm" id="faceAdd" disabled>加入方案</button>
       </div>
       <div class="home-pairs" id="facePairs"></div>
       <div class="card-tools">
@@ -927,12 +927,12 @@
   <div class="overlay" id="homeOverlay" hidden>
     <div class="dialog dialog-cards dialog-home" role="dialog" aria-modal="true" aria-labelledby="homeTitle">
       <h2 id="homeTitle">主页插画换成其它插画</h2>
-      <p class="dialog-sub">先在游戏里装备一张你有的主页插画，再在这里点它（「我装备的」，可以连点多张），然后点「换成」、再点想显示成的那张，点「加入」。插画、动画、主页语音和台词都会换成那张的；原插画本身没有语音（职业默认、活动插画等）时，会直接播放来源插画的语音。游戏里选了<b>随机主页</b>时，随机列表里的每一张都要加进来（可以多选后一起换成同一张）。只改你电脑上的显示。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub">先在游戏里装备一张你有的主页插画，再在这里点它（「我装备的」，可以连点多张），然后点「换成」、再点想显示成的那张，点「加入方案」。插画、动画、主页语音和台词都会换成那张的；原插画本身没有语音（职业默认、活动插画等）时，会直接播放来源插画的语音。游戏里选了<b>随机主页</b>时，随机列表里的每一张都要加进来（可以多选后一起换成同一张）。只改你电脑上的显示。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="homeSlotA" data-slot="a"><small>我装备的</small><b>点下面的插画</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
         <button type="button" class="home-slot" id="homeSlotB" data-slot="b"><small>换成</small><b>点下面的插画</b></button>
-        <button type="button" class="btn btn-gold btn-sm" id="homeAdd" disabled>加入</button>
+        <button type="button" class="btn btn-gold btn-sm" id="homeAdd" disabled>加入方案</button>
       </div>
       <div class="home-pairs" id="homePairs"></div>
       <div class="card-tools">
@@ -950,12 +950,12 @@
   <div class="overlay" id="sleeveOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-sleeve" role="dialog" aria-modal="true" aria-labelledby="sleeveTitle">
       <h2 id="sleeveTitle">卡背换成其它卡背</h2>
-      <p class="dialog-sub">先在游戏里给卡组装备一个你有的卡背，再在这里点它（「我装备的」，可以连点多个），然后点「换成」、再点想显示成的那个，点「加入」。整个卡背都会换成那个的：动态卡背的光效、遮罩也一起换过来（格子上标「动态」）。只改你电脑上的显示，对手看到的仍是你实际装备的卡背。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub">先在游戏里给卡组装备一个你有的卡背，再在这里点它（「我装备的」，可以连点多个），然后点「换成」、再点想显示成的那个，点「加入方案」。整个卡背都会换成那个的：动态卡背的光效、遮罩也一起换过来（格子上标「动态」）。只改你电脑上的显示，对手看到的仍是你实际装备的卡背。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="sleeveSlotA" data-slot="a"><small>我装备的</small><b>点下面的卡背</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
         <button type="button" class="home-slot" id="sleeveSlotB" data-slot="b"><small>换成</small><b>点下面的卡背</b></button>
-        <button type="button" class="btn btn-gold btn-sm" id="sleeveAdd" disabled>加入</button>
+        <button type="button" class="btn btn-gold btn-sm" id="sleeveAdd" disabled>加入方案</button>
       </div>
       <div class="home-pairs" id="sleevePairs"></div>
       <div class="classic-pack" id="sleeve1Pack">
@@ -1056,7 +1056,7 @@
   <div class="overlay" id="modsOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-mods" role="dialog" aria-modal="true" aria-labelledby="modsTitle">
       <h2 id="modsTitle">第三方 Mod 自定义主战者</h2>
-      <p class="dialog-sub">支持导入别人做好的第三方主战者 Mod（「影之诗Mod制作器」导出的 .zip 也行；卡背 Mod 导入后到「卡背」页里用。文件夹或 .zip / .7z / .rar 压缩包，无论里面是游戏哈希文件、标准路径还是打包好的 Bundle 和 .pck 语音都会自动扫描识别）。导入后在下方点「我装备的」选要替换的主战者，再点「换成」选第三方 Mod，点击「加入」，再点右边的「一键替换」即可自动压缩对齐写进游戏（不修改资源索引）。</p>
+      <p class="dialog-sub">支持导入别人做好的第三方主战者 Mod（「影之诗Mod制作器」导出的 .zip 也行；卡背 Mod 导入后到「卡背」页里用。文件夹或 .zip / .7z / .rar 压缩包，无论里面是游戏哈希文件、标准路径还是打包好的 Bundle 和 .pck 语音都会自动扫描识别）。导入后在下方点「我装备的」选要替换的主战者，再点「换成」选第三方 Mod，点「加入方案」，再点右边的「一键替换」即可自动压缩对齐写进游戏（不修改资源索引）。</p>
       <div class="classic-pack mod-import-bar">
         <span id="modImportInfo">支持一键扫描文件夹、.zip（有 7-Zip 时同时支持 .7z / .rar）与跨服哈希文件</span>
         <div class="bg-acts">
@@ -1069,7 +1069,7 @@
         <button type="button" class="home-slot" id="modSlotA" data-slot="a"><small>我装备的</small><b>点下面选目标</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
         <button type="button" class="home-slot" id="modSlotB" data-slot="b"><small>换成（第三方 Mod）</small><b>点下面选 Mod</b></button>
-        <button type="button" class="btn btn-gold btn-sm" id="modAdd" disabled>加入</button>
+        <button type="button" class="btn btn-gold btn-sm" id="modAdd" disabled>加入方案</button>
       </div>
       <div class="home-pairs" id="modPairs"></div>
       <div class="mod-split">
