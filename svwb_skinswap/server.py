@@ -315,7 +315,12 @@ class Backend:
         self.img_locks = {}
         self.prewarm = {'done': 0, 'total': 0}
         self.demo_applied = []
-        self.health = None          # 最近一次检查：{'need': bool, 'reason': str, 'time': ts}
+        self.health = None          # 最近一次检查：{'need': bool, 'reason': str, 'time': ts, 'game': 原因是游戏覆盖了文件}
+        # 2026-12-11 用户：「游戏更新了文件，替换失效了」——游戏开着时下载了新主数据，工具只在打开时检查，
+        # 一直显示「替换已是最新」。现在游戏开着时每 20 秒看一眼资源索引（只比修改时间，变了才读），游戏退出后再完整查一次
+        self._probe_at = 0.0
+        self._probe_meta = None
+        self._exit_check_due = False
         self.meta_info = None       # 资源索引是否被游戏重置：{'broken','needGb','canRestore'}
         self.foreign_info = None    # 被别的 Mod 改过的主战者文件（启动后后台核对）：{'n','skins','master'}，界面顶部提示 + 一键还原原版
         self.env_problem = None     # 运行环境的问题（组件没解压全、磁盘快满）：{'level','text'}，界面顶部提示
@@ -511,6 +516,15 @@ class Backend:
                 self.refresh_meta()
                 self.keep_fps()
                 self._backup_game_logs()
+                self._exit_check_due = True
+            if name and time.time() - self._probe_at >= 20:
+                self._probe_at = time.time()
+                self._probe_game_update()
+            if (not name and self._exit_check_due and not self.pending and self.gone_rounds >= 2
+                    and time.time() - (self.gone_since or time.time()) >= 8):
+                # 和待办一样等游戏确实关了（躲开更新后游戏自己重启的空档）；有待办时由待办去替换，这里不重复
+                self._exit_check_due = False
+                self._check_after_exit()
             if (not name and self.pending and self.gone_rounds >= 2
                     and time.time() - (self.gone_since or time.time()) >= 8):
                 # 放在退出后的收尾（资源索引、120 帧、备份日志）之后：先让这些做完，替换再开始，免得互相占着任务。
@@ -3614,7 +3628,62 @@ class Backend:
 
     def _set_health(self, need, reason):
         with self.lock:
-            self.health = {'need': bool(need), 'reason': reason, 'time': time.time()}
+            # game：游戏更新覆盖了写过的文件（core.game_overwrote / 代码文件被换掉，原因都以「游戏」开头）。
+            # 界面上「设置有改动还没替换」时也要单独提示这种，不然看不出游戏把替换冲掉了
+            self.health = {'need': bool(need), 'reason': reason, 'time': time.time(),
+                           'game': bool(need) and str(reason or '').startswith('游戏')}
+
+    def _probe_game_update(self):
+        """游戏开着时：资源索引变了就看工具写过的文件还在不在（游戏登录时会悄悄下载新主数据）。只读索引，不读大文件。"""
+        sw = self.sw
+        if not sw or self.demo or self.task or not (sw.state.get('files')):
+            return
+        try:
+            key = gamefs.FS.stat_key(sw.meta)
+        except Exception:
+            return
+        if not key or key == self._probe_meta:
+            return
+        self._probe_meta = key
+        try:
+            why = sw.game_overwrote(read_files=False)
+        except Exception as ex:
+            self.log(f'检查游戏更新失败：{ex}', 'debug')
+            return
+        if not why:
+            return
+        h = self.health or {}
+        if h.get('need') and h.get('reason') == why:
+            return
+        self._set_health(True, why)
+        tip = ('（从最近任务里划掉游戏）' if self.is_phone() else '')
+        self.log(f'{why}。退出游戏{tip}后点「一键替换」；现在点的话可以选「游戏关闭后自动替换」', 'warn')
+
+    def _check_after_exit(self):
+        """游戏退出后完整查一次替换还在不在（游戏这次可能下载了更新）。开了「启动时自动重新扫描」就直接重新替换。"""
+        if not self.sw or self.demo or self.task or self.pending:
+            return
+        swaps = self._engine_swaps()
+        try:
+            need, why = self._needs_update(swaps)
+        except Exception as ex:
+            self.log(f'游戏退出后检查失败：{ex}', 'debug')
+            return
+        prev = self.health or {}
+        self._set_health(need, why)
+        if not need:
+            return
+        if not str(why).startswith('游戏'):
+            return                  # 只是设置改了还没替换：界面本来就显示「有改动」，不用在游戏退出时再说一遍
+        if swaps and self.cfg.get('auto_rescan', True):
+            self.log(f'游戏退出后检查：{why}，自动重新替换', 'warn')
+            try:
+                self._start_task('apply', '自动更新', lambda: self._do_apply(swaps))
+            except ApiError as ex:
+                self.log(str(ex), 'warn')
+            return
+        if not (prev.get('need') and prev.get('reason') == why):
+            self.log(f'游戏退出后检查：{why}。点「一键替换」即可重新应用', 'warn')
 
     def check(self):
         self._require_game()

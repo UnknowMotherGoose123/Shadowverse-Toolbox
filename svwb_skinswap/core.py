@@ -2696,7 +2696,7 @@ class SkinSwapper:
                             report.append(f'卡面：{len(self.card_art)} 张卡显示成动态异画（普通版和闪卡版都换）')
                             if self.quiet_effective():
                                 report.append(f'卡面：其中 {len(self.quiet_effective())} 张关掉了入场立绘演出')
-                        # 2026-12-11：只算真正生效的。联动风格（8 位编号）没写进去的（缺数据包、手机版不提供、
+                        # 2026-12-11：只算真正生效的。联动风格（811xxxxx 编号，xstyle.looks_like_xstyle）没写进去的（缺数据包、手机版不提供、
                         # 同一张卡以动态异画/自定义卡面为准）不算，以前把它们也算进来，缺包时报告还说换成了。
                         x_eff = self.xstyles_effective()
                         n_style = sum(1 for c, s in (self.card_style or {}).items()
@@ -6133,8 +6133,48 @@ class SkinSwapper:
         """改写后的包放进 size 字节（见模块函数 fit_bundle；一代生成的子进程里直接调它）。"""
         return fit_bundle(out, size, name, report, self.allow_grow, progress, k, total, cancel)
 
+    def game_overwrote(self, read_files=True):
+        """游戏有没有把工具写过的文件换掉：返回原因（句子以「游戏」开头，界面据此和「设置有变化」区分），没有返回 None。
+        read_files=False 只看资源索引（游戏开着时定时查，不读大文件）。"""
+        files = self.state.get('files', {})
+        if not files:
+            return None
+        # 游戏下载新版资源时存成新的哈希文件、资源索引改指过去，工具写过的旧文件原样留着——只比文件内容会一直说「仍然有效」。
+        # 2026-12-11 用户转来的截图：游戏登录时悄悄换了主数据（不出更新界面），卡牌风格、异画、名字全变回原版，
+        # 进化后字幕显示成「ET_excite_1000001306」，工具启动检查却说替换仍然有效。所以先看索引还指不指向写过的文件。
+        try:
+            cur_rows = self._rows()
+        except Exception:
+            cur_rows = None
+        if cur_rows:
+            moved = [rec.get('name') for h, rec in files.items()
+                     if (r := cur_rows.get(rec.get('name'))) is not None and r.get('h') != h]
+            if MASTER_NAME in moved:
+                return '游戏下载了新的主数据（卡牌风格、卡面异画、主战者名字和字幕会变回原版），需要重新替换一次'
+            if moved:
+                return f'游戏更新替换了已改的资源（{moved[0]}）'
+        if not read_files:
+            return None
+        for h, rec in files.items():
+            p = self._path(h)
+            st = rec.get('stat')
+            if st and list(gamefs.FS.stat_key(p) or []) == list(st):
+                continue            # 修改时间和大小都和写完时一样：没被动过，不用读整个文件算校验值（2026-12-11 提速）
+            try:
+                cur = gamefs.FS.read(p)
+            except OSError:
+                return f'游戏更新替换了已改的资源（{rec["name"]}）'
+            if sha1(cur) != rec['new']:
+                return f'游戏更新替换了已改的资源（{rec["name"]}）'
+        return None
+
     def needs_update(self, swaps):
         """返回 (是否需要更新, 原因)。"""
+        # 2026-12-11：游戏覆盖了写过的文件放最前面。以前放在最后，用户改过设置还没替换时原因只显示「卡面异画设置有变化」，
+        # 看不出游戏刚下载新主数据把卡牌风格、名字全变回了原版
+        moved = self.game_overwrote()
+        if moved:
+            return True, moved
         want = sorted(swap_list(swaps), key=repr)
         have = sorted(swap_list(self.state.get('applied', [])), key=repr)
         if want != have:
@@ -6241,29 +6281,4 @@ class SkinSwapper:
             return True, '工具改成放不下时直接写入更大的文件（画质更好），需要重新替换一次'
         if not self.allow_grow and any(r.get('size') for r in files.values()):
             return True, '关闭了「允许写入比原文件大的文件」，需要重新替换一次（压回原文件大小）'
-        # 游戏下载新版资源时存成新的哈希文件、资源索引改指过去，工具写过的旧文件原样留着——只比文件内容会一直说「仍然有效」。
-        # 2026-12-11 用户转来的截图：游戏登录时悄悄换了主数据（不出更新界面），卡牌风格、异画、名字全变回原版，
-        # 进化后字幕显示成「ET_excite_1000001306」，工具启动检查却说替换仍然有效。所以先看索引还指不指向写过的文件。
-        try:
-            cur_rows = self._rows()
-        except Exception:
-            cur_rows = None
-        if cur_rows:
-            moved = [rec.get('name') for h, rec in files.items()
-                     if (r := cur_rows.get(rec.get('name'))) is not None and r.get('h') != h]
-            if MASTER_NAME in moved:
-                return True, '游戏下载了新的主数据（卡牌风格、卡面异画、主战者名字和字幕会变回原版），需要重新替换一次'
-            if moved:
-                return True, f'游戏更新替换了已改的资源（{moved[0]}）'
-        for h, rec in files.items():
-            p = self._path(h)
-            st = rec.get('stat')
-            if st and list(gamefs.FS.stat_key(p) or []) == list(st):
-                continue            # 修改时间和大小都和写完时一样：没被动过，不用读整个文件算校验值（2026-12-11 提速）
-            try:
-                cur = gamefs.FS.read(p)
-            except OSError:
-                return True, f'游戏更新替换了已改的资源（{rec["name"]}）'
-            if sha1(cur) != rec['new']:
-                return True, f'游戏更新替换了已改的资源（{rec["name"]}）'
         return False, '没有变化'

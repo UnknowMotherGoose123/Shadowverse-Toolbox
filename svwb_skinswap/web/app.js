@@ -339,12 +339,15 @@ function renderBanners(st) {
   // 2026-12-11 复核：「替换需要更新」的原因都是固定句子，按内容记住「已关掉」会让下次游戏更新、原因一字不差时再也不弹。
   // 已经重新替换过（need 变成假）就把关掉的记录删掉，下次需要更新时当新提示弹出来
   if (h && !h.need && banOffMap().health) banSetOff('health', null);
-  const needH = !!(h && h.need && st.plan.length && !st.dirty && !st.task);
+  // 方案只看主战者（st.plan）的话，只换卡牌风格/卡面的人永远看不到这条，改用 planCounts 算全部方案。
+  // 2026-12-11：游戏更新冲掉了替换（h.game）时，就算还有没替换的设置改动也要提示，不然只看到「有改动」，看不出游戏把替换变回了原版
+  const needH = !!(h && h.need && planCounts(st).plan && (!st.dirty || h.game) && !st.task);
   S.banMuted.health = needH && banIsOff('health', h.reason || '');
   const showH = needH && !S.banMuted.health;
   $('#bannerHealth').hidden = !showH;
   if (showH) $('#healthText').textContent = `替换需要更新：${h.reason}。`;
-  $('#bannerApply').disabled = !!run;
+  // 游戏开着也能点：会弹「游戏关闭后自动替换 / 现在关闭游戏」（runOrWait）；不能等待的（演示模式）才灰掉
+  $('#bannerApply').disabled = !!run && !(st.game && st.game.canWait);
   renderBanChip();
 }
 
