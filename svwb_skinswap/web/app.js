@@ -100,7 +100,7 @@ function toast(kind, title, text, ms = 4200) {
   el.innerHTML = `<svg class="ico"><use href="#${icon}"/></svg><div><b>${esc(title)}</b>${text ? esc(text) : ''}</div>`;
   $('#toasts').appendChild(el);
   const kill = () => { el.classList.add('out'); setTimeout(() => el.remove(), 220); };
-  const t = setTimeout(kill, ms);
+  const t = ms > 0 ? setTimeout(kill, ms) : 0;      // ms 为 0：一直留着，点一下才关
   el.addEventListener('click', () => { clearTimeout(t); kill(); });
   return el;
 }
@@ -199,6 +199,9 @@ function onState(st) {
         toast('warn', `替换完成，但有 ${r.xstyleMissing} 张联动风格卡没换上`,
           `${why}，下载好后再点「一键替换」。其它的已经换好：${r.baseSummary || r.summary}`, 20000);
       } else if (r.ok) toast('ok', `${nm}完成`, r.summary + (r.kind === 'apply' ? '。启动游戏即可看到效果。' : ''), 7000);
+      // 复核 2026-12-11：「游戏关闭后自动替换/还原」没能开始（r.auto）时用户多半没盯着工具，
+      // 9 秒自动消失就等于没提示，界面和成功了一样。这种一直留着，点一下才关
+      else if (r.auto) toast('err', `自动${nm}没能开始`, r.summary + '（点这里关闭）', 0);
       else toast('err', `${nm}失败`, r.summary, 9000);
     }
   } else if (S.resultSeq === null) S.resultSeq = 0;
@@ -282,18 +285,20 @@ function renderBanners(st) {
     return who ? `（主战者：${who}）` : master ? '（游戏主数据）' : '';
   };
   const whoFull = (skins, master) => skins.join('、') + (master ? (skins.length ? '，以及游戏主数据' : '游戏主数据') : '');
+  // 复核 2026-12-11：开头不用「这 N 个文件」（横幅前面没有别的内容，指代不明）；
+  // 后端的一键还原原版现在会跳过之前替换的那部分，只还原真正没记录的，提示里照实说
   if (ew) {
-    fText = `这 ${ew.n} 个文件是本工具之前替换的${whoShort(ew.skins, ew.master)}，记录在另一个文件夹里。`
+    fText = `有 ${ew.n} 个游戏文件是本工具之前替换的${whoShort(ew.skins, ew.master)}，记录在另一个文件夹里。`
       + '点「导入之前的替换记录」后就能照常还原和替换。';
     fTip = `替换记录在：${ew.dir}\n涉及：${whoFull(ew.skins, ew.master) || '—'}`;
     if (fo.n) {
       fText += `另有 ${fo.n} 个文件改过但没有记录（可能是别的 Mod）。`;
-      fTip += `\n没有记录的：${whoFull(fo.skins, fo.master) || '—'}\n「一键还原原版」会下载官方原版覆盖这些文件，之前替换的也会被覆盖。`;
+      fTip += `\n没有记录的：${whoFull(fo.skins, fo.master) || '—'}\n「一键还原原版」只把没有记录的这些换回官方原版，之前替换的不动。`;
     }
   } else if (fo) {
     fText = `有 ${fo.n} 个游戏文件改过、工具里没有替换记录${whoShort(fo.skins, fo.master)}，可能是别的 Mod。`
       + '列表按改过的样子显示（标了「Mod」），「一键还原原版」会下载官方原版覆盖它们。';
-    fTip = `涉及：${whoFull(fo.skins, fo.master) || '—'}\n如果是本工具在别的文件夹里做的替换，一键还原原版也会把它覆盖。`;
+    fTip = `涉及：${whoFull(fo.skins, fo.master) || '—'}\n如果其实是本工具之前替换的（记录在别的文件夹、这里没找到），一键还原原版也会把它覆盖。`;
   }
   S.banMuted.foreign = !!fo && banIsOff('foreign', fText);
   const showF = !!fo && !S.banMuted.foreign;
@@ -384,16 +389,19 @@ async function loadSkins(ver) {
   }
 }
 
-/* 主战者缩略图地址（2026-12-11 复核）：带上后端的缩略图版本号。导入别处的替换记录、一键还原原版后同一张图的内容变了，
-   /img/thumb/<id> 有 24 小时浏览器缓存，地址不变就会接着显示替换后的旧图。Mod / 别处替换的另加参数，和原版那份分开缓存 */
-function thumbSrc(id) {
+/* 主战者图片地址（2026-12-11 复核）：带上后端的缩略图版本号。导入别处的替换记录、一键还原原版后同一张图的内容变了，
+   /img/<kind>/<id> 有 24 小时浏览器缓存，地址不变就会接着显示替换后的旧图。Mod / 别处替换的另加参数，和原版那份分开缓存。
+   复核 2026-12-11 第二轮：不只缩略图，头像（icon）、立绘（art）、进化图（evo/evosuper）也走这里，
+   免得网格换成了原版、右侧槽位和方案列表里同一个主战者还是旧图 */
+function imgSrc(kind, id) {
   const s = S.byId && S.byId.get(String(id));
   const q = [];
   if (S.thumbVer) q.push(`v=${S.thumbVer}`);
   if (s && s.mod) q.push('mod=1');
   else if (s && s.elsewhere) q.push('ew=1');
-  return `/img/thumb/${id}${q.length ? `?${q.join('&')}` : ''}`;
+  return `/img/${kind}/${id}${q.length ? `?${q.join('&')}` : ''}`;
 }
+function thumbSrc(id) { return imgSrc('thumb', id); }
 
 /* 地址栏参数（?a=1202&b=1203&cls=3）：方便直接打开某一组，只在首次加载时生效 */
 let urlParamsUsed = false;
@@ -508,7 +516,7 @@ function renderGrid() {
       `<span class="shade"></span><span class="feats">${feats.join('')}</span>${tag}` +
       // 重名皮肤：立绘左下角贴一个小编号（电脑版卡片底栏只放得下名字；手机版名字下面本来就有编号，样式里隐藏这个）
       (dup.has(s.name) ? `<span class="dup-badge" title="有同名皮肤，用编号区分">#${s.id}</span>` : '') +
-      `<span class="info"><span class="nm">${esc(s.name)}</span>${s.mod ? '<span class="mod-tag" title="游戏里这个皮肤的文件被改过、这份工具数据里没有替换记录（可能是别的 Mod），显示的是改过的版本">Mod</span>' : s.elsewhere ? '<span class="mod-tag mod-tag-ew" title="本工具在别的数据文件夹里替换过这个皮肤，显示的是替换后的样子；本工具之前替换过这个皮肤，记录在另一个文件夹里，显示的是替换后的样子；点顶部「导入之前的替换记录」后显示原版">别处替换</span>' : ''}<span class="sub"><span class="cl">${esc(s.clsName)}</span><span class="id">#${s.id}</span></span></span>`;
+      `<span class="info"><span class="nm">${esc(s.name)}</span>${s.mod ? '<span class="mod-tag" title="这个皮肤的文件被改过、工具里没有替换记录（可能是别的 Mod），显示的是改过的样子">Mod</span>' : s.elsewhere ? '<span class="mod-tag mod-tag-ew" title="本工具之前替换过这个皮肤，记录在另一个文件夹里，显示的是替换后的样子；点顶部「导入之前的替换记录」后显示原版">别处替换</span>' : ''}<span class="sub"><span class="cl">${esc(s.clsName)}</span><span class="id">#${s.id}</span></span></span>`;
     const img = b.firstChild;
     img.addEventListener('error', () => {
       const ph = document.createElement('span');
@@ -599,11 +607,12 @@ function renderSlots() {
     slot.style.setProperty('--cc', s ? (CLS_COLOR[s.cls] || 'var(--c0)') : 'transparent');
     $(k === 'a' ? '#emptyA' : '#emptyB').hidden = !!s;
     if (s) {
-      if (img.dataset.id !== id) {
+      const url = imgSrc('art', id);
+      if (img.dataset.id !== id || img.getAttribute('src') !== url) {   // 换了人或图片版本号变了都重新载
         img.hidden = false;
         img.dataset.id = id;
         img.onerror = () => { img.hidden = true; };
-        img.src = `/img/art/${id}`;
+        img.src = url;
         img.style.animation = 'none';
         void img.offsetWidth;
         img.style.animation = '';
@@ -637,7 +646,8 @@ function renderPicker() {
     slot.style.setProperty('--cc', s ? (CLS_COLOR[s.cls] || 'var(--c0)') : 'transparent');
     const img = $('#pav' + K);
     if (s) {
-      if (img.dataset.id !== id) { img.dataset.id = id; img.hidden = false; img.onerror = () => { img.hidden = true; }; img.src = `/img/icon/${id}`; }
+      const url = imgSrc('icon', id);
+      if (img.getAttribute('src') !== url) { img.dataset.id = id; img.hidden = false; img.onerror = () => { img.hidden = true; }; img.src = url; }
     } else { img.hidden = true; img.removeAttribute('src'); delete img.dataset.id; }
     $('#ptag' + K).textContent = (k === 'a' ? '① 我装备的' : '② 换成') + (S.active === k ? ' · 点下面的皮肤' : '');
     $('#pname' + K).textContent = s ? s.name : (k === 'a' ? '点下面的皮肤' : '未选择');
@@ -789,7 +799,7 @@ function renderRightPanel(st) {
     const evBit = evoOk ? ` · <label class="mini-switch" title="打开：用一代的进化动画，随从进化时放大的卡牌放到左上角（不挡主战者的脸）；关掉：用二代的进化动画，卡牌照原样放在中间。改完点「一键替换」生效"><input type="checkbox" data-ev-s="${x.target}"${evOn.has(x.target) ? ' checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span>一代进化动画</label>` : '';
     const cur = tab === 'skin' && S.a === x.target && S.b === x.source;
     return `<div class="rp-item${cur ? ' cur' : ''}" data-skin="${x.target}" data-s="${x.source}" tabindex="0" title="点一下：在上面打开这一组">
-      <span class="rp-avs"><img src="/img/icon/${x.target}" alt="" onerror="this.style.visibility='hidden'"><img src="/img/icon/${x.source}" alt="" onerror="this.style.visibility='hidden'"></span>
+      <span class="rp-avs"><img src="${imgSrc('icon', x.target)}" alt="" onerror="this.style.visibility='hidden'"><img src="${imgSrc('icon', x.source)}" alt="" onerror="this.style.visibility='hidden'"></span>
       <span class="rp-txt">${rpPair(rpSide(A ? A.name : x.target, A ? x.target : null), rpSide(B ? B.name : x.source, B ? x.source : null))}<small><span title="${esc(ps)}">${esc(ps)}</span>${evBit} · ${rpStatus(ok, st)}</small></span>
       <button type="button" class="rp-x" data-del-skin="${x.target}" title="从方案中移除" aria-label="移除"><svg class="ico"><use href="#i-close"/></svg></button></div>`;
   });
@@ -813,7 +823,7 @@ function renderRightPanel(st) {
         ? ` · <label class="mini-switch" title="打开：用一代的进化动画，随从进化时放大的卡牌放到左上角（不挡主战者的脸）；关掉：用二代的进化动画，卡牌照原样放在中间。改完点「一键替换」生效"><input type="checkbox" data-ev-c="${i}"${evo1 ? ' checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span>一代进化动画</label>`
         : ` · <span>${evo1 ? '一代进化动画' : '二代进化动画'}</span>`;
       return `<div class="rp-item" data-classic="${i}">
-        <span class="rp-avs"><img src="/img/icon/${p.target}" alt="" onerror="this.style.visibility='hidden'"><img class="c1" src="/classic/head/${p.source}.webp" alt="" onerror="this.style.visibility='hidden'"></span>
+        <span class="rp-avs"><img src="${imgSrc('icon', p.target)}" alt="" onerror="this.style.visibility='hidden'"><img class="c1" src="/classic/head/${p.source}.webp" alt="" onerror="this.style.visibility='hidden'"></span>
         <span class="rp-txt">${rpPair(rpSide(wbName(p.target, true), skinDup(p.target) ? p.target : null), rpSide('一代 ' + classicName(p.source), null))}<small>${frBit}${evBit} · ${rpStatus(ok, st)}</small></span>
         <button type="button" class="rp-x" data-del-c="${i}" title="从方案中移除" aria-label="移除"><svg class="ico"><use href="#i-close"/></svg></button></div>`;
     });
@@ -969,10 +979,10 @@ function renderPreview() {
   evo.hidden = !hasEvo;
   if (hasEvo) {
     const setImg = (el, url) => { el.hidden = false; el.onerror = () => { el.hidden = true; }; el.src = url; };
-    setImg($('#evoA'), `/img/evo/${p.target}`);
-    setImg($('#evoSA'), `/img/evosuper/${p.target}`);
-    setImg($('#evoB'), `/img/evo/${p.source}`);
-    setImg($('#evoSB'), `/img/evosuper/${p.source}`);
+    setImg($('#evoA'), imgSrc('evo', p.target));
+    setImg($('#evoSA'), imgSrc('evosuper', p.target));
+    setImg($('#evoB'), imgSrc('evo', p.source));
+    setImg($('#evoSB'), imgSrc('evosuper', p.source));
   }
 
   const cats = $('#cats');
@@ -1094,10 +1104,10 @@ function renderPlan() {
     const ps = partsSummary(x.parts);
     const evBit = evoOk ? `<div class="plan-evo"><label class="mini-switch" title="打开：用一代的进化动画，随从进化时放大的卡牌放到左上角（不挡主战者的脸）；关掉：用二代的进化动画，卡牌照原样放在中间。改完点「一键替换」生效"><input type="checkbox" data-ev-s="${x.target}"${evOn.has(x.target) ? ' checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span>一代进化动画</label></div>` : '';
     return `<div class="plan-row" data-t="${x.target}" data-s="${x.source}" tabindex="0" title="点击在右边查看这一组">
-      <img class="av a" src="/img/icon/${x.target}" alt="" onerror="this.style.visibility='hidden'">
+      <img class="av a" src="${imgSrc('icon', x.target)}" alt="" onerror="this.style.visibility='hidden'">
       <span class="nm">${esc(A ? A.name : x.target)}<small>#${x.target}</small></span>
       <svg class="ico to"><use href="#i-arrow"/></svg>
-      <img class="av b" src="/img/icon/${x.source}" alt="" onerror="this.style.visibility='hidden'">
+      <img class="av b" src="${imgSrc('icon', x.source)}" alt="" onerror="this.style.visibility='hidden'">
       <span class="nm">${esc(B ? B.name : x.source)}<small>#${x.source}${ps ? ` · <span class="parts" title="${esc(ps)}">${esc(ps)}</span>` : ''}</small></span>
       ${ok ? '<span class="pill pill-ok"><svg class="ico"><use href="#i-check"/></svg>已生效</span>' : '<span class="pill pill-wait">待应用</span>'}
       <button class="rm" type="button" title="从方案中移除" aria-label="移除"><svg class="ico"><use href="#i-close"/></svg></button>${evBit}
@@ -1140,6 +1150,20 @@ function renderPlanSummary(st) {
 }
 
 /* ------------------------------------------------------------------ 操作区 */
+/* 方案里有几项、游戏里生效的有几项（复核 2026-12-11）：renderActions（按钮叫什么、灰不灰）和 doApply（点了弹不弹「全部还原」确认框）
+   共用这一份。原来两处各算一遍，都漏了战场背景、乐园小人，doApply 还漏了卡背：只导入了战场背景时「一键替换」是灰的；
+   方案清空后再导入一张战场背景，按钮叫「全部还原」，点了会把刚导入的背景清掉。改名、暗金框后台也当方案处理，一起算上 */
+function planCounts(st) {
+  const n = (x) => (Array.isArray(x) ? x.length : Object.keys(x || {}).length);
+  const plan = st.plan.length + n(st.cardArt) + n(st.cardStyle) + n(st.homeSwaps) + n(st.sleeves) + (n(st.foilScenes) ? 1 : 0)
+    + n(st.cardFaces) + n(st.customCards) + n(st.modPlan) + classicPlan(st).length
+    + n(st.stages) + n(st.avatar) + n(st.names) + n(st.frameGoldCards);
+  const applied = st.applied.length + n(st.cardArtApplied) + n(st.cardStyleApplied) + n(st.homeApplied) + n(st.sleevesApplied)
+    + (n(st.foilScenesApplied) ? 1 : 0) + n(st.cardFacesApplied) + n(st.customCardsApplied) + n(st.modApplied) + classicApplied(st).length
+    + n(st.stagesApplied) + n(st.avatarApplied) + n(st.namesApplied) + n(st.frameGoldApplied);
+  return { plan, applied };
+}
+
 function renderActions(st) {
   const busy = !!st.task;
   // 2026-12-11 电脑版游戏开着时按钮不再灰掉：点了弹窗选「游戏关闭后自动替换」/「现在关闭游戏并替换」
@@ -1147,12 +1171,7 @@ function renderActions(st) {
   const blocked = !st.game.ok || runBlock || busy || !!(st.meta && st.meta.broken);
   const btn = $('#btnApply');
   const txt = $('#applyText');
-  const planN = st.plan.length + (st.cardArt || []).length + Object.keys(st.cardStyle || {}).length + (st.homeSwaps || []).length
-    + (st.sleeves || []).length + ((st.foilScenes || []).length ? 1 : 0)
-    + (st.cardFaces || []).length + Object.keys(st.customCards || {}).length + (st.modPlan || []).length + classicPlan(st).length;
-  const appliedN = st.applied.length + (st.cardArtApplied || []).length + Object.keys(st.cardStyleApplied || {}).length
-    + (st.sleevesApplied || []).length + ((st.foilScenesApplied || []).length ? 1 : 0)
-    + (st.homeApplied || []).length + (st.cardFacesApplied || []).length + Object.keys(st.customCardsApplied || {}).length + (st.modApplied || []).length + classicApplied(st).length;
+  const { plan: planN, applied: appliedN } = planCounts(st);
   let label = '一键替换', disabled = blocked;
   if (!planN && !appliedN) { disabled = true; btn.title = '先在上方选好两侧皮肤并加入方案'; }
   // 2026-12-11 统一用词：主操作只叫「一键替换」。方案清空后点它是把游戏里生效的替换撤掉——复核 2026-12-11：
@@ -1195,6 +1214,9 @@ function renderMbar(st) {
     [(st.cardFaces || []).length, '张卡面互换'], [Object.keys(st.customCards || {}).length, '张自定义卡面'],
     [(st.modPlan || []).length, '个第三方 Mod'], [(st.homeSwaps || []).length, '组主页插画'],
     [classicPlan(st).length, '个一代主战者'],
+    // 复核 2026-12-11：只设置了战场背景、乐园小人（以及卡背、改名）时底栏不再说「还没有替换方案」，和 planCounts 算的一致
+    [Object.keys(st.stages || {}).length, '个战场背景'], [(st.avatar || []).length, '个乐园小人'],
+    [(st.sleeves || []).length, '个卡背'], [Object.keys(st.names || {}).length, '张卡牌改名'],
   ].filter(([n]) => n).map(([n, t]) => `${n} ${t}`);
   if ((st.foilScenes || []).length) extra.push(`普卡闪卡(${foilFmt(st.foilScenes)})`);
   const parts = names.concat(extra);
@@ -1394,13 +1416,9 @@ async function doIntlKey() {
 async function doApply() {
   const st = S.state;
   if (!st) return;
-  const art = (st.cardArt || []).length + Object.keys(st.cardStyle || {}).length + (st.homeSwaps || []).length
-    + ((st.foilScenes || []).length ? 1 : 0)
-    + (st.cardFaces || []).length + Object.keys(st.customCards || {}).length + (st.modPlan || []).length + classicPlan(st).length;
-  const artApplied = (st.cardArtApplied || []).length + Object.keys(st.cardStyleApplied || {}).length + (st.homeApplied || []).length
-    + ((st.foilScenesApplied || []).length ? 1 : 0)
-    + (st.cardFacesApplied || []).length + Object.keys(st.customCardsApplied || {}).length + (st.modApplied || []).length + classicApplied(st).length;
-  if (!st.plan.length && !art && (st.applied.length || artApplied)) { openConfirm(); return; }
+  // 和主按钮叫「全部还原」用同一个判断（planCounts），按钮写着全部还原就一定先弹确认框
+  const c = planCounts(st);
+  if (!c.plan && c.applied) { openConfirm(); return; }
   await runOrWait('apply', {});
 }
 
@@ -2614,7 +2632,7 @@ function renderClassic() {
     if (!url) { img.hidden = true; img.removeAttribute('src'); return; }
     if (img.getAttribute('src') !== url) { img.hidden = false; img.onerror = () => { img.hidden = true; }; img.src = url; }
   };
-  setAv(slotA, pk.a ? `/img/icon/${pk.a}` : '');
+  setAv(slotA, pk.a ? imgSrc('icon', pk.a) : '');
   setAv(slotB, pk.b ? `/classic/head/${pk.b}.webp` : '');
   const sa = pk.a && S.byId.get(String(pk.a)), La = pk.b && (S.classicById || {})[pk.b];
   slotA.querySelector('.cmeta').textContent = sa ? [sa.clsName, (S.classicFrame || new Set()).has(pk.a) ? '可带边框' : ''].filter(Boolean).join(' · ') : '游戏里正在用的那个';
@@ -3024,16 +3042,22 @@ function stImg() {
   return im.complete && im.naturalWidth ? im : null;
 }
 // 某个方向没有余量（图片在这个方向已经铺满）时拖滑块画面不会动，像坏了：把那根滑块变灰并说明原因
+// 复核 2026-12-11：两个方向都没余量（最常见：导入 16:9 的图、放大 1×）时，原来拼成「「左右」「上下」：图片在这个方向……」读不通，
+// 金框也照样标「可以拖」、显示抓手，拖不动像坏了。这时整句换成说比例一样，整张图去掉抓手、标签改回「整张图」，手机上也能在上面滑动页面
 function stIdle(f) {
   const tip = '图片在这个方向已经铺满，放大后才能移动';
   const names = [];
   for (const [id, on, name] of [['#stXRow', f && !f.freeX, '左右'], ['#stYRow', f && !f.freeY, '上下']]) {
     $(id).classList.toggle('is-idle', !!on);
     $(id).title = on ? tip : '';
-    if (on) names.push(`「${name}」`);
+    if (on) names.push(name);
   }
+  const fixed = !!f && !f.freeX && !f.freeY;
+  $('#stFull').classList.toggle('is-fixed', fixed);
+  $('#stFullTag').textContent = f && !fixed ? '整张图 · 可以拖金框' : '整张图';
   $('#stIdleNote').hidden = !names.length;
-  $('#stIdleNote').textContent = names.length ? `${names.join('')}：${tip}。` : '';
+  $('#stIdleNote').textContent = fixed ? '图片和对战画面比例一样，放大后才能拖金框或调左右、上下。'
+    : names.length ? `「${names[0]}」：${tip}。` : '';
 }
 function stDraw() {
   const item = ((S.state && S.state.stages) || {})[String(S.stSid)];
@@ -3078,8 +3102,10 @@ async function stSave() {
   if (!S.stSid) return;
   try { onState(await api('/api/stages', { action: 'update', sid: S.stSid, recipe: stRecipe() })); renderStageEditor(); } catch (err) { fail(err); }
 }
-// 拖金框：指针位置换算成原图坐标，再反推 x/y（0～1）。点在框外时框先跳到指针处（以指针为中心）再跟着拖。
-// 鼠标和触摸都走 pointer 事件；松手时和滑块一样保存一次。
+// 拖金框：指针位置换算成原图坐标，再反推 x/y（0～1）。鼠标点在框外时框先跳到指针处（以指针为中心）再跟着拖。
+// 鼠标和触摸都走 pointer 事件；松手时位置真的变了才保存（和滑块一样）。
+// 复核 2026-12-11：手机上整张图占满一行，手指从图上开始滑多半是想滚动页面。触摸只在金框里按下才拖，
+// 框外不跳框、不拦滚动（画布是 touch-action: pan-y，框里按下时由 stTouchStart 拦住滚动）
 function stPointer(e) {
   const v = S.stView, rc = $('#stFull').getBoundingClientRect();
   return { px: (e.clientX - rc.left - v.ox) / v.s, py: (e.clientY - rc.top - v.oy) / v.s };
@@ -3092,13 +3118,28 @@ function stDragTo(left, top) {
   if (f.freeY) $('#stY').value = cl(top / (v.ih - f.h));
   stOutputs(); stDraw();
 }
+function stInFrame(e) {
+  const v = S.stView;
+  if (!v || !S.stSid) return null;
+  const f = stFrame(v.iw, v.ih, stRecipe()), p = stPointer(e);
+  if (!f.freeX && !f.freeY) return null;            // 两个方向都没余量：拖了也不会动，不当成拖动
+  return { f, p, inside: p.px >= f.left && p.px <= f.left + f.w && p.py >= f.top && p.py <= f.top + f.h };
+}
+function stTouchStart(e) {
+  const t = e.touches && e.touches[0];
+  const h = t && e.touches.length === 1 && stInFrame(t);
+  if (h && h.inside) e.preventDefault();             // 只有按在金框里才不让页面滚动
+}
 function stDragStart(e) {
   if (!S.stView || !S.stSid || e.button > 0 || S.stDrag) return;
-  const v = S.stView, f = stFrame(v.iw, v.ih, stRecipe()), p = stPointer(e);
-  const inside = p.px >= f.left && p.px <= f.left + f.w && p.py >= f.top && p.py <= f.top + f.h;
+  const h = stInFrame(e);
+  if (!h) return;
+  const { f, p, inside } = h;
+  if (!inside && e.pointerType === 'touch') return;  // 触摸在框外：留给页面滚动，不跳框
   let left = f.left, top = f.top;
   if (!inside) { left = p.px - f.w / 2; top = p.py - f.h / 2; }
-  S.stDrag = { id: e.pointerId, gx: p.px - left, gy: p.py - top, moved: !inside };
+  // x0/y0：按下时的位置，松手时和它比，没变（比如点在图片外的黑边上）就不保存
+  S.stDrag = { id: e.pointerId, gx: p.px - left, gy: p.py - top, x0: $('#stX').value, y0: $('#stY').value };
   e.preventDefault();
   // preventDefault 会让焦点留在之前点过的滑块上，保存后滑块就不跟着刷新成已保存的值；先让它失焦
   const ae = document.activeElement;
@@ -3111,7 +3152,6 @@ function stDragMove(e) {
   const d = S.stDrag;
   if (!d || d.id !== e.pointerId || !S.stView) return;
   const p = stPointer(e);
-  d.moved = true;
   stDragTo(p.px - d.gx, p.py - d.gy);
 }
 function stDragEnd(e) {
@@ -3119,7 +3159,7 @@ function stDragEnd(e) {
   if (!d || d.id !== e.pointerId) return;
   S.stDrag = null;
   e.currentTarget.classList.remove('is-drag');
-  if (d.moved) stSave();
+  if ($('#stX').value !== d.x0 || $('#stY').value !== d.y0) stSave();
 }
 function renderStageEditor() {
   const s = (S.stageList || []).find((x) => x.id === S.stSid);
@@ -3179,6 +3219,7 @@ function bindStages() {
     $(id).addEventListener('change', stSave);
   }
   const fv = $('#stFull');
+  fv.addEventListener('touchstart', stTouchStart, { passive: false });
   fv.addEventListener('pointerdown', stDragStart);
   fv.addEventListener('pointermove', stDragMove);
   fv.addEventListener('pointerup', stDragEnd);

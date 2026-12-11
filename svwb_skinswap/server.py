@@ -150,12 +150,11 @@ def note_known_dir(path, data_dir, game='', key=''):
                  if not (os.path.normcase(os.path.abspath(x['dir'])) == nd and x.get('key', '') == key)]
         items.insert(0, {'dir': os.path.abspath(data_dir), 'game': game, 'key': key, 'time': int(time.time())})
         parent = os.path.dirname(path) or '.'
-        if not os.path.isdir(parent):
-            # 2026-12-11 复核：便携版（数据在 exe 旁的 data 里）别为了这个记录去新建 %LOCALAPPDATA%\SVWBSkinSwap，
-            # 不在当前数据目录以外凭空留下文件夹；那个文件夹已经有了（用过安装版）才写，两边照样能互相看到
-            if os.path.normcase(os.path.abspath(parent)) != os.path.normcase(os.path.abspath(data_dir)):
-                return
-            os.makedirs(parent, exist_ok=True)
+        # 2026-12-11 复核：%LOCALAPPDATA%\SVWBSkinSwap 不存在时也要建（只放这一个 known_dirs.json）。
+        # 之前便携版遇到它不存在就不记，结果先用便携版、后来把 exe 换到别处（用 %LOCALAPPDATA%）的人，
+        # 新位置找不到原来 exe 旁的 data，自己做的替换又被当成「可能是别的 Mod」。
+        # 建了这个文件夹也不影响便携版：pick_data_dir 仍然优先用 exe 旁已有的 data
+        os.makedirs(parent, exist_ok=True)
         tmp = path + f'.{os.getpid()}.tmp'
         with open(tmp, 'w', encoding='utf-8') as fp:
             json.dump(items[:30], fp, ensure_ascii=False, indent=1)
@@ -865,16 +864,29 @@ class Backend:
                     changed = True
             if changed:
                 self.skins_ver += 1
-                self._bump_thumbs()
+            # 2026-12-11 复核：缩略图版本号只在标记相对「上次记下的」真的变了才加一。
+            # 每次载入列表 sw.catalogue() 都是新建的、不带标记，拿它比会次次算作有变化，
+            # 启动、导入、换目录都让全部缩略图地址作废、多写一次配置。上次的标记存进配置，重开工具也能比
+            now = {'dir': getattr(sw, 'persist', ''), 'mod': sorted(mod_ids), 'ew': sorted(ew_ids)}
+            last = self.cfg.get('thumb_flags')
+            if last != now:
+                if isinstance(last, dict) and last.get('dir') == now['dir']:
+                    self._bump_thumbs()               # 同一个游戏目录里标记变了（比如换了一个 Mod）：换地址别用旧缓存
+                self.cfg['thumb_flags'] = now
+                try:
+                    self._save_cfg()
+                except OSError:
+                    pass
         if info and info['elsewhere']:
             e = info['elsewhere']
             who = '、'.join(e['skins'][:12]) + ('…' if len(e['skins']) > 12 else '')
-            self.log(f'有 {e["n"]} 个游戏文件是本工具在「{e["dir"]}」里做的替换（当前数据目录里没有记录）'
+            # 2026-12-11 复核：说法和横幅统一成「之前替换的（记录在「dir」）」
+            self.log(f'有 {e["n"]} 个游戏文件是本工具之前替换的（记录在「{e["dir"]}」，当前数据目录里没有）'
                      + (f'，涉及主战者：{who}' if who else '') + ('，包括游戏主数据' if e['master'] else '')
                      + '。点顶部的「导入之前的替换记录」后就能照常还原和替换。', 'warn')
         if info and other:
             who = '、'.join(info['skins'][:12]) + ('…' if len(info['skins']) > 12 else '')
-            self.log(f'有 {len(other)} 个游戏文件被改过、但这份工具数据里没有替换记录（可能是别的 Mod，也可能是本工具在别的文件夹里做的替换）'
+            self.log(f'有 {len(other)} 个游戏文件被改过、但工具里没有替换记录（可能是别的 Mod）'
                      + (f'，涉及主战者：{who}' if who else '')
                      + ('，游戏主数据也被改过' if master else '') + '。列表和替换按改过的版本来（卡片上标了「Mod」）；'
                      '想换回原版可以点顶部的「一键还原原版」，从官方资源服务器下载原版覆盖这些文件。', 'warn')
@@ -902,11 +914,13 @@ class Backend:
                 summary = '那份替换记录已经导入过了，不用再导入'
             else:
                 summary = '那份替换记录里的文件已经不在游戏里了（被游戏更新或还原过），没有可导入的'
-            # 2026-12-11 复核：游戏代码补丁（异画、暗金框等）的记录也按文件合并过来，「全部还原」才能一起撤掉；说清合并了几条
+            # 2026-12-11 复核：游戏代码补丁（异画、暗金框等）的记录也按文件合并过来，「全部还原」才能一起撤掉；说清合并了几条。
+            # 不用「接过来」「那份工具」这类说法：很多人是同一个 exe 换了数据目录，要点明是数据在哪个文件夹的那个工具
             if hm:
-                summary += f'；游戏代码补丁的记录接过来 {hm} 条'
+                summary += f'；另外导入了 {hm} 条游戏代码补丁记录'
             if hs:
-                summary += f'；另有 {hs} 条代码补丁记录和当前记录是同一个文件，没有接，要彻底恢复原版请用那份工具点「全部还原」'
+                summary += (f'；有 {hs} 条代码补丁记录和现在的记录冲突，没有导入；要完全恢复原版，'
+                            f'用数据在「{ew["dir"]}」的那个工具（便携版/安装版）点「全部还原」')
             self.log(summary, 'ok' if n or info.get('already') else 'warn')
             if n:
                 self._bump_thumbs()                    # 这些皮肤的缩略图要换成原版：换个地址，别用浏览器缓存里替换后的旧图
@@ -925,11 +939,19 @@ class Backend:
             raise ApiError('提示是上一个游戏目录的，请等这个目录检查完再点')
 
         def fn():
-            done, fail = sw.restore_foreign(progress=self._progress)
+            # 2026-12-11 复核：本工具之前替换的文件（记录在别的数据目录、可以导入的那部分）不在这里覆盖，
+            # 只还原真正没有记录的。原来按 foreign_scan 的全部结果还原，横幅上「另有 N 个可能是别的 Mod」旁边的按钮
+            # 会把之前替换的也一起覆盖掉，用户顺手点两下自己的替换就没了
+            found = sw.foreign_scan()
+            ew = self._elsewhere(sw, found)
+            mine = set(ew['hs']) if ew else set()
+            done, fail = sw.restore_foreign([x for x in found if x[0] not in mine], progress=self._progress)
             left = sw.foreign_scan()
             self._set_foreign(left, sw=sw)
             self._bump_thumbs()                        # 还原成原版后缩略图变了：换个地址，别用浏览器缓存的 Mod 版旧图
             summary = f'已把 {done} 个没有替换记录的文件还原成官方原版'
+            if mine:
+                summary += f'；本工具之前替换的 {len(mine)} 个文件没动，导入替换记录后可以照常还原'
             if fail:
                 summary += f'，{len(fail)} 个没能下载到原版（检查网络后再试）'
             self.log(summary, 'ok' if not fail else 'warn')
@@ -3437,7 +3459,8 @@ class Backend:
         self.log(summary, 'error')
         with self.lock:
             self.result_seq += 1
-            self.result = {'seq': self.result_seq, 'kind': p['kind'], 'ok': False, 'summary': summary,
+            # auto：界面据此让红色提示一直留着、点一下才关（用户多半没盯着工具，9 秒自动消失就错过了）
+            self.result = {'seq': self.result_seq, 'kind': p['kind'], 'ok': False, 'summary': summary, 'auto': True,
                            'time': time.time()}
 
     def _needs_update(self, swaps):

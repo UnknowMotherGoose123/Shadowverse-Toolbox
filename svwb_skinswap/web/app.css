@@ -1095,9 +1095,11 @@ img { user-select: none; -webkit-user-drag: none; }
 .st-box { position: relative; width: 100%; min-width: 0; aspect-ratio: 740 / 416; border-radius: 8px; border: 1px solid var(--line2); background: rgba(0, 0, 0, .3); overflow: hidden; display: grid; place-items: center; }
 .st-box img, .st-box canvas { width: 100%; height: 100%; object-fit: cover; display: block; }
 .st-box span { position: absolute; left: 4px; top: 3px; z-index: 2; font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(0, 0, 0, .65); color: #fff; pointer-events: none; max-width: calc(100% - 8px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* 整张图上拖金框换位置：触摸时不让页面跟着滚动 */
-.st-box-full canvas { cursor: grab; touch-action: none; }
+/* 整张图上拖金框换位置。复核 2026-12-11：原来整块 touch-action: none，手机上从这张图开始滑页面滚不动、金框反倒跟着走。
+   改成 pan-y 保留上下滚动，只在金框里按下时由脚本拦住（stTouchStart）；两个方向都没余量时（is-fixed）不显示抓手 */
+.st-box-full canvas { cursor: grab; touch-action: pan-y; }
 .st-box-full canvas.is-drag { cursor: grabbing; }
+.st-box-full canvas.is-fixed { cursor: default; }
 .st-box em { font-style: normal; font-size: 12px; color: var(--text3); }
 .st-acts { margin: 10px 0 6px; display: flex; gap: 8px; }
 .st-sliders { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 16px; }
@@ -1108,6 +1110,13 @@ img { user-select: none; -webkit-user-drag: none; }
 /* 某个方向图片已经铺满、没有可移动的余量：滑块变灰提示（仍可拖、照常保存，不用 disabled） */
 .st-sliders label.is-idle input[type=range], .st-sliders label.is-idle output { opacity: .4; }
 .st-idle-note { margin: 4px 0 0; font-size: 11.5px; color: var(--text3); }
+/* 复核 2026-12-11 手机（360～412 宽）：三块排成一列要五百多像素高，滑块在最下面，拖滑块时金框早滚出屏幕了。
+   「整张图」放第一、占满一行，「原背景」「对战时的画面」两块并排放在下面，滑块离金框近；按钮按手机的 36px 来 */
+@media (max-width: 720px) {
+  .st-compare { grid-template-columns: 1fr 1fr; }
+  .st-box-full { grid-column: 1 / -1; order: -1; }
+  .st-acts .btn, #stPanel .cc-head .btn { min-height: 36px; }
+}
 .stage-grid, .pane .home-grid.stage-grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); flex: none; min-height: 120px; max-height: 32vh; margin-bottom: 10px; }
 .stage-grid .home-tile img { aspect-ratio: 544 / 192; min-height: 0; object-fit: cover; }
 .cc-imgbox { position: relative; width: 88px; height: 88px; border-radius: 8px; border: 1px solid var(--line2); background: rgba(0, 0, 0, .3); overflow: hidden; display: grid; place-items: center; flex: none; }

@@ -174,7 +174,7 @@
     <svg class="ico"><use href="#i-warn"/></svg>
     <span id="foreignText"></span>
     <button class="btn btn-sm btn-gold" id="btnImportElsewhere" type="button" hidden title="把之前的替换记录和原版备份复制过来，之后这些文件可以照常还原和替换">导入之前的替换记录</button>
-    <button class="btn btn-sm btn-gold" id="btnRestoreForeign" type="button" title="从官方服务器下载原版，覆盖这些没有替换记录的文件（本工具在别的文件夹里做的替换也会被覆盖）。有记录的替换不在这里还原，那些用「全部还原」">一键还原原版</button>
+    <button class="btn btn-sm btn-gold" id="btnRestoreForeign" type="button" title="从官方服务器下载原版，覆盖没有替换记录的文件。之前替换的（记录在别的文件夹、找得到的）不动，导入记录后用「全部还原」">一键还原原版</button>
     <button class="icon-btn banner-x" id="bannerForeignX" type="button" aria-label="收起提示" title="收起：内容不变就不再弹出，顶栏留个小标记，点它能再打开"><svg class="ico"><use href="#i-close"/></svg></button>
   </div>
   <div class="banner banner-warn" id="bannerHealth" hidden>
@@ -954,7 +954,7 @@
           </div>
           <div class="st-compare">
             <div class="st-box"><span>原背景</span><img id="stOrig" alt=""></div>
-            <div class="st-box st-box-full" id="stFullBox"><span>整张图 · 可以拖金框</span><canvas id="stFull" hidden></canvas><em id="stFullHint">还没导入图片</em></div>
+            <div class="st-box st-box-full" id="stFullBox"><span id="stFullTag">整张图</span><canvas id="stFull" hidden></canvas><em id="stFullHint">还没导入图片</em></div>
             <div class="st-box st-box-new" id="stNewBox"><span>对战时的画面</span><canvas id="stCanvas" hidden></canvas><em id="stHint">还没导入图片</em></div>
           </div>
           <div class="st-acts">
