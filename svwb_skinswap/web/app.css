@@ -1017,6 +1017,8 @@ img { user-select: none; -webkit-user-drag: none; }
 }
 
 /* 卡牌改名 */
+/* 2026-12-11 手机 375 宽核对：列表借用 .style-list 的网格，列宽按输入框的自然宽度算成 444px，右边的输入框被截掉、要横着滑。改成一列、不超过容器宽 */
+#nameList { grid-template-columns: minmax(0, 1fr); }
 .name-row {
   display: flex; align-items: center; gap: 12px; padding: 6px 10px;
   border-bottom: 1px solid var(--line, rgba(255, 255, 255, .06));
