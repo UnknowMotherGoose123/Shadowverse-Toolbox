@@ -253,67 +253,6 @@
       <div class="settings-scroll">
         <h2 class="settings-title">设置</h2>
 
-        <div class="set-card">
-          <h3><svg class="ico"><use href="#i-refresh"/></svg>更新</h3>
-          <div class="set-row">
-            <div class="set-text"><b>导入更新包</b><small>选一个作者发的更新包（Shadowverse-Toolbox-v…-patch-r….zip）直接安装，装好后工具自动重开。电脑上也可以把它直接拖进工具窗口</small></div>
-            <button class="btn btn-sm btn-ghost" id="btnPatchFileSet" type="button"><svg class="ico"><use href="#i-folder"/></svg>选择更新包…</button>
-          </div>
-        </div>
-
-        <div class="set-card">
-          <h3><svg class="ico"><use href="#i-palette"/></svg>外观</h3>
-          <div class="set-row">
-            <div class="set-text"><b>主题</b><small>夜间是原来的深色界面；日间是白色界面</small></div>
-            <div class="seg" id="themeSeg" role="group" aria-label="主题">
-              <button type="button" data-theme="dark"><svg class="ico"><use href="#i-moon"/></svg>夜间</button>
-              <button type="button" data-theme="light"><svg class="ico"><use href="#i-sun"/></svg>日间</button>
-            </div>
-          </div>
-          <div class="set-row">
-            <div class="set-text"><b>主题颜色</b><small>选项卡、按钮、开关和「换成」那一侧用这个颜色</small></div>
-            <div class="swatches" id="accentSwatches">
-              <label class="swatch swatch-custom" title="自定义颜色"><input type="color" id="accentCustom" value="#e9b949"><span>自定义</span></label>
-            </div>
-          </div>
-          <div class="set-row">
-            <div class="set-text"><b>背景图片</b><small id="bgNote">选一张自己的图片作为整个窗口的背景（JPG / PNG / WebP / GIF，30 MB 以内）</small></div>
-            <div class="bg-acts">
-              <button class="btn btn-sm btn-ghost" id="bgPick" type="button">选择图片…</button>
-              <button class="btn btn-sm btn-danger-ghost" id="bgClear" type="button" hidden>移除</button>
-              <input type="file" id="bgFile" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden>
-            </div>
-          </div>
-          <div class="set-row" id="bgAlphaRow">
-            <div class="set-text"><b>背景透明度</b><small>数值越大，背景图片越淡；越小越清楚</small></div>
-            <div class="bg-alpha">
-              <input type="range" id="bgAlpha" min="0" max="95" step="1" value="60">
-              <span id="bgAlphaVal">60%</span>
-            </div>
-          </div>
-          <div class="set-row" id="glassSideRow">
-            <div class="set-text"><b>菜单透明度</b><small>左侧菜单和顶栏透出背景图片：数值越大越透明，0% 就是不透明</small></div>
-            <div class="bg-alpha">
-              <input type="range" data-glass="side" min="0" max="90" step="1" value="40">
-              <span>40%</span>
-            </div>
-          </div>
-          <div class="set-row" id="glassPickRow">
-            <div class="set-text"><b>选择卡透明度</b><small>页面上方「① 我装备的 → ② 换成」那一块</small></div>
-            <div class="bg-alpha">
-              <input type="range" data-glass="pick" min="0" max="90" step="1" value="40">
-              <span>40%</span>
-            </div>
-          </div>
-          <div class="set-row" id="glassRpRow">
-            <div class="set-text"><b>右栏透明度</b><small>右边「替换方案」和「一键替换」那一栏</small></div>
-            <div class="bg-alpha">
-              <input type="range" data-glass="rp" min="0" max="90" step="1" value="40">
-              <span>40%</span>
-            </div>
-          </div>
-        </div>
-
         <div class="set-card" id="setGame">
           <h3><svg class="ico"><use href="#i-game"/></svg>游戏</h3>
           <div class="set-row" id="fpsRow">
@@ -355,6 +294,73 @@
             <button class="btn btn-ghost btn-sm" id="profImport" type="button">从文件导入配置…</button>
             <input type="file" id="profFile" accept=".json,.svconfig,application/json" hidden>
             <span class="prof-hint">导出的配置文件可以发给别人，或者换电脑时导入。</span>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <h3><svg class="ico"><use href="#i-refresh"/></svg>更新</h3>
+          <div class="set-row">
+            <div class="set-text"><b>导入更新包</b><small>选一个作者发的更新包（Shadowverse-Toolbox-v…-patch-r….zip）直接安装，装好后工具自动重开。电脑上也可以把它直接拖进工具窗口</small></div>
+            <button class="btn btn-sm btn-ghost" id="btnPatchFileSet" type="button"><svg class="ico"><use href="#i-folder"/></svg>选择更新包…</button>
+          </div>
+        </div>
+
+        <!-- 外观默认收成一行摘要（2026-12-11）：主题、颜色、背景图设一次就很少再动，放在最前面占半屏，
+             真正影响使用的 120 帧、配置方案反而要往下翻。展开/收起记在 localStorage（svwb.lookOpen） -->
+        <div class="set-card set-look" id="setLook">
+          <h3 class="set-fold-h"><button class="set-fold" id="lookFold" type="button" aria-expanded="false" aria-controls="lookBody">
+            <svg class="ico"><use href="#i-palette"/></svg><span class="set-fold-t">外观</span><span class="set-fold-sum" id="lookSum"></span><span class="set-fold-act" id="lookFoldAct">展开</span>
+          </button></h3>
+          <div class="set-fold-body" id="lookBody" hidden>
+            <div class="set-row">
+              <div class="set-text"><b>主题</b><small>夜间是原来的深色界面；日间是白色界面</small></div>
+              <div class="seg" id="themeSeg" role="group" aria-label="主题">
+                <button type="button" data-theme="dark"><svg class="ico"><use href="#i-moon"/></svg>夜间</button>
+                <button type="button" data-theme="light"><svg class="ico"><use href="#i-sun"/></svg>日间</button>
+              </div>
+            </div>
+            <div class="set-row">
+              <div class="set-text"><b>主题颜色</b><small>选项卡、按钮、开关和「换成」那一侧用这个颜色</small></div>
+              <div class="swatches" id="accentSwatches">
+                <label class="swatch swatch-custom" title="自定义颜色"><input type="color" id="accentCustom" value="#e9b949"><span>自定义</span></label>
+              </div>
+            </div>
+            <div class="set-row">
+              <div class="set-text"><b>背景图片</b><small id="bgNote">选一张自己的图片作为整个窗口的背景（JPG / PNG / WebP / GIF，30 MB 以内）</small></div>
+              <div class="bg-acts">
+                <button class="btn btn-sm btn-ghost" id="bgPick" type="button">选择图片…</button>
+                <button class="btn btn-sm btn-danger-ghost" id="bgClear" type="button" hidden>移除</button>
+                <input type="file" id="bgFile" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden>
+              </div>
+            </div>
+            <div class="set-row" id="bgAlphaRow">
+              <div class="set-text"><b>背景透明度</b><small>数值越大，背景图片越淡；越小越清楚</small></div>
+              <div class="bg-alpha">
+                <input type="range" id="bgAlpha" min="0" max="95" step="1" value="60">
+                <span id="bgAlphaVal">60%</span>
+              </div>
+            </div>
+            <div class="set-row" id="glassSideRow">
+              <div class="set-text"><b>菜单透明度</b><small>左侧菜单和顶栏透出背景图片：数值越大越透明，0% 就是不透明</small></div>
+              <div class="bg-alpha">
+                <input type="range" data-glass="side" min="0" max="90" step="1" value="40">
+                <span>40%</span>
+              </div>
+            </div>
+            <div class="set-row" id="glassPickRow">
+              <div class="set-text"><b>选择卡透明度</b><small>页面上方「① 我装备的 → ② 换成」那一块</small></div>
+              <div class="bg-alpha">
+                <input type="range" data-glass="pick" min="0" max="90" step="1" value="40">
+                <span>40%</span>
+              </div>
+            </div>
+            <div class="set-row" id="glassRpRow">
+              <div class="set-text"><b>右栏透明度</b><small>右边「替换方案」和「一键替换」那一栏</small></div>
+              <div class="bg-alpha">
+                <input type="range" data-glass="rp" min="0" max="90" step="1" value="40">
+                <span>40%</span>
+              </div>
+            </div>
           </div>
         </div>
 

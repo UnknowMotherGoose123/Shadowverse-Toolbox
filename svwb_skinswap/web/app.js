@@ -1890,6 +1890,35 @@ function applyUI(ui) {
   S.ui = { theme, accent: acc, bg: ui.bg || 0, bgAlpha: alpha, glassA };
   try { localStorage.setItem('svwb.ui', JSON.stringify(S.ui)); } catch (e) { /* 忽略 */ }
   if (!$('#pane-settings').hidden) renderSwatches();
+  renderLookSum();
+}
+/* 设置页「外观」默认收成一行摘要（2026-12-11）：主题、颜色、背景图一般设一次就不动了，
+   以前它排在设置页最前面、展开占大半屏，120 帧、配置方案这些常用的反而要往下翻。
+   收起时显示「夜间 · 暗金 · 无背景图」这样的摘要；展开状态记在 localStorage，下次打开照旧 */
+const LOOK_STORE = 'svwb.lookOpen';
+function renderLookSum() {
+  const el = $('#lookSum');
+  if (!el) return;
+  const ui = S.ui || { theme: 'dark', accent: DEFAULT_ACCENT };
+  const known = ACCENTS.find(([hex]) => hex === ui.accent);
+  const color = known ? known[1].replace(/（.*?）/g, '') : '自定义颜色';
+  el.textContent = [ui.theme === 'light' ? '日间' : '夜间', color, ui.bg ? '有背景图' : '无背景图'].join(' · ');
+}
+function setLookOpen(open, save) {
+  const body = $('#lookBody');
+  if (!body) return;
+  body.hidden = !open;
+  $('#setLook').classList.toggle('open', open);
+  $('#lookFold').setAttribute('aria-expanded', String(open));
+  $('#lookFoldAct').textContent = open ? '收起' : '展开';
+  if (save) { try { localStorage.setItem(LOOK_STORE, open ? '1' : '0'); } catch (e) { /* 忽略 */ } }
+}
+function initLookFold() {
+  let open = false;
+  try { open = localStorage.getItem(LOOK_STORE) === '1'; } catch (e) { /* 忽略 */ }
+  setLookOpen(open, false);
+  renderLookSum();
+  $('#lookFold').addEventListener('click', () => setLookOpen($('#lookBody').hidden, true));
 }
 function renderSwatches() {
   const ui = S.ui || { theme: 'dark', accent: DEFAULT_ACCENT };
@@ -3283,14 +3312,122 @@ function renderWhatsNew(st) {
       d.textContent = String(n.published).slice(0, 10);
       h.appendChild(d);
     }
-    const pre = document.createElement('pre');
-    pre.className = 'upd-notes';
-    pre.textContent = n.notes;
-    item.append(h, pre);
+    item.appendChild(h);
+    const parsed = parseReleaseNotes(n.notes);
+    if (parsed) {
+      if (parsed.summary) {
+        const p = document.createElement('p');
+        p.className = 'news-sum';
+        p.textContent = parsed.summary;
+        item.appendChild(p);
+      }
+      for (const b of parsed.blocks) item.appendChild(b.items ? newsSection(b) : newsPara(b.text));
+    } else {
+      // 认不出格式（比如以后换了写法）：照旧整段原文显示，内容一个字不丢
+      const pre = document.createElement('pre');
+      pre.className = 'upd-notes';
+      pre.textContent = n.notes;
+      item.appendChild(pre);
+    }
     list.appendChild(item);
   }
+  list.scrollTop = 0;
   $('#newsOverlay').hidden = false;
   $('#newsOk').focus();
+}
+/* 更新公告按节显示（2026-12-11）：以前把发版说明原文整段贴出来，第一行还把「v2.5.4：……」又重复一遍版本号，
+   跨好几个版本升级时一屏全是字。发版说明（就是发版提交的说明，见 tools/release_notes.py）的写法是：
+     第一行「v2.5.4：一句话概括」，空一行；
+     然后若干节：一行节名（「修复」「手机版」，旧版本带全角冒号「改名：」），下面是「- 」开头的条目；
+     节外也可能有一句单独的话（比如「打开工具后会提示重新替换一次」）。
+   拆成 { summary, blocks: [{ name, items: [] } 或 { text }] }；一节都拆不出来就返回 null，调用方退回原文显示。
+   条目折行（缩进的续行）接到上一条后面；节名下面没有条目的单独一行当作普通一句话，不会丢 */
+const NEWS_SHOW = 3;        // 每节默认显示几条，多的折起来
+function parseReleaseNotes(text) {
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n').map((x) => x.replace(/\s+$/, ''));
+  const isItem = (x) => /^\s*[-*•·]\s+/.test(x);
+  const itemText = (x) => x.replace(/^\s*[-*•·]\s+/, '').trim();
+  let i = 0;
+  while (i < lines.length && !lines[i].trim()) i++;
+  let summary = '';
+  if (i < lines.length && !isItem(lines[i])) {
+    const m = lines[i].trim().match(/^v?\d+(?:\.\d+)+\s*[：:]\s*(.*)$/i);
+    let j = i + 1;
+    while (j < lines.length && !lines[j].trim()) j++;
+    // 第一行是「v版本号：概括」，或者是后面空一行、且不是节名（下面不直接跟条目）的一句话，才当概括
+    if (m) { summary = m[1].trim(); i++; } else if (j > i + 1 && !(j < lines.length && isItem(lines[j]))) { summary = lines[i].trim(); i++; }
+  }
+  const blocks = [];
+  let sec = null;                 // 当前这一节
+  let last = -1;                  // 当前这一节最后一条的下标（续行接到它后面）
+  for (; i < lines.length; i++) {
+    const raw = lines[i];
+    if (!raw.trim()) { last = -1; continue; }
+    if (isItem(raw)) {
+      if (!sec) { sec = { name: '', items: [] }; blocks.push(sec); }
+      sec.items.push(itemText(raw));
+      last = sec.items.length - 1;
+      continue;
+    }
+    if (/^\s+/.test(raw) && sec && last >= 0) {      // 缩进的续行
+      const add = raw.trim();
+      sec.items[last] += (/\w$/.test(sec.items[last]) && /^\w/.test(add) ? ' ' : '') + add;
+      continue;
+    }
+    // 不是条目：下一个非空行是条目 → 节名；否则是一句单独的话
+    let j = i + 1;
+    while (j < lines.length && !lines[j].trim()) j++;
+    if (j < lines.length && isItem(lines[j])) {
+      sec = { name: raw.trim().replace(/^#+\s*/, '').replace(/^\*\*(.*)\*\*$/, '$1').replace(/\s*[：:]$/, ''), items: [] };
+      blocks.push(sec);
+    } else {
+      sec = null;
+      blocks.push({ text: raw.trim() });
+    }
+    last = -1;
+  }
+  if (!blocks.some((b) => b.items && b.items.length)) return null;
+  return { summary, blocks };
+}
+function newsSection(b) {
+  const box = document.createElement('div');
+  box.className = 'news-sec';
+  if (b.name) {
+    const h = document.createElement('h4');
+    h.textContent = b.name;
+    box.appendChild(h);
+  }
+  const ul = document.createElement('ul');
+  b.items.forEach((t, k) => {
+    const li = document.createElement('li');
+    li.textContent = t;
+    if (k >= NEWS_SHOW) li.hidden = true;
+    ul.appendChild(li);
+  });
+  box.appendChild(ul);
+  if (b.items.length > NEWS_SHOW) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'news-more';
+    const label = () => { more.textContent = box.classList.contains('open') ? '收起' : `展开全部 ${b.items.length} 条`; };
+    label();
+    more.addEventListener('click', () => {
+      const open = !box.classList.contains('open');
+      box.classList.toggle('open', open);
+      ul.querySelectorAll('li').forEach((li, k) => { li.hidden = !open && k >= NEWS_SHOW; });
+      more.setAttribute('aria-expanded', String(open));
+      label();
+    });
+    more.setAttribute('aria-expanded', 'false');
+    box.appendChild(more);
+  }
+  return box;
+}
+function newsPara(text) {
+  const p = document.createElement('p');
+  p.className = 'news-note';
+  p.textContent = text;
+  return p;
 }
 async function closeWhatsNew() {
   $('#newsOverlay').hidden = true;
@@ -4318,6 +4455,7 @@ function bind() {
 loadPrefs();
 mountPanes();
 initIntros();
+initLookFold();
 phoneLayout();
 bind();
 $('#app').dataset.mstep = 'pick';
