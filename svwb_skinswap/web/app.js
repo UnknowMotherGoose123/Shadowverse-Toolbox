@@ -244,7 +244,7 @@ function renderBanners(st) {
     const who = fo.skins.slice(0, 6).join('、') + (fo.skins.length > 6 ? ` 等 ${fo.skins.length} 位主战者` : '');
     $('#foreignText').textContent = `检测到 ${fo.n} 个游戏文件被别的 Mod 改过（不是本工具改的）`
       + (who ? `：${who}` : '') + (fo.master ? (who ? '，以及游戏主数据' : '：游戏主数据') : '')
-      + '。列表和替换都按 Mod 的版本来（卡片上标了「Mod」）；想换回原版可以点「一键还原原版」，从官方资源服务器下载原版写回游戏。';
+      + '。列表和替换都按 Mod 的版本来（卡片上标了「Mod」）；想换回原版可以点「一键还原原版」，从官方资源服务器下载原版写回游戏（本工具自己的替换不受影响，撤销那些用「全部还原」）。';
     $('#btnRestoreForeign').disabled = !!run || !!st.task;
   }
   const h = st.health;
@@ -441,8 +441,8 @@ function setActive(slot) {
   p.classList.toggle('b', slot === 'b');
   const a = S.a && S.byId.get(S.a);
   $('#pickingText').textContent = slot === 'a'
-    ? '第 1 步：点选你拥有的皮肤（游戏里装备的那个）'
-    : `第 2 步：点选想显示成的皮肤${a ? ` · 「${wbName(a.id)}」将显示为它` : ''}`;
+    ? '第 1 步：点选「我装备的」皮肤（游戏里正在用的那个）'
+    : `第 2 步：点选「换成」的皮肤${a ? ` · 「${wbName(a.id)}」将显示为它` : ''}`;
   renderGrid();
   renderPicker();
 }
@@ -872,7 +872,7 @@ function renderPreview() {
   btn.innerHTML = none ? '<svg class="ico"><use href="#i-close"/></svg>至少选一个要替换的部分'
     : same ? '<svg class="ico"><use href="#i-check"/></svg>已在方案中'
       : exists ? '<svg class="ico"><use href="#i-swap"/></svg>更新方案中的这一组'
-        : '<svg class="ico"><use href="#i-plus"/></svg>加入替换方案';
+        : '<svg class="ico"><use href="#i-plus"/></svg>加入方案';
   btn.disabled = same || none;
   renderPicker();
 }
@@ -913,8 +913,8 @@ function addToPlan() {
   if (parts) item.parts = [...parts].sort();
   const plan = S.state.plan.filter((x) => x.target !== p.target).concat([item]);
   const note = parts ? `（${partsSummary(parts)}）` : '';
-  savePlan(plan, ['已加入替换方案', `「${wbName(p.target)}」将显示为「${wbName(p.source)}」${note}。`
-    + (isPhone() ? '点顶部的「应用」生效。' : '点「一键替换」生效。')]).then(() => {
+  savePlan(plan, ['已加入方案', `「${wbName(p.target)}」将显示为「${wbName(p.source)}」${note}。`
+    + (isPhone() ? '点底部的「一键替换」生效。' : '点「一键替换」生效。')]).then(() => {
     renderPreview();
     if (isPhone()) {
       // 手机：留在确认页看方案；两侧清空，点「再选一组」回第 1 页
@@ -1002,7 +1002,8 @@ function renderActions(st) {
     + (st.homeApplied || []).length + (st.cardFacesApplied || []).length + Object.keys(st.customCardsApplied || {}).length + (st.modApplied || []).length + classicApplied(st).length;
   let label = '一键替换', disabled = blocked;
   if (!planN && !appliedN) { disabled = true; btn.title = '先在上方选好两侧皮肤并加入方案'; }
-  else if (!planN && appliedN) { label = '应用（撤销全部替换）'; btn.title = ''; }
+  // 2026-12-11 统一用词：主操作只叫「一键替换」，方案清空后点它是把游戏里生效的替换撤掉（原来这里写「应用」）
+  else if (!planN && appliedN) { label = '一键替换（撤销全部替换）'; btn.title = ''; }
   else if (st.dirty) { label = '一键替换'; btn.title = ''; }
   else if (st.health && st.health.need) { label = '重新替换'; btn.title = st.health.reason; }
   else { label = '已生效 · 重新替换'; btn.title = '替换已生效；游戏更新后也可以点这里重新替换'; }
@@ -1045,8 +1046,9 @@ function renderMbar(st) {
   else if (st.dirty) state.innerHTML = '<span class="wait">有未应用的修改</span>';
   else state.innerHTML = '<span class="on">已生效</span>';
   $('#mbarApply').disabled = btn.disabled;
-  $('#mbarApplyText').textContent = !parts.length && btn.disabled ? '应用'
-    : st.dirty ? '应用' : (st.health && st.health.need ? '重新替换' : '重新应用');
+  // 2026-12-11 统一用词：主操作电脑、手机都叫「一键替换」（原来手机叫「应用」，说明里两种叫法混着用）；
+  // 4 个字和以前的「重新替换」「重新应用」一样长，360 像素宽的手机底栏放得下。已生效时「已生效」由左边状态显示
+  $('#mbarApplyText').textContent = (!parts.length && btn.disabled) || st.dirty ? '一键替换' : '重新替换';
 }
 
 /* 手机换皮分三页：'pick'（第 1、2 步，只有列表）/ 'review'（第 3 步确认页，只有这一组、预览和方案）。
@@ -2004,8 +2006,8 @@ function renderSleeveBar(st) {
 function renderSleeve1(st) {
   const pk = st && st.sleeve1;
   $('#sleeve1Text').textContent = pk
-    ? `已导入一代卡背数据包：${pk.count} 个一代卡背（${Math.round(pk.size / 1048576)} MB），可以选在「想显示成」`
-    : '还没有导入一代卡背数据包（.svsleeve 文件）：导入后一代（怀旧服）的卡背也能选在「想显示成」';
+    ? `已导入一代卡背数据包：${pk.count} 个一代卡背（${Math.round(pk.size / 1048576)} MB），可以选在「换成」`
+    : '还没有导入一代卡背数据包（.svsleeve 文件）：导入后一代（怀旧服）的卡背也能选在「换成」';
   $('#sleeve1Import').textContent = pk ? '换一个数据包…' : '导入一代卡背…';
   const c1 = $('#sleeveGen').querySelector('option[value="c1"]');
   c1.textContent = pk ? `只看一代卡背（${pk.count}）` : '只看一代卡背（需先导入数据包）';
@@ -2128,7 +2130,7 @@ async function openClassic() {
     $('#classicPackText').innerHTML = '<b>还没有导入一代主战者数据包</b><ul class="classic-empty">'
       + '<li><b>是什么：</b>.svpack 文件，装着怀旧服（一代）主战者的立绘、动画、语音和台词，工具用它把一代主战者放进二代。</li>'
       + '<li><b>去哪找：</b>由工具作者单独发，不在 GitHub 发布页（文件名类似「影之诗一代主战者数据包-高清-v2.svpack」）；补充包可以叠加导入。</li>'
-      + `<li><b>怎么用：</b>${how} → 选目标皮肤和一代主战者 → 加入方案 → ${IN_APP ? '点顶部的「应用」' : '一键替换'}。</li></ul>`;
+      + `<li><b>怎么用：</b>${how} → 选「我装备的」二代皮肤和一代主战者 → 加入方案 → ${IN_APP ? '点底部的「一键替换」' : '一键替换'}。</li></ul>`;
   }
   $('#classicImport').textContent = pk ? '导入 / 追加数据包…' : '导入数据包…';
   $('#classicImport').title = '可按住 Ctrl 多选，或先导入完整主包再追加补充包（无需重下 2.6G 主包）';
@@ -2869,7 +2871,7 @@ async function importThirdMod(body) {
       if (r.kind === 'sleeve') {
         S.sleeves = null;
         renderModsPane();
-        toast('ok', '卡背 Mod 已导入', '到「卡背」页，把它选在「想显示成」就能用');
+        toast('ok', '卡背 Mod 已导入', '到「卡背」页，把它选在「换成」就能用');
         return;
       }
       S.modPick.b = r.imported;
@@ -3615,7 +3617,7 @@ function bind() {
           S.sleevePick.b = 'mod:' + r.imported;
           if (S.sleevePick.a.length) S.sleevePick.slot = 'b';
           $('#sleeveGen').value = '';
-          toast('ok', '卡背 Mod 已导入', '已经选在「想显示成」，再点「我装备的」卡背、点「加入」');
+          toast('ok', '卡背 Mod 已导入', '已经选在「换成」，再点「我装备的」卡背、点「加入」');
         } else {
           toast('info', '这是主战者 Mod', '已导入，到「第三方 Mod」页里用');
         }
@@ -3649,10 +3651,10 @@ function bind() {
     if (!t || t.disabled) return;
     const pk = S.sleevePick, id = t.dataset.id;
     if (pk.slot === 'a' && (id.startsWith('c1_') || id.startsWith('mod:'))) {
-      // 一代卡背、卡背 Mod 游戏里装备不了，只能当「想显示成」
+      // 一代卡背、卡背 Mod 游戏里装备不了，只能当「换成」
       pk.b = id;
       if (pk.a.length) pk.slot = 'b';
-      toast('info', `${id.startsWith('mod:') ? '卡背 Mod' : '一代卡背'}只能选在「想显示成」`, '「我装备的」要选你在二代里装备的卡背');
+      toast('info', `${id.startsWith('mod:') ? '卡背 Mod' : '一代卡背'}只能选在「换成」`, '「我装备的」要选你在二代里装备的卡背');
     } else if (pk.slot === 'a') pk.a = pk.a.includes(id) ? pk.a.filter((x) => x !== id) : pk.a.concat([id]);
     else pk.b = id;
     const top = $('#sleeveGrid').scrollTop;
@@ -3905,7 +3907,7 @@ function bind() {
     const card = e.target.closest('.mod-card');
     if (card) {
       const m = ((S.state && S.state.mods) || []).find((x) => x.id === card.dataset.modId);
-      if (m && m.kind === 'sleeve') { toast('info', '这是卡背 Mod', '到「卡背」页，把它选在「想显示成」'); return; }
+      if (m && m.kind === 'sleeve') { toast('info', '这是卡背 Mod', '到「卡背」页，把它选在「换成」'); return; }
       S.modPick.b = card.dataset.modId; renderModsPane();
     }
   });
@@ -3921,7 +3923,7 @@ function bind() {
     const plan = ((S.state && S.state.modPlan) || []).filter((p) => p.target !== pk.a).concat([{ target: pk.a, modId: pk.b, parts: null }]);
     try {
       onState(await api('/api/mods/plan', { items: plan }));
-      toast('ok', '已加入替换方案', '点右边的「一键替换」即可写入游戏。');
+      toast('ok', '已加入方案', '点右边的「一键替换」即可写入游戏。');
     } catch (err) { fail(err); }
   });
   $('#modPairs').addEventListener('click', async (e) => {

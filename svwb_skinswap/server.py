@@ -1547,7 +1547,7 @@ class Backend:
             with self.lock:
                 self.sleeve_names = None            # 卡背列表里多了这个 Mod
             self.log(f'已导入卡背 Mod「{mf["name"]}」' + (f'（作者 {mf["author"]}）' if mf.get('author') else '')
-                     + '：到「卡背」页，把它选在「想显示成」就能用', 'ok')
+                     + '：到「卡背」页，把它选在「换成」就能用', 'ok')
             return {'imported': mf['id'], 'kind': 'sleeve', 'assetCount': mf['asset_count'],
                     'unmatchedCount': mf.get('unmatched_count', 0), 'origId': mf.get('orig_id'), 'state': self.state()}
         orig_desc = self._name(mf['orig_id']) if mf.get('orig_id') else '未知'

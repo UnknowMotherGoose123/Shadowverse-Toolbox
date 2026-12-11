@@ -132,13 +132,13 @@
     <button class="side-ver side-patch" id="btnPatchFile" type="button" title="从文件安装更新包：选一个 Shadowverse-Toolbox-v…-patch-r….zip；也可以直接把它拖进工具窗口"><svg class="ico"><use href="#i-folder"/></svg><span class="side-patch-text">从文件安装更新包…</span></button>
   </aside>
   <div class="content">
-  <!-- 手机竖屏：顶部固定显示当前替换方案和「应用」按钮（电脑上不显示） -->
+  <!-- 手机竖屏：固定显示当前替换方案和「一键替换」按钮（电脑上不显示；2026-12-11 起贴在底部导航上面，按钮和电脑版统一叫「一键替换」） -->
   <div class="mbar" id="mbar">
     <div class="mbar-text">
       <b>替换方案</b><span id="mbarState"></span>
       <div class="mbar-plan" id="mbarPlan">还没有替换方案</div>
     </div>
-    <button class="btn btn-gold" id="mbarApply" type="button"><svg class="ico"><use href="#i-bolt"/></svg><span id="mbarApplyText">应用</span></button>
+    <button class="btn btn-gold" id="mbarApply" type="button"><svg class="ico"><use href="#i-bolt"/></svg><span id="mbarApplyText">一键替换</span></button>
   </div>
 
   <!-- ================= 主体 ================= -->
@@ -165,7 +165,7 @@
   <div class="banner banner-warn" id="bannerForeign" hidden>
     <svg class="ico"><use href="#i-warn"/></svg>
     <span id="foreignText"></span>
-    <button class="btn btn-sm btn-gold" id="btnRestoreForeign" type="button">一键还原原版</button>
+    <button class="btn btn-sm btn-gold" id="btnRestoreForeign" type="button" title="从官方资源服务器下载原版，写回被别的 Mod 改过的文件。本工具自己的替换不在这里还原，那些用右下角的「全部还原」">一键还原原版</button>
     <button class="icon-btn banner-x" id="bannerForeignX" type="button" aria-label="先不提示" title="这次先不提示"><svg class="ico"><use href="#i-close"/></svg></button>
   </div>
   <div class="banner banner-warn" id="bannerHealth" hidden>
@@ -216,7 +216,7 @@
       <div class="browser-head">
         <div class="picking" id="pickingHint">
           <span class="picking-dot"></span>
-          <span id="pickingText">点选下面的皮肤，填入「我拥有的皮肤」</span>
+          <span id="pickingText">点选下面的皮肤，填入「我装备的」</span>
         </div>
         <div class="search">
           <svg class="ico"><use href="#i-search"/></svg>
@@ -267,7 +267,7 @@
             </div>
           </div>
           <div class="set-row">
-            <div class="set-text"><b>主题颜色</b><small>选项卡、按钮、开关和「想显示的皮肤」那一侧用这个颜色</small></div>
+            <div class="set-text"><b>主题颜色</b><small>选项卡、按钮、开关和「换成」那一侧用这个颜色</small></div>
             <div class="swatches" id="accentSwatches">
               <label class="swatch swatch-custom" title="自定义颜色"><input type="color" id="accentCustom" value="#e9b949"><span>自定义</span></label>
             </div>
@@ -377,7 +377,7 @@
         <div class="set-card plan-card">
           <h3><svg class="ico"><use href="#i-crown"/></svg>主战者换皮<span class="plan-count" id="planCount"></span></h3>
           <div class="plan-list" id="planList"></div>
-          <div class="plan-empty" id="planEmpty">还没有替换方案。在「主战者换皮」里选好两侧的皮肤后点「加入替换方案」。</div>
+          <div class="plan-empty" id="planEmpty">还没有替换方案。在「主战者换皮」里选好「我装备的」和「换成」两侧的皮肤后点「加入方案」。</div>
         </div>
         <div class="plan-bars">
           <div class="cardart-bar" id="cardArtBar">
@@ -425,7 +425,7 @@
         </div>
         <div class="slots">
           <button class="slot slot-a is-active" id="slotA" type="button" data-slot="a">
-            <span class="slot-tag">我拥有的皮肤</span>
+            <span class="slot-tag">我装备的</span>
             <span class="slot-art"><span class="slot-glow"></span><img alt="" id="artA" hidden></span>
             <span class="slot-empty" id="emptyA"><svg class="ico"><use href="#i-plus"/></svg>在左侧选择<br>游戏里装备的皮肤</span>
             <span class="slot-info"><span class="slot-name" id="nameA">未选择</span><span class="slot-meta" id="metaA">会被替换的那个</span></span>
@@ -437,7 +437,7 @@
           </div>
 
           <button class="slot slot-b" id="slotB" type="button" data-slot="b">
-            <span class="slot-tag">想显示的皮肤</span>
+            <span class="slot-tag">换成</span>
             <span class="slot-art"><span class="slot-glow"></span><img alt="" id="artB" hidden></span>
             <span class="slot-empty" id="emptyB"><svg class="ico"><use href="#i-plus"/></svg>再选择想要的<br>模型 / 语音 / 字幕</span>
             <span class="slot-info"><span class="slot-name" id="nameB">未选择</span><span class="slot-meta" id="metaB">模型、语音、字幕的来源</span></span>
@@ -458,7 +458,7 @@
           <div class="cats" id="cats"></div>
           <div class="cat-detail" id="catDetail" hidden></div>
           <div class="keep-note" id="keepNote" hidden></div>
-          <button class="btn btn-violet btn-block" id="btnAdd" type="button"><svg class="ico"><use href="#i-plus"/></svg>加入替换方案</button>
+          <button class="btn btn-violet btn-block" id="btnAdd" type="button"><svg class="ico"><use href="#i-plus"/></svg>加入方案</button>
         </div>
         <div class="preview-loading card" id="previewLoading" hidden><div class="spinner"></div>正在分析会替换哪些资源…</div>
         <button class="btn btn-ghost btn-block mmore" id="mMore" type="button"><svg class="ico"><use href="#i-plus"/></svg>再选一组</button>
@@ -479,7 +479,7 @@
           <svg class="ico ps-go"><use href="#i-arrow"/></svg>
         </button>
         <button class="btn btn-gold btn-lg" id="btnApply" type="button"><svg class="ico"><use href="#i-bolt"/></svg><span id="applyText">一键替换</span></button>
-        <button class="btn btn-danger-ghost" id="btnRevert" type="button"><svg class="ico"><use href="#i-undo"/></svg>全部还原</button>
+        <button class="btn btn-danger-ghost" id="btnRevert" type="button" title="把本工具改过的游戏文件全部恢复原样，并清空替换方案（别的 Mod 改的不管，那些用顶部提示条的「一键还原原版」）"><svg class="ico"><use href="#i-undo"/></svg>全部还原</button>
         <button class="btn btn-ghost btn-sm stage-pick" id="btnPick" type="button" title="列出所有替换，只替换勾选的几项（其它的保持现在游戏里的样子，比一键替换快）"><svg class="ico"><use href="#i-check"/></svg>只替换选中的…</button>
         <p class="fineprint">只在你的电脑上生效，对手看到的仍是你实际装备的皮肤。替换或还原前请先完全退出游戏。</p>
         <div class="ver-row"><span>当前版本</span><button id="verChip" class="ver-chip" type="button" title="检查 GitHub 上有没有新版本"><span class="ver-dot"></span><span id="verText">v—</span></button></div>      </div>
@@ -927,11 +927,11 @@
   <div class="overlay" id="homeOverlay" hidden>
     <div class="dialog dialog-cards dialog-home" role="dialog" aria-modal="true" aria-labelledby="homeTitle">
       <h2 id="homeTitle">主页插画换成其它插画</h2>
-      <p class="dialog-sub">先在游戏里装备一张你有的主页插画，再在这里点它（「我装备的」，可以连点多张），然后点「想显示成」、再点想显示成的那张，点「加入」。插画、动画、主页语音和台词都会换成那张的；原插画本身没有语音（职业默认、活动插画等）时，会直接播放来源插画的语音。游戏里选了<b>随机主页</b>时，随机列表里的每一张都要加进来（可以多选后一起换成同一张）。只改你电脑上的显示。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub">先在游戏里装备一张你有的主页插画，再在这里点它（「我装备的」，可以连点多张），然后点「换成」、再点想显示成的那张，点「加入」。插画、动画、主页语音和台词都会换成那张的；原插画本身没有语音（职业默认、活动插画等）时，会直接播放来源插画的语音。游戏里选了<b>随机主页</b>时，随机列表里的每一张都要加进来（可以多选后一起换成同一张）。只改你电脑上的显示。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="homeSlotA" data-slot="a"><small>我装备的</small><b>点下面的插画</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
-        <button type="button" class="home-slot" id="homeSlotB" data-slot="b"><small>想显示成</small><b>点下面的插画</b></button>
+        <button type="button" class="home-slot" id="homeSlotB" data-slot="b"><small>换成</small><b>点下面的插画</b></button>
         <button type="button" class="btn btn-gold btn-sm" id="homeAdd" disabled>加入</button>
       </div>
       <div class="home-pairs" id="homePairs"></div>
@@ -950,16 +950,16 @@
   <div class="overlay" id="sleeveOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-sleeve" role="dialog" aria-modal="true" aria-labelledby="sleeveTitle">
       <h2 id="sleeveTitle">卡背换成其它卡背</h2>
-      <p class="dialog-sub">先在游戏里给卡组装备一个你有的卡背，再在这里点它（「我装备的」，可以连点多个），然后点「想显示成」、再点想显示成的那个，点「加入」。整个卡背都会换成那个的：动态卡背的光效、遮罩也一起换过来（格子上标「动态」）。只改你电脑上的显示，对手看到的仍是你实际装备的卡背。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub">先在游戏里给卡组装备一个你有的卡背，再在这里点它（「我装备的」，可以连点多个），然后点「换成」、再点想显示成的那个，点「加入」。整个卡背都会换成那个的：动态卡背的光效、遮罩也一起换过来（格子上标「动态」）。只改你电脑上的显示，对手看到的仍是你实际装备的卡背。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="sleeveSlotA" data-slot="a"><small>我装备的</small><b>点下面的卡背</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
-        <button type="button" class="home-slot" id="sleeveSlotB" data-slot="b"><small>想显示成</small><b>点下面的卡背</b></button>
+        <button type="button" class="home-slot" id="sleeveSlotB" data-slot="b"><small>换成</small><b>点下面的卡背</b></button>
         <button type="button" class="btn btn-gold btn-sm" id="sleeveAdd" disabled>加入</button>
       </div>
       <div class="home-pairs" id="sleevePairs"></div>
       <div class="classic-pack" id="sleeve1Pack">
-        <span id="sleeve1Text">还没有导入一代卡背数据包（.svsleeve 文件）：导入后一代（怀旧服）的卡背也能选在「想显示成」</span>
+        <span id="sleeve1Text">还没有导入一代卡背数据包（.svsleeve 文件）：导入后一代（怀旧服）的卡背也能选在「换成」</span>
         <button type="button" class="btn btn-violet btn-sm" id="sleeve1Import">导入一代卡背…</button>
         <button type="button" class="btn btn-violet btn-sm" id="sleeveModImport" title="别人做好的卡背 Mod（Mod 制作器导出的 .zip，或含 Sleeve/Materials/sleeve_xxx_M 的文件夹 / 压缩包）">导入卡背 Mod…</button>
       </div>
@@ -995,7 +995,7 @@
           <button type="button" class="btn btn-outline btn-sm" id="classicHelpBtn" title="展开 / 收起详细说明"><svg class="ico"><use href="#i-help"/></svg>说明</button>
         </div>
       </div>
-      <p class="dialog-sub classic-long" id="classicLong" hidden>把初代影之诗的主战者放进二代：战斗里的动画模型、匹配和选择界面的立绘、头像，以及对战语音和台词字幕都换成一代的。先在游戏里装备一个你有的皮肤（哪个都行），在这里点「我装备的」、选它，再点「换成」、选一代主战者，点「加入」。进化和超进化统一使用普通皮肤的通用效果；选的是带专属进化演出或专属边框的皮肤时（格子上标「通用进化」），这些专属效果也会换回普通的。<b>要不要一代主战者的边框（战斗边框、进化点框）每一组单独选</b>：选好一代主战者后勾上「带边框」，左边就只列出能放边框的皮肤（自己独占一套专属边框的豪华皮肤；普通皮肤和跟别的皮肤共用边框的放不了，防止串到别的皮肤）；不勾就只换人物，任何皮肤都能放。加入后也可以点每一组后面的「带边框 / 不带边框」切换。<b>用一代还是二代的进化动画也每一组单独选</b>：默认「二代进化动画」，进化时放大的卡牌照二代原样放在中间；需要的话点一下换成「一代进化动画」，像一代那样把卡牌放到左上角、不挡住主战者的脸（国际服不支持，始终是二代的）。只改你电脑上的显示，对手看到的仍是你实际装备的皮肤。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub classic-long" id="classicLong" hidden>把初代影之诗的主战者放进二代：战斗里的动画模型、匹配和选择界面的立绘、头像，以及对战语音和台词字幕都换成一代的。先在游戏里装备一个你有的皮肤（哪个都行），在这里点「我装备的」、选它，再点「换成」、选一代主战者，点「加入方案」。进化和超进化统一使用普通皮肤的通用效果；选的是带专属进化演出或专属边框的皮肤时（格子上标「通用进化」），这些专属效果也会换回普通的。<b>要不要一代主战者的边框（战斗边框、进化点框）每一组单独选</b>：选好一代主战者后勾上「带边框」，左边就只列出能放边框的皮肤（自己独占一套专属边框的豪华皮肤；普通皮肤和跟别的皮肤共用边框的放不了，防止串到别的皮肤）；不勾就只换人物，任何皮肤都能放。加入后也可以点每一组后面的「带边框 / 不带边框」切换。<b>用一代还是二代的进化动画也每一组单独选</b>：默认「二代进化动画」，进化时放大的卡牌照二代原样放在中间；需要的话点一下换成「一代进化动画」，像一代那样把卡牌放到左上角、不挡住主战者的脸（国际服不支持，始终是二代的）。只改你电脑上的显示，对手看到的仍是你实际装备的皮肤。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="classic-pack" id="classicPack">
         <span id="classicPackText">还没有导入一代主战者数据包</span>
       </div>
@@ -1056,7 +1056,7 @@
   <div class="overlay" id="modsOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-mods" role="dialog" aria-modal="true" aria-labelledby="modsTitle">
       <h2 id="modsTitle">第三方 Mod 自定义主战者</h2>
-      <p class="dialog-sub">支持导入别人做好的第三方主战者 Mod（「影之诗Mod制作器」导出的 .zip 也行；卡背 Mod 导入后到「卡背」页里用。文件夹或 .zip / .7z / .rar 压缩包，无论里面是游戏哈希文件、标准路径还是打包好的 Bundle 和 .pck 语音都会自动扫描识别）。导入后在下方选择「我拥有的目标主战者」←「第三方 Mod」，点击「加入」，再点右边的「一键替换」即可自动压缩对齐写进游戏（不修改资源索引）。</p>
+      <p class="dialog-sub">支持导入别人做好的第三方主战者 Mod（「影之诗Mod制作器」导出的 .zip 也行；卡背 Mod 导入后到「卡背」页里用。文件夹或 .zip / .7z / .rar 压缩包，无论里面是游戏哈希文件、标准路径还是打包好的 Bundle 和 .pck 语音都会自动扫描识别）。导入后在下方点「我装备的」选要替换的主战者，再点「换成」选第三方 Mod，点击「加入」，再点右边的「一键替换」即可自动压缩对齐写进游戏（不修改资源索引）。</p>
       <div class="classic-pack mod-import-bar">
         <span id="modImportInfo">支持一键扫描文件夹、.zip（有 7-Zip 时同时支持 .7z / .rar）与跨服哈希文件</span>
         <div class="bg-acts">
@@ -1066,9 +1066,9 @@
         </div>
       </div>
       <div class="home-pick">
-        <button type="button" class="home-slot" id="modSlotA" data-slot="a"><small>要替换的我方主战者</small><b>点下面选目标</b></button>
+        <button type="button" class="home-slot" id="modSlotA" data-slot="a"><small>我装备的</small><b>点下面选目标</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
-        <button type="button" class="home-slot" id="modSlotB" data-slot="b"><small>使用的第三方 Mod</small><b>点下面选 Mod</b></button>
+        <button type="button" class="home-slot" id="modSlotB" data-slot="b"><small>换成（第三方 Mod）</small><b>点下面选 Mod</b></button>
         <button type="button" class="btn btn-gold btn-sm" id="modAdd" disabled>加入</button>
       </div>
       <div class="home-pairs" id="modPairs"></div>
@@ -1079,7 +1079,7 @@
         </div>
         <div class="mod-col">
           <div class="mod-col-head">
-            <b>选择要替换的目标主战者</b>
+            <b>选择「我装备的」主战者（要被替换的那个）</b>
             <input id="modTargetSearch" type="text" placeholder="搜索目标皮肤 / 编号" spellcheck="false">
           </div>
           <div class="home-grid mod-target-grid" id="modTargetGrid"></div>
@@ -1111,22 +1111,22 @@
       <h2 id="helpTitle">使用说明</h2>
       <ol class="help-list help-desk">
         <li><b>准备</b>：游戏要登录过、资源下载完。顶部显示「游戏目录已就绪」就可以开始；不对的话点「更换」重新选目录。</li>
-        <li><b>换皮肤</b>（「主战者换皮」）：① 点上面的「我装备的」，再在下面点你游戏里正在用的皮肤 → ② 点想显示成的皮肤 → ③ 在「替换部位」里取消不想换的部分，点「加入方案」。可以加很多组。</li>
+        <li><b>换皮肤</b>（「主战者换皮」）：① 点上面的「我装备的」，再在下面点你游戏里正在用的皮肤 → ② 点想显示成的皮肤（填进「换成」）→ ③ 在「替换部位」里取消不想换的部分，点「加入方案」。可以加很多组。</li>
         <li><b>其它功能</b>：一代主战者、卡面异画、卡牌风格、卡背等在左边菜单里设置，改动会自动保存，右边「替换方案」里能看到全部改动和是否已生效。</li>
-        <li><b>应用</b>：先<b>完全退出游戏</b>，再点右下角的「一键替换」，等进度走完再打开游戏。只想改几项可以点「只替换选中的」，更快。</li>
-        <li><b>还原</b>：点右下角的「全部还原」，所有改过的文件都会原样恢复。</li>
+        <li><b>一键替换</b>：先<b>完全退出游戏</b>，再点右下角的「一键替换」，等进度走完再打开游戏。只想改几项可以点「只替换选中的」，更快。</li>
+        <li><b>还原</b>：点右下角的「全部还原」，本工具改过的文件都会原样恢复，替换方案也会清空。顶部提示条里的「一键还原原版」是另一回事：它从官方下载原版，写回被别的 Mod 改过的文件。</li>
         <li><b>游戏更新后</b>：更新可能把替换覆盖掉，顶部会出现提示，点「重新替换」即可；也可以点「检查替换」手动检查。</li>
       </ol>
       <ol class="help-list help-phone">
         <li><b>准备</b>：游戏要登录过、资源下载完。工具靠 Shizuku 读写游戏文件，手机重启后要先打开 Shizuku 重新启动它。</li>
-        <li><b>换皮肤</b>（「主战者换皮」）：① 点选你拥有的皮肤（游戏里装备的那个）→ ② 点选想显示成的皮肤 → ③ 在确认页看这一组会替换哪些部分，点「加入替换方案」。点「再选一组」可以继续加。</li>
+        <li><b>换皮肤</b>（「主战者换皮」）：① 点选「我装备的」皮肤（游戏里正在用的那个）→ ② 点选想显示成的皮肤（「换成」）→ ③ 在确认页看这一组会替换哪些部分，点「加入方案」。点「再选一组」可以继续加。</li>
         <li><b>其它功能</b>：底部导航栏能直接进换皮、一代主战者、卡面异画；其余功能（乐园小人、卡背、卡牌风格、第三方 Mod 等）点底部「全部功能」打开。改动会自动保存。120 帧、主题、背景图片和配置方案在底部「设置」里；检查替换、日志、诊断在右上角「⋮」里。</li>
-        <li><b>应用</b>：先<b>完全退出游戏</b>（在最近任务里把游戏划掉），再点底部的「应用」，等进度走完再打开游戏。</li>
-        <li><b>还原</b>：点底部的「替换方案」进总览页，最下面有「全部还原」，所有改过的文件都会原样恢复。</li>
-        <li><b>游戏更新后</b>：更新可能把替换覆盖掉，打开工具点右上角「⋮」里的「检查替换」，需要的话再点「应用」。</li>
+        <li><b>一键替换</b>：先<b>完全退出游戏</b>（在最近任务里把游戏划掉），再点底部的「一键替换」，等进度走完再打开游戏。</li>
+        <li><b>还原</b>：点底部的「替换方案」进总览页，最下面有「全部还原」，本工具改过的文件都会原样恢复，替换方案也会清空。顶部提示条里的「一键还原原版」是另一回事：它从官方下载原版，写回被别的 Mod 改过的文件。</li>
+        <li><b>游戏更新后</b>：更新可能把替换覆盖掉，打开工具点右上角「⋮」里的「检查替换」，需要的话再点底部的「一键替换」。</li>
         <li><b>120 帧</b>：在「设置」里打开「120 帧」开关后重新打开游戏，在游戏设置里把帧率选成 120（屏幕要支持 120Hz）。</li>
       </ol>
-      <p class="help-note">只改你自己这台设备上的显示，对手看到的仍是你实际拥有的皮肤。第一次用建议先换一组主页插画试试。非官方工具，使用风险自负。</p>
+      <p class="help-note">只改你自己这台设备上的显示，对手看到的仍是你实际装备的皮肤。第一次用建议先换一组主页插画试试。非官方工具，使用风险自负。</p>
       <div class="dialog-actions"><button class="btn btn-gold" id="helpClose" type="button">知道了</button></div>
     </div>
   </div>
