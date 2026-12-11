@@ -2491,6 +2491,86 @@ class Backend:
             return self._activate_classic(imported)
         return self._start_task('import', '导入数据包', fn)
 
+    # 2026-12-11 把 .svpack 直接拖进电脑版窗口导入。数据包很大（高清主包约 2.9 GB），浏览器拿不到文件的本地路径，
+    # 只能把文件内容传过来：界面用 fetch 把 File 直接当请求体（浏览器边读边发，不进内存），这里每次读 8 MB
+    # 写进数据目录的 classic 文件夹（不整个读进内存），写完校验，返回路径。登记仍走 import_classic：
+    # 文件已经在 classic 文件夹里，import_classic 会原地使用、不再复制一遍。
+    def classic_upload_check(self, name, size):
+        """真正上传前先问一下：正忙、或数据目录放不下就直接说，免得传了几十秒才报错。"""
+        if exe_replaced():
+            raise ApiError(EXE_REPLACED_MSG, 409)
+        with self.lock:
+            if self.task:
+                raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
+        try:
+            size = int(size)
+        except (TypeError, ValueError):
+            raise ApiError('请求格式错误')
+        if size <= 0:
+            raise ApiError(f'「{name}」是空文件，不是一代主战者数据包')
+        dst_dir = os.path.join(self.data_dir, 'classic')
+        os.makedirs(dst_dir, exist_ok=True)
+        free = _free_gb(dst_dir)
+        need = size / 2 ** 30 + 0.5
+        if free is not None and free < need:
+            # 拖进来的文件只能复制一份；点按钮选文件时空间不够会原地使用（见 _copy_pack），所以引导去点按钮
+            raise ApiError(f'{_drive_of(dst_dir)}只剩 {free:.1f} GB，拖进来导入要复制一份（约 {need:.1f} GB）。'
+                           '请改用「导入数据包…」按钮选这个文件：空间不够时工具会直接使用原位置的文件，不用复制。')
+        return {'ok': True}
+
+    def receive_classic_upload(self, rfile, n, name):
+        """边收边写一代数据包，返回存好的路径。接收期间占着任务（界面显示进度条，也挡住同时替换/导入）。"""
+        self.classic_upload_check(name, n)
+        dst_dir = os.path.join(self.data_dir, 'classic')
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        dst = os.path.join(dst_dir, f'classic-{stamp}-drop.svpack')
+        k = 1
+        while os.path.exists(dst) or os.path.exists(dst + '.tmp'):
+            k += 1
+            dst = os.path.join(dst_dir, f'classic-{stamp}-drop{k}.svpack')
+        tmp = dst + '.tmp'                 # 没传完的 .svpack.tmp 下次清理数据包目录时会删掉（_clean_classic_dir）
+        with self.lock:
+            if self.task:
+                raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
+            self.task = {'kind': 'import', 'label': '导入数据包', 'done': 0, 'total': n,
+                         'text': f'正在接收 {name}', 'started': time.time()}
+        ok = False
+        try:
+            import errno
+            done = 0
+            try:
+                with open(tmp, 'wb') as fo:
+                    while done < n:
+                        b = rfile.read(min(8 << 20, n - done))
+                        if not b:
+                            raise ApiError('文件没有传完整（连接中断），请重新拖入')
+                        fo.write(b)
+                        done += len(b)
+                        self._progress(done, n, f'正在接收数据包 {done >> 20} / {n >> 20} MB')
+            except OSError as ex:
+                if ex.errno == errno.ENOSPC:
+                    raise ApiError(f'{_drive_of(dst_dir)}写满了，数据包没有存完。请清理空间，或改用「导入数据包…」按钮选这个文件'
+                                   '（空间不够时工具会直接使用原位置的文件）。')
+                raise ApiError(f'保存数据包失败：{ex}')
+            self._progress(n, n, '正在检查数据包…')
+            try:
+                pk = classic.Pack(tmp)
+                pk.close()
+            except Exception as ex:
+                raise ApiError(f'「{name}」不是有效的一代主战者数据包：{ex}')
+            os.replace(tmp, dst)
+            ok = True
+            self.log(f'已接收拖入的数据包：{name}（{n >> 20} MB）', 'info')
+            return dst
+        finally:
+            if not ok:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            with self.lock:
+                self.task = None
+
     def set_classic_frames(self, on):
         """一代主战者是否连边框一起换（目标是独占专属边框的豪华皮肤时）。改完点「一键替换」生效。"""
         with self.lock:
@@ -3634,6 +3714,49 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError('只能从工具自己的窗口安装更新包', 403)
         return bytes(buf)
 
+    def _classic_upload(self):
+        """拖进窗口的一代数据包（2026-12-11）：请求体就是 .svpack 本身，交给 Backend 边收边写，不读进内存。
+        和 _upload 一样只收本机界面发来的二进制请求（别的网站发这种请求要先预检，本服务不回应预检）。"""
+        ctype = (self.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+        origin = self.headers.get('Origin') or ''
+        host = urllib.parse.urlsplit(origin).hostname if origin else '127.0.0.1'
+        name = os.path.basename(urllib.parse.unquote(self.headers.get('X-File-Name') or '')[:200].replace('\\', '/'))
+        try:
+            n = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            n = -1
+        if n <= 0 or ctype != 'application/octet-stream' or host not in ('127.0.0.1', 'localhost', '::1'):
+            self.close_connection = True         # 请求体没读，这个连接不能再复用
+            raise ApiError('请求格式错误', 415 if n > 0 else 400)
+
+        class _Counted:                          # 记下读了多少，出错时把剩下的读掉，界面才能收到错误原因
+            def __init__(self, f):
+                self.f, self.got = f, 0
+
+            def read(self, k):
+                b = self.f.read(k)
+                self.got += len(b)
+                return b
+        rd = _Counted(self.rfile)
+        try:
+            return {'path': self.backend.receive_classic_upload(rd, n, name or '数据包'), 'name': name}
+        except ApiError:
+            # 不读完就回错误，浏览器还在发送时会被重置连接、只看到「上传中断」；本机回环读完剩下的很快
+            left = n - rd.got
+            try:
+                while left > 0:
+                    b = self.rfile.read(min(left, 8 << 20))
+                    if not b:
+                        self.close_connection = True
+                        break
+                    left -= len(b)
+            except OSError:
+                self.close_connection = True
+            raise
+        except BaseException:
+            self.close_connection = True         # 意外出错：请求体可能没读完，这个连接不能再复用
+            raise
+
     def _touch(self):
         self.backend.last_seen = time.time()
         self.backend.bye_at = None          # 页面刷新时会先发 bye 再重新连上，连上了就不算关闭
@@ -3798,6 +3921,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/app_update/install_file':          # 请求体是更新包 zip 本身，不是 JSON
                 name = urllib.parse.unquote(self.headers.get('X-File-Name') or '')[:200]
                 return self._json(b.install_patch_file(self._upload(), os.path.basename(name.replace('\\', '/'))))
+            if path == '/api/classic/upload':                   # 请求体是拖进来的 .svpack 本身（2026-12-11）
+                return self._json(self._classic_upload())
             body = self._body()
             if path == '/api/dir':
                 return self._json(b.set_game_dir(body.get('path', ''), auto_check=False))
@@ -3821,6 +3946,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.profile_action(body))
             if path == '/api/classic/import':
                 return self._json(b.import_classic(body.get('paths') or body.get('path')))
+            if path == '/api/classic/upload_check':
+                return self._json(b.classic_upload_check(body.get('name') or '', body.get('size')))
             if path == '/api/classic/remove_patch':
                 return self._json(b.remove_classic_patch(body.get('path')))
             if path == '/api/classic/plan':

@@ -2115,11 +2115,21 @@ async function openClassic() {
   const pk = st.classic && st.classic.pack;
   S.classicPackSeen = JSON.stringify(pk);
   const patches = (pk && pk.patches) || [];
-  $('#classicPackText').textContent = pk
-    ? (pk.hasMain === false
-        ? `仅导入了补充包（${pk.count} 个主战者），请再导入完整版主数据包以解锁全部主战者`
-        : `已导入数据包：${pk.count} 个一代主战者（${Math.round(pk.size / 1048576)} MB，${pk.texts ? '带台词字幕' : '没有台词字幕'}）`)
-    : '还没有导入一代主战者数据包（支持主包 + 补充包多个 .svpack 叠加导入）';
+  if (pk) {
+    $('#classicPackText').textContent = pk.hasMain === false
+      ? `仅导入了补充包（${pk.count} 个主战者），请再导入完整版主数据包以解锁全部主战者`
+      : `已导入数据包：${pk.count} 个一代主战者（${Math.round(pk.size / 1048576)} MB，${pk.texts ? '带台词字幕' : '没有台词字幕'}）`;
+  } else {
+    // 2026-12-11 没导入时只有一句「还没有导入」，新用户不知道数据包是什么、去哪拿、怎么用：说清楚这三件事。
+    // 手机 App 拖不了文件，导入是去「下载（Download）」文件夹里找（android svapp.import_classic），所以说法不同
+    const how = IN_APP
+      ? '先把 .svpack 传到手机「下载（Download）」文件夹，再点「导入数据包…」'
+      : '点「导入数据包…」选文件，或直接把 .svpack 拖进窗口';
+    $('#classicPackText').innerHTML = '<b>还没有导入一代主战者数据包</b><ul class="classic-empty">'
+      + '<li><b>是什么：</b>.svpack 文件，装着怀旧服（一代）主战者的立绘、动画、语音和台词，工具用它把一代主战者放进二代。</li>'
+      + '<li><b>去哪找：</b>由工具作者单独发，不在 GitHub 发布页（文件名类似「影之诗一代主战者数据包-高清-v2.svpack」）；补充包可以叠加导入。</li>'
+      + `<li><b>怎么用：</b>${how} → 选目标皮肤和一代主战者 → 加入方案 → ${IN_APP ? '点顶部的「应用」' : '一键替换'}。</li></ul>`;
+  }
   $('#classicImport').textContent = pk ? '导入 / 追加数据包…' : '导入数据包…';
   $('#classicImport').title = '可按住 Ctrl 多选，或先导入完整主包再追加补充包（无需重下 2.6G 主包）';
   // 标题右边的数据包标签：高清 v2 / 高清 / 普通（含补充包数量）
@@ -2979,21 +2989,63 @@ async function installPatchFile(f) {
     toast('err', '没有安装更新包', e.message || String(e), 9000);
   } finally { if (t) t.remove(); }
 }
+/* 2026-12-11 一代主战者数据包（.svpack）也能直接拖进电脑版窗口导入。数据包很大（高清主包约 2.9 GB），
+   绝不能 arrayBuffer() 读进内存：fetch 直接拿 File 当请求体，浏览器边读边发；后台边收边写到数据目录
+   （server.receive_classic_upload，收的时候占着「导入数据包」任务，进度条照常显示），全部收完再走
+   /api/classic/import 登记（文件已在数据目录里，原地使用不再复制）。 */
+async function importClassicFiles(fs) {
+  if (S.state && S.state.task) { toast('warn', '请稍候', `正在执行：${S.state.task.label}，完成后再导入数据包`); return; }
+  const paths = [];
+  try {
+    for (const f of fs) {
+      // 数据包是 zip：先看开头两个字节（只读 4 字节），不是的话不用白传几 GB
+      const head = new Uint8Array(await f.slice(0, 4).arrayBuffer().catch(() => { throw new Error(`读取「${f.name}」失败`); }));
+      if (head[0] !== 0x50 || head[1] !== 0x4b) throw new Error(`「${f.name}」不是有效的一代主战者数据包`);
+      await api('/api/classic/upload_check', { name: f.name, size: f.size });       // 正忙 / 放不下先说，不用传完才报错
+      let res;
+      try {
+        res = await fetch('/api/classic/upload', {
+          method: 'POST', body: f,
+          headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(f.name) },
+        });
+      } catch (e) { throw new Error(`「${f.name}」没有传完（与工具后台的连接中断），请重新拖入`); }
+      let data = null;
+      try { data = await res.json(); } catch (e) { /* 非 JSON */ }
+      if (!res.ok || !data || !data.path) throw new Error((data && data.error) || `请求失败（${res.status}）`);
+      paths.push(data.path);
+    }
+    onState(await api('/api/classic/import', { paths }));     // 和点「导入数据包…」选文件同一套登记流程
+    if (S.tab !== 'classic') setTab('classic');
+  } catch (e) {
+    toast('err', '没有导入数据包', e.message || String(e), 9000);
+  }
+}
 function initPatchDrop() {
   const mask = $('#dropMask');
   let depth = 0;
   const hasFiles = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
-  // 拖着的时候拿不到文件名，只能看类型：Windows 上 zip 是 application/x-zip-compressed，有时是空的（交给后台再判断）
-  const looksZip = (e) => {
+  // 拖着的时候拿不到文件名，只能看类型：Windows 上 zip 是 application/x-zip-compressed，有时是空的；
+  // .svpack 系统不认识，类型是空的。所以：zip 类型 → 更新包；空类型 → 两种都可能（多个只可能是一代数据包，
+  // 更新包一次一个）；别的类型 → 不支持。松手后按文件名再分（2026-12-11）
+  const dragKind = (e) => {
     const it = Array.from((e.dataTransfer && e.dataTransfer.items) || []).filter((x) => x.kind === 'file');
-    return it.length <= 1 && it.every((x) => !x.type || /zip|octet-stream/i.test(x.type));
+    const blank = (x) => !x.type || /octet-stream/i.test(x.type);
+    if (it.length === 1 && /zip/i.test(it[0].type)) return 'zip';
+    if (it.length && it.every(blank)) return it.length === 1 ? 'any' : 'pack';
+    return 'bad';
+  };
+  const MASK = {
+    zip: ['松开安装更新包', 'Shadowverse-Toolbox-v…-patch-r….zip，装好后自动重新打开'],
+    pack: ['松开导入一代主战者数据包', '.svpack 主包和补充包可以一起拖'],
+    any: ['松开导入', '工具更新包（.zip）或一代主战者数据包（.svpack）'],
+    bad: ['这里只能拖入更新包或一代数据包', '更新包 .zip 一次一个；一代主战者数据包 .svpack 可以多个'],
   };
   const show = (on, e) => {
     if (!on) { mask.hidden = true; return; }
-    const ok = looksZip(e);
-    mask.classList.toggle('bad', !ok);
-    $('#dropMaskText').textContent = ok ? '松开安装更新包' : '这里只能拖入工具的更新包';
-    $('#dropMaskSub').textContent = ok ? 'Shadowverse-Toolbox-v…-patch-r….zip，装好后自动重新打开' : '一次拖一个 .zip 更新包';
+    const k = dragKind(e);
+    mask.classList.toggle('bad', k === 'bad');
+    $('#dropMaskText').textContent = MASK[k][0];
+    $('#dropMaskSub').textContent = MASK[k][1];
     mask.hidden = false;
   };
   // 整个窗口都接：dragover/drop 必须 preventDefault，不然浏览器会直接打开/下载这个文件
@@ -3005,7 +3057,15 @@ function initPatchDrop() {
     e.preventDefault();
     depth = 0; show(false);
     const fs = Array.from(e.dataTransfer.files || []);
+    if (!fs.length) return;
+    const packs = fs.filter((f) => /\.svpack$/i.test(f.name || ''));
+    if (packs.length === fs.length) { importClassicFiles(fs); return; }
+    if (packs.length) { toast('warn', '请分开拖', '一代主战者数据包（.svpack）要单独拖进来，不要和别的文件一起拖。', 6000); return; }
     if (fs.length !== 1) { toast('warn', '一次只能拖一个更新包', '请只拖 Shadowverse-Toolbox-v…-patch-r….zip 这一个文件。', 6000); return; }
+    if (!/\.zip$/i.test(fs[0].name || '')) {
+      toast('warn', '不支持这个文件', `只能拖入工具更新包（Shadowverse-Toolbox-v…-patch-r….zip）或一代主战者数据包（.svpack），「${fs[0].name}」都不是。`, 7000);
+      return;
+    }
     installPatchFile(fs[0]);
   });
   const pick = () => $('#patchFile').click();

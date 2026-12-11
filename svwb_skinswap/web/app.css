@@ -759,6 +759,10 @@ img { user-select: none; -webkit-user-drag: none; }
 /* 一代主战者 */
 .classic-pack { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: rgba(var(--fg-rgb), .03); font-size: 13px; color: var(--text2); }
 .classic-pack span { flex: 1; min-width: 0; }
+/* 没导入数据包时的说明（2026-12-11）：是什么 / 去哪找 / 怎么用，三行小字，手机窄屏自动换行 */
+.classic-empty { margin: 6px 0 0; padding-left: 18px; line-height: 1.6; font-size: 12px; color: var(--text2); overflow-wrap: anywhere; }
+.classic-empty li + li { margin-top: 2px; }
+.classic-empty b { color: var(--text); font-weight: 600; }
 .classic-patches { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: -2px 0 10px; font-size: 12px; color: var(--text2); }
 .classic-patch-tag { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; border: 1px solid rgba(var(--acc-rgb), .35); background: rgba(var(--acc-rgb), .08); color: var(--acc-text); }
 .classic-patch-tag button { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1; opacity: .75; }
