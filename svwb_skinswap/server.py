@@ -115,6 +115,62 @@ def pick_data_dir():
     return portable
 
 
+def default_data_dirs():
+    """电脑版可能用到的两个数据目录（便携 data、%LOCALAPPDATA%\\SVWBSkinSwap），不管存不存在。"""
+    return [os.path.join(app_dir(), 'data'),
+            os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'SVWBSkinSwap')]
+
+
+def known_dirs_file(data_dir, phone=False):
+    """记录「用过的数据目录」的文件（2026-12-11）：放在固定位置，便携版和安装版都能看到对方。
+    电脑上是 %LOCALAPPDATA%\\SVWBSkinSwap\\known_dirs.json；手机版只有 App 自己的目录，就放数据目录里。
+    环境变量 SVWB_KNOWN_DIRS 可以改到别处（测试用，免得写用户真实的这个文件）。"""
+    env = os.environ.get('SVWB_KNOWN_DIRS')
+    if env:
+        return env
+    if phone or os.name != 'nt':
+        return os.path.join(data_dir, 'known_dirs.json')
+    return os.path.join(default_data_dirs()[1], 'known_dirs.json')
+
+
+def load_known_dirs(path):
+    try:
+        with open(path, encoding='utf-8') as fp:
+            items = json.load(fp)
+        return [x for x in items if isinstance(x, dict) and x.get('dir')] if isinstance(items, list) else []
+    except Exception:
+        return []
+
+
+def note_known_dir(path, data_dir, game='', key=''):
+    """记下 {数据目录, 游戏目录, 状态标识, 最近使用时间}；同一个数据目录 + 游戏只留一条，最多留 30 条。出错不影响别的。"""
+    try:
+        nd = os.path.normcase(os.path.abspath(data_dir))
+        items = [x for x in load_known_dirs(path)
+                 if not (os.path.normcase(os.path.abspath(x['dir'])) == nd and x.get('key', '') == key)]
+        items.insert(0, {'dir': os.path.abspath(data_dir), 'game': game, 'key': key, 'time': int(time.time())})
+        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+        tmp = path + f'.{os.getpid()}.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fp:
+            json.dump(items[:30], fp, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def other_data_dirs(path, data_dir, phone=False):
+    """当前数据目录以外、还在的数据目录：记录里的 + 电脑版的两个默认位置（有这个功能之前用过的目录不在记录里）。"""
+    cur = os.path.normcase(os.path.abspath(data_dir))
+    cands = [x['dir'] for x in load_known_dirs(path)] + ([] if phone else default_data_dirs())
+    out, seen = [], {cur}
+    for d in cands:
+        k = os.path.normcase(os.path.abspath(d))
+        if k not in seen and os.path.isdir(d):
+            seen.add(k)
+            out.append(d)
+    return out
+
+
 def _free_gb(path):
     try:
         import shutil
@@ -678,34 +734,104 @@ class Backend:
             self.log(f'检测到游戏的资源索引被重置（游戏会要求重新下载约 {info.get("needGb", 0)} GB）。'
                      + ('缓存文件都还在，点顶部的“一键恢复”即可。' if info.get('canRestore') else '没有找到可用的备份。'), 'error')
 
+    # ------------------------------------------------------------ 用过的数据目录（2026-12-11）
+    def _known_file(self):
+        return known_dirs_file(self.data_dir, self.is_phone())
+
+    def _note_dir(self, sw=None):
+        """启动载入游戏、每次替换/还原后记一笔：别的数据目录里的工具能据此认出这边做的替换，不当成别人的 Mod。"""
+        sw = sw or self.sw
+        if self.demo or not sw:
+            return
+        note_known_dir(self._known_file(), self.data_dir, getattr(sw, 'persist', ''),
+                       os.path.basename(getattr(sw, 'backup_dir', '')))
+
+    def _elsewhere(self, sw, found):
+        """found 里本工具在别的数据目录做的替换（见 SkinSwapper.elsewhere_scan），出错当作没有。"""
+        if self.demo or not found or not hasattr(sw, 'elsewhere_scan'):
+            return None
+        try:
+            return sw.elsewhere_scan(other_data_dirs(self._known_file(), self.data_dir, self.is_phone()), found)
+        except Exception as ex:
+            self.log(f'到别的数据目录找替换记录时出错：{ex}', 'debug')
+            return None
+
     def _set_foreign(self, found, skins=None, sw=None):
         sw = sw or self.sw
         if sw is not self.sw:
             return                                    # 扫描期间换了目录：结果作废
+        # 2026-12-11：「没有记录的改动」不一定是别人的 Mod——便携版和安装版各用一份数据、或数据目录被清过时，
+        # 本工具自己在别的数据目录里做的替换在这里也没有记录。先去用过的数据目录里找，对上的单独列出来、可以导入记录
+        ew = self._elsewhere(sw, found)
+        if sw is not self.sw:
+            return
+        mine = set(ew['hs']) if ew else set()
         names = {s['id']: s['name'] for s in (skins if skins is not None else self.skins)}
-        ids = []
-        for _h, _n, sid in found:
-            if sid and sid not in ids:
-                ids.append(sid)
-        master = any(n == MASTER_NAME for _h, n, _s in found)
-        info = {'n': len(found), 'master': master, 'dir': getattr(sw, 'persist', ''),
-                'skins': [f'{names.get(i, i)}(#{i})' for i in ids]} if found else None
+
+        def who_of(items):
+            ids = []
+            for _h, _n, sid in items:
+                if sid and sid not in ids:
+                    ids.append(sid)
+            return ids
+        other = [x for x in found if x[0] not in mine]
+        ours = [x for x in found if x[0] in mine]
+        ids, ours_ids = who_of(other), who_of(ours)
+        master = any(n == MASTER_NAME for _h, n, _s in other)
+        info = None
+        if found:
+            info = {'n': len(other), 'master': master, 'dir': getattr(sw, 'persist', ''),
+                    'skins': [f'{names.get(i, i)}(#{i})' for i in ids], 'total': len(found), 'elsewhere': None}
+            if ew:
+                info['elsewhere'] = {'dir': ew['dir'], 'n': len(ours), 'state': ew['state'], 'key': ew['key'],
+                                     'master': any(n == MASTER_NAME for _h, n, _s in ours),
+                                     'skins': [f'{names.get(i, i)}(#{i})' for i in ours_ids]}
         mod_ids = set(ids)
+        # 文件全都对上别处记录的皮肤不标「Mod」，标「别处替换」（列表里显示的是替换后的样子，导入记录后才显示原版）
+        ew_ids = set(ours_ids) - mod_ids
         with self.lock:
             self.foreign_info = info
             changed = False
-            for s in self.skins:                      # 列表卡片上的「Mod」标记
-                m = s['id'] in mod_ids
-                if bool(s.get('mod')) != m:
-                    s['mod'] = m
+            for s in self.skins:                      # 列表卡片上的「Mod」/「别处替换」标记
+                m, e = s['id'] in mod_ids, s['id'] in ew_ids
+                if bool(s.get('mod')) != m or bool(s.get('elsewhere')) != e:
+                    s['mod'], s['elsewhere'] = m, e
                     changed = True
             if changed:
                 self.skins_ver += 1
-        if info:
+        if info and info['elsewhere']:
+            e = info['elsewhere']
+            who = '、'.join(e['skins'][:12]) + ('…' if len(e['skins']) > 12 else '')
+            self.log(f'有 {e["n"]} 个游戏文件是本工具在「{e["dir"]}」里做的替换（当前数据目录里没有记录）'
+                     + (f'，涉及主战者：{who}' if who else '') + ('，包括游戏主数据' if e['master'] else '')
+                     + '。点顶部的「导入那份替换记录」接过来，之后就能照常还原和替换。', 'warn')
+        if info and other:
             who = '、'.join(info['skins'][:12]) + ('…' if len(info['skins']) > 12 else '')
-            self.log(f'有 {len(found)} 个游戏文件被别的 Mod 改过（不是本工具改的）' + (f'，涉及主战者：{who}' if who else '')
-                     + ('，游戏主数据也被改过' if master else '') + '。列表和替换按 Mod 的版本来（卡片上标了「Mod」）；'
-                     '想换回原版可以点顶部的「一键还原原版」，从官方资源服务器下载原版写回游戏。', 'warn')
+            self.log(f'有 {len(other)} 个游戏文件被改过、但这份工具数据里没有替换记录（可能是别的 Mod，也可能是本工具在别的文件夹里做的替换）'
+                     + (f'，涉及主战者：{who}' if who else '')
+                     + ('，游戏主数据也被改过' if master else '') + '。列表和替换按改过的版本来（卡片上标了「Mod」）；'
+                     '想换回原版可以点顶部的「一键还原原版」，从官方资源服务器下载原版覆盖这些文件。', 'warn')
+
+    def import_elsewhere(self):
+        """把本工具在别的数据目录里做的替换记录和备份导入当前数据目录（横幅上的「导入那份替换记录」）。"""
+        self._require_game()                           # 只拷记录和备份、不写游戏文件：游戏开着也能导入（正在执行的任务由 _start_task 拦）
+        sw = self.sw
+        fi = self.foreign_info or {}
+        ew = fi.get('elsewhere')
+        if not ew:
+            raise ApiError('没有找到可以导入的替换记录，点「重新扫描」后再试')
+        if fi.get('dir') and fi['dir'] != sw.persist:
+            raise ApiError('提示是上一个游戏目录的，请等这个目录检查完再点')
+
+        def fn():
+            n = sw.import_elsewhere(ew['state'], ew['key'], progress=self._progress)
+            self._note_dir(sw)
+            summary = (f'已从「{ew["dir"]}」导入 {n} 个文件的替换记录和备份，这些文件之后可以照常还原和替换'
+                       if n else '那份替换记录里的文件已经不在游戏里了（被游戏更新或还原过），没有可导入的')
+            self.log(summary, 'ok' if n else 'warn')
+            self._start_catalogue(False)               # 重新读列表：导入后这些皮肤按备份里的原版显示，也会重新扫描
+            return summary, {}
+        return self._start_task('import', '导入替换记录', fn)
 
     def restore_foreign(self):
         self._require_game()
@@ -721,7 +847,7 @@ class Backend:
             done, fail = sw.restore_foreign(progress=self._progress)
             left = sw.foreign_scan()
             self._set_foreign(left, sw=sw)
-            summary = f'已把 {done} 个被别的 Mod 改过的文件还原成官方原版'
+            summary = f'已把 {done} 个没有替换记录的文件还原成官方原版'
             if fail:
                 summary += f'，{len(fail)} 个没能下载到原版（检查网络后再试）'
             self.log(summary, 'ok' if not fail else 'warn')
@@ -770,6 +896,7 @@ class Backend:
             self._save_cfg()
         if not quiet:
             self.log(f'已载入游戏目录：{path}', 'ok')
+        self._note_dir(sw)                 # 2026-12-11 记下用过的数据目录，见 note_known_dir
         self._start_catalogue(auto_check)
         return self.state()
 
@@ -2837,6 +2964,7 @@ class Backend:
                 self.log(f'记录替换指纹失败：{ex}', 'debug')
         for line in report:
             self.log(line.strip(), 'info')
+        self._note_dir()
         st = getattr(self.sw, 'last_stats', {}) or {}
         summary = f'替换完成：{changed} 个资源 · {st.get("labels", 0)} 条字幕'
         if st.get('evolve') or st.get('native'):
@@ -2882,6 +3010,7 @@ class Backend:
             summary = f'已全部还原（演示模式，{n} 组方案）'
         else:
             reverted, skipped = self.sw.revert_all()
+            self._note_dir()
             summary = f'已全部还原：{reverted} 个条目' + (f'（{skipped} 个已被游戏更新，无需还原）' if skipped else '')
         self.log(summary, 'ok')
         return summary, {}
@@ -4186,6 +4315,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.restore_meta())
             if path == '/api/restore_foreign':
                 return self._json(b.restore_foreign())
+            if path == '/api/import_elsewhere':
+                return self._json(b.import_elsewhere())
             if path == '/api/open':
                 return self._json(b.open_path(body.get('what')))
             if path == '/api/quit':

@@ -173,7 +173,8 @@
   <div class="banner banner-warn" id="bannerForeign" hidden>
     <svg class="ico"><use href="#i-warn"/></svg>
     <span id="foreignText"></span>
-    <button class="btn btn-sm btn-gold" id="btnRestoreForeign" type="button" title="从官方资源服务器下载原版，写回被别的 Mod 改过的文件。本工具自己的替换不在这里还原，那些用右下角的「全部还原」">一键还原原版</button>
+    <button class="btn btn-sm btn-gold" id="btnImportElsewhere" type="button" hidden title="把本工具在那个文件夹里做的替换记录和原版备份复制到当前数据目录，之后这些文件可以照常还原和替换">导入那份替换记录</button>
+    <button class="btn btn-sm btn-gold" id="btnRestoreForeign" type="button" title="从官方服务器下载原版，覆盖这些没有替换记录的文件（本工具在别的文件夹里做的替换也会被覆盖）。有记录的替换不在这里还原，那些用「全部还原」">一键还原原版</button>
     <button class="icon-btn banner-x" id="bannerForeignX" type="button" aria-label="收起提示" title="收起：内容不变就不再弹出，顶栏留个小标记，点它能再打开"><svg class="ico"><use href="#i-close"/></svg></button>
   </div>
   <div class="banner banner-warn" id="bannerHealth" hidden>

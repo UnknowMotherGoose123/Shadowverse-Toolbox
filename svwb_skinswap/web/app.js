@@ -187,7 +187,7 @@ function onState(st) {
     else if (st.result.seq !== S.resultSeq) {
       S.resultSeq = st.result.seq;
       const r = st.result;
-      const nm = { revert: '还原', restore: '恢复', apply: '替换', update: '更新', intlkey: '获取口令', xstyles: '下载联动风格数据包' }[r.kind] || '操作';
+      const nm = { revert: '还原', restore: '恢复', import: '导入', apply: '替换', update: '更新', intlkey: '获取口令', xstyles: '下载联动风格数据包' }[r.kind] || '操作';
       if (r.ok && r.kind === 'xstyles') reloadStyleCards();
       if (r.ok && r.kind === 'update' && r.restart) showRestarting(r.version);
       else if (r.ok && r.kind === 'apply' && r.xstyleMissing > 0) {
@@ -263,14 +263,27 @@ function renderBanners(st) {
     $('#btnRestoreMeta').hidden = !m.canRestore;
     $('#btnRestoreMeta').disabled = !!run || !!st.task;
   }
-  // 被别的 Mod 改过的主战者文件：一键从官方资源服务器下载原版写回游戏
+  // 游戏文件被改过、当前数据目录里又没有替换记录：一键从官方资源服务器下载原版写回游戏。
+  // 2026-12-11 不再断言「不是本工具改的」：便携版和安装版各用一份数据、或数据目录被清过时，本工具自己的替换也没有记录。
+  // 后端在用过的数据目录里找到对得上的记录时（fo.elsewhere），先说那部分是本工具在哪个文件夹做的，给「导入那份替换记录」
   const fo = st.foreign;
+  const ew = fo && fo.elsewhere;
   let fText = '';
-  if (fo) {
-    const who = fo.skins.slice(0, 6).join('、') + (fo.skins.length > 6 ? ` 等 ${fo.skins.length} 位主战者` : '');
-    fText = `检测到 ${fo.n} 个游戏文件被别的 Mod 改过（不是本工具改的）`
-      + (who ? `：${who}` : '') + (fo.master ? (who ? '，以及游戏主数据' : '：游戏主数据') : '')
-      + '。列表和替换都按 Mod 的版本来（卡片上标了「Mod」）；想换回原版可以点「一键还原原版」，从官方资源服务器下载原版写回游戏（本工具自己的替换不受影响，撤销那些用「全部还原」）。';
+  const whoOf = (skins, master) => {
+    const who = skins.slice(0, 6).join('、') + (skins.length > 6 ? ` 等 ${skins.length} 位主战者` : '');
+    return (who ? `：${who}` : '') + (master ? (who ? '，以及游戏主数据' : '：游戏主数据') : '');
+  };
+  if (ew) {
+    fText = `这 ${ew.n} 个游戏文件是本工具在「${ew.dir}」里做的替换${whoOf(ew.skins, ew.master)}。`
+      + '当前这份工具数据里没有记录，点「导入那份替换记录」接过来，之后就能照常还原和替换。';
+    if (fo.n) {
+      fText += `另有 ${fo.n} 个文件被改过、哪份记录里都没有${whoOf(fo.skins, fo.master)}（可能是别的 Mod）。`;
+    }
+    fText += '「一键还原原版」会从官方服务器下载原版覆盖这些文件，本工具在别处做的替换也会被覆盖。';
+  } else if (fo) {
+    fText = `有 ${fo.n} 个游戏文件被改过，但这份工具数据里没有替换记录${whoOf(fo.skins, fo.master)}`
+      + '（可能是别的 Mod，也可能是本工具在别的文件夹里做的替换）。列表和替换都按改过的版本来（卡片上标了「Mod」）。'
+      + '「一键还原原版」会从官方服务器下载原版覆盖这些文件；如果是本工具在别处做的替换，也会被覆盖。';
   }
   S.banMuted.foreign = !!fo && banIsOff('foreign', fText);
   const showF = !!fo && !S.banMuted.foreign;
@@ -278,6 +291,10 @@ function renderBanners(st) {
   if (showF) {
     $('#foreignText').textContent = fText;
     $('#btnRestoreForeign').disabled = !!run || !!st.task;
+    $('#btnImportElsewhere').hidden = !ew;
+    $('#btnImportElsewhere').disabled = !!st.task;
+    // 有可导入的记录时导入是主按钮（金色），一键还原原版退成普通按钮，免得顺手点了把自己的替换覆盖掉
+    $('#btnRestoreForeign').classList.toggle('btn-gold', !ew);
   }
   const h = st.health;
   const needH = !!(h && h.need && st.plan.length && !st.dirty && !st.task);
@@ -459,11 +476,11 @@ function renderGrid() {
     else if (S.b === s.id) tag = '<span class="tag tag-b">换成</span>';
     else if (!s.downloaded) tag = '<span class="tag tag-dl">未下载</span>';
     else if (inPlan.has(s.id)) tag = '<span class="tag tag-plan">方案中</span>';
-    b.innerHTML = `<img class="thumb" loading="lazy" decoding="async" alt="" src="/img/thumb/${s.id}${s.mod ? '?mod=1' : ''}">` +
+    b.innerHTML = `<img class="thumb" loading="lazy" decoding="async" alt="" src="/img/thumb/${s.id}${s.mod ? '?mod=1' : s.elsewhere ? '?ew=1' : ''}">` +
       `<span class="shade"></span><span class="feats">${feats.join('')}</span>${tag}` +
       // 重名皮肤：立绘左下角贴一个小编号（电脑版卡片底栏只放得下名字；手机版名字下面本来就有编号，样式里隐藏这个）
       (dup.has(s.name) ? `<span class="dup-badge" title="有同名皮肤，用编号区分">#${s.id}</span>` : '') +
-      `<span class="info"><span class="nm">${esc(s.name)}</span>${s.mod ? '<span class="mod-tag" title="游戏里这个皮肤的文件被别的 Mod 改过，显示的是 Mod 的版本">Mod</span>' : ''}<span class="sub"><span class="cl">${esc(s.clsName)}</span><span class="id">#${s.id}</span></span></span>`;
+      `<span class="info"><span class="nm">${esc(s.name)}</span>${s.mod ? '<span class="mod-tag" title="游戏里这个皮肤的文件被改过、这份工具数据里没有替换记录（可能是别的 Mod），显示的是改过的版本">Mod</span>' : s.elsewhere ? '<span class="mod-tag mod-tag-ew" title="本工具在别的数据文件夹里替换过这个皮肤，显示的是替换后的样子；点顶部「导入那份替换记录」后显示原版">别处替换</span>' : ''}<span class="sub"><span class="cl">${esc(s.clsName)}</span><span class="id">#${s.id}</span></span></span>`;
     const img = b.firstChild;
     img.addEventListener('error', () => {
       const ph = document.createElement('span');
@@ -3983,6 +4000,10 @@ function bind() {
     delete b.dataset.armed;
     b.textContent = '一键还原原版';
     try { onState(await api('/api/restore_foreign', {})); } catch (e) { fail(e); }
+  });
+  // 导入别的数据目录里的替换记录（2026-12-11）：只往当前数据目录拷记录和备份，不写游戏文件，不用二次确认
+  $('#btnImportElsewhere').addEventListener('click', async () => {
+    try { onState(await api('/api/import_elsewhere', {})); } catch (e) { fail(e); }
   });
   $('#bannerForeignX').addEventListener('click', () => {
     banSetOff('foreign', $('#foreignText').textContent);

@@ -1688,7 +1688,10 @@ img { user-select: none; -webkit-user-drag: none; }
 }
 
 /* 被别的 Mod 改过的皮肤：卡片名字下面的「Mod」小标记（2026-12-07） */
+#bannerForeign .btn + .btn { margin-left: 0; }          /* 两个按钮挨着放，不被 margin-left:auto 分到两头 */
+#foreignText { overflow-wrap: anywhere; }                /* 文案里有文件夹路径，窄屏要能断行 */
 .skin .mod-tag { flex: none; display: inline-block; padding: 0 5px; border-radius: 5px; font-size: 10px; font-weight: 800; line-height: 16px; color: #1a1205; background: var(--gold); }
+.skin .mod-tag-ew { background: rgba(var(--fg-rgb), .14); color: var(--text); }   /* 2026-12-11 别处替换：不是 Mod，用灰色和金色的 Mod 区分 */
 
 /* 更新包拖进窗口：拖着文件经过时的整窗提示（2026-12-08）。pointer-events:none 让拖放事件照常落到页面上 */
 .drop-mask { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: 24px; pointer-events: none; background: rgba(var(--bg-rgb), .78); backdrop-filter: blur(6px); }

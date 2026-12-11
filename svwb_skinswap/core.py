@@ -1540,6 +1540,172 @@ class SkinSwapper:
                 self.__dict__.pop(k, None)
             return done, fail
 
+    # ---- 本工具在别的数据目录里做的替换（2026-12-11）----
+    # 便携版（exe 旁边的 data）和安装版（%LOCALAPPDATA%\SVWBSkinSwap）各用一份数据、或数据目录被清掉时，
+    # 当前目录里没有之前的替换记录，foreign_scan 就把本工具自己写的文件当成「别的 Mod」。
+    # 这里到用过的其它数据目录里找：同一份状态文件记着这个哈希、记录的写入后 sha1 和游戏里现在的一样、备份也在，
+    # 就是本工具在那边做的替换，可以把记录和备份导入当前目录（之后照常还原/替换）。
+    @staticmethod
+    def _load_json(path):
+        try:
+            with open(path, encoding='utf-8') as fp:
+                return json.load(fp)
+        except Exception:
+            return None
+
+    def _game_matches(self, h, rec, memo):
+        """游戏里这个文件还是记录里写进去的那份吗。先比（修改时间, 大小），对不上再读文件算 sha1；按哈希记住结果。"""
+        want = rec.get('new')
+        if not want:
+            return False
+        st = rec.get('stat')
+        p = self._path(h)
+        try:
+            if st and list(gamefs.FS.stat_key(p) or []) == list(st):
+                return True
+            if h not in memo:
+                memo[h] = sha1(gamefs.FS.read(p)) if gamefs.FS.getsize(p) >= 0 else None
+            return memo[h] == want
+        except OSError:
+            return False
+
+    def elsewhere_scan(self, dirs, found):
+        """found（foreign_scan 的结果）里哪些是本工具在别的数据目录 dirs 里做的替换。
+        返回对上最多的那一份：{'dir', 'state', 'key', 'hs': [对上的哈希]}；一个都对不上返回 None。
+        只读：不写任何目录。"""
+        want = {h for h, _n, _s in found}
+        if not want or not dirs:
+            return None
+        memo, best = {}, None
+        for d in dirs:
+            try:
+                names = sorted(n for n in os.listdir(d) if re.fullmatch(r'state_[0-9a-f]{12}\.json', n))
+            except OSError:
+                continue
+            # 同一个游戏的状态文件名一样（state_<游戏目录的哈希>.json），排在前面；游戏搬过家时别的状态文件也查
+            names.sort(key=lambda n: n != os.path.basename(self.state_path))
+            for n in names:
+                st = self._load_json(os.path.join(d, n))
+                files = (st or {}).get('files') if isinstance(st, dict) and st.get('engine') == 'inplace' else None
+                if not isinstance(files, dict):
+                    continue
+                key = n[len('state_'):-len('.json')]
+                bdir = os.path.join(d, BACKUP_DIRNAME, key)
+                hs = [h for h in want if isinstance(files.get(h), dict)
+                      and os.path.isfile(os.path.join(bdir, h))
+                      and self._game_matches(h, files[h], memo)]
+                if hs and (best is None or len(hs) > len(best['hs'])):
+                    best = {'dir': d, 'state': os.path.join(d, n), 'key': key, 'hs': sorted(hs)}
+        return best
+
+    def elsewhere_plan(self, src_state, src_key):
+        """导入那份状态时要拷的记录：[(哈希, 记录, 源备份路径, 大小)]。
+        不只拷 foreign_scan 扫到的主战者文件：那边的卡面、语音等替换同样还在游戏里，只导一部分的话「全部还原」会漏掉。
+        条件和 elsewhere_scan 一样（游戏里还是那边写的那份、备份在），当前目录已经有记录的不动。"""
+        st = self._load_json(src_state) or {}
+        files = st.get('files') if isinstance(st.get('files'), dict) else {}
+        bdir = os.path.join(os.path.dirname(src_state), BACKUP_DIRNAME, src_key)
+        mine = self.state.get('files', {})
+        memo, out = {}, []
+        for h, rec in files.items():
+            if h in mine or not isinstance(rec, dict) or not re.fullmatch(r'[A-Za-z0-9_\-]+', h):
+                continue
+            bp = os.path.join(bdir, h)
+            try:
+                size = os.path.getsize(bp)
+            except OSError:
+                continue
+            if self._game_matches(h, rec, memo):
+                out.append((h, rec, bp, size))
+        return st, out
+
+    def import_elsewhere(self, src_state, src_key, progress=None, free_bytes=None):
+        """把别的数据目录里那份状态的替换记录和备份复制到当前数据目录。返回导入的文件数。
+        备份先拷成临时文件、全部成功再改名，最后才写状态；中途失败就删掉拷了的、恢复原来的，当前状态不变。
+        free_bytes 只给测试用（模拟磁盘空间）。"""
+        if os.path.normcase(os.path.abspath(os.path.dirname(src_state))) == \
+                os.path.normcase(os.path.abspath(self.state_dir)):
+            raise RuntimeError('那份替换记录就在当前数据目录里，不用导入')
+        with self._io_lock:
+            src, items = self.elsewhere_plan(src_state, src_key)
+            if not items:
+                return 0
+            total = sum(x[3] for x in items)
+            os.makedirs(self.backup_dir, exist_ok=True)
+            free = shutil.disk_usage(self.backup_dir).free if free_bytes is None else free_bytes
+            need = total + 200 * 2 ** 20                      # 留 200MB 余量，别把盘塞满
+            if free < need:
+                raise RuntimeError(f'数据目录所在的盘空间不够：备份要 {total / 2 ** 20:.0f} MB，'
+                                   f'剩 {free / 2 ** 20:.0f} MB。清出空间后再导入')
+            mb = max(1, int(total / 2 ** 20 + 0.999))
+            done_b, tmps, olds, placed = 0, [], [], []
+            old_state = json.loads(json.dumps(self.state))
+            try:
+                for i, (h, rec, sp, size) in enumerate(items):
+                    tmp = self._backup_path(h) + '.import.tmp'
+                    tmps.append(tmp)
+                    with open(sp, 'rb') as fi, open(tmp, 'wb') as fo:
+                        while True:
+                            chunk = fi.read(4 * 2 ** 20)
+                            if not chunk:
+                                break
+                            fo.write(chunk)
+                            done_b += len(chunk)
+                            if progress:
+                                progress(min(mb, int(done_b / 2 ** 20)), mb,
+                                         f'导入备份 {i + 1}/{len(items)}：{rec.get("name") or h}')
+                    if os.path.getsize(tmp) != size:
+                        raise OSError(f'复制 {rec.get("name") or h} 的备份不完整')
+                for h, *_x in items:
+                    bp = self._backup_path(h)
+                    if os.path.exists(bp):                     # 没有记录的旧备份：先挪开，失败时放回
+                        os.replace(bp, bp + '.import.old')
+                        olds.append(bp)
+                    os.replace(bp + '.import.tmp', bp)
+                    placed.append(bp)
+                files = self.state.setdefault('files', {})
+                if not files and not self.state.get('hotfix'):
+                    # 当前目录什么都没替换过：那边的其它记录（方案、游戏代码补丁等）一起接过来，「全部还原」才能连代码补丁一起还原。
+                    # 指纹（fp）不要：它按那边的配置算，留着会让下次替换误以为什么都不用做
+                    for k, v in src.items():
+                        if k not in ('files', 'fp'):
+                            self.state[k] = v
+                    files = self.state.setdefault('files', {})
+                for h, rec, _sp, _sz in items:
+                    files[h] = rec
+                self._save_state()
+            except BaseException:
+                # 回滚：状态文件是先写临时文件再改名的，写失败时磁盘上还是旧的，只需把内存里的换回来；
+                # 拷进来的备份删掉（这些哈希原来都没有记录），挪开的旧备份放回去
+                self.state = old_state
+                for p in tmps + placed:
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+                for bp in olds:
+                    try:
+                        os.replace(bp + '.import.old', bp)
+                    except OSError:
+                        pass
+                raise
+            for bp in olds:
+                try:
+                    os.remove(bp + '.import.old')
+                except OSError:
+                    pass
+            if self.mirror_dir:                                # 手机版：卸载也不丢的那份备份一起补上
+                for h, *_x in items:
+                    if gamefs.FS.getsize(f'{self.mirror_dir}/{h}') < 0:
+                        with open(self._backup_path(h), 'rb') as fp:
+                            self._mirror_put(h, fp.read())
+            if progress:
+                progress(mb, mb, '完成')
+            for k in ('_master_cache', '_labels_cache', '_stale_cache', '_foreign_cache', '_foreign_seen',
+                      '_foreign_files_seen', '_foreign_master_said', '_rows_cache', '_asset_idx_cache'):
+                self.__dict__.pop(k, None)
+            return len(items)
+
     def _read_orig(self, row):
         """读取资源「替换前」的内容（解密后）：本工具没改过的按游戏里现有的那份，改过的按备份。
         别的 Mod 改过的文件就按 Mod 的版本用（2026-12-07 用户要求：扫描到 Mod 主战就显示 Mod 主战，
@@ -1951,6 +2117,10 @@ class SkinSwapper:
             # 文件名带上游戏文件的修改时间和大小：别的 Mod 改了它、或「一键还原原版」写回后会重新导出
             sk = gamefs.FS.stat_key(self._path(row['h']))
             ver = f'{sk[0] % 1000000007:x}{sk[1]:x}' if sk else 'x'
+            # 2026-12-11 有替换记录的按备份（原版）出图、没有的按游戏里现在那份：导入别处的替换记录后游戏文件没变，
+            # 光看修改时间和大小会一直用导入前那张（替换后的图），所以有没有记录也算进文件名
+            if row['h'] in self.state.get('files', {}):
+                ver += 'r'
             out = os.path.join(cache_dir, f'{kind}_{sid}_{row["h"][:10]}_{ver}.{ext}')
             if os.path.exists(out):
                 return out
