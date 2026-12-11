@@ -338,6 +338,26 @@ function renderSkeleton() {
 
 function planTargets() { return new Set((S.state ? S.state.plan : []).map((p) => p.target)); }
 
+/* 重名区分（2026-12-11）：游戏原版就有重名的皮肤（伽蓝 1004/1334、埃斯佩兰莎 1006/1316），
+   用了第三方 Mod 或换皮后名字也可能撞（名字来自游戏主数据），用户看到「芙莉莲 → 芙莉莲」分不出是哪两个。
+   只在「整份列表里（不是筛选结果）」有同名时才带编号，不重名的地方保持原样，免得到处是编号。
+   按列表对象缓存：列表重新拉取（换了新数组）时自动重算。 */
+const _dupMemo = new WeakMap();
+function dupNames(list) {
+  if (!list) return new Set();
+  let d = _dupMemo.get(list);
+  if (!d) {
+    const n = new Map();
+    for (const x of list) n.set(x.name, (n.get(x.name) || 0) + 1);
+    d = new Set([...n].filter(([, c]) => c > 1).map(([k]) => k));
+    _dupMemo.set(list, d);
+  }
+  return d;
+}
+function skinDup(id) { const s = S.byId && S.byId.get(String(id)); return !!s && dupNames(S.skins).has(s.name); }
+/* 名字 + 灰色小编号的 HTML；外层元素要加 dup-l 类（名字太长时只省略名字，编号始终露出来） */
+function dupNameHtml(name, id) { return `<em class="nm-t">${esc(name)}</em><small class="dup-id">#${esc(String(id))}</small>`; }
+
 function renderGrid() {
   if (!S.skins.length) return;
   const g = $('#grid');
@@ -345,6 +365,7 @@ function renderGrid() {
   const list = filtered();
   const inPlan = planTargets();
   const frag = document.createDocumentFragment();
+  const dup = dupNames(S.skins);                       // 按全部皮肤算，不按筛选结果
   for (const s of list) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -368,6 +389,8 @@ function renderGrid() {
     else if (inPlan.has(s.id)) tag = '<span class="tag tag-plan">方案中</span>';
     b.innerHTML = `<img class="thumb" loading="lazy" decoding="async" alt="" src="/img/thumb/${s.id}${s.mod ? '?mod=1' : ''}">` +
       `<span class="shade"></span><span class="feats">${feats.join('')}</span>${tag}` +
+      // 重名皮肤：立绘左下角贴一个小编号（电脑版卡片底栏只放得下名字；手机版名字下面本来就有编号，样式里隐藏这个）
+      (dup.has(s.name) ? `<span class="dup-badge" title="有同名皮肤，用编号区分">#${s.id}</span>` : '') +
       `<span class="info"><span class="nm">${esc(s.name)}</span>${s.mod ? '<span class="mod-tag" title="游戏里这个皮肤的文件被别的 Mod 改过，显示的是 Mod 的版本">Mod</span>' : ''}<span class="sub"><span class="cl">${esc(s.clsName)}</span><span class="id">#${s.id}</span></span></span>`;
     const img = b.firstChild;
     img.addEventListener('error', () => {
@@ -419,7 +442,7 @@ function setActive(slot) {
   const a = S.a && S.byId.get(S.a);
   $('#pickingText').textContent = slot === 'a'
     ? '第 1 步：点选你拥有的皮肤（游戏里装备的那个）'
-    : `第 2 步：点选想显示成的皮肤${a ? ` · 「${a.name}」将显示为它` : ''}`;
+    : `第 2 步：点选想显示成的皮肤${a ? ` · 「${wbName(a.id)}」将显示为它` : ''}`;
   renderGrid();
   renderPicker();
 }
@@ -595,6 +618,10 @@ function renderRightPanel(st) {
     return `<button type="button" class="rp-line" data-go="${f.tab}"><svg class="ico"><use href="#${f.icon}"/></svg><span class="rp-line-t">${esc(f.title)}</span>${rpStatus(f.ok, st)}<svg class="ico rp-go"><use href="#i-arrow"/></svg></button>`;
   };
   const out = [];
+  // 方案行的「名字 → 名字」（2026-12-11）：每边名字后面跟小号灰色编号，名字太长只省略名字，编号和箭头不被挤掉。
+  // 换皮这组不管重不重名都带编号（这里最容易混，比如「芙莉莲 → 芙莉莲」）；一代那组只在二代皮肤重名时带
+  const rpSide = (name, id) => `<span class="rp-nm"><span>${esc(name)}</span>${id != null ? `<small class="rp-id">#${esc(String(id))}</small>` : ''}</span>`;
+  const rpPair = (l, r) => `<b class="rp-pair">${l}<i>→</i>${r}</b>`;
   // 主战者换皮：在换皮页完整列出，其它页收成一行
   const skinRows = st.plan.map((x) => {
     const A = S.byId.get(x.target), B = S.byId.get(x.source);
@@ -605,7 +632,7 @@ function renderRightPanel(st) {
     const cur = tab === 'skin' && S.a === x.target && S.b === x.source;
     return `<div class="rp-item${cur ? ' cur' : ''}" data-skin="${x.target}" data-s="${x.source}" tabindex="0" title="点一下：在上面打开这一组">
       <span class="rp-avs"><img src="/img/icon/${x.target}" alt="" onerror="this.style.visibility='hidden'"><img src="/img/icon/${x.source}" alt="" onerror="this.style.visibility='hidden'"></span>
-      <span class="rp-txt"><b>${esc(A ? A.name : x.target)} → ${esc(B ? B.name : x.source)}</b><small><span title="${esc(ps)}">${esc(ps)}</span>${evBit} · ${rpStatus(ok, st)}</small></span>
+      <span class="rp-txt">${rpPair(rpSide(A ? A.name : x.target, A ? x.target : null), rpSide(B ? B.name : x.source, B ? x.source : null))}<small><span title="${esc(ps)}">${esc(ps)}</span>${evBit} · ${rpStatus(ok, st)}</small></span>
       <button type="button" class="rp-x" data-del-skin="${x.target}" title="从方案中移除" aria-label="移除"><svg class="ico"><use href="#i-close"/></svg></button></div>`;
   });
   const removed = st.applied.filter((x) => !st.plan.some((p) => p.target === x.target && p.source === x.source));
@@ -629,7 +656,7 @@ function renderRightPanel(st) {
         : ` · <span>${evo1 ? '一代进化动画' : '二代进化动画'}</span>`;
       return `<div class="rp-item" data-classic="${i}">
         <span class="rp-avs"><img src="/img/icon/${p.target}" alt="" onerror="this.style.visibility='hidden'"><img class="c1" src="/classic/head/${p.source}.webp" alt="" onerror="this.style.visibility='hidden'"></span>
-        <span class="rp-txt"><b>${esc(wbName(p.target))} → 一代 ${esc(classicName(p.source))}</b><small>${frBit}${evBit} · ${rpStatus(ok, st)}</small></span>
+        <span class="rp-txt">${rpPair(rpSide(wbName(p.target, true), skinDup(p.target) ? p.target : null), rpSide('一代 ' + classicName(p.source), null))}<small>${frBit}${evBit} · ${rpStatus(ok, st)}</small></span>
         <button type="button" class="rp-x" data-del-c="${i}" title="从方案中移除" aria-label="移除"><svg class="ico"><use href="#i-close"/></svg></button></div>`;
     });
     if (!cpl.length) { wait++; rows.push('<div class="rp-note">一代主战者已全部取消，点「一键替换」恢复原样。</div>'); }
@@ -804,11 +831,11 @@ function renderPreview() {
   const ev = p.evolve || {};
   let hi = 0;
   if (ev.frameLink && A && B) {
-    notes.push(`「${A.name}」本身没有专属战斗边框：战斗边框和进化点插图会直接用「${B.name}」的原生资源，`
+    notes.push(`「${wbName(A.id)}」本身没有专属战斗边框：战斗边框和进化点插图会直接用「${wbName(B.id)}」的原生资源，`
       + `游戏按同一个编号加载它们，所以这两项会一起勾选${ev.deluxe ? '；勾选进化演出也会连带换上它们' : ''}。`);
     hi = 1;
   } else if (ev.deluxe && B) {
-    notes.push(`豪华进化演出、进化点插图、进化音效与战斗边框：直接使用「${B.name}」的原生资源。`);
+    notes.push(`豪华进化演出、进化点插图、进化音效与战斗边框：直接使用「${wbName(B.id)}」的原生资源。`);
     hi = 1;
   }
   if (ev.evolveFrames && !ev.frameLink) {
@@ -818,10 +845,10 @@ function renderPreview() {
     notes.push('进化时人物的动作和随动作出现的特效由模型自己播放，归在“主战者模型”里，跟模型一起替换。');
   }
   if (p.homeUnavail && A && B) {
-    notes.push(`「${B.name}」没有对应的默认主页插画，「${A.name}」的主页插画会保持原样；想换主页插画请到左侧「主页插画」选项卡单独选一张。`);
+    notes.push(`「${wbName(B.id)}」没有对应的默认主页插画，「${wbName(A.id)}」的主页插画会保持原样；想换主页插画请到左侧「主页插画」选项卡单独选一张。`);
   }
   if (p.keep && p.keep.length && A && B) {
-    notes.push(`另有 ${p.keep.length} 项是「${A.name}」独有、「${B.name}」没有对应的资源，会保持原样。`);
+    notes.push(`另有 ${p.keep.length} 项是「${wbName(A.id)}」独有、「${wbName(B.id)}」没有对应的资源，会保持原样。`);
   }
   notes.push('模型或图片比原文件大时，会自动适当降低纹理分辨率以放进原文件。');
   keep.hidden = !notes.length;
@@ -876,9 +903,8 @@ function addToPlan() {
   const item = { target: p.target, source: p.source };
   if (parts) item.parts = [...parts].sort();
   const plan = S.state.plan.filter((x) => x.target !== p.target).concat([item]);
-  const A = S.byId.get(p.target), B = S.byId.get(p.source);
   const note = parts ? `（${partsSummary(parts)}）` : '';
-  savePlan(plan, ['已加入替换方案', `「${A ? A.name : p.target}」将显示为「${B ? B.name : p.source}」${note}。`
+  savePlan(plan, ['已加入替换方案', `「${wbName(p.target)}」将显示为「${wbName(p.source)}」${note}。`
     + (isPhone() ? '点顶部的「应用」生效。' : '点「一键替换」生效。')]).then(() => {
     renderPreview();
     if (isPhone()) {
@@ -994,10 +1020,7 @@ async function doLaunch() {
 function isPhone() { return window.matchMedia('(max-width: 720px)').matches; }
 
 function renderMbar(st) {
-  const names = st.plan.map((x) => {
-    const A = S.byId.get(x.target), B = S.byId.get(x.source);
-    return `${A ? A.name : x.target}→${B ? B.name : x.source}`;
-  });
+  const names = st.plan.map((x) => `${wbName(x.target)}→${wbName(x.source)}`);   // 重名时带编号
   const extra = [
     [(st.cardArt || []).length, '张卡面异画'], [Object.keys(st.cardStyle || {}).length, '张卡牌风格'],
     [(st.cardFaces || []).length, '张卡面互换'], [Object.keys(st.customCards || {}).length, '张自定义卡面'],
@@ -1841,9 +1864,10 @@ async function onProfileFile(e) {
 
 /* ------------------------------------------------------------------ 主页插画 */
 function pairKey(list) { return JSON.stringify((list || []).map((p) => [p.target, p.source]).sort()); }
+// 主页插画名字：有同名插画时后面带「 #编号」（2026-12-11，同 wbName，见 dupNames）
 function homeName(id) {
   const h = (S.homes || []).find((x) => x.id === String(id));
-  return h ? h.name : String(id);
+  return !h ? String(id) : dupNames(S.homes).has(h.name) ? `${h.name} #${h.id}` : h.name;
 }
 function renderHomeBar(st) {
   const sel = st.homeSwaps || [], done = st.homeApplied || [];
@@ -1890,12 +1914,13 @@ function renderHomes() {
   const list = all.filter((h) => !q || h.name.includes(q) || h.id.includes(q));
   const appliedMap = new Map(((S.state && S.state.homeApplied) || []).map((p) => [p.target, p.source]));
   const selMap = new Map(S.homeSel.map((p) => [p.target, p.source]));
+  const dup = dupNames(all);                           // 按全部插画算，不按搜索结果
   $('#homeGrid').innerHTML = list.length ? list.map((h) => {
     const src = selMap.get(h.id);
     const badge = !src ? '' : appliedMap.get(h.id) === src ? '<i class="face-mark">已生效</i>'
       : '<i class="face-mark" title="已在方案中，点右边「一键替换」后写入游戏">待应用</i>';
     return `<button type="button" class="home-tile${pk.a.includes(h.id) ? ' is-a' : ''}${pk.b === h.id ? ' is-b' : ''}" data-id="${h.id}"${h.downloaded ? '' : ' disabled title="这张主页插画还没下载"'}>
-      <img src="/img/home/${h.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${badge}${h.voice ? '<i class="home-vo">语音</i>' : ''}<span>${esc(h.name)}</span></button>`;
+      <img src="/img/home/${h.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${badge}${h.voice ? '<i class="home-vo">语音</i>' : ''}${dup.has(h.name) ? `<span class="dup-l">${dupNameHtml(h.name, h.id)}</span>` : `<span>${esc(h.name)}</span>`}</button>`;
   }).join('')
     : '<div class="plan-empty">没有找到这张插画</div>';
   $('#homeCount').textContent = `已选 ${S.homeSel.length} 组 / 共 ${all.length} 张`;
@@ -2009,8 +2034,19 @@ async function openDiag() {
 /* ------------------------------------------------------------------ 一代（怀旧服）主战者 */
 function classicPlan(st) { return (st && st.classic && st.classic.plan) || []; }
 function classicApplied(st) { return (st && st.classic && st.classic.applied) || []; }
-function classicName(id) { const L = (S.classicById || {})[id]; return L ? L.name : String(id); }
-function wbName(id) { const s = S.byId && S.byId.get(String(id)); return s ? s.name : String(id); }
+// 一代主战者名字：有同名的一代主战者时后面带「 #编号」（2026-12-11，同 wbName，见 dupNames）
+function classicName(id) {
+  const L = (S.classicById || {})[id];
+  return !L ? String(id) : dupNames(S.classic).has(L.name) ? `${L.name} #${L.id}` : L.name;
+}
+// 一代主战者网格的名字标签：重名时名字后面带灰色小编号
+function classicTileName(L) { return dupNames(S.classic).has(L.name) ? `<span class="dup-l">${dupNameHtml(L.name, L.id)}</span>` : `<span>${esc(L.name)}</span>`; }
+// 二代皮肤名字（纯文字）：有同名皮肤时后面带「 #编号」（2026-12-11，见 dupNames）；bare=true 只要名字（编号另外排版时用）
+function wbName(id, bare) {
+  const s = S.byId && S.byId.get(String(id));
+  if (!s) return String(id);
+  return !bare && skinDup(s.id) ? `${s.name} #${s.id}` : s.name;
+}
 function renderClassicBar(st) {
   const sel = classicPlan(st), done = classicApplied(st);
   const sum = $('#classicSum');
@@ -2141,7 +2177,7 @@ function renderClassic() {
       : '普通皮肤：没有专属边框，放一代主战者后不显示一代边框（要边框请选标「可带边框」的豪华皮肤）';
     const mark = (id) => fr.has(id) ? '<i class="face-mark frame-ok">可带边框</i>' : sp.has(id) ? '<i class="face-mark">通用进化</i>' : '';
     grid.innerHTML = list.length ? list.map((s) => `<button type="button" class="home-tile${pk.a === s.id ? ' is-a' : ''}" data-id="${s.id}" title="${esc(s.name + '：' + tip(s.id))}">
-      <img src="/img/thumb/${s.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(s.id) ? '<i class="face-mark">已选</i>' : mark(s.id)}<span>${esc(s.name)}</span></button>`).join('')
+      <img src="/img/thumb/${s.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(s.id) ? '<i class="face-mark">已选</i>' : mark(s.id)}${skinDup(s.id) ? `<span class="dup-l">${dupNameHtml(s.name, s.id)}</span>` : `<span>${esc(s.name)}</span>`}</button>`).join('')
       : '<div class="plan-empty">没有找到皮肤（皮肤的模型要先在游戏里下载）</div>';
     $('#classicCount').textContent = wantFrame ? `能带边框的 ${list.length} 个`
       : `可放的皮肤 ${list.length} 个（能带边框 ${[...fr].filter((x) => S.classicTargets.has(x)).length} 个）`;
@@ -2154,7 +2190,7 @@ function renderClassic() {
     grid.classList.add('classic-sv1');
     const FRAME_TIP = { own: '有一代专属边框', group: '有一代系列专属边框', default: '用一代通用边框' };
     grid.innerHTML = list.length ? list.map((L) => `<button type="button" class="home-tile${pk.b === L.id ? ' is-b' : ''}" data-id="${L.id}" title="${esc(L.name + (L.nameJp ? '（' + L.nameJp + '）' : '') + ' · ' + L.clsName + ' · 语音 ' + L.voices + ' 句' + (L.texts ? '' : ' · 没有台词字幕') + ' · ' + (FRAME_TIP[L.frame] || FRAME_TIP.default) + '：要显示边框，请放到标「可带边框」的豪华皮肤上')}">
-      <img src="/classic/head/${L.id}.webp" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${L.frame === 'own' || L.frame === 'group' ? '<i class="face-mark frame-ok">专属边框</i>' : ''}<span>${esc(L.name)}</span></button>`).join('')
+      <img src="/classic/head/${L.id}.webp" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${L.frame === 'own' || L.frame === 'group' ? '<i class="face-mark frame-ok">专属边框</i>' : ''}${classicTileName(L)}</button>`).join('')
       : '<div class="plan-empty">没有找到这个主战者</div>';
     $('#classicCount').textContent = `一代主战者 ${list.length} / ${(S.classic || []).length} 个`;
     $('#classicNote').hidden = true;
@@ -2230,7 +2266,7 @@ function renderClassicAdjGrid() {
   const where = (id) => done(id) ? ' · 已替换在 ' + onSkin[id].map(wbName).join('、') + ' 上' : '';
   const top = grid.scrollTop;
   grid.innerHTML = list.length ? list.map((L) => `<button type="button" class="home-tile${S.classicAdjId === L.id ? ' is-b' : ''}" data-id="${L.id}" title="${esc(L.name + ' · ' + L.clsName + where(L.id) + (used.has(L.id) ? ' · 在方案里' : '') + (adj[L.id] ? ' · 调整过位置' : ''))}">
-      <img src="/classic/head/${L.id}.webp" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${done(L.id) ? '<i class="face-mark frame-ok">已替换</i>' : adj[L.id] ? '<i class="face-mark frame-ok">已调整</i>' : used.has(L.id) ? '<i class="face-mark">方案中</i>' : ''}<span>${esc(L.name)}</span></button>`).join('')
+      <img src="/classic/head/${L.id}.webp" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${done(L.id) ? '<i class="face-mark frame-ok">已替换</i>' : adj[L.id] ? '<i class="face-mark frame-ok">已调整</i>' : used.has(L.id) ? '<i class="face-mark">方案中</i>' : ''}${classicTileName(L)}</button>`).join('')
     : `<div class="plan-empty">${onlyUsed ? '还没有替换过一代主战者、方案里也没有，先到「选择主战者」里加入，或取消「只看已替换和方案里的」' : '没有找到这个主战者'}</div>`;
   grid.scrollTop = top;
   $('#classicAdjCount').textContent = `一代主战者 ${list.length} 个（已替换 ${Object.keys(onSkin).length} 个，方案里 ${used.size} 个）`;
@@ -2733,9 +2769,8 @@ function renderModsPane() {
   $('#modAdd').disabled = !(pk.a && mB);
 
   $('#modPairs').innerHTML = plan.map((p, i) => {
-    const sk = S.byId.get(p.target);
     const md = modById[p.modId];
-    return `<span class="home-pair">${esc(sk ? sk.name : p.target)} ← ${esc(md ? md.name : p.modId)}<button type="button" data-md-del="${i}" title="移除">×</button></span>`;
+    return `<span class="home-pair">${esc(wbName(p.target))} ← ${esc(md ? md.name : p.modId)}<button type="button" data-md-del="${i}" title="移除">×</button></span>`;
   }).join('');
 
   $('#modLibCount').textContent = `${mods.length} 个`;
@@ -2761,7 +2796,7 @@ function renderModsPane() {
   const usedTargets = new Set(plan.map((p) => p.target));
   const skins = (S.skins || []).filter((s) => s.downloaded && (!q || s.name.toLowerCase().includes(q) || s.id.includes(q)));
   $('#modTargetGrid').innerHTML = skins.length ? skins.map((s) => `<button type="button" class="home-tile face-tile${pk.a === s.id ? ' is-a' : ''}${usedTargets.has(s.id) ? ' is-cc' : ''}" data-id="${s.id}" title="${esc(s.name)} (${s.id})">
-      <img src="/img/thumb/${s.id}" alt="" loading="lazy">${usedTargets.has(s.id) ? '<i class="cc-badge">已配</i>' : ''}<span>${esc(s.name)}</span></button>`).join('')
+      <img src="/img/thumb/${s.id}" alt="" loading="lazy">${usedTargets.has(s.id) ? '<i class="cc-badge">已配</i>' : ''}${skinDup(s.id) ? `<span class="dup-l">${dupNameHtml(s.name, s.id)}</span>` : `<span>${esc(s.name)}</span>`}</button>`).join('')
     : '<div class="plan-empty">没有找到已下载的目标主战者</div>';
 }
 
@@ -3242,8 +3277,7 @@ function bind() {
     const ds = e.target.closest('[data-del-skin]');
     if (ds) {
       const t = ds.dataset.delSkin;
-      const A = S.byId.get(t);
-      savePlan(S.state.plan.filter((x) => x.target !== t), ['已从方案中移除', `${A ? A.name : t}（点「一键替换」后生效）`]);
+      savePlan(S.state.plan.filter((x) => x.target !== t), ['已从方案中移除', `${wbName(t)}（点「一键替换」后生效）`]);
       return;
     }
     const dc = e.target.closest('[data-del-c]');
@@ -3298,8 +3332,7 @@ function bind() {
     if (!row || e.target.closest('.mini-switch')) return;
     if (e.target.closest('.rm')) {
       const plan = S.state.plan.filter((x) => x.target !== row.dataset.t);
-      const A = S.byId.get(row.dataset.t);
-      savePlan(plan, ['已从方案中移除', `${A ? A.name : row.dataset.t}（点「一键替换」后生效）`]);
+      savePlan(plan, ['已从方案中移除', `${wbName(row.dataset.t)}（点「一键替换」后生效）`]);
       return;
     }
     S.a = row.dataset.t; S.b = row.dataset.s;

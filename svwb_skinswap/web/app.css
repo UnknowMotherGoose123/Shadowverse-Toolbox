@@ -1617,3 +1617,20 @@ img { user-select: none; -webkit-user-drag: none; }
 .side-ver.side-patch { margin-top: 2px; padding-top: 6px; border-top: 0; }
 .side-ver.side-patch .ico { width: 14px; height: 14px; flex: none; }
 @media (min-width: 721px) and (max-width: 1180px) { .side-patch-text { display: none; } }
+
+/* 重名区分（2026-12-11）：原版就有重名皮肤（伽蓝 1004/1334 等），Mod/换皮后名字也会撞，名字后面带灰色小编号区分。
+   名字太长时只省略名字，编号始终露出来（手机 360 像素宽也不换行） */
+.dup-id { flex: none; font-size: 10.5px; font-weight: 500; font-style: normal; font-family: var(--num); color: var(--text3); }
+.home-tile span.dup-l { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
+.dup-l > .nm-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; }
+/* 皮肤网格：电脑版卡片底栏只放得下名字，编号贴在立绘左下角；手机版名字下面本来就有「职业 #编号」，不重复显示 */
+.skin .dup-badge { display: none; }
+@media (min-width: 721px) {
+  .skin .dup-badge { display: block; position: absolute; left: 6px; bottom: 39px; z-index: 3; padding: 0 5px; border-radius: 5px; font-size: 10.5px; font-family: var(--num); line-height: 16px; color: rgba(255, 255, 255, .85); background: rgba(0, 0, 0, .62); pointer-events: none; }
+}
+/* 右栏方案行「名字 #编号 → 名字 #编号」：两边各自省略名字，箭头和编号不被挤掉 */
+.rp-txt b.rp-pair { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+.rp-pair > i { flex: none; font-style: normal; }
+.rp-pair .rp-nm { display: flex; align-items: baseline; gap: 3px; min-width: 0; }
+.rp-pair .rp-nm > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-txt .rp-pair .rp-id { display: inline; flex: none; font-size: 11px; font-weight: 500; line-height: inherit; font-family: var(--num); color: var(--text3); }
