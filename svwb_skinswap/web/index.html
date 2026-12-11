@@ -148,7 +148,13 @@
   <div class="banners">
   <div class="banner banner-danger" id="bannerRunning" hidden>
     <svg class="ico"><use href="#i-game"/></svg>
-    <span>检测到游戏正在运行（<b id="runningName"></b>）。替换和还原需要先完全退出游戏。</span>
+    <span>检测到游戏正在运行（<b id="runningName"></b>）。<span id="runningHint">替换和还原需要先完全退出游戏。</span></span>
+  </div>
+  <!-- 2026-12-11 游戏开着时点了替换/还原并选了「等游戏关闭后」：顶部一直显示在等，随时能取消 -->
+  <div class="banner banner-warn" id="bannerWait" hidden>
+    <svg class="ico"><use href="#i-game"/></svg>
+    <span id="waitText">等游戏关闭后自动替换…</span>
+    <button class="btn btn-sm btn-ghost" id="btnWaitCancel" type="button">取消</button>
   </div>
   <div class="banner banner-warn" id="bannerExe" hidden>
     <svg class="ico"><use href="#i-warn"/></svg>
@@ -561,6 +567,24 @@
       <div class="dialog-actions">
         <button class="btn btn-ghost" id="confirmNo" type="button">取消</button>
         <button class="btn btn-danger" id="confirmYes" type="button">确定还原</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 游戏开着时替换/还原（2026-12-11） ================= -->
+  <div class="overlay" id="waitOverlay" hidden>
+    <div class="dialog dialog-confirm dialog-wait" role="alertdialog" aria-modal="true" aria-labelledby="waitTitle">
+      <div class="confirm-icon"><svg class="ico"><use href="#i-game"/></svg></div>
+      <h2 id="waitTitle">游戏正在运行</h2>
+      <p class="dialog-sub" id="waitSub">游戏正在运行。替换要在游戏关闭后进行。</p>
+      <div class="dialog-actions wait-actions" id="waitStep1">
+        <button class="btn btn-gold" id="waitYes" type="button">游戏关闭后自动替换</button>
+        <button class="btn btn-danger-ghost" id="waitKill" type="button">现在关闭游戏并替换</button>
+        <button class="btn btn-ghost" id="waitNo" type="button">取消</button>
+      </div>
+      <div class="dialog-actions" id="waitStep2" hidden>
+        <button class="btn btn-ghost" id="waitBack" type="button">返回</button>
+        <button class="btn btn-danger" id="waitKillYes" type="button">关闭游戏并替换</button>
       </div>
     </div>
   </div>

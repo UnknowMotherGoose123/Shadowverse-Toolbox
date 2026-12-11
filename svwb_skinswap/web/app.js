@@ -78,7 +78,11 @@ async function api(path, body) {
   }
   let data = null;
   try { data = await res.json(); } catch (e) { /* 非 JSON */ }
-  if (!res.ok) throw new Error((data && data.error) || `请求失败（${res.status}）`);
+  if (!res.ok) {
+    const err = new Error((data && data.error) || `请求失败（${res.status}）`);
+    err.data = data;          // 2026-12-11 后台附带的字段（code: 'game_running' 等），按它弹「等游戏关闭后自动替换」
+    throw err;
+  }
   return data;
 }
 
@@ -221,8 +225,21 @@ function renderDir(st) {
 
 function renderBanners(st) {
   const run = st.game.running;
-  $('#bannerRunning').hidden = !run;
-  if (run) $('#runningName').textContent = run;
+  const pend = st.game.pending;
+  // 2026-12-11 已经记下「等游戏关闭后自动替换」时只显示等待横幅，不再同时挂一条红色的「请先退出游戏」
+  $('#bannerRunning').hidden = !run || !!pend;
+  if (run) {
+    $('#runningName').textContent = run;
+    $('#runningHint').textContent = st.game.canWait
+      ? '替换和还原会在游戏关闭后进行，点「一键替换」可以选等它关闭后自动开始。'
+      : '替换和还原需要先完全退出游戏。';
+  }
+  $('#bannerWait').hidden = !pend;
+  if (pend) {
+    $('#waitText').textContent = pend.closing && run
+      ? `正在关闭游戏，关闭后自动${pend.label}…`
+      : `等游戏关闭后自动${pend.label}…`;
+  }
   $('#bannerExe').hidden = !st.exeReplaced;
   const env = st.envProblem;
   $('#bannerEnv').hidden = !env;
@@ -1078,7 +1095,9 @@ function renderPlanSummary(st) {
 /* ------------------------------------------------------------------ 操作区 */
 function renderActions(st) {
   const busy = !!st.task;
-  const blocked = !st.game.ok || !!st.game.running || busy || !!(st.meta && st.meta.broken);
+  // 2026-12-11 电脑版游戏开着时按钮不再灰掉：点了弹窗选「游戏关闭后自动替换」/「现在关闭游戏并替换」
+  const runBlock = !!st.game.running && !st.game.canWait;
+  const blocked = !st.game.ok || runBlock || busy || !!(st.meta && st.meta.broken);
   const btn = $('#btnApply');
   const txt = $('#applyText');
   const planN = st.plan.length + (st.cardArt || []).length + Object.keys(st.cardStyle || {}).length + (st.homeSwaps || []).length
@@ -1332,7 +1351,68 @@ async function doApply() {
     + ((st.foilScenesApplied || []).length ? 1 : 0)
     + (st.cardFacesApplied || []).length + Object.keys(st.customCardsApplied || {}).length + (st.modApplied || []).length + classicApplied(st).length;
   if (!st.plan.length && !art && (st.applied.length || artApplied)) { openConfirm(); return; }
-  try { onState(await api('/api/apply', {})); } catch (e) { fail(e); }
+  await runOrWait('apply', {});
+}
+
+/* ------------------------------------------------------------------ 游戏开着时替换/还原（2026-12-11） */
+// 以前游戏开着时只报错「请先退出游戏」，人得盯着等关完再回来点。电脑版改成弹窗三选一：
+// 游戏关闭后自动开始 / 现在关闭游戏再开始 / 取消。手机版（canWait 为假）照旧报错，不显示这些按钮
+const WAIT = { kind: 'apply', body: {}, name: '' };
+async function runOrWait(kind, body) {
+  const st = S.state;
+  const canWait = !!(st && st.game && st.game.canWait);
+  if (canWait && st.game.running) { openWait(kind, body, st.game.running); return; }
+  try { onState(await api(kind === 'revert' ? '/api/revert' : '/api/apply', body)); }
+  catch (e) {
+    // 界面上的状态每几秒刷新一次，刚打开游戏时可能还没显示；以后台现场查的为准
+    if (canWait && e.data && e.data.code === 'game_running') openWait(kind, body, e.data.running);
+    else fail(e);
+  }
+}
+function waitWord() { return WAIT.kind === 'revert' ? '还原' : '替换'; }
+function openWait(kind, body, name) {
+  WAIT.kind = kind;
+  WAIT.body = body || {};
+  WAIT.name = name || '';
+  const w = waitWord();
+  $('#waitYes').textContent = `游戏关闭后自动${w}`;
+  $('#waitKill').textContent = `现在关闭游戏并${w}`;
+  $('#waitKillYes').textContent = `关闭游戏并${w}`;
+  waitStep(1);
+  $('#waitOverlay').hidden = false;
+  $('#waitYes').focus();
+}
+function waitStep(n) {
+  const w = waitWord();
+  $('#waitStep1').hidden = n !== 1;
+  $('#waitStep2').hidden = n !== 2;
+  if (n === 2) {
+    $('#waitTitle').textContent = '直接关闭游戏？';
+    $('#waitSub').textContent = `会直接结束游戏进程${WAIT.name ? `（${WAIT.name}）` : ''}，正在打的对局会中断。`
+      + `游戏关掉后马上开始${w}。`;
+    $('#waitBack').focus();
+  } else {
+    $('#waitTitle').textContent = '游戏正在运行';
+    $('#waitSub').textContent = `游戏正在运行。${w}要在游戏关闭后进行。`;
+  }
+}
+function closeWait() { $('#waitOverlay').hidden = true; }
+async function doWait(action) {
+  closeWait();
+  const w = waitWord();
+  const b = WAIT.body || {};
+  try {
+    const st = await api('/api/when_closed', { action, kind: WAIT.kind, groups: b.groups, clearPlan: b.clearPlan });
+    onState(st);
+    // 弹窗开着时游戏刚好关了，后台会直接开始，就不用再提示「会等」
+    if (st.game && st.game.pending) {
+      if (action === 'close') toast('info', '正在关闭游戏', `关掉后自动开始${w}。`, 5000);
+      else toast('info', `游戏关闭后自动${w}`, '顶部可以随时取消。', 5000);
+    }
+  } catch (e) { fail(e); }
+}
+async function cancelWait() {
+  try { onState(await api('/api/when_closed', { action: 'cancel' })); } catch (e) { fail(e); }
 }
 
 /* ------------------------------------------------------------------ 只替换选中的 */
@@ -1340,7 +1420,7 @@ const PICK_ST = { done: '已生效', new: '待应用', changed: '有改动', rem
 const PICK_KIND = { stage: '战场背景', skin: '换皮', classic: '一代主战者', home: '主页插画', cards: '卡面', sleeve: '卡背', customcard: '自定义卡面', mod: '第三方 Mod', avatar: '乐园小人' };
 async function openPick() {
   const st = S.state;
-  if (st && st.game && st.game.running) { toast('warn', '游戏正在运行', '替换前请先完全退出游戏。', 5000); return; }
+  if (st && st.game && st.game.running && !st.game.canWait) { toast('warn', '游戏正在运行', '替换前请先完全退出游戏。', 5000); return; }
   let d;
   try { d = await api('/api/groups'); } catch (e) { fail(e); return; }
   S.pickGroups = d.groups || [];
@@ -1375,7 +1455,7 @@ async function doPick() {
   const keys = [...S.pickSel];
   if (!keys.length) return;
   closePick();
-  try { onState(await api('/api/apply', { groups: keys })); } catch (e) { fail(e); }
+  await runOrWait('apply', { groups: keys });
 }
 
 function renderFoilPanel(st) {
@@ -3572,7 +3652,7 @@ function openConfirm() {
 function closeConfirm() { $('#confirmOverlay').hidden = true; }
 async function doRevert() {
   closeConfirm();
-  try { onState(await api('/api/revert', { clearPlan: true })); } catch (e) { fail(e); }
+  await runOrWait('revert', { clearPlan: true });
   if (S.tab && S.tab !== 'skin') setTab(S.tab);
 }
 
@@ -3937,6 +4017,12 @@ function bind() {
   initPatchDrop();
   $('#confirmNo').addEventListener('click', closeConfirm);
   $('#confirmYes').addEventListener('click', doRevert);
+  $('#waitYes').addEventListener('click', () => doWait('wait'));
+  $('#waitKill').addEventListener('click', () => waitStep(2));
+  $('#waitBack').addEventListener('click', () => waitStep(1));
+  $('#waitKillYes').addEventListener('click', () => doWait('close'));
+  $('#waitNo').addEventListener('click', closeWait);
+  $('#btnWaitCancel').addEventListener('click', cancelWait);
   $('#tabs').addEventListener('click', (e) => {
     const b = e.target.closest('.tab');
     if (!b) return;
@@ -4564,6 +4650,7 @@ function bind() {
       if (!$('#newsOverlay').hidden) closeWhatsNew();
       else if (!$('#updOverlay').hidden) closeUpdate();
       else if (!$('#confirmOverlay').hidden) closeConfirm();
+      else if (!$('#waitOverlay').hidden) closeWait();
       else if (!$('#dirOverlay').hidden) closeDir();
       else if (!$('#logDrawer').hidden) toggleLog(false);
       return;
@@ -4874,7 +4961,7 @@ async function avatarInit() {
     try {
       const d = await api('/api/groups');
       if (!(d.groups || []).some((g) => g.key === 'avatar')) { toast('info', '乐园小人', '还没有乐园小人的替换，也没有要取消的。'); return; }
-      onState(await api('/api/apply', { groups: ['avatar'] }));
+      await runOrWait('apply', { groups: ['avatar'] });
     } catch (e) { fail(e); }
   });
   $('#avatarClear').addEventListener('click', async () => {

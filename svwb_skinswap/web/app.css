@@ -511,6 +511,11 @@ img { user-select: none; -webkit-user-drag: none; }
 .dialog-confirm .dialog-actions { justify-content: center; }
 .confirm-icon { width: 56px; height: 56px; margin: 0 auto 14px; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 91, 110, .14); color: #ff9aa6; }
 .confirm-icon .ico { width: 26px; height: 26px; }
+/* 2026-12-11 游戏开着时的三个选择：按钮字长，一行放不下，竖着排、主选项在最上面 */
+.dialog-wait { width: min(440px, 100%); }
+.dialog-wait .confirm-icon { background: rgba(233, 185, 73, .14); color: var(--gold-text); }
+.wait-actions { flex-direction: column; align-items: stretch; }
+.wait-actions .btn { justify-content: center; min-height: 40px; }
 .dialog-update { width: min(480px, 100%); text-align: center; }
 .dialog-update .dialog-actions { justify-content: center; }
 .upd-icon { width: 56px; height: 56px; margin: 0 auto 14px; border-radius: 50%; display: grid; place-items: center; background: rgba(233, 185, 73, .14); color: var(--gold-text); }

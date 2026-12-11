@@ -158,9 +158,11 @@ def check_components():
 
 # ======================================================================= backend
 class ApiError(Exception):
-    def __init__(self, msg, status=400):
+    def __init__(self, msg, status=400, data=None):
         super().__init__(msg)
         self.status = status
+        # 2026-12-11 附带给界面的字段（如 code='game_running'）：界面据此弹「等游戏关闭后自动替换」，不用去猜报错文字
+        self.data = data
 
 
 def _is_classic_patch(meta, n_leaders):
@@ -192,6 +194,11 @@ class Backend:
         self.log_seq = 0
         self.log_file = os.path.join(self.data_dir, 'recent.log')
         self.running = None
+        # 2026-12-11 游戏开着时点「一键替换」/「全部还原」：记下待办，后台看到游戏退出后自动开始（以前只报错让人干等）。
+        # 只在电脑版用：手机上工具结束不了游戏进程，也没法可靠地在后台一直等着，保持原来的报错。
+        # 待办只留一个（再点会覆盖），只放内存：工具关了就作废，免得下次打开时突然自己开始替换
+        self.can_wait = os.name == 'nt' and not demo
+        self.pending = None         # {'kind': 'apply'|'revert', 'groups', 'clear_plan', 'label', 'since', 'closing'}
         self.img_locks = {}
         self.prewarm = {'done': 0, 'total': 0}
         self.demo_applied = []
@@ -375,6 +382,9 @@ class Backend:
                 self.refresh_meta()
                 self.keep_fps()
                 self._backup_game_logs()
+            if not name and self.pending:
+                # 放在退出后的收尾（资源索引、120 帧、备份日志）之后：先让这些做完，替换再开始，免得互相占着任务
+                self._run_pending()
             self.quit_event.wait(4)
 
     GAME_LOG_KEEP = 30
@@ -555,7 +565,9 @@ class Backend:
                 'game': {'dir': self.cfg.get('game_dir', ''), 'ok': self.sw is not None,
                          'persist': self.sw.persist if self.sw else None,
                          'error': self.game_error, 'running': self.running,
-                         'launcher': bool(self.launcher)},
+                         'launcher': bool(self.launcher),
+                         # 2026-12-11 canWait：电脑版游戏开着时可以「等游戏关闭后自动替换」；pending：记下的待办
+                         'canWait': self.can_wait, 'pending': self._pending_info()},
                 'options': {'autoRescan': bool(self.cfg.get('auto_rescan', True)),
                             'diagBattle': bool(self.cfg.get('diag_battle', False))},
                 'ui': dict(self.cfg.get('ui') or {}, bg=self._bg_ver()),
@@ -2705,7 +2717,8 @@ class Backend:
     def _require_idle(self):
         busy = self._game_busy()
         if busy:
-            raise ApiError(f'游戏正在运行（{busy}），请先完全退出游戏再操作', 409)
+            raise ApiError(f'游戏正在运行（{busy}），请先完全退出游戏再操作', 409,
+                           {'code': 'game_running', 'running': busy})
         if self.task:
             raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
 
@@ -3052,6 +3065,111 @@ class Backend:
                 self._prune_stage_files()
                 self._save_cfg()
         return self._start_task('revert', '还原', self._do_revert)
+
+    # ------------------------------------------------------------ 游戏开着时：等关闭后自动替换/还原（2026-12-11）
+    def _pending_info(self):
+        p = self.pending
+        if not p:
+            return None
+        return {'kind': p['kind'], 'label': p['label'], 'since': p['since'], 'closing': p['closing'],
+                'groups': len(p['groups']) if p['groups'] is not None else 0}
+
+    def when_closed(self, action, kind=None, groups=None, clear_plan=True):
+        """游戏开着时点了「一键替换」/「全部还原」，界面弹窗里选的：
+        wait = 游戏关闭后自动开始；close = 现在结束游戏进程，退出后开始；cancel = 取消待办。
+        参数照点按钮时的原样记（只替换哪些组、还原时清不清空方案），真正开始时再按当时的方案算。"""
+        if action == 'cancel':
+            with self.lock:
+                p, self.pending = self.pending, None
+            if p:
+                self.log(f'已取消：等游戏关闭后自动{p["label"]}', 'info')
+            return self.state()
+        if not self.can_wait:
+            raise ApiError('这个版本不能等游戏关闭后自动替换，请先退出游戏再操作')
+        if action not in ('wait', 'close'):
+            raise ApiError('不支持的操作')
+        if kind not in ('apply', 'revert'):
+            raise ApiError('不支持的操作')
+        if groups is not None and (not isinstance(groups, list) or not groups):
+            raise ApiError('先勾选要替换的项')
+        self._require_game()
+        name = self._game_busy()
+        if not name:
+            # 弹窗开着的这会儿游戏已经关了：直接开始，不用再等
+            return self.apply(groups) if kind == 'apply' else self.revert(clear_plan=bool(clear_plan))
+        label = '还原' if kind == 'revert' else '替换'
+        with self.lock:
+            old = self.pending
+            self.pending = {'kind': kind, 'groups': [str(k) for k in groups] if groups is not None else None,
+                            'clear_plan': bool(clear_plan), 'label': label, 'since': time.time(),
+                            'closing': action == 'close', 'how': action}
+        if old:
+            self.log(f'等游戏关闭后自动进行的操作改成了：{label}（之前是{old["label"]}）', 'info')
+        if action == 'close':
+            self._close_game(name)
+        else:
+            self.log(f'游戏正在运行（{name}），关闭后会自动{label}', 'info')
+        return self.state()
+
+    def _close_game(self, name):
+        """结束 game_running() 认出的那个游戏进程（按进程名）；退出后由 _watch_game 接着开始待办。"""
+        own = os.path.basename(sys.executable).lower()
+        if not name or name.lower() == own:
+            raise ApiError('认不出游戏进程，请手动关掉游戏，关掉后会自动开始')
+        self.log(f'正在关闭游戏（结束进程 {name}），关闭后自动开始{self.pending["label"] if self.pending else "替换"}', 'warn')
+        try:
+            r = subprocess.run(['taskkill', '/F', '/IM', name], capture_output=True, text=True,
+                               encoding='mbcs', errors='ignore', timeout=20,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            ok, why = r.returncode == 0, (r.stderr or r.stdout or '').strip()
+        except Exception as ex:
+            ok, why = False, str(ex)
+        if not ok:
+            with self.lock:
+                if self.pending:
+                    self.pending['closing'] = False
+            self.log(f'没能结束游戏进程 {name}：{why}', 'warn')
+            raise ApiError(f'没能关闭游戏（{why or "原因不明"}）。请手动关掉游戏，关掉后会自动开始')
+
+    def _run_pending(self):
+        """后台看到游戏退出后调用：再查一次游戏确实没在运行，再按记下的参数开始替换/还原。"""
+        with self.lock:
+            p = self.pending
+            if not p or self.task:
+                return              # 有别的任务（比如退出时自动重开 120 帧）在跑：下一轮再来
+        try:
+            again = game_running()
+        except Exception:
+            again = None
+        if again:
+            return
+        with self.lock:
+            if self.pending is not p:
+                return              # 这期间被取消或换成了别的待办
+            self.pending = None
+        label = p['label']
+        try:
+            if self.meta_info and self.meta_info.get('broken'):
+                raise ApiError('游戏把资源索引重置了，先点顶部的「一键恢复」')
+            if p['kind'] == 'apply':
+                self.apply(p['groups'])
+            else:
+                self.revert(clear_plan=p['clear_plan'])
+        except ApiError as ex:
+            msg = str(ex)
+            if msg.startswith('正在执行'):
+                with self.lock:
+                    if self.pending is None:
+                        self.pending = p        # 刚好被别的任务抢先：放回去，下一轮再试
+                return
+            self.log(f'游戏关闭后自动{label}没能开始：{msg}', 'warn')
+            return
+        except Exception as ex:
+            self.log(f'游戏关闭后自动{label}没能开始：{ex}', 'error')
+            self.log(traceback.format_exc(), 'debug')
+            return
+        how = f'现在关闭游戏并{label}' if p.get('how') == 'close' else f'游戏关闭后自动{label}'
+        self.log(f'游戏已关闭，已自动开始{label}（之前选了「{how}」）', 'ok')
 
     def _needs_update(self, swaps):
         if self.demo:
@@ -3926,7 +4044,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._image(m.group(1), m.group(2))
             return self._static(path)
         except ApiError as ex:
-            self._json({'error': str(ex)}, ex.status)
+            self._json({'error': str(ex), **(ex.data or {})}, ex.status)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
         except Exception as ex:
@@ -4049,6 +4167,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.apply(body.get('groups')))
             if path == '/api/revert':
                 return self._json(b.revert(clear_plan=body.get('clearPlan', True)))
+            if path == '/api/when_closed':
+                return self._json(b.when_closed(body.get('action'), body.get('kind'), body.get('groups'),
+                                                body.get('clearPlan', True)))
             if path == '/api/check':
                 return self._json(b.check())
             if path == '/api/app_update':
@@ -4072,7 +4193,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({'ok': True})
             raise ApiError('未知接口', 404)
         except ApiError as ex:
-            self._json({'error': str(ex)}, ex.status)
+            self._json({'error': str(ex), **(ex.data or {})}, ex.status)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
         except Exception as ex:
