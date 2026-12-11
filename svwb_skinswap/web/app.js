@@ -586,10 +586,12 @@ function renderRightPanel(st) {
   // 二代换皮每一组也能选「一代进化动画」（进化卡牌放左上角）：开关状态和已替换进游戏的名单不一致时算未应用
   const evOn = new Set(st.swapEvo1 || []), evDone = new Set(st.evoApplied || []);
   const skinOk = (x) => applied.has(sig(x)) && (!evoOk || evOn.has(x.target) === evDone.has(x.target));
+  // 「N 项未应用」：换皮每组算一项（不管在哪一页、列出来还是收成一行，数字都一样）；
+  // 2026-12-11 修：以前换皮页以外的页面，逐组列表和收起的那一行各算了一次（1 组显示「2 项未应用」）
   let wait = 0;
   const sec = (title, n, inner) => `<div class="rp-sec"><div class="rp-sec-h"><span>${title}</span><b>${n}</b></div>${inner}</div>`;
   const line = (f) => {
-    if (!f.ok) wait++;
+    if (!f.ok && !f.noCount) wait++;
     return `<button type="button" class="rp-line" data-go="${f.tab}"><svg class="ico"><use href="#${f.icon}"/></svg><span class="rp-line-t">${esc(f.title)}</span>${rpStatus(f.ok, st)}<svg class="ico rp-go"><use href="#i-arrow"/></svg></button>`;
   };
   const out = [];
@@ -597,7 +599,7 @@ function renderRightPanel(st) {
   const skinRows = st.plan.map((x) => {
     const A = S.byId.get(x.target), B = S.byId.get(x.source);
     const ok = skinOk(x);
-    if (!ok) wait++;
+    if (!ok) wait++;                                   // 每组算一次；收起的那一行（skinLine）不再另算
     const ps = partsSummary(x.parts) || '全部部位';
     const evBit = evoOk ? ` · <label class="mini-switch" title="打开：用一代的进化动画，随从进化时放大的卡牌放到左上角（不挡主战者的脸）；关掉：用二代的进化动画，卡牌照原样放在中间。改完点「一键替换」生效"><input type="checkbox" data-ev-s="${x.target}"${evOn.has(x.target) ? ' checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span>一代进化动画</label>` : '';
     const cur = tab === 'skin' && S.a === x.target && S.b === x.source;
@@ -609,7 +611,7 @@ function renderRightPanel(st) {
   const removed = st.applied.filter((x) => !st.plan.some((p) => p.target === x.target && p.source === x.source));
   if (!st.plan.length && removed.length) { wait++; skinRows.push(`<div class="rp-note">方案已清空，游戏里仍有 ${removed.length} 组换皮生效中，点「一键替换」撤销。</div>`); }
   const skinLine = (st.plan.length || removed.length)
-    ? { tab: 'skin', icon: 'i-crown', title: st.plan.length ? `主战者换皮 ${st.plan.length} 组` : '主战者换皮 · 已全部取消', ok: st.plan.every(skinOk) && !removed.length } : null;
+    ? { tab: 'skin', icon: 'i-crown', title: st.plan.length ? `主战者换皮 ${st.plan.length} 组` : '主战者换皮 · 已全部取消', ok: st.plan.every(skinOk) && !removed.length, noCount: true } : null;
   if (tab === 'skin' && skinRows.length) out.push(sec('主战者换皮', st.plan.length, skinRows.join('')));
   // 一代主战者
   if (cpl.length || cap.length) {
