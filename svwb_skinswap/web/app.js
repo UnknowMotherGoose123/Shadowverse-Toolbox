@@ -50,6 +50,9 @@ const S = {
   dirDismissed: false,
   detected: null,
   planSig: '',
+  banOff: null,          // 关掉的顶部提示：{ 提示 id: 内容指纹 }，存在 localStorage（2026-12-11）
+  banMuted: {},          // 现在该出现、但被关掉了的提示（顶栏「⚠ N 条提示」的 N）
+  ppOpen: false,         // 电脑版「③ 替换部位」是否展开成开关（默认一行摘要）
 };
 
 /* ------------------------------------------------------------------ 偏好 */
@@ -245,20 +248,65 @@ function renderBanners(st) {
   }
   // 被别的 Mod 改过的主战者文件：一键从官方资源服务器下载原版写回游戏
   const fo = st.foreign;
-  const showF = !!fo && S.foreignHidden !== fo.n;
-  $('#bannerForeign').hidden = !showF;
-  if (showF) {
+  let fText = '';
+  if (fo) {
     const who = fo.skins.slice(0, 6).join('、') + (fo.skins.length > 6 ? ` 等 ${fo.skins.length} 位主战者` : '');
-    $('#foreignText').textContent = `检测到 ${fo.n} 个游戏文件被别的 Mod 改过（不是本工具改的）`
+    fText = `检测到 ${fo.n} 个游戏文件被别的 Mod 改过（不是本工具改的）`
       + (who ? `：${who}` : '') + (fo.master ? (who ? '，以及游戏主数据' : '：游戏主数据') : '')
       + '。列表和替换都按 Mod 的版本来（卡片上标了「Mod」）；想换回原版可以点「一键还原原版」，从官方资源服务器下载原版写回游戏（本工具自己的替换不受影响，撤销那些用「全部还原」）。';
+  }
+  S.banMuted.foreign = !!fo && banIsOff('foreign', fText);
+  const showF = !!fo && !S.banMuted.foreign;
+  $('#bannerForeign').hidden = !showF;
+  if (showF) {
+    $('#foreignText').textContent = fText;
     $('#btnRestoreForeign').disabled = !!run || !!st.task;
   }
   const h = st.health;
-  const showH = !!(h && h.need && st.plan.length && !st.dirty && !st.task) && S.healthHidden !== h.reason;
+  const needH = !!(h && h.need && st.plan.length && !st.dirty && !st.task);
+  S.banMuted.health = needH && banIsOff('health', h.reason || '');
+  const showH = needH && !S.banMuted.health;
   $('#bannerHealth').hidden = !showH;
   if (showH) $('#healthText').textContent = `替换需要更新：${h.reason}。`;
   $('#bannerApply').disabled = !!run;
+  renderBanChip();
+}
+
+/* 顶部提示条点 × 之后（2026-12-11）：以前只是这次打开期间不显示，下次打开工具又整块出现，1366×768 上一条就占掉三四行，
+   皮肤网格只剩一行半。现在按提示内容记在 localStorage：内容不变就一直关着，只在顶栏留一个「⚠ N 条提示」小标记，
+   点它重新展开；内容变了（比如被 Mod 改过的文件数变了、又多选了联动风格卡）就当成新提示再出现。
+   只有带 × 的三条（别的 Mod 改过 / 替换需要更新 / 联动风格缺数据包）能这样关；游戏在运行、索引被重置这些必须处理的不让关 */
+const BAN_STORE = 'svwb.banOff';
+function banOffMap() {
+  if (!S.banOff) {
+    try { S.banOff = JSON.parse(localStorage.getItem(BAN_STORE) || '{}') || {}; } catch (e) { S.banOff = {}; }
+  }
+  return S.banOff;
+}
+// 只存内容的短指纹，不把整段文字（里面有皮肤名字）存进去
+function banSig(text) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return `${h.toString(36)}.${text.length}`;
+}
+function banIsOff(id, text) { return banOffMap()[id] === banSig(text); }
+function banSetOff(id, text) {
+  const m = banOffMap();
+  if (text == null) delete m[id]; else m[id] = banSig(text);
+  try { localStorage.setItem(BAN_STORE, JSON.stringify(m)); } catch (e) { /* 忽略 */ }
+}
+function renderBanChip() {
+  const n = Object.values(S.banMuted).filter(Boolean).length;
+  const chip = $('#banChip');
+  chip.hidden = !n;
+  if (n) {
+    $('#banChipText').textContent = `${n} 条提示`;
+    chip.setAttribute('aria-label', `有 ${n} 条收起的提示，点一下展开`);
+  }
+}
+function reopenBanners() {
+  for (const [id, muted] of Object.entries(S.banMuted)) if (muted) banSetOff(id, null);
+  if (S.state) { renderBanners(S.state); renderXPackBanner(S.state); }
 }
 
 /* ------------------------------------------------------------------ 皮肤列表 */
@@ -537,30 +585,57 @@ function renderPicker() {
   }
   const p = S.preview && S.previewKey === `${S.a}>${S.b}` ? S.preview : null;
   const chips = $('#ppChips'), add = $('#pAdd'), note = $('#ppNote');
+  const edit = $('#ppEdit');
   if (!p) {
     const loading = S.a && S.b;
     $('#ppLbl').textContent = '③ 替换部位';
     chips.innerHTML = `<span class="pp-hint">${loading ? '<span class="spinner sm"></span>正在分析会替换哪些资源…' : '选好两边的皮肤后，这里列出会替换哪些部位'}</span>`;
     $('#ppAll').hidden = true;
+    edit.hidden = true;
+    $('#pParts').classList.add('pp-collapsed');     // 还没选好时那句提示也只占一行
     note.hidden = true;
     add.disabled = true;
     $('#pAddText').textContent = '加入方案';
     return;
   }
   const on = p.categories.filter((c) => !S.off.has(c.key));
-  $('#ppLbl').textContent = `③ 替换部位 ${on.length}/${p.categories.length}`;
-  chips.innerHTML = p.categories.map((c) => {
-    const off = S.off.has(c.key);
-    return `<button type="button" class="pp-chip${off ? '' : ' on'}" data-key="${c.key}" aria-pressed="${!off}" title="${esc(c.label)}：${c.count} 项${c.missing ? `（另有 ${c.missing} 项无对应位置）` : ''}\n${off ? '点一下：替换这部分' : '点一下：不替换这部分'}">`
-      + `${off ? '' : '<svg class="ico"><use href="#i-check"/></svg>'}${esc(PART_SHORT[c.key] || c.label)}</button>`;
-  }).join('');
-  const allOn = on.length === p.categories.length;
-  $('#ppAll').hidden = !p.categories.length;
-  $('#ppAll').textContent = allOn ? '全不选' : '全选';
-  $('#ppAll').dataset.all = allOn ? '0' : '1';
   const pn = S.previewNotes || { notes: [], hi: 0 };
-  note.hidden = !pn.notes.length;
-  note.innerHTML = pn.notes.map((t, i) => `<div${i < pn.hi ? ' class="hi"' : ''}>${esc(t)}</div>`).join('');
+  // 2026-12-11：1366×768 笔记本上，一排部位开关 + 两三行说明把皮肤网格挤得只剩一行半。
+  // 默认只显示一行摘要（大多数人不改部位），点「修改」才展开开关和说明；换一组皮肤时重新收起（见 loadPreview）
+  const open = !!S.ppOpen && p.categories.length > 0;
+  $('#pParts').classList.toggle('pp-collapsed', !open);
+  edit.hidden = !p.categories.length;
+  edit.textContent = open ? '收起' : '修改';
+  edit.setAttribute('aria-expanded', String(open));
+  if (!open) {
+    $('#ppLbl').textContent = '③ 替换部位';
+    const n = p.categories.length;
+    const nm = (c) => esc(PART_SHORT[c.key] || c.label);
+    let sum;
+    if (!n) sum = '没有能替换的部位';
+    else if (on.length === n) sum = `全部 ${n} 项`;
+    else if (!on.length) sum = '一项都没选';
+    else if (on.length <= 2) sum = `${on.map(nm).join('、')}（${on.length}/${n} 项）`;
+    else sum = `${on.slice(0, 2).map(nm).join('、')} 等 ${on.length} 项（共 ${n} 项）`;
+    // 收起时说明文字也藏起来；有要紧的说明（金色那几条）时在摘要后面提一句，免得没人点开
+    const tip = pn.notes.length ? `<em class="pp-sum-tip${pn.hi ? ' hi' : ''}">· ${pn.notes.length} 条说明</em>` : '';
+    chips.innerHTML = `<span class="pp-sum">${sum}</span>${tip}`;
+    $('#ppAll').hidden = true;
+    note.hidden = true;
+  } else {
+    $('#ppLbl').textContent = `③ 替换部位 ${on.length}/${p.categories.length}`;
+    chips.innerHTML = p.categories.map((c) => {
+      const off = S.off.has(c.key);
+      return `<button type="button" class="pp-chip${off ? '' : ' on'}" data-key="${c.key}" aria-pressed="${!off}" title="${esc(c.label)}：${c.count} 项${c.missing ? `（另有 ${c.missing} 项无对应位置）` : ''}\n${off ? '点一下：替换这部分' : '点一下：不替换这部分'}">`
+        + `${off ? '' : '<svg class="ico"><use href="#i-check"/></svg>'}${esc(PART_SHORT[c.key] || c.label)}</button>`;
+    }).join('');
+    const allOn = on.length === p.categories.length;
+    $('#ppAll').hidden = false;
+    $('#ppAll').textContent = allOn ? '全不选' : '全选';
+    $('#ppAll').dataset.all = allOn ? '0' : '1';
+    note.hidden = !pn.notes.length;
+    note.innerHTML = pn.notes.map((t, i) => `<div${i < pn.hi ? ' class="hi"' : ''}>${esc(t)}</div>`).join('');
+  }
   const exists = planEntry(p.target);
   const parts = selectedParts(p);
   const same = !!(exists && exists.source === p.source && sameParts(exists.parts, parts));
@@ -751,6 +826,7 @@ async function loadPreview() {
   }
   const key = `${a}>${b}`;
   if (key === S.previewKey && S.preview) { renderPreview(); return; }
+  if (key !== S.previewKey) S.ppOpen = false;     // 换了一组：「替换部位」重新收成一行摘要（2026-12-11）
   S.previewKey = key;
   const seq = ++S.previewSeq;
   $('#preview').hidden = true;
@@ -1514,12 +1590,18 @@ function renderXPackBanner(st) {
   const ban = $('#bannerXpack');
   if (!ban) return;
   const xm = xMissing(st);
-  // 复核 2026-12-11：在卡牌风格页时页内已经有变成警告色的下载条，顶部再挂一条几乎一样的话和第二个下载按钮显得乱，只留页内的
-  ban.hidden = !xm.ids.length || !!S.xpackBannerHidden || S.tab === 'style';
-  if (ban.hidden) return;
   const x = st.xstylePack || {};
-  $('#xpackBanText').textContent = `你选了 ${xm.ids.length} 张联动风格卡（${xm.names.join('、')}），`
-    + `${x.have ? '现有的联动风格数据包里没有这些风格' : '还没有下载联动风格数据包'}，这几张卡替换时会保持原版。`;
+  const text = xm.ids.length ? `你选了 ${xm.ids.length} 张联动风格卡（${xm.names.join('、')}），`
+    + `${x.have ? '现有的联动风格数据包里没有这些风格' : '还没有下载联动风格数据包'}，这几张卡替换时会保持原版。` : '';
+  // 复核 2026-12-11：在卡牌风格页时页内已经有变成警告色的下载条，顶部再挂一条几乎一样的话和第二个下载按钮显得乱，只留页内的
+  // （在这一页时也不算进顶栏的「N 条提示」）
+  const active = !!xm.ids.length && S.tab !== 'style';
+  S.banMuted.xpack = active && banIsOff('xpack', text);
+  ban.hidden = !active || S.banMuted.xpack;
+  ban.dataset.text = text;
+  renderBanChip();
+  if (ban.hidden) return;
+  $('#xpackBanText').textContent = text;
   const busy = st.task && st.task.kind === 'xstyles';
   const btn = $('#xpackBanBtn');
   btn.disabled = !!st.task;
@@ -1613,6 +1695,53 @@ function mountPanes() {
     ov.remove();
   }
 }
+/* 各功能页开头的说明（2026-12-11）：以前每页开头都是三四行的长说明，1366×768 的笔记本上卡牌列表只露 4 行。
+   现在默认收成一行，显示 data-short 里写的最关键的一句（怎么操作），旁边「展开说明 / 收起」；
+   展开/收起按页记在 localStorage（svwb.intro = { 页: 1 } 只记展开的），一代主战者页原来的「说明」按钮也记在这里 */
+const INTRO_STORE = 'svwb.intro';
+function introOpenMap() {
+  try { return JSON.parse(localStorage.getItem(INTRO_STORE) || '{}') || {}; } catch (e) { return {}; }
+}
+function introSave(key, open) {
+  const m = introOpenMap();
+  if (open) m[key] = 1; else delete m[key];
+  try { localStorage.setItem(INTRO_STORE, JSON.stringify(m)); } catch (e) { /* 忽略 */ }
+}
+function setIntroOpen(el, open) {
+  el.classList.toggle('open', open);
+  const btn = el.querySelector('.intro-tog');
+  btn.textContent = open ? '收起' : '展开说明';
+  btn.setAttribute('aria-expanded', String(open));
+}
+function initIntros() {
+  const m = introOpenMap();
+  document.querySelectorAll('[data-intro]').forEach((el) => {
+    // 原来的整段说明原样搬进 .intro-full（里面的 <b> 等都保留），另加一行 .intro-short 和切换按钮
+    const full = document.createElement('span');
+    full.className = 'intro-full';
+    while (el.firstChild) full.appendChild(el.firstChild);
+    const short = document.createElement('span');
+    short.className = 'intro-short';
+    short.textContent = el.dataset.short || full.textContent;
+    short.title = '点一下看完整说明';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'intro-tog';
+    el.append(short, full, btn);
+    el.classList.add('intro');
+    setIntroOpen(el, !!m[el.dataset.intro]);
+    const toggle = (open) => { setIntroOpen(el, open); introSave(el.dataset.intro, open); };
+    btn.addEventListener('click', () => toggle(!el.classList.contains('open')));
+    short.addEventListener('click', () => toggle(true));
+  });
+  // 一代主战者页：本来就是一行简介 +「说明」按钮展开长说明，只补上记住状态
+  const cl = $('#classicLong');
+  if (cl) {
+    cl.hidden = !m.classic;
+    $('#classicHelpBtn').classList.toggle('on', !cl.hidden);
+  }
+}
+
 /* 手机版 App（安卓 WebView 注入了 SvApp 接口）：菜单和电脑版一样，窄屏时左侧菜单自动变成顶部横排 */
 const IN_APP = !!window.SvApp;
 function phoneLayout() {
@@ -3425,11 +3554,13 @@ function bind() {
   $('#pslotB').addEventListener('click', () => setActive('b'));
   $('#pAdd').addEventListener('click', addToPlan);
   $('#ppChips').addEventListener('click', (e) => {
+    if (e.target.closest('.pp-sum, .pp-sum-tip')) { S.ppOpen = true; renderPicker(); return; }   // 点摘要也能展开
     const c = e.target.closest('.pp-chip');
     if (!c || !S.preview) return;
     togglePart(c.dataset.key, S.off.has(c.dataset.key));
     renderPreview();
   });
+  $('#ppEdit').addEventListener('click', () => { S.ppOpen = !S.ppOpen; renderPicker(); });
   $('#ppAll').addEventListener('click', (e) => {
     if (!S.preview) return;
     S.off = e.currentTarget.dataset.all === '1' ? new Set() : new Set(S.preview.categories.map((c) => c.key));
@@ -3480,8 +3611,8 @@ function bind() {
   $('#taskLog').addEventListener('click', () => { S.taskBg = true; renderTask(S.state && S.state.task); toggleLog(true); });
   $('#bannerHealthX').addEventListener('click', () => {
     const h = S.state && S.state.health;
-    S.healthHidden = h ? h.reason : '';
-    $('#bannerHealth').hidden = true;
+    banSetOff('health', (h && h.reason) || '');
+    if (S.state) renderBanners(S.state);
   });
   $('#btnHelpDesk').addEventListener('click', () => { $('#helpOverlay').hidden = false; });
   $('#sideVer').addEventListener('click', onVersionClick);
@@ -3489,6 +3620,7 @@ function bind() {
     const el = $('#classicLong');
     el.hidden = !el.hidden;
     $('#classicHelpBtn').classList.toggle('on', !el.hidden);
+    introSave('classic', !el.hidden);
   });
   $('#planList').addEventListener('click', (e) => {
     const row = e.target.closest('.plan-row');
@@ -3527,7 +3659,11 @@ function bind() {
     b.textContent = '一键还原原版';
     try { onState(await api('/api/restore_foreign', {})); } catch (e) { fail(e); }
   });
-  $('#bannerForeignX').addEventListener('click', () => { S.foreignHidden = S.state && S.state.foreign ? S.state.foreign.n : 0; $('#bannerForeign').hidden = true; });
+  $('#bannerForeignX').addEventListener('click', () => {
+    banSetOff('foreign', $('#foreignText').textContent);
+    if (S.state) renderBanners(S.state);
+  });
+  $('#banChip').addEventListener('click', reopenBanners);
   $('#btnRestartExe').addEventListener('click', async () => {
     $('#btnRestartExe').disabled = true;
     try {
@@ -4116,7 +4252,10 @@ function bind() {
   $('#intlNo').addEventListener('click', closeIntl);
   $('#xpackBtn').addEventListener('click', downloadXPack);
   $('#xpackBanBtn').addEventListener('click', xpackBannerGo);
-  $('#bannerXpackX').addEventListener('click', () => { S.xpackBannerHidden = true; $('#bannerXpack').hidden = true; });
+  $('#bannerXpackX').addEventListener('click', () => {
+    banSetOff('xpack', $('#bannerXpack').dataset.text || '');
+    if (S.state) renderXPackBanner(S.state);
+  });
   $('#intlYes').addEventListener('click', doIntlKey);
   $('#autoRescan').addEventListener('change', async (e) => {
     const on = e.target.checked;
@@ -4175,6 +4314,7 @@ function bind() {
 /* ------------------------------------------------------------------ 启动 */
 loadPrefs();
 mountPanes();
+initIntros();
 phoneLayout();
 bind();
 $('#app').dataset.mstep = 'pick';

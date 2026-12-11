@@ -1643,3 +1643,61 @@ img { user-select: none; -webkit-user-drag: none; }
 .rp-pair .rp-nm { display: flex; align-items: baseline; gap: 3px; min-width: 0; }
 .rp-pair .rp-nm > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rp-txt .rp-pair .rp-id { display: inline; flex: none; font-size: 11px; font-weight: 500; line-height: inherit; font-family: var(--num); color: var(--text3); }
+
+/* ============================== 笔记本矮屏让内容多露一些（2026-12-11） ==============================
+   1366×768 上每页开头的长说明、顶部提示条、换皮页「③ 替换部位」一排开关加说明，把皮肤网格挤得只剩一行半、
+   卡面异画列表只剩 4 行。下面三处都改成默认收起，并收紧上下留白；手机上按钮仍保持至少 36 像素高好点 */
+
+/* 1) 各页开头的说明：默认一行（显示最关键的一句），「展开说明」看全文；状态由 app.js initIntros() 按页记住 */
+.dialog-sub.intro { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.intro .intro-short { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.intro .intro-full { flex: 1; min-width: 0; }
+.intro:not(.open) .intro-full, .intro.open .intro-short { display: none; }
+.intro.open { align-items: flex-end; }
+.intro-tog { flex: none; border: 0; background: none; padding: 2px 4px; color: var(--acc-text); font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.intro-tog:hover { text-decoration: underline; }
+.avatar-morph .dialog-sub.intro { margin-bottom: 6px; }
+
+/* 2) 关掉的顶部提示缩成顶栏里的小标记，点它重新展开（app.js renderBanChip） */
+.ban-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 30px; margin-left: auto; padding: 0 12px; border-radius: 15px;
+  border: 1px solid rgba(255, 182, 72, .45); background: rgba(255, 182, 72, .1); color: var(--warn); font: inherit; font-size: 12.5px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.ban-chip[hidden] { display: none; }
+.ban-chip .ico { width: 15px; height: 15px; }
+.ban-chip:hover { background: rgba(255, 182, 72, .18); }
+.ban-chip:not([hidden]) ~ .top-actions { margin-left: 0; }   /* 标记和右边的按钮挨着，都靠右 */
+
+/* 3) 换皮页「③ 替换部位」：一行摘要 +「修改」；展开时还是原来的一排开关 + 全选 + 说明 */
+.pick-parts { grid-template-columns: auto minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: auto; }
+.pick-parts.pp-collapsed { align-items: center; padding-top: 10px; }
+.pp-collapsed .pp-chips { flex-wrap: nowrap; align-items: baseline; gap: 0; min-width: 0; overflow: hidden; white-space: nowrap; }
+.pp-sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; font-weight: 600; color: var(--text); line-height: 28px; cursor: pointer; }
+.pp-sum-tip { flex: none; margin-left: 8px; font-style: normal; font-size: 12px; color: var(--text3); line-height: 28px; cursor: pointer; }
+.pp-sum-tip.hi { color: var(--acc-text); }
+.pp-collapsed .pp-lbl { line-height: 28px; }
+.pp-edit { align-self: center; }
+.pick-parts:not(.pp-collapsed) .pp-edit { align-self: end; }
+
+/* 矮屏（笔记本 768 / 800 高）：提示条、页标题、说明再紧一点 */
+@media (min-width: 721px) and (max-height: 820px) {
+  .main > .banners { gap: 6px; padding-top: 10px; }
+  .banners .banner { padding: 6px 10px 6px 12px; line-height: 1.5; }
+  .pane .dialog > h2 { font-size: 22px; margin-bottom: 4px; }
+  .dialog-sub.intro { margin-bottom: 8px; }
+  .pick-parts.pp-collapsed { padding-top: 8px; }
+  .dialog-classic .pg-head { margin-bottom: 10px; }
+}
+/* 电脑版页标题下面的一句话简介也只占一行（换皮页、一代主战者页） */
+@media (min-width: 721px) {
+  .pg-titles { min-width: 0; }
+  .pg-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+
+/* 手机：说明收起时最多两行（按钮本身 36 像素高，两行字正好和它一样高，不多占地方）；按钮和标记都够手指点 */
+@media (max-width: 720px) {
+  .dialog-sub.intro { align-items: center; gap: 6px; }
+  .intro:not(.open) .intro-short { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; line-height: 1.5; }
+  .intro-tog { min-height: 36px; padding: 0 8px; }
+  .ban-chip { height: 38px; margin-left: 0; padding: 0 10px; border-radius: 10px; }
+  .banner-x { width: 36px; height: 36px; }
+}
+:root[data-theme="light"] .ban-chip { color: #8a5300; }

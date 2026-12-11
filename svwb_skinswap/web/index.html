@@ -91,6 +91,8 @@
       <span class="dir-text" id="dirText">未选择游戏目录</span>
       <span class="dir-action">更换</span>
     </button>
+    <!-- 2026-12-11：顶部提示条点 × 关掉后缩成这个小标记（不再每次打开工具都整块出现），点它重新展开 -->
+    <button class="ban-chip" id="banChip" type="button" hidden title="有关掉的提示，点一下重新展开"><svg class="ico"><use href="#i-warn"/></svg><span id="banChipText">1 条提示</span></button>
     <!-- 手机：顶栏右边的「更多」，点开是下面 .top-actions 的下拉菜单 -->
     <button class="btn btn-ghost only-phone" id="btnMore" type="button" aria-label="更多" aria-haspopup="true"><svg class="ico"><use href="#i-dots"/></svg><i class="tab-dot" id="dotMore" hidden></i></button>
 
@@ -166,20 +168,20 @@
     <svg class="ico"><use href="#i-warn"/></svg>
     <span id="foreignText"></span>
     <button class="btn btn-sm btn-gold" id="btnRestoreForeign" type="button" title="从官方资源服务器下载原版，写回被别的 Mod 改过的文件。本工具自己的替换不在这里还原，那些用右下角的「全部还原」">一键还原原版</button>
-    <button class="icon-btn banner-x" id="bannerForeignX" type="button" aria-label="先不提示" title="这次先不提示"><svg class="ico"><use href="#i-close"/></svg></button>
+    <button class="icon-btn banner-x" id="bannerForeignX" type="button" aria-label="收起提示" title="收起：内容不变就不再弹出，顶栏留个小标记，点它能再打开"><svg class="ico"><use href="#i-close"/></svg></button>
   </div>
   <div class="banner banner-warn" id="bannerHealth" hidden>
     <svg class="ico"><use href="#i-warn"/></svg>
     <span id="healthText"></span>
     <button class="btn btn-sm btn-gold" id="bannerApply" type="button">重新替换</button>
-    <button class="icon-btn banner-x" id="bannerHealthX" type="button" aria-label="先不提示" title="这次先不提示"><svg class="ico"><use href="#i-close"/></svg></button>
+    <button class="icon-btn banner-x" id="bannerHealthX" type="button" aria-label="收起提示" title="收起：内容不变就不再弹出，顶栏留个小标记，点它能再打开"><svg class="ico"><use href="#i-close"/></svg></button>
   </div>
   <!-- 2026-12-11：选了联动风格却没下载数据包（替换时这几张保持原版），任何页面顶部都提示 -->
   <div class="banner banner-warn" id="bannerXpack" hidden>
     <svg class="ico"><use href="#i-warn"/></svg>
     <span id="xpackBanText"></span>
     <button class="btn btn-sm btn-gold" id="xpackBanBtn" type="button" title="到卡牌风格页并开始下载联动风格数据包（约 26 MB）">去下载</button>
-    <button class="icon-btn banner-x" id="bannerXpackX" type="button" aria-label="先不提示" title="这次先不提示"><svg class="ico"><use href="#i-close"/></svg></button>
+    <button class="icon-btn banner-x" id="bannerXpackX" type="button" aria-label="收起提示" title="收起：内容不变就不再弹出，顶栏留个小标记，点它能再打开"><svg class="ico"><use href="#i-close"/></svg></button>
   </div>
   </div>
 
@@ -210,6 +212,8 @@
           <span class="pp-lbl" id="ppLbl">③ 替换部位</span>
           <div class="pp-chips" id="ppChips"><span class="pp-hint">选好两边的皮肤后，这里列出会替换哪些部位</span></div>
           <button class="pp-all" id="ppAll" type="button" hidden>全选</button>
+          <!-- 2026-12-11：两边选好后部位开关默认收成一行摘要，点「修改」才展开（笔记本屏幕上给皮肤网格让位置） -->
+          <button class="pp-all pp-edit" id="ppEdit" type="button" hidden>修改</button>
         </div>
         <div class="pp-note" id="ppNote" hidden></div>
       </div>
@@ -625,7 +629,7 @@
   <div class="overlay" id="cardOverlay" hidden>
     <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="cardTitle">
       <h2 id="cardTitle">卡面换成动态异画</h2>
-      <p class="dialog-sub">勾选的卡，普通版和闪卡版都会显示成它的高级异画（带动画和专属登场特效）。只改你电脑上的显示，卡牌本身和对手看到的都不变。为了让人物动画显示出来，会改一处游戏代码，「全部还原」时一起恢复。勾选后可以用右边的「入场立绘」按钮单独关掉这张卡打出时的异画专属登场演出。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="art" data-short="勾选的卡显示成它的动态异画（普通版、闪卡版都换），改好点「一键替换」生效。">勾选的卡，普通版和闪卡版都会显示成它的高级异画（带动画和专属登场特效）。只改你电脑上的显示，卡牌本身和对手看到的都不变。为了让人物动画显示出来，会改一处游戏代码，「全部还原」时一起恢复。勾选后可以用右边的「入场立绘」按钮单独关掉这张卡打出时的异画专属登场演出。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="foil-panel" id="foilPanel">
         <label class="foil-main">
           <input type="checkbox" id="foilEnable">
@@ -655,7 +659,7 @@
   <div class="overlay" id="styleOverlay" hidden>
     <div class="dialog dialog-cards dialog-styles" role="dialog" aria-modal="true" aria-labelledby="styleTitle">
       <h2 id="styleTitle">换成其它卡牌风格</h2>
-      <p class="dialog-sub">每张卡点一下想要的风格（不用拥有这个风格）。普通版、闪卡版都会换成它。只改你电脑上的显示，卡牌本身和对手看到的都不变。同一张卡也选了「卡面异画」时以异画为准。想要暗金框的卡，点卡名下面的「暗金框」按钮逐张打开（只有官方有暗金框版本的卡才有这个按钮，没打开的卡保持原版卡框）。标着「语音」的风格带专属语音，默认跟着换，可以在卡名下改回原版语音。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="style" data-short="每张卡点一下想要的风格；暗金框在卡名下面逐张打开。改好点「一键替换」生效。">每张卡点一下想要的风格（不用拥有这个风格）。普通版、闪卡版都会换成它。只改你电脑上的显示，卡牌本身和对手看到的都不变。同一张卡也选了「卡面异画」时以异画为准。想要暗金框的卡，点卡名下面的「暗金框」按钮逐张打开（只有官方有暗金框版本的卡才有这个按钮，没打开的卡保持原版卡框）。标着「语音」的风格带专属语音，默认跟着换，可以在卡名下改回原版语音。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="card-tools">
         <input id="styleSearch" type="text" placeholder="搜索卡名或风格名" spellcheck="false">
         <label class="style-only" title="关掉后，所有选了风格的卡都只换卡面和特效，语音保留这张卡原来的"><input type="checkbox" id="styleVoiceAll">风格语音也一起换</label>
@@ -677,7 +681,7 @@
   <div class="overlay" id="nameOverlay" hidden>
     <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="nameTitle">
       <h2 id="nameTitle">卡牌改名</h2>
-      <p class="dialog-sub">把卡名改成你想要的文字。只改你电脑上的显示，卡牌本身和对手看到的都不变；同一张卡的普通版、闪卡版、异画都用同一个名字。改动自动保存，点右边的「一键替换」生效，「全部还原」恢复原名。</p>
+      <p class="dialog-sub" data-intro="name" data-short="把卡名改成你想要的文字，只改你这边的显示。改好点「一键替换」生效。">把卡名改成你想要的文字。只改你电脑上的显示，卡牌本身和对手看到的都不变；同一张卡的普通版、闪卡版、异画都用同一个名字。改动自动保存，点右边的「一键替换」生效，「全部还原」恢复原名。</p>
       <div class="card-tools">
         <input id="nameSearch" type="text" placeholder="搜索卡名或卡牌 ID" spellcheck="false">
         <span class="card-count" id="nameCount"></span>
@@ -693,7 +697,7 @@
   <div class="overlay" id="avatarOverlay" hidden>
     <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="avatarTitle">
       <h2 id="avatarTitle">乐园小人</h2>
-      <p class="dialog-sub">乐园里的变身套装：先在上面一排点你穿着的套装，再在下面一排点想让它显示成的套装，然后点「加入方案」。以后穿这套时，小人的模型、配色、体型、语音和专属动作都会显示成另一套。名字和游戏里一致；标「未上架」的是游戏数据里有、但还没开放获取的套装。只改你电脑上的显示，改动自动保存，点右边的「一键替换」生效，「全部还原」恢复。</p>
+      <p class="dialog-sub" data-intro="avatar" data-short="上面一排点你穿着的套装，下面一排点想显示成的套装，再点「加入方案」。">乐园里的变身套装：先在上面一排点你穿着的套装，再在下面一排点想让它显示成的套装，然后点「加入方案」。以后穿这套时，小人的模型、配色、体型、语音和专属动作都会显示成另一套。名字和游戏里一致；标「未上架」的是游戏数据里有、但还没开放获取的套装。只改你电脑上的显示，改动自动保存，点右边的「一键替换」生效，「全部还原」恢复。</p>
       <div class="avatar-costume" id="avatarCostume">
         <div class="avatar-costume-row">
           <b>穿着的套装</b>
@@ -722,7 +726,7 @@
       </button>
       <div class="avatar-morph" id="avatarMorph">
         <b class="avatar-morph-title">专属动作</b>
-        <p class="dialog-sub">专属动作要穿着那套衣服，游戏才会放进动作菜单。这里选一个你已经有的普通动作，让它播成某套的专属动作（动画、名字、音效都换）。只有你自己的屏幕上看得到，别人看到的还是原来的普通动作。上面「套装显示成别的套装」时，原套装的专属动作会自动跟着换，不用在这里设置。</p>
+        <p class="dialog-sub" data-intro="emote" data-short="选一个你有的普通动作，让它播成某套的专属动作（只有你看得到）。">专属动作要穿着那套衣服，游戏才会放进动作菜单。这里选一个你已经有的普通动作，让它播成某套的专属动作（动画、名字、音效都换）。只有你自己的屏幕上看得到，别人看到的还是原来的普通动作。上面「套装显示成别的套装」时，原套装的专属动作会自动跟着换，不用在这里设置。</p>
         <div class="avatar-costume-row">
           <b>① 要替换的普通动作（点一个）</b>
           <div class="emote-grid" id="emoteSrcGrid"></div>
@@ -762,7 +766,7 @@
         <h2 id="morphTitle" class="settings-title">无变身套装替换</h2>
       </div>
       <div class="avatar-morph">
-        <p class="dialog-sub">先在乐园衣柜里穿上一件上衣（不要穿套装），在这里选同一件上衣和想变成的套装，加入后点「一键替换」或乐园小人页的「只替换乐园小人」。以后只要穿着这件上衣，小人就显示成这套变身套装；换别的上衣就恢复。只有你自己的屏幕上看得到，别人看到的还是原来的衣服；别的玩家穿同一件上衣，在你屏幕上也会变。会改一处游戏代码，「全部还原」时一起恢复。国际服不支持。</p>
+        <p class="dialog-sub" data-intro="morph" data-short="先在乐园穿上一件上衣（别穿套装），这里选同一件上衣和想变成的套装。">先在乐园衣柜里穿上一件上衣（不要穿套装），在这里选同一件上衣和想变成的套装，加入后点「一键替换」或乐园小人页的「只替换乐园小人」。以后只要穿着这件上衣，小人就显示成这套变身套装；换别的上衣就恢复。只有你自己的屏幕上看得到，别人看到的还是原来的衣服；别的玩家穿同一件上衣，在你屏幕上也会变。会改一处游戏代码，「全部还原」时一起恢复。国际服不支持。</p>
         <div class="avatar-costume-row">
           <b>① 穿着的上衣（点一件）</b>
           <input id="morphTopSearch" class="morph-search" type="text" placeholder="搜索上衣名字" spellcheck="false">
@@ -790,7 +794,7 @@
   <div class="overlay" id="faceOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-face" role="dialog" aria-modal="true" aria-labelledby="faceTitle">
       <h2 id="faceTitle">卡面互换</h2>
-      <p class="dialog-sub">先点要换卡面的卡，再点想显示成的那张。普通版、闪卡版都会换，进化后的卡面也跟着换；卡牌的效果、数值都不变，只改你电脑上的显示；勾「名字也换」时卡名也显示成来源卡的。随从要换成同样有进化卡面的卡（随从或部分护符），法术、护符可以换成任何卡。标着「异画」的卡有动态异画，选它当来源时可以连人物动画和异画的入场立绘一起换（会改一处游戏代码，「全部还原」时一起恢复）。同一张卡也选了「卡面异画」或「卡牌风格」时以那两个为准。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="face" data-short="先点要换卡面的卡，再点想显示成的那张，然后点「加入方案」。">先点要换卡面的卡，再点想显示成的那张。普通版、闪卡版都会换，进化后的卡面也跟着换；卡牌的效果、数值都不变，只改你电脑上的显示；勾「名字也换」时卡名也显示成来源卡的。随从要换成同样有进化卡面的卡（随从或部分护符），法术、护符可以换成任何卡。标着「异画」的卡有动态异画，选它当来源时可以连人物动画和异画的入场立绘一起换（会改一处游戏代码，「全部还原」时一起恢复）。同一张卡也选了「卡面异画」或「卡牌风格」时以那两个为准。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="faceSlotA" data-slot="a"><small>要换卡面的卡</small><b>点下面的卡</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
@@ -821,7 +825,7 @@
   <div class="overlay" id="customCardOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-customcard" role="dialog" aria-modal="true" aria-labelledby="customCardTitle">
       <h2 id="customCardTitle">自定义卡面</h2>
-      <p class="dialog-sub">选择下面的任意卡牌，把自己的图片（JPG / PNG / WebP / BMP）直接画进它的高清原图、低配卡图和牌组横条里。随从支持分别为「进化前」与「进化后」传图；只传一张主图时，默认进化后也自动使用这张图。改动自动保存，点右边的「一键替换」写进游戏。</p>
+      <p class="dialog-sub" data-intro="customcard" data-short="点一张卡，上传自己的图片当卡面；随从可以另外传进化后的图。">选择下面的任意卡牌，把自己的图片（JPG / PNG / WebP / BMP）直接画进它的高清原图、低配卡图和牌组横条里。随从支持分别为「进化前」与「进化后」传图；只传一张主图时，默认进化后也自动使用这张图。改动自动保存，点右边的「一键替换」写进游戏。</p>
       <div class="cc-editor" id="ccEditor">
         <div class="cc-empty" id="ccEmpty">先在下方搜索并点击一张想要自定义卡面的卡牌</div>
         <div class="cc-panel" id="ccPanel" hidden>
@@ -890,7 +894,7 @@
   <div class="overlay" id="stageOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-stage" role="dialog" aria-modal="true" aria-labelledby="stageTitle">
       <h2 id="stageTitle">战场背景</h2>
-      <p class="dialog-sub">点下面的场地，导入一张自己的图片（JPG / PNG / WebP / BMP）当对战背景。用滑块调构图，右边预览里框住的部分就是对战时铺满屏幕的画面（场地上原来的建筑、地面都会换成这张图）。低画质设置下显示的 2D 背景也一起换。图片越清楚越好（宽度超过 1600 时用 4096 高清天空盒）。新文件会比原文件大，工具会直接写入（已实测游戏不会重新下载）。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="stage" data-short="点一个场地，导入自己的图片当对战背景，用滑块调构图。">点下面的场地，导入一张自己的图片（JPG / PNG / WebP / BMP）当对战背景。用滑块调构图，右边预览里框住的部分就是对战时铺满屏幕的画面（场地上原来的建筑、地面都会换成这张图）。低画质设置下显示的 2D 背景也一起换。图片越清楚越好（宽度超过 1600 时用 4096 高清天空盒）。新文件会比原文件大，工具会直接写入（已实测游戏不会重新下载）。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="home-grid stage-grid" id="stGrid"><div class="detected-loading"><div class="spinner"></div>正在读取场地…</div></div>
       <div class="cc-editor">
         <div class="cc-empty" id="stEmpty">先在下方点一个场地</div>
@@ -927,7 +931,7 @@
   <div class="overlay" id="homeOverlay" hidden>
     <div class="dialog dialog-cards dialog-home" role="dialog" aria-modal="true" aria-labelledby="homeTitle">
       <h2 id="homeTitle">主页插画换成其它插画</h2>
-      <p class="dialog-sub">先在游戏里装备一张你有的主页插画，再在这里点它（「我装备的」，可以连点多张），然后点「换成」、再点想显示成的那张，点「加入方案」。插画、动画、主页语音和台词都会换成那张的；原插画本身没有语音（职业默认、活动插画等）时，会直接播放来源插画的语音。游戏里选了<b>随机主页</b>时，随机列表里的每一张都要加进来（可以多选后一起换成同一张）。只改你电脑上的显示。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="home" data-short="先点你装备的插画（可多选），再点「换成」选想显示成的那张，点「加入方案」。">先在游戏里装备一张你有的主页插画，再在这里点它（「我装备的」，可以连点多张），然后点「换成」、再点想显示成的那张，点「加入方案」。插画、动画、主页语音和台词都会换成那张的；原插画本身没有语音（职业默认、活动插画等）时，会直接播放来源插画的语音。游戏里选了<b>随机主页</b>时，随机列表里的每一张都要加进来（可以多选后一起换成同一张）。只改你电脑上的显示。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="homeSlotA" data-slot="a"><small>我装备的</small><b>点下面的插画</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
@@ -950,7 +954,7 @@
   <div class="overlay" id="sleeveOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-sleeve" role="dialog" aria-modal="true" aria-labelledby="sleeveTitle">
       <h2 id="sleeveTitle">卡背换成其它卡背</h2>
-      <p class="dialog-sub">先在游戏里给卡组装备一个你有的卡背，再在这里点它（「我装备的」，可以连点多个），然后点「换成」、再点想显示成的那个，点「加入方案」。整个卡背都会换成那个的：动态卡背的光效、遮罩也一起换过来（格子上标「动态」）。只改你电脑上的显示，对手看到的仍是你实际装备的卡背。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="sleeve" data-short="先点你装备的卡背（可多选），再点「换成」选想显示成的那个，点「加入方案」。">先在游戏里给卡组装备一个你有的卡背，再在这里点它（「我装备的」，可以连点多个），然后点「换成」、再点想显示成的那个，点「加入方案」。整个卡背都会换成那个的：动态卡背的光效、遮罩也一起换过来（格子上标「动态」）。只改你电脑上的显示，对手看到的仍是你实际装备的卡背。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="sleeveSlotA" data-slot="a"><small>我装备的</small><b>点下面的卡背</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
@@ -1056,7 +1060,7 @@
   <div class="overlay" id="modsOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-mods" role="dialog" aria-modal="true" aria-labelledby="modsTitle">
       <h2 id="modsTitle">第三方 Mod 自定义主战者</h2>
-      <p class="dialog-sub">支持导入别人做好的第三方主战者 Mod（「影之诗Mod制作器」导出的 .zip 也行；卡背 Mod 导入后到「卡背」页里用。文件夹或 .zip / .7z / .rar 压缩包，无论里面是游戏哈希文件、标准路径还是打包好的 Bundle 和 .pck 语音都会自动扫描识别）。导入后在下方点「我装备的」选要替换的主战者，再点「换成」选第三方 Mod，点「加入方案」，再点右边的「一键替换」即可自动压缩对齐写进游戏（不修改资源索引）。</p>
+      <p class="dialog-sub" data-intro="mods" data-short="先导入 Mod，再点「我装备的」选主战者、「换成」选 Mod，点「加入方案」。">支持导入别人做好的第三方主战者 Mod（「影之诗Mod制作器」导出的 .zip 也行；卡背 Mod 导入后到「卡背」页里用。文件夹或 .zip / .7z / .rar 压缩包，无论里面是游戏哈希文件、标准路径还是打包好的 Bundle 和 .pck 语音都会自动扫描识别）。导入后在下方点「我装备的」选要替换的主战者，再点「换成」选第三方 Mod，点「加入方案」，再点右边的「一键替换」即可自动压缩对齐写进游戏（不修改资源索引）。</p>
       <div class="classic-pack mod-import-bar">
         <span id="modImportInfo">支持一键扫描文件夹、.zip（有 7-Zip 时同时支持 .7z / .rar）与跨服哈希文件</span>
         <div class="bg-acts">
