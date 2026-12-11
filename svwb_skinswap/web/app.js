@@ -2983,12 +2983,37 @@ function stOutputs() {
   $('#stWhiteV').textContent = String(r.white);
 }
 S.stImgs = {};
-function stDraw() {
+// 2026-12-11 取景框的换算和后台 stage.crop 一字不差：w = min(iw, ih·宽高比)/放大，h = w/宽高比，
+// 左上角 ((iw-w)·x, (ih-h)·y)。预览和真正写进游戏的画面必须是同一块，所以前后端只能用这一套算法。
+function stFrame(iw, ih, r) {
+  const w = Math.min(iw, ih * ST_ASPECT) / r.zoom, h = w / ST_ASPECT;
+  return { w, h, left: (iw - w) * r.x, top: (ih - h) * r.y, freeX: iw - w >= 1, freeY: ih - h >= 1 };
+}
+// 画布分辨率按盒子实际大小 × 设备像素比设，手机高分屏上也清楚（盒子不可见时宽度为 0，返回 null 先不画）
+function stFit(cv, box) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const cw = Math.round(box.clientWidth * dpr), ch = Math.round(box.clientHeight * dpr);
+  if (cw < 2 || ch < 2) return null;
+  if (cv.width !== cw) cv.width = cw;
+  if (cv.height !== ch) cv.height = ch;
+  return { cw, ch, dpr };
+}
+// 整张图用的缩小版（最长边 2048）：导入的图最大 8192，手机上每拖一下都缩放整张原图会卡
+function stThumb(im) {
+  if (im._stThumb) return im._stThumb;
+  const iw = im.naturalWidth, ih = im.naturalHeight, k = Math.min(1, 2048 / Math.max(iw, ih));
+  if (k >= 1) { im._stThumb = im; return im; }
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(iw * k)); c.height = Math.max(1, Math.round(ih * k));
+  const g = c.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(im, 0, 0, c.width, c.height);
+  im._stThumb = c;
+  return c;
+}
+function stImg() {
   const item = ((S.state && S.state.stages) || {})[String(S.stSid)];
-  const cv = $('#stCanvas');
-  cv.hidden = !item;
-  $('#stHint').hidden = !!item;
-  if (!item) return;
+  if (!item) return null;
   let im = S.stImgs[item.url];
   if (!im) {
     im = new Image();
@@ -2996,14 +3021,105 @@ function stDraw() {
     im.src = item.url;
     S.stImgs[item.url] = im;
   }
-  if (!im.complete || !im.naturalWidth) return;
+  return im.complete && im.naturalWidth ? im : null;
+}
+// 某个方向没有余量（图片在这个方向已经铺满）时拖滑块画面不会动，像坏了：把那根滑块变灰并说明原因
+function stIdle(f) {
+  const tip = '图片在这个方向已经铺满，放大后才能移动';
+  const names = [];
+  for (const [id, on, name] of [['#stXRow', f && !f.freeX, '左右'], ['#stYRow', f && !f.freeY, '上下']]) {
+    $(id).classList.toggle('is-idle', !!on);
+    $(id).title = on ? tip : '';
+    if (on) names.push(`「${name}」`);
+  }
+  $('#stIdleNote').hidden = !names.length;
+  $('#stIdleNote').textContent = names.length ? `${names.join('')}：${tip}。` : '';
+}
+function stDraw() {
+  const item = ((S.state && S.state.stages) || {})[String(S.stSid)];
+  const cv = $('#stCanvas'), fv = $('#stFull');
+  cv.hidden = fv.hidden = !item;
+  $('#stHint').hidden = $('#stFullHint').hidden = !!item;
+  S.stView = null;
+  const im = item ? stImg() : null;
+  if (!im) { stIdle(null); return; }
   const r = stRecipe();
-  const iw = im.naturalWidth, ih = im.naturalHeight;
-  const w = Math.min(iw, ih * ST_ASPECT) / r.zoom, h = w / ST_ASPECT;
-  const ctx = cv.getContext('2d');
-  ctx.globalAlpha = 1;
-  ctx.drawImage(im, (iw - w) * r.x, (ih - h) * r.y, w, h, 0, 0, cv.width, cv.height);
-  if (r.white) { ctx.globalAlpha = r.white / 100; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height); ctx.globalAlpha = 1; }
+  const iw = im.naturalWidth, ih = im.naturalHeight, f = stFrame(iw, ih, r);
+  stIdle(f);
+  // 对战时的画面：框里那块铺满 + 白化，和后台 stage.preview 出图一致
+  const a = stFit(cv, $('#stNewBox'));
+  if (a) {
+    const ctx = cv.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.globalAlpha = 1;
+    ctx.drawImage(im, f.left, f.top, f.w, f.h, 0, 0, a.cw, a.ch);
+    if (r.white) { ctx.globalAlpha = r.white / 100; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, a.cw, a.ch); ctx.globalAlpha = 1; }
+  }
+  // 整张图：按盒子等比缩放居中，框外压暗，金框描边
+  const b = stFit(fv, $('#stFullBox'));
+  if (!b) return;
+  const g = fv.getContext('2d');
+  const s = Math.min(b.cw / iw, b.ch / ih), dw = iw * s, dh = ih * s, ox = (b.cw - dw) / 2, oy = (b.ch - dh) / 2;
+  g.clearRect(0, 0, b.cw, b.ch);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(stThumb(im), ox, oy, dw, dh);
+  const fx = ox + f.left * s, fy = oy + f.top * s, fw = f.w * s, fh = f.h * s;
+  g.fillStyle = 'rgba(0, 0, 0, .55)';
+  g.beginPath(); g.rect(ox, oy, dw, dh); g.rect(fx, fy, fw, fh); g.fill('evenodd');
+  const lw = Math.max(1.5, 2 * b.dpr);
+  g.lineWidth = lw;
+  g.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--gold').trim() || '#e9b949';
+  // 描边画在框的内侧：框铺满整张图时也不会被画布边缘切掉
+  g.strokeRect(fx + lw / 2, fy + lw / 2, Math.max(0, fw - lw), Math.max(0, fh - lw));
+  // 拖动换算用（CSS 像素）
+  S.stView = { ox: ox / b.dpr, oy: oy / b.dpr, s: s / b.dpr, iw, ih };
+}
+async function stSave() {
+  if (!S.stSid) return;
+  try { onState(await api('/api/stages', { action: 'update', sid: S.stSid, recipe: stRecipe() })); renderStageEditor(); } catch (err) { fail(err); }
+}
+// 拖金框：指针位置换算成原图坐标，再反推 x/y（0～1）。点在框外时框先跳到指针处（以指针为中心）再跟着拖。
+// 鼠标和触摸都走 pointer 事件；松手时和滑块一样保存一次。
+function stPointer(e) {
+  const v = S.stView, rc = $('#stFull').getBoundingClientRect();
+  return { px: (e.clientX - rc.left - v.ox) / v.s, py: (e.clientY - rc.top - v.oy) / v.s };
+}
+function stDragTo(left, top) {
+  const v = S.stView, r = stRecipe(), f = stFrame(v.iw, v.ih, r);
+  const cl = (n) => Math.min(1, Math.max(0, n));
+  // 某个方向没有余量时保持原值，不要因为除以 0 把它改乱
+  if (f.freeX) $('#stX').value = cl(left / (v.iw - f.w));
+  if (f.freeY) $('#stY').value = cl(top / (v.ih - f.h));
+  stOutputs(); stDraw();
+}
+function stDragStart(e) {
+  if (!S.stView || !S.stSid || e.button > 0 || S.stDrag) return;
+  const v = S.stView, f = stFrame(v.iw, v.ih, stRecipe()), p = stPointer(e);
+  const inside = p.px >= f.left && p.px <= f.left + f.w && p.py >= f.top && p.py <= f.top + f.h;
+  let left = f.left, top = f.top;
+  if (!inside) { left = p.px - f.w / 2; top = p.py - f.h / 2; }
+  S.stDrag = { id: e.pointerId, gx: p.px - left, gy: p.py - top, moved: !inside };
+  e.preventDefault();
+  // preventDefault 会让焦点留在之前点过的滑块上，保存后滑块就不跟着刷新成已保存的值；先让它失焦
+  const ae = document.activeElement;
+  if (ae && ae.closest && ae.closest('#stSliders')) ae.blur();
+  try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) { /* 个别旧内核不支持，忽略 */ }
+  e.currentTarget.classList.add('is-drag');
+  if (!inside) stDragTo(left, top);
+}
+function stDragMove(e) {
+  const d = S.stDrag;
+  if (!d || d.id !== e.pointerId || !S.stView) return;
+  const p = stPointer(e);
+  d.moved = true;
+  stDragTo(p.px - d.gx, p.py - d.gy);
+}
+function stDragEnd(e) {
+  const d = S.stDrag;
+  if (!d || d.id !== e.pointerId) return;
+  S.stDrag = null;
+  e.currentTarget.classList.remove('is-drag');
+  if (d.moved) stSave();
 }
 function renderStageEditor() {
   const s = (S.stageList || []).find((x) => x.id === S.stSid);
@@ -3022,7 +3138,8 @@ function renderStageEditor() {
   if ($('#stOrig').getAttribute('src') !== src) $('#stOrig').setAttribute('src', src);
   $('#stPick').textContent = item ? '换一张图片…' : '导入图片…';
   $('#stSliders').classList.toggle('is-off', !item);
-  if (item && document.activeElement && !document.activeElement.closest('#stSliders')) {
+  // 正在拖金框时不拿已保存的值覆盖滑块（拖动途中可能有别的状态推送进来）
+  if (item && !S.stDrag && document.activeElement && !document.activeElement.closest('#stSliders')) {
     $('#stZoom').value = item.zoom; $('#stX').value = item.x; $('#stY').value = item.y; $('#stWhite').value = item.white;
   }
   stOutputs();
@@ -3042,7 +3159,7 @@ async function stUpload(file) {
     onState(await api('/api/stages', { action: 'set', sid: S.stSid, data, recipe: { zoom: 1, x: 0.5, y: 0.5, white: 0 } }));
     $('#stZoom').value = 1; $('#stX').value = 0.5; $('#stY').value = 0.5; $('#stWhite').value = 0;
     renderStageGrid(); renderStageEditor();
-    toast('ok', '已导入战场背景', '用滑块调好构图后，点右边「一键替换」写进游戏。');
+    toast('ok', '已导入战场背景', '拖金框或用滑块调好构图后，点「一键替换」写进游戏。');
   } catch (err) { fail(err); }
 }
 function bindStages() {
@@ -3059,10 +3176,18 @@ function bindStages() {
   });
   for (const id of ['#stZoom', '#stX', '#stY', '#stWhite']) {
     $(id).addEventListener('input', () => { stOutputs(); stDraw(); });
-    $(id).addEventListener('change', async () => {
-      if (!S.stSid) return;
-      try { onState(await api('/api/stages', { action: 'update', sid: S.stSid, recipe: stRecipe() })); renderStageEditor(); } catch (err) { fail(err); }
-    });
+    $(id).addEventListener('change', stSave);
+  }
+  const fv = $('#stFull');
+  fv.addEventListener('pointerdown', stDragStart);
+  fv.addEventListener('pointermove', stDragMove);
+  fv.addEventListener('pointerup', stDragEnd);
+  fv.addEventListener('pointercancel', stDragEnd);
+  // 预览盒子大小变了（窗口缩放、手机转屏、切到这一页）就按新尺寸重画，画布才不会糊
+  if (window.ResizeObserver) {
+    let raf = 0;
+    const ro = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { if (S.stageList) stDraw(); }); });
+    ro.observe($('#stFullBox')); ro.observe($('#stNewBox'));
   }
   $('#stRemove').addEventListener('click', async () => {
     try { onState(await api('/api/stages', { action: 'remove', sid: S.stSid })); renderStageGrid(); renderStageEditor(); } catch (err) { fail(err); }

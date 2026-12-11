@@ -942,7 +942,7 @@
   <div class="overlay" id="stageOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-stage" role="dialog" aria-modal="true" aria-labelledby="stageTitle">
       <h2 id="stageTitle">战场背景</h2>
-      <p class="dialog-sub" data-intro="stage" data-short="点一个场地，导入自己的图片当对战背景，用滑块调构图。">点下面的场地，导入一张自己的图片（JPG / PNG / WebP / BMP）当对战背景。用滑块调构图，右边预览里框住的部分就是对战时铺满屏幕的画面（场地上原来的建筑、地面都会换成这张图）。低画质设置下显示的 2D 背景也一起换。图片越清楚越好（宽度超过 1600 时用 4096 高清天空盒）。新文件会比原文件大，工具会直接写入（已实测游戏不会重新下载）。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="stage" data-short="点一个场地，导入自己的图片当对战背景，拖金框或用滑块调构图。">点下面的场地，导入一张自己的图片（JPG / PNG / WebP / BMP）当对战背景。「整张图」里金框框住的部分就是对战时铺满屏幕的画面：可以直接拖金框，也可以用滑块调放大、左右、上下，「对战时的画面」会跟着变（场地上原来的建筑、地面都会换成这张图）。低画质设置下显示的 2D 背景也一起换。图片越清楚越好（宽度超过 1600 时用 4096 高清天空盒）。新文件会比原文件大，工具会直接写入（已实测游戏不会重新下载）。改动自动保存，点「一键替换」生效。</p>
       <div class="home-grid stage-grid" id="stGrid"><div class="detected-loading"><div class="spinner"></div>正在读取场地…</div></div>
       <div class="cc-editor">
         <div class="cc-empty" id="stEmpty">先在下方点一个场地</div>
@@ -954,8 +954,8 @@
           </div>
           <div class="st-compare">
             <div class="st-box"><span>原背景</span><img id="stOrig" alt=""></div>
-            <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
-            <div class="st-box st-box-new"><span>新背景</span><canvas id="stCanvas" width="740" height="416" hidden></canvas><em id="stHint">还没导入图片</em></div>
+            <div class="st-box st-box-full" id="stFullBox"><span>整张图 · 可以拖金框</span><canvas id="stFull" hidden></canvas><em id="stFullHint">还没导入图片</em></div>
+            <div class="st-box st-box-new" id="stNewBox"><span>对战时的画面</span><canvas id="stCanvas" hidden></canvas><em id="stHint">还没导入图片</em></div>
           </div>
           <div class="st-acts">
             <button type="button" class="btn btn-sm btn-violet" id="stPick">导入图片…</button>
@@ -963,10 +963,11 @@
           </div>
           <div class="st-sliders" id="stSliders">
             <label><span>放大</span><input type="range" id="stZoom" min="1" max="5" step="0.01" value="1"><output id="stZoomV">1.00×</output></label>
-            <label><span>左右</span><input type="range" id="stX" min="0" max="1" step="0.005" value="0.5"><output id="stXV">50%</output></label>
-            <label><span>上下</span><input type="range" id="stY" min="0" max="1" step="0.005" value="0.5"><output id="stYV">50%</output></label>
+            <label id="stXRow"><span>左右</span><input type="range" id="stX" min="0" max="1" step="0.001" value="0.5"><output id="stXV">50%</output></label>
+            <label id="stYRow"><span>上下</span><input type="range" id="stY" min="0" max="1" step="0.001" value="0.5"><output id="stYV">50%</output></label>
             <label><span>白化</span><input type="range" id="stWhite" min="0" max="100" step="1" value="0"><output id="stWhiteV">0</output></label>
           </div>
+          <p class="st-idle-note" id="stIdleNote" hidden></p>
         </div>
       </div>
       <div class="dialog-actions">

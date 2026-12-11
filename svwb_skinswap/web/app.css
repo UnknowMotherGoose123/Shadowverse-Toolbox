@@ -1089,10 +1089,15 @@ img { user-select: none; -webkit-user-drag: none; }
 .cc-slot { padding: 10px 12px; border-radius: var(--r-sm); border: 1px solid var(--line); background: rgba(var(--bg-rgb), .35); display: flex; flex-direction: column; gap: 8px; }
 .cc-slot-title { font-size: 12.5px; font-weight: 700; color: var(--text2); }
 .cc-compare { display: flex; align-items: center; gap: 10px; }
-.st-compare { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.st-box { position: relative; width: 320px; max-width: 100%; aspect-ratio: 740 / 416; border-radius: 8px; border: 1px solid var(--line2); background: rgba(0, 0, 0, .3); overflow: hidden; display: grid; place-items: center; }
+/* 2026-12-11 三块预览（原背景 / 整张图取景 / 对战时的画面）：宽屏并排、窄一点两行、手机一列；
+   min(100%, 220px) 保证 360 宽的手机上也不会撑出横向滚动 */
+.st-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
+.st-box { position: relative; width: 100%; min-width: 0; aspect-ratio: 740 / 416; border-radius: 8px; border: 1px solid var(--line2); background: rgba(0, 0, 0, .3); overflow: hidden; display: grid; place-items: center; }
 .st-box img, .st-box canvas { width: 100%; height: 100%; object-fit: cover; display: block; }
-.st-box span { position: absolute; left: 4px; top: 3px; z-index: 2; font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(0, 0, 0, .65); color: #fff; }
+.st-box span { position: absolute; left: 4px; top: 3px; z-index: 2; font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(0, 0, 0, .65); color: #fff; pointer-events: none; max-width: calc(100% - 8px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 整张图上拖金框换位置：触摸时不让页面跟着滚动 */
+.st-box-full canvas { cursor: grab; touch-action: none; }
+.st-box-full canvas.is-drag { cursor: grabbing; }
 .st-box em { font-style: normal; font-size: 12px; color: var(--text3); }
 .st-acts { margin: 10px 0 6px; display: flex; gap: 8px; }
 .st-sliders { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 16px; }
@@ -1100,6 +1105,9 @@ img { user-select: none; -webkit-user-drag: none; }
 .st-sliders input[type=range] { flex: 1; min-width: 0; }
 .st-sliders output { width: 48px; text-align: right; color: var(--text2); font-variant-numeric: tabular-nums; }
 .st-sliders.is-off { opacity: .45; pointer-events: none; }
+/* 某个方向图片已经铺满、没有可移动的余量：滑块变灰提示（仍可拖、照常保存，不用 disabled） */
+.st-sliders label.is-idle input[type=range], .st-sliders label.is-idle output { opacity: .4; }
+.st-idle-note { margin: 4px 0 0; font-size: 11.5px; color: var(--text3); }
 .stage-grid, .pane .home-grid.stage-grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); flex: none; min-height: 120px; max-height: 32vh; margin-bottom: 10px; }
 .stage-grid .home-tile img { aspect-ratio: 544 / 192; min-height: 0; object-fit: cover; }
 .cc-imgbox { position: relative; width: 88px; height: 88px; border-radius: 8px; border: 1px solid var(--line2); background: rgba(0, 0, 0, .3); overflow: hidden; display: grid; place-items: center; flex: none; }
