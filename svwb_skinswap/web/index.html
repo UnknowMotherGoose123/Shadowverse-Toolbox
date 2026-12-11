@@ -671,8 +671,23 @@
       <div class="card-tools">
         <input id="styleSearch" type="text" placeholder="搜索卡名或风格名" spellcheck="false">
         <label class="style-only" title="关掉后，所有选了风格的卡都只换卡面和特效，语音保留这张卡原来的"><input type="checkbox" id="styleVoiceAll">风格语音也一起换</label>
-        <label class="style-only"><input type="checkbox" id="styleOnlySel">只看已选</label>
         <span class="card-count" id="styleCount"></span>
+      </div>
+      <!-- 2026-12-11：137 张风格卡一张张翻太难找——加职业、卡包等筛选，对筛选结果批量选，另有紧凑模式一屏看更多张 -->
+      <nav class="classbar style-classbar" id="styleClassBar" aria-label="职业筛选"></nav>
+      <div class="card-tools style-filters">
+        <select id="stylePack" class="face-class" aria-label="卡包"><option value="">全部卡包</option></select>
+        <select id="styleSelFilter" class="face-class" aria-label="已选 / 未选">
+          <option value="">已选和未选</option><option value="sel">只看已选</option><option value="unsel">只看未选</option>
+        </select>
+        <label class="style-only" title="只看有风格带专属语音的卡"><input type="checkbox" id="styleHasVoice">带语音</label>
+        <label class="style-only" title="只看官方有暗金框版本、可以打开暗金框的卡"><input type="checkbox" id="styleHasGold">有暗金框</label>
+        <label class="style-only" title="一行放多张小卡片，点一张展开选风格"><input type="checkbox" id="styleCompact">紧凑</label>
+        <span class="style-batch">
+          <span class="card-count" id="styleShown"></span>
+          <button class="btn btn-sm btn-ghost" id="styleBatchFirst" type="button" title="给下面筛选出来的卡都选上第一个风格（暗金框、语音设置不动）">全部选风格 1</button>
+          <button class="btn btn-sm btn-ghost" id="styleBatchOrig" type="button" title="把下面筛选出来的卡都改回原版插画（暗金框、语音设置不动）">全部改回原版</button>
+        </span>
       </div>
       <div class="xpack-bar" id="xpackBar" hidden>
         <span id="xpackText"></span>

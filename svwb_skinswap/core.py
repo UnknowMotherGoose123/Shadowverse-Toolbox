@@ -4888,8 +4888,8 @@ class SkinSwapper:
         return out
 
     def card_style_list(self):
-        """有卡牌风格的卡：[{id: 普通卡 ID, name, also: [一起换的同组卡名], origTex: 原卡面贴图,
-        styles: [{sid, sids, name, tex, darkGold, downloaded}]}]。
+        """有卡牌风格的卡：[{id: 普通卡 ID, name, also: [一起换的同组卡名], origTex: 原卡面贴图, cls, pack, packName,
+        styles: [{sid, sids, name, tex, darkGold, downloaded}]}]。cls / pack 见 _card_cls_pack。
         CardStyleResource 列：[0]StyleId [1]CardId [2]CardResourceId [3]CardTextId [4]FrameId [5]StyleEffectId。
         - 同一张卡有两个风格插画相同、只是 FrameId 不同（101 = 暗金框）：合并成一个选项，标上 darkGold。
           卡框由服务器上“你装备的风格”决定，本工具只能换插画，所以两个选项效果一样。
@@ -4900,6 +4900,7 @@ class SkinSwapper:
         if not mm:
             return []
         cm = {r[0]: r for r in mm.table('CardMaster')}
+        bcm = {r[0]: r for r in mm.table('BaseCardMaster')}
         lab, _ = self._labels(rows)
         crm = {r[0]: r for r in mm.table('CardResourceMaster')}
 
@@ -4965,16 +4966,38 @@ class SkinSwapper:
             for i, st in enumerate(styles):
                 st['name'] = st['name'] or (f'风格 {i + 1}' if len(styles) > 1 else '风格')
             e['styles'] = styles
+            e.update(self._card_cls_pack(e['id'], cm, bcm, lab))
             out.append(e)
-        self._xstyle_list(out, cm, lab, rows, tex)
+        self._xstyle_list(out, cm, lab, rows, tex, bcm)
         return out
+
+    @staticmethod
+    def _card_cls_pack(cid, cm, bcm, lab):
+        """卡牌风格页按职业、卡包筛选用（2026-12-11：137 张风格卡原来只能搜名字、一张张翻，难找）。
+        - 职业：BaseCardMaster[2]，和卡面互换（card_face_list）、换皮网格同一套编号：0 中立、1 精灵 … 7 超越者。
+        - 卡包：CardMaster[3]（10001 传说揭幕 … 10000 基础卡牌、90000 附属卡牌即衍生卡）；复刻版（[1] 指向原卡）按原卡算，
+          和 darkframe._token_ids 的取法一样。名字取主数据标签 CPN_<卡包>，取不到就只给编号，界面显示「卡包 N」。"""
+        c = cm.get(cid)
+        if not c:
+            return {'cls': 0, 'pack': 0, 'packName': ''}
+        src = cm.get(c[1], c)
+        b = bcm.get(c[1])
+        try:
+            pack = int(src[3])
+        except (TypeError, ValueError, IndexError):
+            pack = 0
+        try:
+            cls = int(b[2]) if b else 0
+        except (TypeError, ValueError, IndexError):
+            cls = 0
+        return {'cls': cls, 'pack': pack, 'packName': str(lab.get(f'CPN_{pack}') or '') if pack else ''}
 
     def xstyles_supported(self):
         """国际服联动风格（哥斯拉、王者基多拉）只在电脑版提供。2026-12-10 用户：手机上闪卡、非闪卡卡面都显示不出来
         （引用、格式、着色器开关都对得上也不行），手机版先去掉。"""
         return self._platform() != 'Android'
 
-    def _xstyle_list(self, out, cm, lab, rows, tex):
+    def _xstyle_list(self, out, cm, lab, rows, tex, bcm=None):
         """把数据包里的国际服风格加进风格列表（2026-12-08，哥斯拉·巴哈姆特）。国服这张卡本来没有风格就新加一条。"""
         if not self.xstyles_supported():
             return
@@ -4989,6 +5012,7 @@ class SkinSwapper:
             if ent is None:
                 ent = {'id': cid, 'name': lab.get(f'CN_{cid}') or str(cid), 'origTex': tex(c[2]), 'also': [],
                        'styles': [], 'gold': False}
+                ent.update(self._card_cls_pack(cid, cm, bcm or {}, lab))     # 新加的这条也要能按职业、卡包筛选
                 out.append(ent)
             ent['styles'].append({'sid': sid, 'sids': [sid], 'name': st.get('label') or st.get('name') or '国际服风格',
                                   'tex': sid, 'darkGold': False, 'voice': True, 'downloaded': ok, 'intl': True})

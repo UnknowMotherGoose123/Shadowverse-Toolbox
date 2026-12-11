@@ -1545,7 +1545,14 @@ async function openStyles() {
   $('#styleVoiceAll').checked = !S.state || S.state.cardStyleVoice !== false;
   S.goldSel = new Set(((S.state && S.state.frameGoldCards) || []).map(String));
   $('#styleSearch').value = '';
-  $('#styleOnlySel').checked = false;
+  // 筛选每次进页面都回到「全部」（和以前的「只看已选」一样不记）；紧凑模式记在 localStorage
+  S.styleCls = 'all';
+  S.styleOpen = null;
+  $('#stylePack').value = '';
+  $('#styleSelFilter').value = '';
+  $('#styleHasVoice').checked = false;
+  $('#styleHasGold').checked = false;
+  $('#styleCompact').checked = styleCompactOn();
   if (!S.styleCards) {
     try { S.styleCards = (await api('/api/card_styles')).cards; } catch (e) { fail(e); return; }
   }
@@ -1629,19 +1636,113 @@ async function reloadStyleCards() {
   renderStyles();
 }
 
-function renderStyles() {
+/* 卡牌风格页的筛选（2026-12-11：137 张风格卡原来只能搜名字、一张张点，难找）。
+   搜索、职业、卡包、带语音、有暗金框、已选/未选全部叠加；skipCls 用来给职业按钮算「其它条件下每个职业有几张」，
+   和换皮页的职业按钮一样 */
+function styleFiltered(skipCls) {
   const q = $('#styleSearch').value.trim();
-  const only = $('#styleOnlySel').checked;
+  const pack = $('#stylePack').value, selF = $('#styleSelFilter').value;
+  const voice = $('#styleHasVoice').checked, gold = $('#styleHasGold').checked;
+  const gsel = S.goldSel || (S.goldSel = new Set());
+  const cls = S.styleCls == null ? 'all' : S.styleCls;
+  return (S.styleCards || []).filter((c) => {
+    // 风格名也能搜（「哥斯拉」「王者基多拉」挂在阿尔比昂巴哈姆特、武皇的变貌·贝尔铁佐名下，只搜卡名找不到）
+    if (q && !(c.name.includes(q) || String(c.id).includes(q) || (c.styles || []).some((s) => (s.name || '').includes(q)))) return false;
+    if (!skipCls && cls !== 'all' && Number(c.cls || 0) !== cls) return false;
+    if (pack && String(c.pack || 0) !== pack) return false;
+    if (voice && !(c.styles || []).some((s) => s.voice)) return false;
+    if (gold && !c.gold) return false;          // 和卡名旁「暗金框」按钮出现的条件一样
+    const picked = !!S.styleSel[c.id] || gsel.has(String(c.id));
+    if (selF === 'sel' && !picked) return false;
+    if (selF === 'unsel' && picked) return false;
+    return true;
+  });
+}
+
+function stylePackName(c) { return c.packName || `卡包 ${c.pack}`; }
+
+/* 职业按钮（和换皮页同一套 CLASSES、同样的 .cchip 样式）和卡包下拉：只列风格卡里实际有的 */
+function renderStyleFilters() {
+  const all = S.styleCards || [];
+  const present = new Set(all.map((c) => Number(c.cls || 0)));
+  if (S.styleCls !== 'all' && !present.has(S.styleCls)) S.styleCls = 'all';
+  const pool = styleFiltered(true);
+  $('#styleClassBar').innerHTML = all.length ? CLASSES.filter((c) => c.cls === 'all' || present.has(c.cls)).map((c) => {
+    const n = c.cls === 'all' ? pool.length : pool.filter((x) => Number(x.cls || 0) === c.cls).length;
+    const on = S.styleCls === c.cls;
+    return `<button type="button" class="cchip${on ? ' on' : ''}" data-cls="${c.cls}" aria-pressed="${on}"${c.color ? ` style="--cc:${c.color}"` : ''}>`
+      + `<svg class="ico"><use href="#${c.icon}"/></svg>${esc(c.name)}<span class="n">${n}</span></button>`;
+  }).join('') : '';
+  const sel = $('#stylePack');
+  const packs = new Map();
+  all.forEach((c) => { if (c.pack && !packs.has(c.pack)) packs.set(c.pack, stylePackName(c)); });
+  // 卡包下拉只在列表变了（第一次读、联动风格数据包下好后重读）时重建，免得每次重画把用户选的值冲掉
+  const key = [...packs.keys()].join(',');
+  if (sel.dataset.key !== key) {
+    const v = sel.value;
+    sel.dataset.key = key;
+    sel.innerHTML = '<option value="">全部卡包</option>' + [...packs.entries()].sort((a, b) => a[0] - b[0])
+      .map(([p, name]) => `<option value="${p}">${esc(name)}</option>`).join('');
+    sel.value = packs.has(Number(v)) ? v : '';
+  }
+}
+
+const STYLE_COMPACT_STORE = 'svwb.styleCompact';
+function styleCompactOn() {
+  try { return localStorage.getItem(STYLE_COMPACT_STORE) === '1'; } catch (e) { return false; }
+}
+
+/* 批量（2026-12-11）：只作用于当前筛选结果。只改选的风格；暗金框、保留原版语音是逐张的设置，不跟着批量改。
+   实际要改的超过 20 张先问一句，免得筛选条件没设好一下子改了一大片 */
+function styleBatch(kind) {
+  const list = styleFiltered();
+  if (!list.length) return;
+  if (kind === 'first') {
+    // 「风格 1」= 列表里排第一个的风格；它的卡面没下载（按钮是灰的、点不了）就取下一个能选的，一个都没有就跳过
+    const pick = list.map((c) => [c, (c.styles || []).find((s) => s.downloaded)]);
+    const ok = pick.filter(([, s]) => s);
+    const change = ok.filter(([c, s]) => Number(S.styleSel[c.id] || 0) !== s.sid);
+    if (!change.length) { toast('ok', '筛选出的卡都已经是风格 1 了'); return; }
+    if (change.length > 20 && !confirm(`给筛选出的 ${change.length} 张卡都选上第一个风格？\n暗金框、语音设置不变。`)) return;
+    change.forEach(([c, s]) => { S.styleSel[c.id] = s.sid; });
+    const skip = list.length - ok.length;
+    toast('ok', `已给 ${change.length} 张卡选上风格 1`, (skip ? `${skip} 张的风格卡面还没下载，没改。` : '') + '点「一键替换」生效。');
+  } else {
+    const change = list.filter((c) => S.styleSel[c.id]);
+    if (!change.length) { toast('ok', '筛选出的卡都已经是原版了'); return; }
+    if (change.length > 20 && !confirm(`把筛选出的 ${change.length} 张卡都改回原版？\n暗金框、语音设置不变。`)) return;
+    change.forEach((c) => { delete S.styleSel[c.id]; });
+    toast('ok', `已把 ${change.length} 张卡改回原版`, '点「一键替换」生效。');
+  }
+  const top = $('#styleList').scrollTop;
+  renderStyles();
+  $('#styleList').scrollTop = top;
+  saveStyles();
+}
+
+function renderStyles() {
   const all = S.styleCards || [];
   const gsel = S.goldSel || (S.goldSel = new Set());
   const intl = !!(S.state && S.state.intl && S.state.intl.encrypted);
-  // 风格名也能搜（「哥斯拉」「王者基多拉」挂在阿尔比昂巴哈姆特、武皇的变貌·贝尔铁佐名下，只搜卡名找不到）
-  const list = all.filter((c) => (!q || c.name.includes(q) || String(c.id).includes(q)
-      || (c.styles || []).some((s) => (s.name || '').includes(q)))
-    && (!only || S.styleSel[c.id] || gsel.has(String(c.id))));
+  renderStyleFilters();
+  const list = styleFiltered();
+  const selF = $('#styleSelFilter').value;
+  const filtering = !!($('#styleSearch').value.trim() || S.styleCls !== 'all' || $('#stylePack').value || selF
+    || $('#styleHasVoice').checked || $('#styleHasGold').checked);
+  // 紧凑模式（2026-12-11）：每张卡缩成「卡名 + 当前选中风格的小图」，一行放好几张；点一张就地展开成原来的完整一行
+  // （原版 + 各风格、语音、暗金框、同时换都在里面），再点「收起」或别的卡收回去
+  const compact = $('#styleCompact').checked;
+  $('#styleList').classList.toggle('compact', compact);
   const darkTip = '游戏里这个风格另有带暗金框的版本（两者插画相同）。选风格只换插画；要暗金框，点卡名旁边的「暗金框」按钮单独给这张卡打开。';
   $('#styleList').innerHTML = list.length ? list.map((c) => {
     const cur = Number(S.styleSel[c.id] || 0);
+    if (compact && String(c.id) !== S.styleOpen) {
+      const cs = c.styles.find((s) => (s.sids || [s.sid]).includes(cur));
+      const g = gsel.has(String(c.id));
+      return `<button type="button" class="style-mini${cur || g ? ' on' : ''}" data-open="${c.id}" title="${esc(c.name + ((c.also || []).length ? '\n同时换：' + c.also.join('、') : '') + '\n点一下选风格')}">
+        <img src="/img/cardtex/${cs ? cs.tex : c.origTex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+        ${g ? '<i class="gold-tag">暗金框</i>' : ''}<b>${esc(c.name)}</b><small>${esc(cs ? cs.name : '原版')}</small></button>`;
+    }
     const opt = (s) => {
       const on = s ? (s.sids || [s.sid]).includes(cur) : !cur;
       const tip = s && !s.downloaded ? '这个风格的卡面还没下载' : s && s.darkGold ? darkTip : '';
@@ -1657,13 +1758,17 @@ function renderStyles() {
     const gOn = gsel.has(String(c.id));
     const gbtn = c.gold
       ? `<button type="button" class="quiet-btn gold-btn${gOn ? '' : ' off'}" data-gold="${c.id}"${intl ? ' disabled' : ''} title="${esc(intl ? GOLD_TIP_INTL : GOLD_TIP)}">暗金框：${gOn ? '开' : '关'}</button>` : '';
-    return `<div class="style-card${cur || gOn ? ' on' : ''}">
-      <div class="nm">${esc(c.name)}<small>#${c.id}</small>${also}${vbtn}${gbtn}</div>
+    const fold = compact ? `<button type="button" class="quiet-btn off fold-btn" data-fold="${c.id}">收起</button>` : '';
+    return `<div class="style-card${cur || gOn ? ' on' : ''}${compact ? ' open' : ''}" data-card-id="${c.id}">
+      <div class="nm">${esc(c.name)}<small>#${c.id}</small>${also}${vbtn}${gbtn}${fold}</div>
       <div class="style-opts">${opt(null)}${c.styles.map(opt).join('')}</div>
     </div>`;
-  }).join('') : `<div class="plan-empty">${only ? '还没有选任何风格' : '没有找到这张卡'}</div>`;
+  }).join('') : `<div class="plan-empty">${!all.length ? '没有找到这张卡' : selF === 'sel' && !$('#styleSearch').value.trim() && S.styleCls === 'all'
+    && !$('#stylePack').value && !$('#styleHasVoice').checked && !$('#styleHasGold').checked ? '还没有选任何风格' : '没有符合条件的卡'}</div>`;
   $('#styleCount').textContent = `已选 ${Object.keys(S.styleSel).length} 张 / 共 ${all.length} 张有风格`
     + (gsel.size ? ` · 暗金框 ${gsel.size} 张` : '');
+  $('#styleShown').textContent = filtering ? `筛选后 ${list.length} 张` : `全部 ${list.length} 张`;
+  $('#styleBatchFirst').disabled = $('#styleBatchOrig').disabled = !list.length;
 }
 
 const GOLD_TIP = '给这张卡显示官方暗金框（普通版、闪卡版一起），其它卡不受影响。插画不变：没选风格就是原版插画 + 暗金框，'
@@ -4301,7 +4406,22 @@ function bind() {
   });
   $('#styleClear').addEventListener('click', () => { S.styleSel = {}; renderStyles(); saveStyles(); });
   $('#styleSearch').addEventListener('input', renderStyles);
-  $('#styleOnlySel').addEventListener('change', renderStyles);
+  // 2026-12-11：职业、卡包、带语音、有暗金框、已选/未选筛选，批量，紧凑模式
+  ['#stylePack', '#styleSelFilter', '#styleHasVoice', '#styleHasGold'].forEach((sel) => $(sel).addEventListener('change', renderStyles));
+  $('#styleClassBar').addEventListener('click', (e) => {
+    const b = e.target.closest('.cchip');
+    if (!b) return;
+    const v = b.dataset.cls;
+    S.styleCls = v === 'all' ? 'all' : Number(v);
+    renderStyles();
+  });
+  $('#styleCompact').addEventListener('change', (e) => {
+    try { localStorage.setItem(STYLE_COMPACT_STORE, e.target.checked ? '1' : '0'); } catch (ex) { /* 忽略 */ }
+    S.styleOpen = null;
+    renderStyles();
+  });
+  $('#styleBatchFirst').addEventListener('click', () => styleBatch('first'));
+  $('#styleBatchOrig').addEventListener('click', () => styleBatch('orig'));
   $('#styleVoiceAll').addEventListener('change', () => { const t = $('#styleList').scrollTop; renderStyles(); $('#styleList').scrollTop = t; saveStyles(); });
   $('#nameSearch').addEventListener('input', renderNames);
   $('#nameList').addEventListener('change', (e) => {
@@ -4318,6 +4438,19 @@ function bind() {
   });
   $('#nameClear').addEventListener('click', () => { S.names = {}; renderNames(); saveNames(); });
   $('#styleList').addEventListener('click', (e) => {
+    // 紧凑模式：点小卡片就地展开成完整一行（同一时间只展开一张），「收起」收回
+    const mini = e.target.closest('.style-mini');
+    const fold = e.target.closest('.fold-btn');
+    if (mini || fold) {
+      const id = mini ? mini.dataset.open : null;
+      const top = $('#styleList').scrollTop;
+      S.styleOpen = id;
+      renderStyles();
+      $('#styleList').scrollTop = top;
+      const el = id && $(`#styleList .style-card[data-card-id="${id}"]`);
+      if (el) el.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     const g = e.target.closest('.gold-btn');
     if (g) {
       if (g.disabled) return;
