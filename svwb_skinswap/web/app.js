@@ -779,7 +779,11 @@ function rpFeatures(st) {
   push(card, 'sleeve', 'i-layers', sl.length === 1 ? `卡背 ${sleeveName(sl[0].target)} → ${sleeveName(sl[0].source)}` : `卡背 ${sl.length} 个`, sl.length, '#dotSleeve');
   push(other, 'home', 'i-home', `主页插画 ${n(st.homeSwaps)} 张`, n(st.homeSwaps), '#dotHome');
   push(other, 'mods', 'i-puzzle', `第三方 Mod ${n(st.modPlan)} 组`, n(st.modPlan), '#dotMods');
-  push(other, 'stage', 'i-image', `战场背景 ${n(st.stages)} 个场地`, n(st.stages), '#dotStage');
+  {
+    const a = n(st.stages), b = n(st.stageSwaps);
+    const t = [a ? `战场背景 ${a} 个场地` : '', b ? `场景互换 ${b} 个场地` : ''].filter(Boolean).join(' · ') || '战场背景';
+    push(other, 'stage', 'i-image', t, a + b, '#dotStage');
+  }
   const av = st.avatar || [], avd = st.avatarApplied || [];
   const avWait = JSON.stringify(av) !== JSON.stringify(avd);
   if (av.length || avWait) other.push({ tab: 'avatar', icon: 'i-user', title: av.length ? `乐园小人 ${av.length} 个` : '乐园小人 · 已全部取消', ok: !avWait, cnt: av.length });
@@ -897,7 +901,7 @@ async function rpClassicEdit(fn) {
 function renderSideCounts(st) {
   const n = (x) => (Array.isArray(x) ? x.length : Object.keys(x || {}).length);
   const cnt = { skin: st.plan.length, classic: classicPlan(st).length, avatar: n(st.avatar), art: n(st.cardArt), face: n(st.cardFaces),
-    customcard: n(st.customCards), style: n(st.cardStyle), name: n(st.names), sleeve: n(st.sleeves), home: n(st.homeSwaps), mods: n(st.modPlan), stage: n(st.stages) };
+    customcard: n(st.customCards), style: n(st.cardStyle), name: n(st.names), sleeve: n(st.sleeves), home: n(st.homeSwaps), mods: n(st.modPlan), stage: n(st.stages) + n(st.stageSwaps) };
   const sig = (x) => `${x.target}>${x.source}>${JSON.stringify(x.parts || null)}`;
   const skinWait = !!st.dirty && JSON.stringify(st.plan.map(sig).sort()) !== JSON.stringify(st.applied.map(sig).sort());
   const dotOf = { classic: '#dotClassic', art: '#dotArt', face: '#dotFace', customcard: '#dotCustomCard', style: '#dotStyle', name: '#dotName', sleeve: '#dotSleeve', home: '#dotHome', mods: '#dotMods', stage: '#dotStage' };
@@ -1181,10 +1185,10 @@ function planCounts(st) {
   const n = (x) => (Array.isArray(x) ? x.length : Object.keys(x || {}).length);
   const plan = st.plan.length + n(st.cardArt) + n(st.cardStyle) + n(st.homeSwaps) + n(st.sleeves) + (n(st.foilScenes) ? 1 : 0)
     + n(st.cardFaces) + n(st.customCards) + n(st.modPlan) + classicPlan(st).length
-    + n(st.stages) + n(st.avatar) + n(st.names) + n(st.frameGoldCards);
+    + n(st.stages) + n(st.stageSwaps) + n(st.avatar) + n(st.names) + n(st.frameGoldCards);
   const applied = st.applied.length + n(st.cardArtApplied) + n(st.cardStyleApplied) + n(st.homeApplied) + n(st.sleevesApplied)
     + (n(st.foilScenesApplied) ? 1 : 0) + n(st.cardFacesApplied) + n(st.customCardsApplied) + n(st.modApplied) + classicApplied(st).length
-    + n(st.stagesApplied) + n(st.avatarApplied) + n(st.namesApplied) + n(st.frameGoldApplied);
+    + n(st.stagesApplied) + n(st.stageSwapsApplied) + n(st.avatarApplied) + n(st.namesApplied) + n(st.frameGoldApplied);
   return { plan, applied };
 }
 
@@ -1239,7 +1243,8 @@ function renderMbar(st) {
     [(st.modPlan || []).length, '个第三方 Mod'], [(st.homeSwaps || []).length, '组主页插画'],
     [classicPlan(st).length, '个一代主战者'],
     // 复核 2026-12-11：只设置了战场背景、乐园小人（以及卡背、改名）时底栏不再说「还没有替换方案」，和 planCounts 算的一致
-    [Object.keys(st.stages || {}).length, '个战场背景'], [(st.avatar || []).length, '个乐园小人'],
+    [Object.keys(st.stages || {}).length, '个战场背景'], [Object.keys(st.stageSwaps || {}).length, '个场景互换'],
+    [(st.avatar || []).length, '个乐园小人'],
     [(st.sleeves || []).length, '个卡背'], [Object.keys(st.names || {}).length, '张卡牌改名'],
   ].filter(([n]) => n).map(([n, t]) => `${n} ${t}`);
   if ((st.foilScenes || []).length) extra.push(`普卡闪卡(${foilFmt(st.foilScenes)})`);
@@ -1520,7 +1525,7 @@ async function cancelWait() {
 
 /* ------------------------------------------------------------------ 只替换选中的 */
 const PICK_ST = { done: '已生效', new: '待应用', changed: '有改动', remove: '待取消' };
-const PICK_KIND = { stage: '战场背景', skin: '换皮', classic: '一代主战者', home: '主页插画', cards: '卡面', sleeve: '卡背', customcard: '自定义卡面', mod: '第三方 Mod', avatar: '乐园小人' };
+const PICK_KIND = { stage: '战场背景', stageswap: '场景互换', skin: '换皮', classic: '一代主战者', home: '主页插画', cards: '卡面', sleeve: '卡背', customcard: '自定义卡面', mod: '第三方 Mod', avatar: '乐园小人' };
 async function openPick() {
   const st = S.state;
   if (st && st.game && st.game.running && !st.game.canWait) { toast('warn', '游戏正在运行', '替换前请先完全退出游戏。', 5000); return; }
@@ -3004,13 +3009,20 @@ function stKey(map) {
 }
 function renderStageBar(st) {
   const gk = (st.game && st.game.dir) || '';
-  if (S.stGame !== gk) { S.stGame = gk; S.stageList = null; S.stSid = null; if (S.tab === 'stage' && st.game && st.game.ok) openStages(); }
-  $('#dotStage').hidden = stKey(st.stages) === stKey(st.stagesApplied);
+  if (S.stGame !== gk) { S.stGame = gk; S.stageList = null; S.stSwapList = null; S.stSid = null; if (S.tab === 'stage' && st.game && st.game.ok) openStages(); }
+  $('#dotStage').hidden = stKey(st.stages) === stKey(st.stagesApplied) && ssKey(st.stageSwaps) === ssKey(st.stageSwapsApplied);
   if (S.tab === 'stage' && S.stageList) { renderStageGrid(); renderStageEditor(); }
+}
+function ssKey(map) {
+  return JSON.stringify(Object.keys(map || {}).sort().map((k) => { const v = map[k] || {}; return [k, v.scene, v.bgm || '']; }));
 }
 async function openStages() {
   if (!S.stageList) {
     try { S.stageList = (await api('/api/stage_list')).stages || []; } catch (e) { fail(e); return; }
+  }
+  if (!S.stSwapList) {
+    // 读不到（演示模式、旧主数据）就当没有可换的，只隐藏这一块，不影响导入图片
+    try { S.stSwapList = await api('/api/stage_swap_list'); } catch (e) { S.stSwapList = { fields: [], scenes: [] }; }
   }
   if (!S.stSid && S.stageList.length) S.stSid = S.stageList[0].id;
   renderStageGrid();
@@ -3020,8 +3032,11 @@ function renderStageGrid() {
   const cur = (S.state && S.state.stages) || {};
   $('#stGrid').innerHTML = (S.stageList || []).map((s) => {
     const has = String(s.id) in cur;
-    return `<button type="button" class="home-tile${has ? ' is-cc' : ''}${S.stSid === s.id ? ' is-a' : ''}" data-st="${s.id}" ${s.downloaded ? '' : 'title="游戏里还没下载这个场地"'}>
-      <img src="/img/stage/${s.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${has ? '<i class="cc-badge">已改</i>' : ''}<span>${s.id} 号场地${s.downloaded ? '' : '（未下载）'}</span></button>`;
+    const sw = ((S.state && S.state.stageSwaps) || {})[String(s.id)];
+    const badge = sw ? `<i class="cc-badge">换成 ${sw.scene}</i>` : has ? '<i class="cc-badge">已改</i>' : '';
+    const nm = stSceneName(s.id);
+    return `<button type="button" class="home-tile${has || sw ? ' is-cc' : ''}${S.stSid === s.id ? ' is-a' : ''}" data-st="${s.id}" ${s.downloaded ? '' : 'title="游戏里还没下载这个场地"'}>
+      <img src="/img/stage/${s.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${badge}<span>${s.id} 号场地${nm ? `（${esc(nm)}）` : ''}${s.downloaded ? '' : '（未下载）'}</span></button>`;
   }).join('') || '<div class="plan-empty">没有找到场地（游戏还没下载对战资源？）</div>';
 }
 function stRecipe() {
@@ -3208,6 +3223,7 @@ function renderStageEditor() {
     : item ? (done && stKey({ a: item }) === stKey({ a: done }) ? '已生效' : '已设置 · 点「一键替换」生效')
       : done ? '已取消 · 点「一键替换」恢复原样' : '';
   $('#stRemove').hidden = !item;
+  renderStageSwap(s, item);
   const src = `/img/field/${s.id}`;
   if ($('#stOrig').getAttribute('src') !== src) $('#stOrig').setAttribute('src', src);
   $('#stPick').textContent = item ? '换一张图片…' : '导入图片…';
@@ -3218,6 +3234,71 @@ function renderStageEditor() {
   }
   stOutputs();
   stDraw();
+}
+function stSceneName(id) {
+  const sc = ((S.stSwapList && S.stSwapList.scenes) || []).find((x) => x.id === id);
+  return (sc && sc.name) || '';
+}
+function stSceneText(id) {
+  const nm = stSceneName(id);
+  return `${id} 号场景${nm ? `（${nm}）` : ''}`;
+}
+// 场景互换（2026-12-12）：这个场地对战时用哪个场景、哪首 BGM。改主数据 BattleFieldMaster，后台 stage.apply_swaps
+function renderStageSwap(s, item) {
+  const L = S.stSwapList || { fields: [], scenes: [] };
+  const box = $('#stSwap');
+  const f = (L.fields || []).find((x) => x.id === s.id);
+  box.hidden = !(L.fields || []).length;
+  if (box.hidden) return;
+  const st = S.state || {};
+  const cur = (st.stageSwaps || {})[String(s.id)];
+  const done = (st.stageSwapsApplied || {})[String(s.id)];
+  const note = $('#stSwapNote');
+  note.classList.remove('is-warn');
+  if (!f) {
+    $('#stScene').innerHTML = '<option>不能换</option>'; $('#stScene').disabled = true;
+    $('#stBgm').innerHTML = ''; $('#stBgm').hidden = true; $('#stSwapOff').hidden = true;
+    $('#stSwapCover').removeAttribute('src');
+    note.textContent = '这个场地不在游戏的场地表里（对战时不会单独用到），不能换场景。';
+    return;
+  }
+  const scene = cur ? cur.scene : f.scene;
+  const scenes = L.scenes || [];
+  const focus = document.activeElement;
+  if (focus !== $('#stScene')) {
+    $('#stScene').disabled = false;
+    $('#stScene').innerHTML = scenes.map((sc) => `<option value="${sc.id}"${sc.downloaded ? '' : ' disabled'}>${sc.id === f.scene ? '原版：' : ''}${esc(stSceneText(sc.id))}${sc.downloaded ? '' : '（未下载）'}</option>`).join('');
+    $('#stScene').value = String(scene);
+  }
+  const scn = scenes.find((x) => x.id === scene) || { bgms: [] };
+  const bgm = cur ? cur.bgm : f.bgm;
+  if (focus !== $('#stBgm')) {
+    const opts = (scn.bgms || []).map((b) => `<option value="${esc(b.id)}">BGM：${esc(b.label)}</option>`);
+    if (scene !== f.scene) opts.push(`<option value="">BGM：保持 ${s.id} 号场地原来的</option>`);
+    $('#stBgm').innerHTML = opts.join('');
+    $('#stBgm').hidden = !opts.length;
+    $('#stBgm').value = bgm;
+    if ($('#stBgm').value !== bgm) $('#stBgm').value = (scn.bgms && scn.bgms[0] && scn.bgms[0].id) || '';
+  }
+  const cov = `/img/stage/${scene}`;
+  if ($('#stSwapCover').getAttribute('src') !== cov) $('#stSwapCover').setAttribute('src', cov);
+  $('#stSwapOff').hidden = !cur;
+  const same = cur && done && cur.scene === done.scene && (cur.bgm || '') === (done.bgm || '');
+  let msg = cur ? (same ? '已生效：对战时加载这个场景，开场演出、场景音效一起换。只改你电脑上的显示。'
+    : '已设置 · 点「一键替换」生效。对战时加载这个场景，开场演出、场景音效一起换。只改你电脑上的显示。')
+    : done ? '已换回原场景 · 点「一键替换」恢复原样' : '';
+  if (cur && item) {
+    msg += ` 下面给 ${s.id} 号场地导入的背景图改的是 ${s.id} 号场景本身，换了场景后对战时看不到它。`;
+    note.classList.add('is-warn');
+  }
+  if (cur && ((st.stages || {})[String(cur.scene)])) msg += ` ${cur.scene} 号场地也导入了背景图，对战时显示的是那张图。`;
+  note.textContent = msg;
+}
+async function stSwapSet(scene, bgm) {
+  try {
+    onState(await api('/api/stage_swap', { action: 'set', target: S.stSid, scene, bgm }));
+    renderStageGrid(); renderStageEditor();
+  } catch (err) { fail(err); }
 }
 async function stUpload(file) {
   if (!file || !S.stSid) return;
@@ -3264,11 +3345,27 @@ function bindStages() {
     const ro = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { if (S.stageList) stDraw(); }); });
     ro.observe($('#stFullBox')); ro.observe($('#stNewBox'));
   }
+  $('#stScene').addEventListener('change', (e) => {
+    const sc = Number(e.target.value);
+    const L = S.stSwapList || { scenes: [] };
+    const scn = (L.scenes || []).find((x) => x.id === sc);
+    // 换场景时 BGM 默认跟着来源场景走（芙莉莲场景配芙莉莲 BGM）；换回自己的场景就用自己的
+    e.target.blur();
+    stSwapSet(sc, (scn && scn.bgms && scn.bgms[0] && scn.bgms[0].id) || '');
+  });
+  $('#stBgm').addEventListener('change', (e) => { const v = e.target.value; e.target.blur(); stSwapSet(Number($('#stScene').value), v); });
+  $('#stSwapOff').addEventListener('click', async () => {
+    try { onState(await api('/api/stage_swap', { action: 'remove', target: S.stSid })); renderStageGrid(); renderStageEditor(); } catch (err) { fail(err); }
+  });
   $('#stRemove').addEventListener('click', async () => {
     try { onState(await api('/api/stages', { action: 'remove', sid: S.stSid })); renderStageGrid(); renderStageEditor(); } catch (err) { fail(err); }
   });
   $('#stClearAll').addEventListener('click', async () => {
-    try { onState(await api('/api/stages', { action: 'clear' })); renderStageGrid(); renderStageEditor(); } catch (err) { fail(err); }
+    try {
+      onState(await api('/api/stages', { action: 'clear' }));
+      onState(await api('/api/stage_swap', { action: 'clear' }));
+      renderStageGrid(); renderStageEditor();
+    } catch (err) { fail(err); }
   });
 }
 

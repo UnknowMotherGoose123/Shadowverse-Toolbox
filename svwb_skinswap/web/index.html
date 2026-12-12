@@ -942,7 +942,7 @@
   <div class="overlay" id="stageOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-stage" role="dialog" aria-modal="true" aria-labelledby="stageTitle">
       <h2 id="stageTitle">战场背景</h2>
-      <p class="dialog-sub" data-intro="stage" data-short="点一个场地，导入自己的图片当对战背景，拖金框或用滑块调构图。">点下面的场地，导入一张自己的图片（JPG / PNG / WebP / BMP）当对战背景。「整张图」里金框框住的部分就是对战时铺满屏幕的画面：可以直接拖金框，也可以用滑块调放大、左右、上下，「对战时的画面」会跟着变（场地上原来的建筑、地面都会换成这张图）。低画质设置下显示的 2D 背景也一起换。图片越清楚越好（宽度超过 1600 时用 4096 高清天空盒）。新文件会比原文件大，工具会直接写入（已实测游戏不会重新下载）。改动自动保存，点「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="stage" data-short="点一个场地，换成别的场景（如芙莉莲联动），或导入自己的图片当对战背景。">点下面的场地，可以在「对战场景」里把它整个换成别的场景（比如换成芙莉莲联动场景，开场演出、场景音效一起换，BGM 可选）；也可以导入一张自己的图片（JPG / PNG / WebP / BMP）当对战背景。「整张图」里金框框住的部分就是对战时铺满屏幕的画面：可以直接拖金框，也可以用滑块调放大、左右、上下，「对战时的画面」会跟着变（场地上原来的建筑、地面都会换成这张图）。低画质设置下显示的 2D 背景也一起换。图片越清楚越好（宽度超过 1600 时用 4096 高清天空盒）。新文件会比原文件大，工具会直接写入（已实测游戏不会重新下载）。改动自动保存，点「一键替换」生效。</p>
       <div class="home-grid stage-grid" id="stGrid"><div class="detected-loading"><div class="spinner"></div>正在读取场地…</div></div>
       <div class="cc-editor">
         <div class="cc-empty" id="stEmpty">先在下方点一个场地</div>
@@ -951,6 +951,15 @@
             <b id="stName">-</b>
             <span class="cc-meta" id="stMeta"></span>
             <button type="button" class="btn btn-sm btn-danger-ghost" id="stRemove" hidden>取消这个场地的背景</button>
+          </div>
+          <!-- 2026-12-12 场景互换：这个场地对战时整套换成别的场景（场景、开场演出、场景音效，BGM 可选），只改主数据 -->
+          <div class="st-swap" id="stSwap" hidden>
+            <span class="st-swap-lab">对战场景</span>
+            <img class="st-swap-cover" id="stSwapCover" alt="" onerror="this.style.visibility='hidden'" onload="this.style.visibility=''">
+            <select id="stScene" class="face-class" aria-label="对战时用哪个场景"></select>
+            <select id="stBgm" class="face-class" aria-label="对战 BGM"></select>
+            <button type="button" class="btn btn-sm btn-danger-ghost" id="stSwapOff" hidden>换回原场景</button>
+            <p class="st-swap-note" id="stSwapNote"></p>
           </div>
           <div class="st-compare">
             <div class="st-box"><span>原背景</span><img id="stOrig" alt=""></div>

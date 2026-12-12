@@ -1118,6 +1118,7 @@ class SkinSwapper:
         self.custom_cards_dir = os.path.join(state_dir, 'custom_cards')
         self.stages = {}                        # 战场背景：{场地 ID: {'sid', 'file', 'sha1', 构图}}，见 stage.py
         self.stages_dir = os.path.join(state_dir, 'stages')
+        self.stage_swaps = {}                   # 场景互换：{目标场地: {'scene', 'bgm'}}，见 stage.apply_swaps（只改主数据）
         self.mods_dir = os.path.join(state_dir, 'mods')
         self.classic_pack = None                # 一代主战者数据包（classic.Pack），由界面后端设置
         self.sleeve1 = None                     # 一代卡背数据包（sleeve1.SleevePack），由界面后端设置
@@ -2547,7 +2548,8 @@ class SkinSwapper:
             sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
             saved = {k: getattr(self, k) for k in ('classic', 'card_art', 'card_style', 'card_quiet',
                                                    'card_style_keepvoice', 'card_style_voice', 'card_faces',
-                                                   'custom_cards', 'foil_scenes', 'avatar', 'stages')}
+                                                   'custom_cards', 'foil_scenes', 'avatar', 'stages',
+                                                   'stage_swaps')}
             if 'avatar' not in only:        # 乐园小人没选中：保持游戏里现在的样子
                 self.avatar = [tuple(x) for x in prev.get('avatar') or [] if len(x) == 3]
             self.classic = [x for x in prev_classic if f'skin:{x[0]}' not in only] + \
@@ -2563,6 +2565,12 @@ class SkinSwapper:
             eff_st.update({k: v for k, v in stagemod.norm_stages(saved['stages']).items() if f'stage:{k}' in only})
             self.stages = {k: v for k, v in eff_st.items() if f'stage:{k}' in only}
             self._eff_stages = eff_st
+            # 场景互换只改主数据（每次按完整方案重算）：没选中的场地保持游戏里现在的样子
+            prev_ss = stagemod.norm_stage_swaps(prev.get('stage_swaps'))
+            eff_ss = {k: v for k, v in prev_ss.items() if f'stageswap:{k}' not in only}
+            eff_ss.update({k: v for k, v in stagemod.norm_stage_swaps(saved['stage_swaps']).items()
+                           if f'stageswap:{k}' in only})
+            self.stage_swaps = eff_ss
             if 'cards' not in only:
                 self.card_art = [int(c) for c in prev.get('card_art') or []]
                 self.card_style = norm_styles(prev.get('card_style'))
@@ -2602,6 +2610,7 @@ class SkinSwapper:
 
     def _apply_inner(self, swaps, sel, progress, only, keep, prev):
         """swaps：完整生效的方案（主数据、代码补丁按它算）；sel：这次要重新生成文件的部分。"""
+        self._stage_swap_skipped, self._stage_swap_rows = [], 0
         if self.meta_status()['broken']:
             raise RuntimeError('游戏的资源索引现在处于被重置的状态，请先在顶部点“一键恢复”，再进行替换')
         self.backup_meta_if_healthy()
@@ -2714,6 +2723,11 @@ class SkinSwapper:
                                           + (f'，其中 {self._face_names} 张名字也换了' if getattr(self, '_face_names', 0) else ''))
                         for a, b in getattr(self, 'faces_skipped', []):
                             report.append(f'卡面互换：{a} 是随从（有进化后的卡面），{b} 没有进化卡面，这组跳过了')
+                        if getattr(self, '_stage_swap_rows', 0):
+                            report.append(f'场景互换：{len(self.stage_swaps) - len(self._stage_swap_skipped)} 个场地换成了别的场景'
+                                          '（对战时加载来源场景，开场演出、场景音效一起换）')
+                for t, why in getattr(self, '_stage_swap_skipped', None) or []:
+                    report.append(f'场景互换：{t} 号场地没换（{why}）')
         # 2026-12-11：选了联动风格但没下载数据包的卡，替换时只能保持原版。放在主数据那段外面：哪怕这次主数据没改，也要告诉用户。
         x_miss = self.xstyles_missing()
         if x_miss:
@@ -2906,6 +2920,9 @@ class SkinSwapper:
                               getattr(self, '_eff_custom_cards', None) if only is not None else self.custom_cards),
                           'stages': stagemod.norm_stages(
                               getattr(self, '_eff_stages', None) if only is not None else self.stages),
+                          'stage_swaps': {k: v for k, v in stagemod.norm_stage_swaps(self.stage_swaps).items()
+                                          if int(k) not in {t for t, w in getattr(self, '_stage_swap_skipped', None) or [] if w.endswith('没有下载')}}
+                          if MASTER_NAME in {v['name'] for v in written.values()} else {},
                           # 部分替换时没重做的一代主战者还是旧生成方式做的，版本号沿用之前的
                           'classic_algo': (prev.get('classic_algo', '') if kept else classic.ALGO_VER) if classic_done else '',
                           'classic_ident': (prev.get('classic_ident', '') if kept else (self.classic_pack.ident if self.classic_pack else '')) if classic_done else '',
@@ -4718,6 +4735,9 @@ class SkinSwapper:
         if n_gold:
             n_style += darkframe.sync_sentinels(mm)   # 暗金框补的哨兵行跟上风格替换后的卡面资源
         n_hv = self._rewrite_home_voice(mm, swaps)
+        n_sw, self._stage_swap_skipped = stagemod.apply_swaps(mm, self.stage_swaps, self.scenes_downloaded(rows_idx))
+        n_hv += n_sw
+        self._stage_swap_rows = n_sw
         # 2026-12-05：只换了乐园小人（没有别的替换）时 n_av 没算进来，主数据不会写回，乐园小人替换不生效
         if not n and not n_evo and not n_tf and not n_card and not n_style and not n_face and not n_hv and not n_gold \
                 and not n_av:
@@ -6133,6 +6153,29 @@ class SkinSwapper:
         """改写后的包放进 size 字节（见模块函数 fit_bundle；一代生成的子进程里直接调它）。"""
         return fit_bundle(out, size, name, report, self.allow_grow, progress, k, total, cancel)
 
+    def scenes_downloaded(self, rows=None):
+        """已经下载、能当来源的场景编号（两个 _Reduction 场景都在）。"""
+        rows = rows if rows is not None else self._rows()
+        out = set()
+        for n in rows:
+            if n.startswith('Scenes/BGb') and n.endswith('_FullBake_Reduction'):
+                t = n[len('Scenes/BGb'):-len('_FullBake_Reduction')]
+                if t.isdigit() and all(f.format(int(t)) in rows and self._file_ok(rows[f.format(int(t))])
+                                       for f in stagemod.SCENES):
+                    out.add(int(t))
+        return out
+
+    def stage_swaps_effective(self):
+        """替换时真正会写进去的场景互换（来源场景已下载的；读不到资源索引时按配置）。"""
+        sw = stagemod.norm_stage_swaps(self.stage_swaps)
+        if not sw:
+            return {}
+        try:
+            ok = self.scenes_downloaded()
+        except Exception:
+            return sw
+        return {k: v for k, v in sw.items() if v['scene'] in ok}
+
     def game_overwrote(self, read_files=True):
         """游戏有没有把工具写过的文件换掉：返回原因（句子以「游戏」开头，界面据此和「设置有变化」区分），没有返回 None。
         read_files=False 只看资源索引（游戏开着时定时查，不读大文件）。"""
@@ -6189,6 +6232,8 @@ class SkinSwapper:
             return True, '卡牌风格语音设置有变化'
         if self.faces_effective() != norm_faces(self.state.get('card_faces')):
             return True, '卡面互换设置有变化'
+        if self.stage_swaps_effective() != stagemod.norm_stage_swaps(self.state.get('stage_swaps')):
+            return True, '场景互换设置有变化'
         if (bool(self.frame_gold) != bool(self.state.get('frame_gold'))
                 or sorted(int(c) for c in self.frame_gold_cards)
                 != sorted(int(c) for c in self.state.get('frame_gold_cards') or [])):

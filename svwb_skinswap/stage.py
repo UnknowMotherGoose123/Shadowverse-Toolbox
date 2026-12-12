@@ -279,3 +279,97 @@ def norm_stages(d):
 def stages_sig(d):
     """比较用：只看场地、图片摘要和构图。"""
     return [(k, v['sha1'], v['zoom'], v['x'], v['y'], v['white']) for k, v in norm_stages(d).items()]
+
+
+# ------------------------------------------------------------ 场景互换（2026-12-12）
+# 用户：「场景间能互相替换，把场景 1 替换成芙莉莲联动场景」。
+# 游戏对战时按场地编号查主数据 BattleFieldMaster（[0]场地 [1]开始 [2]结束 [3]SceneId [4]BGM），
+# 场景（Scenes/BGb{SceneId}…）、场景音效（Sound/BGb{SceneId}_Sound）、开场转场音效、低画质场景、开场演出
+# 都按 [3] SceneId 加载（View.bytes：LoadBattleField / LoadLowQualityField / BattleStartDirectionInfo /
+# BattleStartTimelineNotifyAsync），BGM 按 [4]（BattleBgmController.GetBgmId）。
+# 所以把目标场地那一行的 [3]（和可选的 [4]）改成来源场景的，就整套换过去了：不搬场景文件、不改游戏代码。
+# 同一个场景的变体场地（芙莉莲 1051～1055 都是场景 502，只差 BGM）正好给出这个场景能用的几首 BGM。
+FIELD_TABLE = 'BattleFieldMaster'
+FIELD_NAMES = {502: '芙莉莲联动'}          # 游戏的选场地界面只有封面图没有名字；用户提过的才标
+
+
+def norm_stage_swaps(d):
+    """场景互换配置：{目标场地(str): {'scene': 来源场景(int), 'bgm': BGM 名（'' = 保持目标场地原来的）}}。"""
+    out = {}
+    if not isinstance(d, dict):
+        return out
+    for k, v in d.items():
+        try:
+            t = int(k)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(v, dict):
+            sc, bgm = v.get('scene'), v.get('bgm')
+        else:
+            sc, bgm = v, ''
+        try:
+            sc = int(sc)
+        except (TypeError, ValueError):
+            continue
+        bgm = str(bgm or '')
+        if not all(c.isalnum() or c == '_' for c in bgm) or len(bgm) > 64:
+            bgm = ''
+        if t > 0 and sc > 0:
+            out[str(t)] = {'scene': sc, 'bgm': bgm}
+    return dict(sorted(out.items(), key=lambda kv: int(kv[0])))
+
+
+def field_rows(mm):
+    """原版 BattleFieldMaster：{场地: (SceneId, BGM)}。没有这张表（国际服旧版等）返回空。"""
+    if FIELD_TABLE not in mm.header:
+        return {}
+    out = {}
+    for r in mm.original_table(FIELD_TABLE):
+        try:
+            out[int(r[0])] = (int(r[3]), str(r[4]))
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+def scene_bgms(fields):
+    """每个场景在游戏里配过的 BGM（按场地编号排序、去重）：{SceneId: [BGM…]}，第一首是场景自己那个场地的。"""
+    out = {}
+    for fid in sorted(fields, key=lambda f: (f != fields[f][0], f)):
+        sc, bgm = fields[fid]
+        lst = out.setdefault(sc, [])
+        if bgm and bgm not in lst:
+            lst.append(bgm)
+    return out
+
+
+def apply_swaps(mm, swaps, scenes_ok=None):
+    """把场景互换写进主数据。scenes_ok：可用的来源场景（场景文件已下载），None = 不检查。
+    返回 (改了几行, 跳过的 [(目标, 原因)])。"""
+    swaps = norm_stage_swaps(swaps)
+    if not swaps or FIELD_TABLE not in mm.header:
+        return 0, [(int(k), '游戏主数据里没有场地表') for k in swaps]
+    fields = field_rows(mm)
+    bgms = {b for _s, b in fields.values()}
+    scenes = {s for s, _b in fields.values()} | set(scenes_ok or ())
+    tab = mm.table(FIELD_TABLE)
+    n, skipped = 0, []
+    seen = set()
+    for r in tab:
+        k = str(r[0])
+        s = swaps.get(k)
+        if not s:
+            continue
+        seen.add(k)
+        if s['scene'] not in scenes or (scenes_ok is not None and s['scene'] not in scenes_ok):
+            skipped.append((int(k), f'场景 {s["scene"]} 没有下载'))
+            continue
+        orig = fields.get(int(r[0]))
+        bgm = s['bgm'] if s['bgm'] in bgms else (orig[1] if orig else r[4])
+        if r[3] != s['scene'] or r[4] != bgm:
+            r[3], r[4] = s['scene'], bgm
+            n += 1
+    skipped += [(int(k), '游戏里没有这个场地') for k in swaps if k not in seen]
+    if n:
+        mm.set_table(FIELD_TABLE, tab, high=True)
+    return n, skipped

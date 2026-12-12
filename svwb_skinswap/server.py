@@ -736,6 +736,7 @@ class Backend:
                           or self._card_faces() != self._card_faces_applied()
                           or custom_cards_sig(self._custom_cards()) != custom_cards_sig(self._custom_cards_applied())
                           or stagemod.stages_sig(self._stages()) != stagemod.stages_sig(self._stages_applied())
+                          or self._stage_swaps_want() != self._stage_swaps_applied()
                           or (self.sw.keepvoice_effective() if self.sw and not self.demo else [])
                           != (sorted(map(int, self.sw.state.get('card_style_keepvoice') or [])) if self.sw and not self.demo else [])
                           or self._classic_plan() != self._classic_applied()
@@ -777,6 +778,8 @@ class Backend:
                 'customCards': self._custom_cards_state(),
                 'stages': self._stages_state(),
                 'stagesApplied': self._stages_state(self._stages_applied()),
+                'stageSwaps': self._stage_swaps(),
+                'stageSwapsApplied': self._stage_swaps_applied(),
                 'customCardsApplied': self._custom_cards_state(self._custom_cards_applied()),
                 'mods': self.mods_payload()['mods'],
                 'modPlan': [{'target': a, 'modId': mid, 'parts': list(p) if p else None} for a, mid, p in self._mods_plan()],
@@ -1046,6 +1049,7 @@ class Backend:
         sw.card_faces = norm_faces(self.cfg.get('card_faces'))
         sw.custom_cards = self._custom_cards()
         sw.stages = self._stages()
+        sw.stage_swaps = self._stage_swaps()
         self._sync_classic(sw)
 
     # ------------------------------------------------------------ 自选背景图片
@@ -1153,7 +1157,7 @@ class Backend:
     PROFILE_KEYS = ('swaps', 'home_swaps', 'sleeves', 'card_art', 'card_quiet', 'card_style', 'card_style_keepvoice',
                     'card_style_voice', 'card_faces', 'classic', 'fps120', 'auto_rescan', 'ui',
                     'frame_gold_cards', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_evo1', 'swap_evo1',
-                    'classic_adjust')
+                    'classic_adjust', 'stage_swaps')
 
     def _profiles_path(self):
         return os.path.join(self.data_dir, 'profiles.json')
@@ -2186,6 +2190,109 @@ class Backend:
             out.append({'id': sid, 'downloaded': ok})
         return {'stages': out, 'aspect': SkinSwapper.STAGE_ASPECT}
 
+    # ------------------------------------------------------------ 场景互换（2026-12-12，stage.apply_swaps）
+    def _stage_swaps(self):
+        return stagemod.norm_stage_swaps(self.cfg.get('stage_swaps'))
+
+    def _stage_swaps_want(self):
+        """替换时真正会写进去的（来源场景没下载的不算，免得一直显示有改动）。"""
+        if not self.sw or self.demo:
+            return self._stage_swaps()
+        return self.sw.stage_swaps_effective()
+
+    def _stage_swaps_applied(self):
+        return stagemod.norm_stage_swaps(self.sw.state.get('stage_swaps')) if self.sw and not self.demo else {}
+
+    def _scene_label(self, sc):
+        nm = stagemod.FIELD_NAMES.get(int(sc))
+        return f'{sc} 号场景' + (f'（{nm}）' if nm else '')
+
+    def _field_info(self):
+        """原版场地表 {场地: (场景, BGM)}，按资源索引缓存（主数据读一次要零点几秒）。"""
+        rows = self.sw._rows()
+        mrow = rows.get(MASTER_NAME)
+        key = (mrow or {}).get('h')
+        c = getattr(self, '_field_cache', None)
+        if c and c[0] == key:
+            return c[1]
+        info = {}
+        if mrow:
+            data = self.sw._read_orig(mrow)
+            if data:
+                from .master import MasterMemory
+                info = stagemod.field_rows(MasterMemory(data))
+        self._field_cache = (key, info)
+        return info
+
+    def stage_swap_list(self):
+        """场景互换页：能换的场地（主数据里有、有封面图的）和能选的来源场景（已下载），每个场景配过的 BGM。"""
+        if not self.sw or self.demo:
+            return {'fields': [], 'scenes': []}
+        rows = self.sw._rows()
+        fields = self._field_info()
+        covers = set(stagemod.stage_ids(rows))
+        ok = self.sw.scenes_downloaded(rows)
+        bgms = stagemod.scene_bgms(fields)
+        own = {fid: v for fid, v in fields.items() if fid in covers}
+
+        def bgm_label(b):
+            f = next((fid for fid, (sc, bb) in sorted(fields.items()) if bb == b and fid == sc), None)
+            if f is None:
+                return b
+            nm = stagemod.FIELD_NAMES.get(f)
+            return f'{f} 号场地原曲' + (f'（{nm}）' if nm else '')
+        return {
+            'fields': [{'id': fid, 'scene': sc, 'bgm': b, 'bgmLabel': bgm_label(b),
+                        'name': stagemod.FIELD_NAMES.get(fid, '')} for fid, (sc, b) in sorted(own.items())],
+            'scenes': [{'id': sc, 'name': stagemod.FIELD_NAMES.get(sc, ''), 'downloaded': sc in ok,
+                        'cover': sc in covers,
+                        'bgms': [{'id': b, 'label': bgm_label(b)} for b in bgms.get(sc, [])]}
+                       for sc in sorted(set(bgms) | (ok & covers))],
+        }
+
+    def set_stage_swap(self, body):
+        """场景互换：action = set（target, scene, bgm）/ remove（target）/ clear。"""
+        act = str(body.get('action') or 'set')
+        ss = self._stage_swaps()
+        if act == 'clear':
+            ss = {}
+        else:
+            try:
+                t = int(body.get('target'))
+            except (TypeError, ValueError):
+                raise ApiError('无效的场地编号')
+            if act == 'remove':
+                ss.pop(str(t), None)
+            elif act == 'set':
+                try:
+                    sc = int(body.get('scene'))
+                except (TypeError, ValueError):
+                    raise ApiError('无效的场景编号')
+                bgm = str(body.get('bgm') or '')
+                fields = self._field_info() if self.sw and not self.demo else {}
+                if fields and t not in fields:
+                    raise ApiError(f'游戏里没有 {t} 号场地')
+                if fields and bgm and bgm not in {b for _s, b in fields.values()}:
+                    raise ApiError('没有这首 BGM')
+                if fields and sc == fields[t][0] and (not bgm or bgm == fields[t][1]):
+                    ss.pop(str(t), None)            # 换回自己的场景、BGM 也没变：等于取消
+                else:
+                    ss[str(t)] = {'scene': sc, 'bgm': bgm}
+            else:
+                raise ApiError(f'未知操作：{act}')
+        with self.lock:
+            self.cfg['stage_swaps'] = stagemod.norm_stage_swaps(ss)
+            self._save_cfg()
+            if self.sw:
+                self.sw.stage_swaps = self._stage_swaps()
+        if act == 'clear':
+            self.log('已清空全部场景互换', 'info')
+        elif act == 'remove' or str(t) not in self.cfg['stage_swaps']:
+            self.log(f'已取消 {t} 号场地的场景互换（替换后恢复原样）', 'info')
+        else:
+            self.log(f'{t} 号场地对战时换成 {self._scene_label(sc)}，点「一键替换」生效', 'ok')
+        return self.state()
+
     def set_stages(self, body):
         """战场背景：action = set（选图片，可带构图）/ update（只改构图）/ remove / clear。"""
         import base64
@@ -2263,7 +2370,7 @@ class Backend:
     def _has_cards(self):
         return bool(self.cfg.get('card_art') or self.cfg.get('card_style') or self.cfg.get('card_faces')
                     or self.cfg.get('frame_gold_cards') or self.cfg.get('foil_scenes')
-                    or self.cfg.get('names') or self.cfg.get('custom_cards'))
+                    or self.cfg.get('names') or self.cfg.get('custom_cards') or self.cfg.get('stage_swaps'))
 
     # ------------------------------------------------------------ 一代（怀旧服）主战者
     def _classic_paths(self):
@@ -3251,6 +3358,13 @@ class Backend:
             st = 'done' if wi and ws == hs else 'new' if wi and not hi else 'changed' if wi else 'remove'
             out.append({'key': f'stage:{k}', 'kind': 'stage', 'status': st,
                         'label': f'战场背景：{k} 号场地' + ('' if wi else '（恢复原样）'), 'was': ''})
+        ss_w, ss_h = self._stage_swaps_want(), self._stage_swaps_applied()
+        for k in sorted(set(ss_w) | set(ss_h), key=int):
+            wi, hi = ss_w.get(k), ss_h.get(k)
+            st = 'done' if wi and wi == hi else 'new' if wi and not hi else 'changed' if wi else 'remove'
+            out.append({'key': f'stageswap:{k}', 'kind': 'stageswap', 'status': st,
+                        'label': f'场景互换：{k} 号场地' + (f' → {self._scene_label(wi["scene"])}' if wi else '（恢复原样）'),
+                        'was': f'{self._scene_label(hi["scene"])}' if st == 'changed' else ''})
         # 乐园小人（套装互换、无变身套装替换、专属动作）算一组
         av_w, av_h = self._avatar(), self._avatar_applied()
         if av_w or av_h:
@@ -3295,6 +3409,7 @@ class Backend:
                                          + ([f'卡面互换 {len(self._card_faces())} 张'] if self._card_faces() else [])
                                          + ([f'自定义卡面 {len(self._custom_cards())} 张'] if self._custom_cards() else [])
                                          + ([f'战场背景 {len(self._stages())} 个场地'] if self._stages() else [])
+                                         + ([f'场景互换 {len(self._stage_swaps())} 个场地'] if self._stage_swaps() else [])
                                          + [f'一代主战者 {self._classic_name(c)} → {self._name(a)}' for a, c in self._classic_plan()]), 'info')
         return self._start_task('apply', '替换', lambda: self._do_apply(swaps), user=not from_pending)
 
@@ -3332,6 +3447,7 @@ class Backend:
                 self.cfg['names'] = {}
                 self.cfg['custom_cards'] = {}
                 self.cfg['stages'] = {}
+                self.cfg['stage_swaps'] = {}
                 self.cfg['mods'] = []
                 if self.sw:
                     self.sw.card_art = []
@@ -3344,6 +3460,7 @@ class Backend:
                     self.sw.card_faces = []
                     self.sw.custom_cards = {}
                     self.sw.stages = {}
+                    self.sw.stage_swaps = {}
                 self._prune_custom_card_files()
                 self._prune_stage_files()
                 self._save_cfg()
@@ -4465,6 +4582,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(b.sleeves_payload())
                 if path == '/api/stage_list':
                     return self._json(b.stage_list())
+                if path == '/api/stage_swap_list':
+                    return self._json(b.stage_swap_list())
                 if path == '/api/card_styles':
                     return self._json(b.card_styles_payload())
                 if path == '/api/names':
@@ -4650,6 +4769,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.set_custom_cards(body))
             if path == '/api/stages':
                 return self._json(b.set_stages(body))
+            if path == '/api/stage_swap':
+                return self._json(b.set_stage_swap(body))
             if path == '/api/mods/import':
                 return self._json(b.import_mod(body))
             if path == '/api/mods/plan':
