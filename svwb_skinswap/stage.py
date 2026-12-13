@@ -19,7 +19,7 @@ import numpy as np
 from PIL import Image
 import UnityPy
 
-VER = 'stage-2026.12.06-1'
+VER = 'stage-2026.12.13-1'      # 12-13：相机按场景给的实际位置算；新增「中间一块」
 COVER = 'UI/BattleStage/utx_pict_stage_{}'
 SCENES = ('Scenes/BGb{:05d}_Reduction', 'Scenes/BGb{:05d}_FullBake_Reduction')
 FLATS = ('Battle/Textures/FieldLow/Field{:02d}', 'Battle/Textures/FieldSuperLow/Field{:02d}')
@@ -43,8 +43,15 @@ def stage_ids(rows):
     return sorted(out)
 
 
+PANEL_KEYS = ('size', 'px', 'py', 'feather', 'opacity')
+
+
 def norm_recipe(v):
-    """构图参数：zoom 1～5（放大倍数），x/y 0～1（裁剪框在原图里的位置），white 0～100（和白色混合的程度）。"""
+    """构图参数：zoom 1～5（放大倍数），x/y 0～1（裁剪框在原图里的位置），white 0～100（和白色混合的程度）。
+    mode：'sky' 铺满整个背景（默认，天空盒）/ 'panel' 中间一块（2026-12-13，保留原场景，图片放在画面中间）。
+    中间一块时另有：size 20～100（占画面高度的百分比）、px/py -45～45（中心偏离画面中心，占画面宽/高的百分比，
+    py 向上为正）、feather 0～40（边缘渐隐宽度，占图片短边的百分比）、opacity 10～100（不透明度）。
+    铺满模式不输出这些字段（旧配置的比较值和缓存键不变）。"""
     v = v if isinstance(v, dict) else {}
 
     def num(k, lo, hi, d):
@@ -53,8 +60,65 @@ def norm_recipe(v):
         except (TypeError, ValueError):
             x = d
         return min(hi, max(lo, x)) if x == x else d
-    return {'zoom': round(num('zoom', 1, 5, 1), 3), 'x': round(num('x', 0, 1, 0.5), 3),
-            'y': round(num('y', 0, 1, 0.5), 3), 'white': round(num('white', 0, 100, 0))}
+    out = {'zoom': round(num('zoom', 1, 5, 1), 3), 'x': round(num('x', 0, 1, 0.5), 3),
+           'y': round(num('y', 0, 1, 0.5), 3), 'white': round(num('white', 0, 100, 0))}
+    if v.get('mode') == 'panel':
+        out.update({'mode': 'panel', 'size': round(num('size', 20, 100, 60)), 'px': round(num('px', -45, 45, 0)),
+                    'py': round(num('py', -45, 45, 0)), 'feather': round(num('feather', 0, 40, 12)),
+                    'opacity': round(num('opacity', 10, 100, 100))})
+    return out
+
+
+def is_panel(recipe):
+    return isinstance(recipe, dict) and recipe.get('mode') == 'panel'
+
+
+def panel_source(img, recipe):
+    """中间一块用的图：按 zoom/x/y 在原图里裁一块同宽高比的区域，混白，边缘渐隐、乘不透明度。返回 RGBA。"""
+    r = norm_recipe(recipe)
+    out = crop(img, img.width / max(1, img.height), r).convert('RGBA')
+    feather = r.get('feather', 0) / 100
+    opacity = r.get('opacity', 100) / 100
+    w, h = out.size
+    if feather > 0 or opacity < 1:
+        f = max(1.0, min(w, h) * feather)
+        xs = np.minimum(np.arange(w) + 0.5, w - np.arange(w) - 0.5) / f
+        ys = np.minimum(np.arange(h) + 0.5, h - np.arange(h) - 0.5) / f
+        ax = np.clip(xs, 0, 1)
+        ay = np.clip(ys, 0, 1)
+        a = np.outer(ay, ax) if feather > 0 else np.ones((h, w))
+        a = a * a * (3 - 2 * a)                     # smoothstep，过渡更柔和
+        arr = np.asarray(out).copy()
+        arr[..., 3] = np.clip(arr[..., 3] * a * opacity + 0.5, 0, 255).astype(np.uint8)
+        out = Image.fromarray(arr, 'RGBA')
+    return out
+
+
+def panel_rect(view_w, view_h, img_aspect, recipe):
+    """中间一块在画面里的位置（像素）：(左, 上, 宽, 高)。宽不超过画面宽。"""
+    r = norm_recipe(recipe)
+    h = view_h * r['size'] / 100
+    w = h * img_aspect
+    if w > view_w:
+        w, h = view_w, view_w / img_aspect
+    cx = view_w / 2 + view_w * r['px'] / 100
+    cy = view_h / 2 - view_h * r['py'] / 100
+    return cx - w / 2, cy - h / 2, w, h
+
+
+def compose_flat(base, img, recipe):
+    """低画质 2D 背景图：原图中间叠上这块图（和 3D 场景里的位置比例一致）。返回 RGBA。"""
+    src = panel_source(img, recipe)
+    base = base.convert('RGBA')
+    left, top, w, h = panel_rect(base.width, base.height, src.width / max(1, src.height), recipe)
+    piece = src.resize((max(1, round(w)), max(1, round(h))), Image.LANCZOS)
+    x0, y0 = round(left), round(top)
+    cx0, cy0 = max(0, -x0), max(0, -y0)                 # 偏出画面的部分裁掉
+    cx1, cy1 = min(piece.width, base.width - x0), min(piece.height, base.height - y0)
+    out = base.copy()
+    if cx1 > cx0 and cy1 > cy0:
+        out.alpha_composite(piece.crop((cx0, cy0, cx1, cy1)), (x0 + cx0, y0 + cy0))
+    return out
 
 
 def crop(img, aspect, recipe):
@@ -79,8 +143,12 @@ def _quat(q):
                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
 
-def camera(plain):
-    """战场相机的朝向（3×3，相机坐标 → 世界坐标）和竖直视角。"""
+def camera(plain, override=None):
+    """战场相机的朝向（3×3，相机坐标 → 世界坐标）和竖直视角。
+    override = field_override(场景)：按游戏运行时的实际相机算（2026-12-13 起；芙莉莲 502 等场地和预制体不一样）。"""
+    if override:
+        m, fov, _ = camera_world(plain, override)
+        return _rot_only(m), fov
     env = UnityPy.load(plain)
     tr, fov = None, None
     for o in env.objects:
@@ -106,17 +174,314 @@ def camera(plain):
     return basis, (fov if fov and 10 < fov < 120 else FOV)
 
 
-def sky_shader(plain):
-    """shader 包里 Skybox/Cubemap 着色器的位置：(包内文件名 CAB-…, path_id)。"""
+def find_shader(plain, name):
+    """shader 包里某个着色器的位置：(包内文件名 CAB-…, path_id)。"""
     env = UnityPy.load(plain)
     for o in env.objects:
         if o.type.name == 'Shader':
             try:
-                if o.read().m_ParsedForm.m_Name == 'Skybox/Cubemap':
+                if o.read().m_ParsedForm.m_Name == name:
                     return o.assets_file.name, o.path_id
             except Exception:
                 pass
-    raise ValueError('shader 包里没有天空盒着色器 Skybox/Cubemap')
+    raise ValueError(f'shader 包里没有着色器 {name}')
+
+
+def sky_shader(plain):
+    """shader 包里 Skybox/Cubemap 着色器的位置：(包内文件名 CAB-…, path_id)。"""
+    return find_shader(plain, 'Skybox/Cubemap')
+
+
+# ------------------------------------------------------------ 战场相机的实际位置（2026-12-13）
+# 游戏对战时 BattleView.SetFieldCameraPosRotFromField 调 FieldBase.SetFieldCamera(战场相机的父物体 CameraRoot)：
+# CameraRoot 的局部位置/角度换成场景里 FieldBase 组件（Field01、Field00502…）的 _cameraPosition/_cameraRotation
+# （_bgCameraAspectSettings 按屏幕宽高比另给位置，场景里一般是空的）。预制体 BattleView_BGb{场地} 里的 CameraRoot
+# 只是编辑时的值：1～7 号和场景里一样，芙莉莲 502 等不一样（以前的天空盒按预制体算，这些场地角度会偏）。
+# 预制体根节点缩放 0.002，所以相机世界坐标 = 0.002 ×（Field 节点 × 场景给的 CameraRoot）——
+# 用场景网格投影核对过：1 号 421 个网格 400 个在相机前方，502 号 154 个全在前方。
+def _euler(e):
+    """Unity 欧拉角（度；先 z 再 x 再 y）→ 3×3。"""
+    x, y, z = [math.radians(float(a)) for a in e]
+    rx = np.array([[1, 0, 0], [0, math.cos(x), -math.sin(x)], [0, math.sin(x), math.cos(x)]])
+    ry = np.array([[math.cos(y), 0, math.sin(y)], [0, 1, 0], [-math.sin(y), 0, math.cos(y)]])
+    rz = np.array([[math.cos(z), -math.sin(z), 0], [math.sin(z), math.cos(z), 0], [0, 0, 1]])
+    return ry @ rx @ rz
+
+
+def _trs(pos, rot, scale):
+    m = np.eye(4)
+    m[:3, :3] = rot * np.asarray(scale, dtype=float)
+    m[:3, 3] = pos
+    return m
+
+
+def _tr_local(t):
+    p, s = t.m_LocalPosition, t.m_LocalScale
+    return _trs([p.x, p.y, p.z], _quat(t.m_LocalRotation), [s.x, s.y, s.z])
+
+
+def field_component(env):
+    """场景里的 FieldBase 组件（类名 Field01 / Field00502 这种）的数据；找不到返回 None。"""
+    for o in env.objects:
+        if o.type.name != 'MonoBehaviour':
+            continue
+        try:
+            sc = o.read().m_Script
+            name = sc.read().m_ClassName if sc.m_PathID else ''
+        except Exception:
+            continue
+        if name.startswith('Field') and name[5:].isdigit():
+            try:
+                return o.read_typetree()
+            except Exception:
+                return None
+    return None
+
+
+def field_override(scene_plain):
+    """场景给战场相机的 (位置, 欧拉角)；读不到返回 None（按预制体里的算）。"""
+    try:
+        tr = field_component(UnityPy.load(scene_plain))
+        p, r = tr['_cameraPosition'], tr['_cameraRotation']
+        return [p['x'], p['y'], p['z']], [r['x'], r['y'], r['z']]
+    except Exception:
+        return None
+
+
+def camera_world(plain, override=None):
+    """战场相机的世界变换（4×4，含预制体根节点的缩放）、竖直视角、近裁剪面。override = field_override(场景)。"""
+    env = UnityPy.load(plain)
+    tr, fov, near = None, None, 0.3
+    for o in env.objects:
+        if o.type.name == 'Camera':
+            try:
+                c = o.read()
+                if c.m_GameObject.read().m_Name == 'BattleFieldCamera':
+                    fov = float(c.field_of_view)
+                    near = float(c.near_clip_plane)
+                    for t in env.objects:
+                        if t.type.name == 'Transform' and t.read().m_GameObject.m_PathID == c.m_GameObject.m_PathID:
+                            tr = t.read()
+            except Exception:
+                pass
+    chain = []
+    while tr is not None:
+        chain.append(tr)
+        tr = tr.m_Father.read() if tr.m_Father.m_PathID else None
+    if not chain:
+        raise ValueError('预制体里没有战场相机 BattleFieldCamera')
+    m = np.eye(4)
+    for t in reversed(chain):
+        if override and t.m_GameObject.read().m_Name == 'CameraRoot':
+            m = m @ _trs(override[0], _euler(override[1]), [1, 1, 1])
+        else:
+            m = m @ _tr_local(t)
+    return m, (fov if fov and 10 < fov < 120 else FOV), near
+
+
+def _rot_only(m):
+    r = m[:3, :3].copy()
+    return r / np.linalg.norm(r, axis=0)
+
+
+def _mat_quat(r):
+    """正交矩阵 → 四元数 (x, y, z, w)。"""
+    t = np.trace(r)
+    if t > 0:
+        s = math.sqrt(t + 1.0) * 2
+        return ((r[2, 1] - r[1, 2]) / s, (r[0, 2] - r[2, 0]) / s, (r[1, 0] - r[0, 1]) / s, 0.25 * s)
+    i = int(np.argmax(np.diag(r)))
+    j, k = (i + 1) % 3, (i + 2) % 3
+    s = math.sqrt(1.0 + r[i, i] - r[j, j] - r[k, k]) * 2
+    q = [0.0, 0.0, 0.0, 0.0]
+    q[i] = 0.25 * s
+    q[j] = (r[j, i] + r[i, j]) / s
+    q[k] = (r[k, i] + r[i, k]) / s
+    q[3] = (r[k, j] - r[j, k]) / s
+    return tuple(q)
+
+
+# ------------------------------------------------------------ 中间一块（2026-12-13）
+# 用户：「自定义背景加个选择项，做成一张图在正中心只覆盖对战一部分场地」。
+# 原场景不动（机关、互动照旧），在场景里加一个根物体：第 8 层（战场相机只画这一层，场景渲染器都在这层），
+# 网格用引擎内置 Quad（unity default resources 的 10210，场景本来就引用这个文件），材质用 shader 包里的
+# Mobile/Particles/Alpha Blended（无光照、按贴图透明度混合），贴图是带渐隐边缘的这张图。
+# 摆在战场相机正前方、比场景物体都近的地方，正对相机；卡牌、界面是别的相机画的，盖在它上面。
+PANEL = 'CraftStagePanel'
+PANEL_SHADER = 'Mobile/Particles/Alpha Blended'
+QUAD_PID = 10210
+PANEL_MAX = 2048
+
+
+def _ext_index(af, name):
+    """af 的外部引用里文件名为 name 的序号（FileID，从 1 开始）；没有返回 None。"""
+    name = name.lower()
+    for i, e in enumerate(af.externals, 1):
+        if e.path.replace('\\', '/').split('/')[-1].lower() == name:
+            return i
+    return None
+
+
+def _panel_depth(env, cam, near):
+    """面片离相机多远：比画面里场景物体的近处还近一些，又不贴着近裁剪面（相机晃动时不至于穿过去）。"""
+    inv = np.linalg.inv(cam)
+    depths = []
+    for o in env.objects:
+        if o.type.name != 'MeshFilter':
+            continue
+        try:
+            mf = o.read()
+            if not mf.m_Mesh.m_PathID:
+                continue
+            aabb = mf.m_Mesh.read().m_LocalAABB
+            go = mf.m_GameObject.read()
+            t = None
+            for c in go.m_Component:
+                x = getattr(c, 'component', c).read()
+                if type(x).__name__ == 'Transform':
+                    t = x
+                    break
+            m = np.eye(4)
+            while t is not None:
+                m = _tr_local(t) @ m
+                t = t.m_Father.read() if t.m_Father.m_PathID else None
+            c, e = aabb.m_Center, aabb.m_Extent
+            p = m @ np.array([c.x, c.y, c.z, 1.0])
+            q = inv @ p
+            # 相机坐标里的深度（inv 含 1/0.002 的缩放，乘回世界单位）
+            z = q[2] * np.linalg.norm(cam[:3, 2])
+            ext = max(e.x, e.y, e.z) * np.linalg.norm(m[:3, :3], axis=0).max()
+            if z > 0:
+                depths.append(max(z - ext, 0.0))
+        except Exception:
+            continue
+    if not depths:
+        return near * 6
+    d = float(np.percentile(depths, 10)) * 0.8
+    d = min(max(d, near * 3), float(np.median(depths)) * 0.5)
+    return max(d, near * 1.5)
+
+
+def add_panel(plain, img, cam, fov, near, shader_ref, recipe, cancel=None):
+    """在战场场景里加「中间一块」：img 是原图（RGB/RGBA），按 recipe 的 size/px/py/feather/opacity 摆放。
+    cam = camera_world 的结果。返回新的场景包（LZ4）。"""
+    from .texfit import encode_image
+    env = UnityPy.load(plain)
+    rend = [o for o in env.objects if o.type.name == 'MeshRenderer']
+    mats = [o for o in env.objects if o.type.name == 'Material']
+    if not rend or not mats:
+        raise ValueError('场景里没有可以参照的渲染物体')
+    scene_af = rend[0].assets_file
+    shared_af = mats[0].assets_file
+    tex_tpl = next((o for o in shared_af.objects.values() if o.type.name == 'Texture2D'), None)
+    if tex_tpl is None:
+        raise ValueError('场景里没有可以参照的贴图')
+    tpl = {k: next((o for o in scene_af.objects.values() if o.type.name == k), None)
+           for k in ('GameObject', 'Transform', 'MeshFilter', 'MeshRenderer')}
+    if not all(tpl.values()):
+        raise ValueError('场景里缺少可以参照的物体')
+    i_shared = _ext_index(scene_af, shared_af.name) if scene_af is not shared_af else 0
+    i_default = _ext_index(scene_af, 'unity default resources')
+    cab, shader_pid = shader_ref
+    i_shader = _ext_index(shared_af, cab)
+    if i_shared is None or i_default is None or i_shader is None:
+        raise ValueError('场景没有引用需要的资源文件（内置网格或 shader 包），这个场地不能用「中间一块」')
+    if any(o.type.name == 'GameObject' and o.read().m_Name == PANEL for o in scene_af.objects.values()):
+        raise ValueError('场景里已经有自定义背景面片了（读到的不是原版场景）')
+
+    # 贴图：渐隐边缘的图，最长边不超过 2048，宽高取 4 的倍数（块压缩）
+    src = panel_source(img, recipe)
+    k = min(1.0, PANEL_MAX / max(src.size))
+    w = max(4, int(round(src.width * k / 4)) * 4)
+    h = max(4, int(round(src.height * k / 4)) * 4)
+    piece = src.resize((w, h), Image.LANCZOS)
+    tp = int(getattr(scene_af, 'target_platform', 0) or 0)
+    fmt = 47 if tp in (13,) else 12              # 手机 ETC2_RGBA8，电脑 DXT5
+    if cancel is not None and cancel.is_set():
+        from .usm import Cancelled
+        raise Cancelled()
+    data = encode_image(piece, fmt)
+
+    # 摆放：相机前方 d 处，正对相机；高度 = 画面高 × size%，中心按 px/py 偏移
+    r_cam = _rot_only(cam)
+    pos_cam = cam[:3, 3]
+    d = _panel_depth(env, cam, near)
+    view_h = 2 * d * math.tan(math.radians(fov) / 2)
+    view_w = view_h * 16 / 9
+    left, top, pw, ph = panel_rect(view_w, view_h, w / h, recipe)
+    ox = left + pw / 2 - view_w / 2
+    oy = view_h / 2 - (top + ph / 2)
+    center = pos_cam + r_cam @ np.array([ox, oy, d])
+    quat = _mat_quat(r_cam)
+
+    def new(af, template, tree):
+        o = copy.copy(template)
+        o.path_id = max(af.objects) + 1
+        af.objects[o.path_id] = o
+        o.save_typetree(tree)
+        return o.path_id
+
+    def ref(fid, pid):
+        return {'m_FileID': fid, 'm_PathID': pid}
+
+    # 贴图、材质放在 sharedAssets（和场景其它资源一起），物体放在场景文件
+    t = tex_tpl.read_typetree()
+    t.update({'m_Name': PANEL, 'm_ForcedFallbackFormat': 4, 'm_DownscaleFallback': False,
+              'm_IsAlphaChannelOptional': False, 'm_Width': w, 'm_Height': h, 'm_CompleteImageSize': len(data),
+              'm_MipsStripped': 0, 'm_TextureFormat': fmt, 'm_MipCount': 1, 'm_IsReadable': False,
+              'm_StreamingMipmaps': False, 'm_ImageCount': 1, 'm_TextureDimension': 2, 'm_LightmapFormat': 0,
+              'm_ColorSpace': 1, 'image data': data, 'm_StreamData': {'offset': 0, 'size': 0, 'path': ''}})
+    t['m_TextureSettings'] = dict(t['m_TextureSettings'], m_FilterMode=1, m_Aniso=1, m_MipBias=0.0,
+                                  m_WrapU=1, m_WrapV=1, m_WrapW=1)
+    if 'm_PlatformBlob' in t:
+        t['m_PlatformBlob'] = b'' if isinstance(t['m_PlatformBlob'], (bytes, bytearray)) else []
+    tex_id = new(shared_af, tex_tpl, t)
+
+    m = mats[0].read_typetree()
+    m.update({'m_Name': PANEL, 'm_Shader': ref(i_shader, shader_pid), 'm_ValidKeywords': [],
+              'm_InvalidKeywords': [], 'm_LightmapFlags': 4, 'm_EnableInstancingVariants': False,
+              'm_DoubleSidedGI': False, 'm_CustomRenderQueue': 3100, 'stringTagMap': [], 'disabledShaderPasses': []})
+    props = m['m_SavedProperties']
+    props['m_TexEnvs'] = [('_MainTex', {'m_Texture': ref(0, tex_id), 'm_Scale': {'x': 1.0, 'y': 1.0},
+                                        'm_Offset': {'x': 0.0, 'y': 0.0}})]
+    for key in ('m_Ints', 'm_Floats', 'm_Colors'):
+        if key in props:
+            props[key] = []
+    if 'm_BuildTextureStacks' in m:
+        m['m_BuildTextureStacks'] = []
+    mat_id = new(shared_af, mats[0], m)
+
+    base = max(scene_af.objects) + 1
+    go_id, tr_id, mf_id, mr_id = base, base + 1, base + 2, base + 3
+    g = tpl['GameObject'].read_typetree()
+    g.update({'m_Component': [{'component': ref(0, x)} for x in (tr_id, mf_id, mr_id)], 'm_Layer': 8,
+              'm_Name': PANEL, 'm_Tag': 0, 'm_IsActive': True})
+    tt = tpl['Transform'].read_typetree()
+    tt.update({'m_GameObject': ref(0, go_id),
+               'm_LocalRotation': dict(zip('xyzw', (float(x) for x in quat))),
+               'm_LocalPosition': dict(zip('xyz', (float(x) for x in center))),
+               'm_LocalScale': {'x': float(pw), 'y': float(ph), 'z': 1.0},
+               'm_Children': [], 'm_Father': ref(0, 0)})
+    f = tpl['MeshFilter'].read_typetree()
+    f.update({'m_GameObject': ref(0, go_id), 'm_Mesh': ref(i_default, QUAD_PID)})
+    rr = tpl['MeshRenderer'].read_typetree()
+    rr.update({'m_GameObject': ref(0, go_id), 'm_Enabled': True, 'm_CastShadows': 0, 'm_ReceiveShadows': 0,
+               'm_DynamicOccludee': 0, 'm_StaticShadowCaster': 0, 'm_LightProbeUsage': 0,
+               'm_ReflectionProbeUsage': 0, 'm_LightmapIndex': 65535, 'm_LightmapIndexDynamic': 65535,
+               'm_StaticBatchInfo': {'firstSubMesh': 0, 'subMeshCount': 0}, 'm_StaticBatchRoot': ref(0, 0),
+               'm_ProbeAnchor': ref(0, 0), 'm_LightProbeVolumeOverride': ref(0, 0), 'm_SortingOrder': 0,
+               'm_Materials': [ref(i_shared, mat_id)]})
+    for key in ('m_AdditionalVertexStreams', 'm_EnlightenVertexStream'):
+        if key in rr:
+            rr[key] = ref(0, 0)
+    for template, tree in ((tpl['GameObject'], g), (tpl['Transform'], tt), (tpl['MeshFilter'], f),
+                           (tpl['MeshRenderer'], rr)):
+        new(scene_af, template, tree)
+    out = env.file.save(packer='lz4')
+    check = UnityPy.load(out)
+    if not any(o.type.name == 'GameObject' and o.read().m_Name == PANEL for o in check.objects):
+        raise RuntimeError('改写后的场景里没有找到新加的面片')
+    return out
 
 
 def _sample(rgb, mx, my):
@@ -278,7 +643,8 @@ def norm_stages(d):
 
 def stages_sig(d):
     """比较用：只看场地、图片摘要和构图。"""
-    return [(k, v['sha1'], v['zoom'], v['x'], v['y'], v['white']) for k, v in norm_stages(d).items()]
+    return [(k, v['sha1'], v['zoom'], v['x'], v['y'], v['white']) + tuple(v.get(x) for x in ('mode',) + PANEL_KEYS)
+            for k, v in norm_stages(d).items()]
 
 
 # ------------------------------------------------------------ 场景互换（2026-12-12）

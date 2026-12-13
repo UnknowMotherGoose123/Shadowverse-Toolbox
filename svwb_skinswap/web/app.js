@@ -285,9 +285,12 @@ function renderBanners(st) {
       + '请先完全退出游戏（游戏正在更新或运行时文件会被占用），再点「重新扫描」；还不行请把「日志」发给作者。';
     $('#btnRestoreMeta').hidden = true;
   } else if (broken) {
-    $('#metaText').textContent = m.canRestore
-      ? `检测到游戏把资源索引重置了（会要求重新下载约 ${m.needGb} GB）。缓存文件其实都还在，点“一键恢复”即可，不用重新下载。`
-      : `检测到游戏把资源索引重置了（会要求重新下载约 ${m.needGb} GB），但没有找到可用的备份，只能在游戏里重新下载。`;
+    $('#metaText').textContent = !m.canRestore
+      ? `检测到游戏把资源索引重置了（会要求重新下载约 ${m.needGb} GB），但没有找到可用的备份，只能在游戏里重新下载。`
+      : m.syncFailed
+        ? `检测到游戏把资源索引重置了（会要求重新下载约 ${m.needGb} GB），缓存文件都还在。游戏上次登录时同步资源清单失败了，`
+          + '现在恢复会被游戏再次清掉：请先启动一次游戏，出现下载提示时直接关掉（不要下载），再回来点“一键恢复”。'
+        : `检测到游戏把资源索引重置了（会要求重新下载约 ${m.needGb} GB）。缓存文件其实都还在，点“一键恢复”即可，不用重新下载。`;
     $('#btnRestoreMeta').hidden = !m.canRestore;
     $('#btnRestoreMeta').disabled = !!run || !!st.task;
   }
@@ -3005,7 +3008,7 @@ async function saveFaces() {
 /* ------------------------------------------------------------------ 战场背景 */
 const ST_ASPECT = 740 / 416;
 function stKey(map) {
-  return JSON.stringify(Object.keys(map || {}).sort().map((k) => { const v = map[k] || {}; return [k, v.sha1, v.zoom, v.x, v.y, v.white]; }));
+  return JSON.stringify(Object.keys(map || {}).sort().map((k) => { const v = map[k] || {}; return [k, v.sha1, v.zoom, v.x, v.y, v.white, v.mode || '', v.size, v.px, v.py, v.feather, v.opacity]; }));
 }
 function renderStageBar(st) {
   const gk = (st.game && st.game.dir) || '';
@@ -3039,8 +3042,15 @@ function renderStageGrid() {
       <img src="/img/stage/${s.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${badge}<span>${s.id} 号场地${nm ? `（${esc(nm)}）` : ''}${s.downloaded ? '' : '（未下载）'}</span></button>`;
   }).join('') || '<div class="plan-empty">没有找到场地（游戏还没下载对战资源？）</div>';
 }
+// 2026-12-13 显示方式：sky 铺满背景 / panel 中间一块（后台 stage.norm_recipe）。切回铺满要明确传 mode: 'sky'，
+// 后台是把新参数合并进旧参数的，不传会留着旧的 panel
 function stRecipe() {
-  return { zoom: +$('#stZoom').value, x: +$('#stX').value, y: +$('#stY').value, white: +$('#stWhite').value };
+  const r = { zoom: +$('#stZoom').value, x: +$('#stX').value, y: +$('#stY').value, white: +$('#stWhite').value, mode: 'sky' };
+  if ($('#stMode').value === 'panel') {
+    Object.assign(r, { mode: 'panel', size: +$('#stSize').value, px: +$('#stPx').value, py: +$('#stPy').value,
+      feather: +$('#stFeather').value, opacity: +$('#stOpacity').value });
+  }
+  return r;
 }
 function stOutputs() {
   const r = stRecipe();
@@ -3048,12 +3058,19 @@ function stOutputs() {
   $('#stXV').textContent = Math.round(r.x * 100) + '%';
   $('#stYV').textContent = Math.round(r.y * 100) + '%';
   $('#stWhiteV').textContent = String(r.white);
+  $('#stSizeV').textContent = $('#stSize').value + '%';
+  $('#stPxV').textContent = String($('#stPx').value);
+  $('#stPyV').textContent = String($('#stPy').value);
+  $('#stFeatherV').textContent = String($('#stFeather').value);
+  $('#stOpacityV').textContent = $('#stOpacity').value + '%';
 }
 S.stImgs = {};
 // 2026-12-11 取景框的换算和后台 stage.crop 一字不差：w = min(iw, ih·宽高比)/放大，h = w/宽高比，
 // 左上角 ((iw-w)·x, (ih-h)·y)。预览和真正写进游戏的画面必须是同一块，所以前后端只能用这一套算法。
+// 中间一块时裁的是和原图同比例的一块（stage.panel_source）
 function stFrame(iw, ih, r) {
-  const w = Math.min(iw, ih * ST_ASPECT) / r.zoom, h = w / ST_ASPECT;
+  const asp = r.mode === 'panel' ? iw / ih : ST_ASPECT;
+  const w = Math.min(iw, ih * asp) / r.zoom, h = w / asp;
   return { w, h, left: (iw - w) * r.x, top: (ih - h) * r.y, freeX: iw - w >= 1, freeY: ih - h >= 1 };
 }
 // 画布分辨率按盒子实际大小 × 设备像素比设，手机高分屏上也清楚（盒子不可见时宽度为 0，返回 null 先不画）
@@ -3105,7 +3122,8 @@ function stIdle(f) {
   $('#stFull').classList.toggle('is-fixed', fixed);
   $('#stFullTag').textContent = f && !fixed ? '整张图 · 可以拖金框' : '整张图';
   $('#stIdleNote').hidden = !names.length;
-  $('#stIdleNote').textContent = fixed ? '图片和对战画面比例一样，放大后才能拖金框或调左右、上下。'
+  $('#stIdleNote').textContent = fixed ? ($('#stMode').value === 'panel' ? '现在用的是整张图；放大后可以拖金框，只用图片的一部分。'
+    : '图片和对战画面比例一样，放大后才能拖金框或调左右、上下。')
     : names.length ? `「${names[0]}」：${tip}。` : '';
 }
 function stDraw() {
@@ -3121,7 +3139,8 @@ function stDraw() {
   stIdle(f);
   // 对战时的画面：框里那块铺满 + 白化，和后台 stage.preview 出图一致
   const a = stFit(cv, $('#stNewBox'));
-  if (a) {
+  if (a && r.mode === 'panel') stDrawPanel(cv.getContext('2d'), a, im, f, r);
+  else if (a) {
     const ctx = cv.getContext('2d');
     ctx.imageSmoothingQuality = 'high';
     ctx.globalAlpha = 1;
@@ -3146,6 +3165,41 @@ function stDraw() {
   g.strokeRect(fx + lw / 2, fy + lw / 2, Math.max(0, fw - lw), Math.max(0, fh - lw));
   // 拖动换算用（CSS 像素）
   S.stView = { ox: ox / b.dpr, oy: oy / b.dpr, s: s / b.dpr, iw, ih };
+}
+// 中间一块的预览：原背景垫底，按 stage.panel_rect 的位置叠上裁出来的图（边缘渐隐、白化、不透明度）
+function stPanelRect(vw, vh, asp, r) {
+  let h = vh * r.size / 100, w = h * asp;
+  if (w > vw) { w = vw; h = vw / asp; }
+  const cx = vw / 2 + vw * r.px / 100, cy = vh / 2 - vh * r.py / 100;
+  return { left: cx - w / 2, top: cy - h / 2, w, h };
+}
+function stDrawPanel(ctx, a, im, f, r) {
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, a.cw, a.ch);
+  const bg = $('#stOrig');
+  if (bg.complete && bg.naturalWidth) ctx.drawImage(bg, 0, 0, a.cw, a.ch);
+  const p = stPanelRect(a.cw, a.ch, f.w / f.h, r);
+  const pw = Math.max(1, Math.round(p.w)), ph = Math.max(1, Math.round(p.h));
+  const c = document.createElement('canvas');
+  c.width = pw; c.height = ph;
+  const g = c.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(im, f.left, f.top, f.w, f.h, 0, 0, pw, ph);
+  if (r.white) { g.globalAlpha = r.white / 100; g.fillStyle = '#fff'; g.fillRect(0, 0, pw, ph); g.globalAlpha = 1; }
+  const fe = Math.min(pw, ph) * r.feather / 100;
+  if (fe >= 1) {
+    g.globalCompositeOperation = 'destination-in';
+    for (const [x1, y1, len] of [[pw, 0, pw], [0, ph, ph]]) {
+      const gr = g.createLinearGradient(0, 0, x1, y1), k = Math.min(0.5, fe / len);
+      gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(k, '#000'); gr.addColorStop(1 - k, '#000'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, pw, ph);
+    }
+    g.globalCompositeOperation = 'source-over';
+  }
+  ctx.globalAlpha = r.opacity / 100;
+  ctx.drawImage(c, Math.round(p.left), Math.round(p.top));
+  ctx.globalAlpha = 1;
 }
 async function stSave() {
   if (!S.stSid) return;
@@ -3228,10 +3282,21 @@ function renderStageEditor() {
   if ($('#stOrig').getAttribute('src') !== src) $('#stOrig').setAttribute('src', src);
   $('#stPick').textContent = item ? '换一张图片…' : '导入图片…';
   $('#stSliders').classList.toggle('is-off', !item);
+  $('#stPanelSliders').classList.toggle('is-off', !item);
+  $('#stMode').disabled = !item;
   // 正在拖金框时不拿已保存的值覆盖滑块（拖动途中可能有别的状态推送进来）
-  if (item && !S.stDrag && document.activeElement && !document.activeElement.closest('#stSliders')) {
+  const ae = document.activeElement;
+  if (item && !S.stDrag && ae && !ae.closest('#stSliders') && !ae.closest('#stPanelSliders') && ae.id !== 'stMode') {
     $('#stZoom').value = item.zoom; $('#stX').value = item.x; $('#stY').value = item.y; $('#stWhite').value = item.white;
+    $('#stMode').value = item.mode === 'panel' ? 'panel' : 'sky';
+    if (item.mode === 'panel') {
+      $('#stSize').value = item.size; $('#stPx').value = item.px; $('#stPy').value = item.py;
+      $('#stFeather').value = item.feather; $('#stOpacity').value = item.opacity;
+    }
   }
+  $('#stPanelSliders').hidden = $('#stMode').value !== 'panel';
+  $('#stXRow').querySelector('span').textContent = $('#stMode').value === 'panel' ? '取景左右' : '左右';
+  $('#stYRow').querySelector('span').textContent = $('#stMode').value === 'panel' ? '取景上下' : '上下';
   stOutputs();
   stDraw();
 }
@@ -3329,10 +3394,16 @@ function bindStages() {
     const f = e.target.files && e.target.files[0]; e.target.value = '';
     await stUpload(f);
   });
-  for (const id of ['#stZoom', '#stX', '#stY', '#stWhite']) {
+  for (const id of ['#stZoom', '#stX', '#stY', '#stWhite', '#stSize', '#stPx', '#stPy', '#stFeather', '#stOpacity']) {
     $(id).addEventListener('input', () => { stOutputs(); stDraw(); });
     $(id).addEventListener('change', stSave);
   }
+  $('#stMode').addEventListener('change', (e) => {
+    e.target.blur();
+    $('#stPanelSliders').hidden = e.target.value !== 'panel';
+    stOutputs(); stDraw(); stSave();
+  });
+  $('#stOrig').addEventListener('load', () => { if ($('#stMode').value === 'panel') stDraw(); });
   const fv = $('#stFull');
   fv.addEventListener('touchstart', stTouchStart, { passive: false });
   fv.addEventListener('pointerdown', stDragStart);

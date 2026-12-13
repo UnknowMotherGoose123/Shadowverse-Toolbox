@@ -1262,8 +1262,10 @@ class SkinSwapper:
 
     def _rows(self, con=None):
         """meta 的资源表（只读）。按 meta 文件的修改时间/大小缓存，游戏改了 meta 才重新读。"""
-        key = gamefs.FS.stat_key(self.meta)
         cached = getattr(self, '_rows_cache', None)
+        if con is None and cached and getattr(self, 'hold_meta', False):
+            return cached[1]            # 游戏开着：不打开 meta（会让游戏同步资源清单失败、把索引清空），见 server._watch_game
+        key = gamefs.FS.stat_key(self.meta)
         if con is None and key and cached and cached[0] == key:
             return cached[1]
         own = con is None
@@ -2217,6 +2219,8 @@ class SkinSwapper:
             raise RuntimeError(f'读不了国际服的资源索引：{ex}。')
 
     def backup_meta_if_healthy(self):
+        if getattr(self, 'hold_meta', False):
+            return False                # 游戏开着不打开 meta（见 _rows）
         try:
             if not self.meta_stats(self._meta_local())['healthy']:
                 return False
@@ -2231,6 +2235,8 @@ class SkinSwapper:
 
     def meta_status(self):
         """{'broken': 游戏是否把索引重置了, 'needGb', 'canRestore'}"""
+        if getattr(self, 'hold_meta', False):
+            return {'broken': False, 'needGb': 0, 'canRestore': False, 'held': True}   # 游戏开着不打开 meta
         try:
             cur = self.meta_stats(self._meta_local())
         except Exception as ex:
@@ -2239,7 +2245,39 @@ class SkinSwapper:
             return {'broken': False, 'unreadable': True, 'needGb': 0, 'canRestore': False, 'error': str(ex)}
         if cur['healthy']:
             return {'broken': False, 'needGb': cur['needGb'], 'canRestore': False}
-        return {'broken': True, 'needGb': cur['needGb'], 'canRestore': bool(self._meta_backups())}
+        return {'broken': True, 'needGb': cur['needGb'], 'canRestore': bool(self._meta_backups()),
+                'syncFailed': bool(self.last_sync_failed())}
+
+    def game_log_path(self):
+        """游戏自己的 Player.log（LocalLow/公司/产品名/）。手机版和找不到时返回 None。"""
+        if os.name != 'nt':
+            return None
+        import glob
+        product = os.path.basename(self.data_dir)
+        if product.lower().endswith('_data'):
+            product = product[:-5]
+        low = os.path.join(os.path.expanduser('~'), 'AppData', 'LocalLow')
+        found = glob.glob(os.path.join(glob.escape(low), '*', glob.escape(product), 'Player.log'))
+        return max(found, key=os.path.getmtime) if found else None
+
+    def last_sync_failed(self):
+        """游戏最近一次启动时，登录后的资源清单同步是不是失败了、之后也没进过主页。
+        2026-12-12 实测（国服）：同步失败（日志 Wizard2AssetDownloader::SetNtDownloadErrorInfo）后游戏软重启，
+        下次启动时直接把资源索引删掉重建（要求重新下载约 31.5 GB）。这时候用备份恢复索引没用——
+        下次启动还会被清掉；要先让游戏在空索引上同步成功一次（启动游戏，出现下载提示时直接关掉），再恢复。
+        读不到日志时返回 None（不拦）。"""
+        p = self.game_log_path()
+        if not p:
+            return None
+        try:
+            with open(p, 'rb') as f:
+                text = f.read()
+        except OSError:
+            return None
+        err = text.rfind(b'SetNtDownloadErrorInfo')
+        if err < 0:
+            return False
+        return text.find(b'ChangeScene:Home', err) < 0
 
     def restore_meta(self):
         """用健康的备份恢复 meta；备份里标为已下载但文件已不在的条目改回未下载（让游戏补下）。"""
@@ -2255,12 +2293,22 @@ class SkinSwapper:
         con = sqlite3.connect(work, timeout=30)
         try:
             bad = []
-            for i, h, l in con.execute('select i,h,l from a where s=1 and h<>""'):
+            roots = []
+            for i, n, h, l in con.execute('select i,n,h,l from a where s=1 and h<>""').fetchall():
+                if n.startswith('//'):
+                    continue                   # 根清单（//rootChs）记的大小是 0，实际文件有几 MB，不能按大小判断
                 if gamefs.FS.getsize(self._path(h)) == l or (h in self.state.get('files', {})):
                     continue
                 bad.append(i)
+            # 根清单在就标成已下载（和游戏同步成功后一样）。旧版按大小判断把它改成了未下载（2026-12-12 修）
+            for i, h in con.execute("select i,h from a where n like '//%' and s=0 and h<>''").fetchall():
+                if gamefs.FS.getsize(self._path(h)) > 0:
+                    roots.append(i)
             if bad:
                 con.executemany('update a set s=0 where i=?', [(i,) for i in bad])
+            if roots:
+                con.executemany('update a set s=1 where i=?', [(i,) for i in roots])
+            if bad or roots:
                 con.commit()
         finally:
             con.close()
@@ -5938,7 +5986,7 @@ class SkinSwapper:
         if not st:
             return
         from PIL import Image
-        shader_ref = None
+        shader_ref = panel_ref = None
         for sid_s, item in st.items():
             sid = item['sid']
             ipath = os.path.join(self.stages_dir, item['file'])
@@ -5953,7 +6001,7 @@ class SkinSwapper:
                 continue
             if progress:
                 progress(max(0, total - 1), total, f'正在生成 {sid} 号场地的战场背景…')
-            img, cam, face_cache, done = None, None, {}, 0
+            img, cam, pcam, face_cache, done = None, None, None, {}, 0
             for n, kind in names:
                 dst = rows[n]
                 key = hashlib.sha1('\0'.join([FIT_CACHE_VER, stagemod.VER, n, dst['h'], str(dst['l']), item['sha1'],
@@ -5969,9 +6017,24 @@ class SkinSwapper:
                         if img is None:
                             with Image.open(ipath) as im:
                                 img = im.convert('RGB')
-                        if kind == 'scene':
+                        if kind == 'scene' and stagemod.is_panel(recipe):
+                            # 中间一块（2026-12-13）：原场景不动，加一块正对战场相机的面片
+                            if pcam is None:
+                                pcam = stagemod.camera_world(self._read_orig(rows[stagemod.CAMERA.format(sid)]),
+                                                             stagemod.field_override(data_a))
+                            if panel_ref is None:
+                                panel_ref = stagemod.find_shader(self._read_orig(rows[stagemod.SHADER]),
+                                                                 stagemod.PANEL_SHADER)
+                            out = stagemod.add_panel(data_a, img, pcam[0], pcam[1], pcam[2], panel_ref, recipe)
+                            fitted = fit_size('bundle', out, dst['l'], self.allow_grow)
+                            if fitted is None:
+                                notes.append(f'战场背景 {sid} 号场地：{short(n)} 改完比原文件大，'
+                                             '要在设置里打开「允许写入比原文件大的文件」')
+                        elif kind == 'scene':
                             if cam is None:
-                                cam = stagemod.camera(self._read_orig(rows[stagemod.CAMERA.format(sid)]))
+                                # 2026-12-13 起按场景给的实际相机算朝向（芙莉莲 502 等场地和预制体不一样）
+                                cam = stagemod.camera(self._read_orig(rows[stagemod.CAMERA.format(sid)]),
+                                                      stagemod.field_override(data_a))
                             if shader_ref is None:
                                 shader_ref = stagemod.sky_shader(self._read_orig(rows[stagemod.SHADER]))
                             src = stagemod.crop(img, self.STAGE_ASPECT, recipe)
@@ -5987,7 +6050,10 @@ class SkinSwapper:
                                              '要在设置里打开「允许写入比原文件大的文件」')
                         else:
                             t = next(o.read() for o in UnityPy.load(data_a).objects if o.type.name == 'Texture2D')
-                            src = stagemod.crop(img, t.m_Width / max(1, t.m_Height), recipe)
+                            if stagemod.is_panel(recipe):
+                                src = stagemod.compose_flat(t.image, img, recipe)   # 原图中间叠上这块
+                            else:
+                                src = stagemod.crop(img, t.m_Width / max(1, t.m_Height), recipe)
                             fitted = self._fit_custom_card_bundle(data_a, src.convert('RGBA'), 'cover', dst['l'],
                                                                   (0.5, 0.5), n, notes)
                         if fitted is not None and len(fitted) > dst['l']:
@@ -6132,8 +6198,10 @@ class SkinSwapper:
 
     def _deps(self):
         """{资源名: {它依赖的资源名}}（只读 meta 的 r 表；和 _rows 一样按 meta 文件缓存）。"""
-        key = gamefs.FS.stat_key(self.meta)
         cached = getattr(self, '_deps_cache', None)
+        if cached and getattr(self, 'hold_meta', False):
+            return cached[1]            # 游戏开着不打开 meta（见 _rows）
+        key = gamefs.FS.stat_key(self.meta)
         if key and cached and cached[0] == key:
             return cached[1]
         con = self._connect()

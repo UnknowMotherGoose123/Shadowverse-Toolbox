@@ -512,14 +512,17 @@ class Backend:
                     how = ('请从最近任务里划掉游戏（或在系统设置里强行停止；开了应用双开的话，另一份游戏也要关掉）'
                            if self.is_phone() else '请手动关闭游戏')
                     self.log(f'游戏 30 秒还没关掉（{name}），{how}，关掉后会自动{p["label"]}', 'warn')
+            # 2026-12-13 游戏开着时工具不打开资源索引（meta）：游戏登录同步资源清单时要整理数据库（VACUUM），
+            # 这时别的程序开着 meta 就会同步失败，游戏留下标记、下次启动把索引清空（要求重新下载约 31.5 GB）。
+            # 以前每 20 秒探测一次（_probe_game_update，2.5.5 加的），游戏改了 meta 就立刻去读，正好撞上同步。
+            # 现在游戏开着时一律用缓存，退出后再完整检查（_check_after_exit）。
+            if self.sw:
+                self.sw.hold_meta = bool(name)
             if exited:
                 self.refresh_meta()
                 self.keep_fps()
                 self._backup_game_logs()
                 self._exit_check_due = True
-            if name and time.time() - self._probe_at >= 20:
-                self._probe_at = time.time()
-                self._probe_game_update()
             if (not name and self._exit_check_due and not self.pending and self.gone_rounds >= 2
                     and time.time() - (self.gone_since or time.time()) >= 8):
                 # 和待办一样等游戏确实关了（躲开更新后游戏自己重启的空档）；有待办时由待办去替换，这里不重复
@@ -826,7 +829,10 @@ class Backend:
             self.log(f'读不了游戏的资源索引（meta）：{info.get("error")}', 'error')
         if changed and info.get('broken'):
             self.log(f'检测到游戏的资源索引被重置（游戏会要求重新下载约 {info.get("needGb", 0)} GB）。'
-                     + ('缓存文件都还在，点顶部的“一键恢复”即可。' if info.get('canRestore') else '没有找到可用的备份。'), 'error')
+                     + ('没有找到可用的备份。' if not info.get('canRestore') else
+                        '缓存文件都还在。游戏上次登录时同步资源清单失败了，先启动一次游戏、出现下载提示时直接关掉，'
+                        '再点顶部的“一键恢复”。' if info.get('syncFailed') else
+                        '缓存文件都还在，点顶部的“一键恢复”即可。'), 'error')
 
     # ------------------------------------------------------------ 用过的数据目录（2026-12-11）
     def _known_file(self):
@@ -991,6 +997,12 @@ class Backend:
     def restore_meta(self):
         self._require_game()
         self._require_idle()
+
+        if getattr(self.sw, 'hold_meta', False):
+            raise ApiError('游戏正开着，先退出游戏再点「一键恢复」（游戏运行时改资源索引会被它覆盖或弄坏）')
+        if self.sw.last_sync_failed():
+            raise ApiError('游戏上次登录时同步资源清单失败了，现在恢复索引，下次启动还会被游戏清掉。'
+                           '请先启动一次游戏，出现「要下载约 30 GB」的提示时直接关掉游戏（不要下载），再回来点「一键恢复」。')
 
         def fn():
             r = self.sw.restore_meta()

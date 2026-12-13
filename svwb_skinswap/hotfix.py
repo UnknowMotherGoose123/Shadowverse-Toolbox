@@ -807,7 +807,9 @@ def _parse_method_blob(a, rva):
         else:
             esz = a.raw[eo + 1]
             for k in range(4, esz, 12):
-                fl, to, tl, ho_, hl, ft = struct.unpack_from('<HIHBBI', a.raw, eo + k)
+                # 小格式：Flags u16、TryOffset u16、TryLength u8、HandlerOffset u16、HandlerLength u8、Token u32（共 12 字节）
+                # 2026-12-13 修：以前按 '<HIHBBI'（14 字节）读写，遇到小格式异常表的方法会读乱（以前打的补丁都是大格式，没碰到）
+                fl, to, tl, ho_, hl, ft = struct.unpack_from('<HHBHBI', a.raw, eo + k)
                 eh.append((fl, to, tl, ho_, hl, ft))
     return {'is_tiny': False, 'maxs': maxs, 'lsig': lsig, 'code': code,
             'eh': eh, 'eh_fat': eh_fat, 'init_locals': bool(flags & 0x10)}
@@ -830,7 +832,7 @@ def _pack_method_blob(maxs, lsig, code, eh=(), init_locals=True):
         eh_hdr = struct.pack('<I', 0x41 | (esz << 8))
     else:
         esz = 4 + 12 * len(eh)
-        ebody = b''.join(struct.pack('<HIHBBI', fl, to, tl, ho_, hl, ft) for fl, to, tl, ho_, hl, ft in eh)
+        ebody = b''.join(struct.pack('<HHBHBI', fl, to, tl, ho_, hl, ft) for fl, to, tl, ho_, hl, ft in eh)
         eh_hdr = struct.pack('<BBH', 0x01, esz, 0)
     return hdr + code + pad + eh_hdr + ebody
 
