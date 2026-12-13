@@ -837,12 +837,14 @@ def _pack_method_blob(maxs, lsig, code, eh=(), init_locals=True):
     return hdr + code + pad + eh_hdr + ebody
 
 
-def _rewrite_il(a, rva, insertions, extra_stack=0, eh_before=False):
+def _rewrite_il(a, rva, insertions, extra_stack=0, eh_before=False, land_before=False):
     """在指定原 IL 偏移处前插字节块，自动重算短/长分支、switch 与 EH 表，返回打包好的新方法体字节。
     insertions: {orig_off: bytes_to_insert}（不能落在任何分支或 EH 的边界内部，也不能作为分支落地目标）。
     extra_stack：插入的代码比原来多用的求值栈深度（加到 maxstack 上）。
     eh_before：插入点正好是某个异常块的边界（比如插在 catch 的第一条指令前）时，边界指向插入代码的开头，
-    插入的代码归到后面那个块里（默认 False：边界跟着原指令走，插入的代码会落进前一个块的末尾）。"""
+    插入的代码归到后面那个块里（默认 False：边界跟着原指令走，插入的代码会落进前一个块的末尾）。
+    land_before：插入点可以是分支落地目标，跳到那里的分支改为落在插入代码的开头（插入的代码对所有到达路径都执行；
+    2026-12-13 开场立绘补丁插在三元表达式的汇合点上用）。"""
     m = _parse_method_blob(a, rva)
     insns = _decode_il(m['code'])
     ins_map = dict(insertions)
@@ -853,8 +855,11 @@ def _rewrite_il(a, rva, insertions, extra_stack=0, eh_before=False):
         elif kind == 'switch':
             targets.update(targ)
     for ioff in ins_map:
-        if ioff in targets:
+        if ioff in targets and not land_before:
             raise HotfixError(f'IL 插入点 +{ioff} 被分支直接命中')
+
+    def land(t):
+        return off_map[t] - (len(ins_map[t]) if land_before and t in ins_map else 0)
 
     # 用段模式重算：先记录每条指令当前长度（短跳超范围会自动升级为长跳）
     use_long = {o: False for o, _, kind, _ in insns if kind == 'short'}
@@ -873,7 +878,7 @@ def _rewrite_il(a, rva, insertions, extra_stack=0, eh_before=False):
         expanded = False
         for o, raw_b, kind, targ in insns:
             if kind == 'short' and not use_long[o]:
-                rel = off_map[targ] - (off_map[o] + 2)
+                rel = land(targ) - (off_map[o] + 2)
                 if not (-128 <= rel <= 127):
                     use_long[o] = True
                     expanded = True
@@ -890,19 +895,19 @@ def _rewrite_il(a, rva, insertions, extra_stack=0, eh_before=False):
         if kind == 'short':
             if use_long[o]:
                 op2 = 0xDD if raw_b[0] == 0xDE else raw_b[0] + 0x0D
-                rel = off_map[targ] - (off_map[o] + 5)
+                rel = land(targ) - (off_map[o] + 5)
                 out += bytes([op2]) + struct.pack('<i', rel)
             else:
-                rel = off_map[targ] - (off_map[o] + 2)
+                rel = land(targ) - (off_map[o] + 2)
                 out += bytes([raw_b[0]]) + struct.pack('<b', rel)
         elif kind == 'long':
-            rel = off_map[targ] - (off_map[o] + 5)
+            rel = land(targ) - (off_map[o] + 5)
             out += bytes([raw_b[0]]) + struct.pack('<i', rel)
         elif kind == 'switch':
             base = off_map[o] + len(raw_b)
             out += raw_b[:5]
             for tg in targ:
-                out += struct.pack('<i', off_map[tg] - base)
+                out += struct.pack('<i', land(tg) - base)
         else:
             out += raw_b
 
@@ -1465,7 +1470,8 @@ def _foil_fix_edits(raw, unpatch=False):
 # 新函数体和尾部记录写在最后一个节末尾（和普卡闪卡同样的做法），MethodDef 的 RVA 指过去；还原时指回、清零。
 # 第 1 版对方也用了我方那组（GetHighRankEvolveAspectRatioSetting）：对面和我用同一个皮肤、在名单里时，对面进化的卡牌
 # 按我方的路径摆，看不到对面的进化动画（2026-12-06 用户反馈）。第 2 版对方改用对方那组；认到第 1 版就重打。
-EVO_VER = 3                     # 3（2026-12-10）：第二处诊断补丁也记下出错时在加载的皮肤（leaderSkinId）
+EVO_VER = 4                     # 3（2026-12-10）：第二处诊断补丁也记下出错时在加载的皮肤（leaderSkinId）
+#                                 4（2026-12-13）：尾部记录多一份「开场立绘按皮肤自己的编号」名单（vsown，见 _vsown_bodies）
 # 尾部记录的标记带着版本号（SVWBEVOC<版本>）：读回来的版本就是写的时候的 EVO_VER。
 # 2026-12-11 修：版本升到 3 时标记还停在 2，读回来永远是 2 < 3，每次启动都提示「工具更新了游戏代码补丁，需要重新替换」。
 EVO_MAGIC_BEG = b'SVWBEVOC%d' % EVO_VER
@@ -1497,30 +1503,38 @@ def _evo_find_footer(a):
     seg_end = rptr + min(len(a.raw) - rptr, max(vsz, rsz))
     seg = bytes(a.raw[rptr:seg_end])
     for beg, end, ver in EVO_MAGICS:
-        info = _evo_find_footer_one(a, seg, rptr, seg_end, vsz, beg, end)
+        info = _evo_find_footer_one(a, seg, rptr, seg_end, vsz, beg, end, ver)
         if info:
             info['ver'] = ver
             return info
     return None
 
 
-def _evo_find_footer_one(a, seg, rptr, seg_end, vsz, EVO_MAGIC_BEG, EVO_MAGIC_END):
+def _evo_find_footer_one(a, seg, rptr, seg_end, vsz, EVO_MAGIC_BEG, EVO_MAGIC_END, ver=1):
+    # 第 4 版起头部多一个 H：开场立绘名单的个数（名单接在进化名单后面）
+    hfmt = '<IIHHH' if ver >= 4 else '<IIHH'
+    hlen = struct.calcsize(hfmt)
     pos = seg.find(EVO_MAGIC_BEG)
     while pos >= 0:
         meta = rptr + pos + len(EVO_MAGIC_BEG)
-        if meta + 12 <= seg_end:
-            total_len, orig_vsz, cnt, nids = struct.unpack_from('<IIHH', a.raw, meta)
-            end_tag = meta + 12 + 12 * cnt + 4 * nids
-            if cnt <= 8 and end_tag + len(EVO_MAGIC_END) + 4 <= seg_end and \
+        if meta + hlen <= seg_end:
+            hdr = struct.unpack_from(hfmt, a.raw, meta)
+            total_len, orig_vsz, cnt, nids = hdr[:4]
+            nvs = hdr[4] if ver >= 4 else 0
+            end_tag = meta + hlen + 12 * cnt + 4 * nids + 4 * nvs
+            if cnt <= 16 and end_tag + len(EVO_MAGIC_END) + 4 <= seg_end and \
                     bytes(a.raw[end_tag:end_tag + len(EVO_MAGIC_END)]) == EVO_MAGIC_END and \
                     struct.unpack_from('<I', a.raw, end_tag + len(EVO_MAGIC_END))[0] == total_len:
                 fend = end_tag + len(EVO_MAGIC_END) + 4
                 blob_off = fend - total_len
                 if blob_off >= rptr:
-                    entries = [struct.unpack_from('<III', a.raw, meta + 12 + 12 * i) for i in range(cnt)]
-                    ids = struct.unpack_from('<%dI' % nids, a.raw, meta + 12 + 12 * cnt) if nids else ()
+                    entries = [struct.unpack_from('<III', a.raw, meta + hlen + 12 * i) for i in range(cnt)]
+                    ids = struct.unpack_from('<%dI' % nids, a.raw, meta + hlen + 12 * cnt) if nids else ()
+                    vsids = (struct.unpack_from('<%dI' % nvs, a.raw, meta + hlen + 12 * cnt + 4 * nids)
+                             if nvs else ())
                     return {'blob_off': blob_off, 'blob_len': total_len, 'orig_vsz': orig_vsz,
-                            'entries': entries, 'ids': tuple(ids), 'at_sec_end': fend == rptr + vsz}
+                            'entries': entries, 'ids': tuple(ids), 'vsids': tuple(vsids),
+                            'at_sec_end': fend == rptr + vsz}
         pos = seg.find(EVO_MAGIC_BEG, pos + 1)
     return None
 
@@ -2003,13 +2017,128 @@ def _zevo_in(a, info):
     return True
 
 
-def _evo_apply_raw(raw, ids, diag=False, zevo=False):
-    """把一代进化补丁（名单 ids）、诊断补丁（diag）、一代「进化后立绘」补丁（zevo）写进明文 PE，返回 (新字节, 是否改了)。
-    都不要就是去掉补丁。"""
+# ------------------------------------------------------------------ 开场 VS 立绘按皮肤自己的编号加载（2026-12-13）
+# 用户反馈（一代主战者、普通换皮都有）：对战开场的 VS 画面显示原版立绘，局内点暂停菜单看到的却是替换后的。
+# 反编译：暂停菜单等界面加载 Prefabs/LeaderSkin/vs_{皮肤编号}；开场过场 BattleStartCutin.LoadAsync 却传
+# BattleViewUserData.LeaderSkinBaseId（主数据 LeaderSkinMaster 的 BaseSkinId，0 时是自己）——加载 vs_{底子编号}，
+# 低画质时 GetLeaderSkinLowPath 也先换成底子编号。工具为了让目标皮肤用来源的进化演出/专属边框，会把目标的 BaseSkinId
+# 改成来源的 → 开场去读来源（或别的皮肤）原版的 vs_，既不是替换后的立绘，也没有一代主战者的位置调整。
+# 不能全改成自己的编号：游戏里有 47 个皮肤没有自己的 vs_（1316、1334 借底子的，地城 NPC），所以按名单：
+# 名单 = 工具改过底子编号、并且有自己 vs_ 的目标皮肤（core 在改主数据时算出）。
+#   ① LoadAsync 状态机里每处 `<取玩家数据>; callvirt get_LeaderSkinBaseId` 之后插入：
+#        <重取玩家数据>; callvirt get_LeaderSkinId; 在名单里 → pop; pop; <重取>; callvirt get_LeaderSkinId（换成自己的编号）
+#      取玩家数据是 ldarg.0; ldflda/ldfld … 纯字段读取，重放一次没有副作用。对手那处在三元表达式的汇合点上，
+#      两条分支都落到插入的代码开头（land_before），本来就取的皮肤编号不受影响。
+#   ② GetLeaderSkinLowPath 开头：编号在名单里就跳过「换成底子编号」那三条指令。
+# 名单外的皮肤行为和原版完全一样。新方法体放在一代进化补丁那一块里（同一份尾部记录），摘除/校验/还原都走那套逻辑。
+VSOWN_TYPE = ('Wizard2.View', 'BattleStartCutin')
+VSOWN_UD = ('Wizard2.View', 'BattleViewUserData')
+
+
+def _vsown_sites(a):
+    """(LoadAsync 状态机 MoveNext 的行, RVA, [(插入偏移, 取玩家数据的字节)]), GetLeaderSkinLowPath (行, RVA)。认不出抛 HotfixError。"""
+    base = _all_method_toks(a, *VSOWN_UD, 'get_LeaderSkinBaseId')
+    spine = _all_method_toks(a, *VSOWN_TYPE, 'SetLeaderSpineAsync')
+    if len(base) != 1 or not spine:
+        raise HotfixError('找不到开场过场加载主战者立绘的代码（游戏代码可能更新了）')
+    hits = []
+    for row, rva, code in _sm_movenexts(a, '<LoadAsync>d__'):
+        if not _calls_any(code, spine):
+            continue
+        ins = _decode_il(_parse_method_blob(a, rva)['code'])
+        sites = []
+        for j, (_o, b, _k, _t) in enumerate(ins):
+            if len(b) == 5 and b[0] in (0x28, 0x6F) and struct.unpack_from('<I', b, 1)[0] in base:
+                q = j - 1
+                while q >= 0 and ins[q][1][0] in (0x7B, 0x7C) and len(ins[q][1]) == 5:
+                    q -= 1
+                if q < 0 or ins[q][1] != b'\x02' or q == j - 1 or j + 1 >= len(ins):
+                    raise HotfixError('开场过场取主战者编号的代码和预期不一样（游戏代码可能更新了）')
+                sites.append((ins[j + 1][0], b''.join(x[1] for x in ins[q:j])))
+        if sites:
+            hits.append((row, rva, sites))
+    if len(hits) != 1:
+        raise HotfixError(f'开场过场的加载代码找到 {len(hits)} 处（游戏代码可能更新了，或已经打过补丁）')
+    low = _find_unique_method(a, *VSOWN_TYPE, 'GetLeaderSkinLowPath')
+    return hits[0], low
+
+
+def _vsown_rows(a):
+    try:
+        (row, _rva, _s), (lrow, _l) = _vsown_sites(a)
+        return {row, lrow}
+    except HotfixError:
+        return set()
+
+
+def _vsown_bodies(a, ids):
+    """开场立绘补丁的两个新方法体 [(MethodDef 行, 原 RVA, 新方法体)]。认不出代码抛 HotfixError。"""
+    ids = norm_evo_ids(ids)
+    if not ids:
+        return []
+    own = _all_method_toks(a, *VSOWN_UD, 'get_LeaderSkinId')
+    tobase = _all_method_toks(a, 'Wizard2.View', 'LeaderSkinUtil', 'GetLeaderSkinBaseId')
+    if len(own) != 1 or len(tobase) != 1:
+        raise HotfixError('找不到 BattleViewUserData.get_LeaderSkinId / LeaderSkinUtil.GetLeaderSkinBaseId（游戏代码可能更新了）')
+    own_tok, tobase_tok = next(iter(own)), next(iter(tobase))
+    (row, rva, sites), (lrow, lrva) = _vsown_sites(a)
+
+    def check(p, at_beq):
+        for v in ids:                                       # dup; ldc.i4 v; beq HIT
+            p += b'\x25\x20' + struct.pack('<i', v) + b'\x3B'
+            at_beq.append(len(p))
+            p += b'\x00\x00\x00\x00'
+    ins_map = {}
+    for at, chain in sites:
+        get_own = chain + b'\x6F' + struct.pack('<I', own_tok)
+        p = bytearray(get_own)                              # [底子] → [底子, 自己]
+        beqs = []
+        check(p, beqs)
+        p += b'\x26\x38'                                   # pop; br END（[底子]）
+        br_end = len(p)
+        p += b'\x00\x00\x00\x00'
+        hit = len(p)
+        p += b'\x26\x26' + get_own                          # HIT: pop; pop; 重取 → [自己]
+        end = len(p)
+        struct.pack_into('<i', p, br_end, end - (br_end + 4))
+        for x in beqs:
+            struct.pack_into('<i', p, x, hit - (x + 4))
+        ins_map[at] = bytes(p)
+    out = [(row, rva, _rewrite_il(a, rva, ins_map, extra_stack=3, land_before=True))]
+    lm = _parse_method_blob(a, lrva)
+    lcode = lm['code']
+    conv = b'\x03\x28' + struct.pack('<I', tobase_tok) + b'\x10\x01'   # ldarg.1; call GetLeaderSkinBaseId; starg.s 1
+    if not lcode.startswith(conv) or lm['eh']:
+        raise HotfixError('BattleStartCutin.GetLeaderSkinLowPath 结构和预期不一样（游戏代码可能更新了）')
+    p = bytearray(b'\x03')                                 # ldarg.1
+    beqs = []
+    check(p, beqs)
+    p += b'\x26\x38'                                       # pop; br 原代码（照常换成底子编号）
+    br_orig = len(p)
+    p += b'\x00\x00\x00\x00'
+    skip = len(p)
+    p += b'\x26\x38'                                       # SKIP: pop; br 换编号那三条之后
+    br_after = len(p)
+    p += b'\x00\x00\x00\x00'
+    orig_at = len(p)
+    struct.pack_into('<i', p, br_orig, orig_at - (br_orig + 4))
+    struct.pack_into('<i', p, br_after, orig_at + len(conv) - (br_after + 4))
+    for x in beqs:
+        struct.pack_into('<i', p, x, skip - (x + 4))
+    out.append((lrow, lrva, _pack_method_blob(max(lm['maxs'], 8), lm['lsig'], bytes(p) + lcode, (),
+                                              lm.get('init_locals', True))))
+    return out
+
+
+def _evo_apply_raw(raw, ids, diag=False, zevo=False, vsown=()):
+    """把一代进化补丁（名单 ids）、诊断补丁（diag）、一代「进化后立绘」补丁（zevo）、开场立绘按自己编号（名单 vsown）
+    写进明文 PE，返回 (新字节, 是否改了)。都不要就是去掉补丁。"""
     norm = norm_evo_ids(ids)
+    vsn = norm_evo_ids(vsown)
     a = _Asm(bytearray(raw))
     cur = _evo_find_footer(a)
-    if (cur and cur['ver'] == EVO_VER and cur['ids'] == norm and (norm or diag or zevo)
+    if (cur and cur['ver'] == EVO_VER and cur['ids'] == norm and cur.get('vsids', ()) == vsn
+            and (norm or diag or zevo or vsn)
             and _diag_in(a, cur) == bool(diag) and _zevo_in(a, cur) == bool(zevo)
             and _evo_entries_ok(a, cur)):
         return bytes(raw), False
@@ -2017,10 +2146,10 @@ def _evo_apply_raw(raw, ids, diag=False, zevo=False):
     if cur:
         raw, changed = _evo_unpatch_raw(raw)
         a = _Asm(bytearray(raw))
-    if not norm and not diag and not zevo:
+    if not norm and not diag and not zevo and not vsn:
         return bytes(raw), changed
     bodies = ((_evo_bodies(a, norm) if norm else []) + (_diag_bodies(a) if diag else [])
-              + (_zevo_bodies(a) if zevo else []))
+              + (_zevo_bodies(a) if zevo else []) + (_vsown_bodies(a, vsn) if vsn else []))
     raw = bytearray(raw)
     _nm, hoff, vsz, va, rsz, rptr = a.sec_hdrs[-1]
     pe_end = rptr + rsz
@@ -2037,12 +2166,14 @@ def _evo_apply_raw(raw, ids, diag=False, zevo=False):
         entries.append((row, orig_rva, va + start + len(buf)))
         buf += bbytes
     buf += b'\x00' * (_align(len(buf), 4) - len(buf))
-    footer_len = len(EVO_MAGIC_BEG) + 12 + 12 * len(entries) + 4 * len(norm) + len(EVO_MAGIC_END) + 4
+    footer_len = (len(EVO_MAGIC_BEG) + 14 + 12 * len(entries) + 4 * len(norm) + 4 * len(vsn)
+                  + len(EVO_MAGIC_END) + 4)
     total_len = (start - vsz) + len(buf) + footer_len
-    buf += EVO_MAGIC_BEG + struct.pack('<IIHH', total_len, vsz, len(entries), len(norm))
+    buf += EVO_MAGIC_BEG + struct.pack('<IIHHH', total_len, vsz, len(entries), len(norm), len(vsn))
     for e in entries:
         buf += struct.pack('<III', *e)
     buf += struct.pack('<%dI' % len(norm), *norm)
+    buf += struct.pack('<%dI' % len(vsn), *vsn)
     buf += EVO_MAGIC_END + struct.pack('<I', total_len)
     new_vsz = start + len(buf)
     new_rsz = _align(new_vsz, a.file_align)
@@ -2068,7 +2199,8 @@ def _evo_state(a):
             _evo_bodies(a, (1,))
             return {'evo': 'orig', 'evo_ids': []}
         return {'evo': 'patched' if _evo_entries_ok(a, info) else 'partial', 'evo_ids': list(info['ids']),
-                'evo_ver': info.get('ver', EVO_VER), 'diag': _diag_in(a, info), 'zevo': _zevo_in(a, info)}
+                'evo_ver': info.get('ver', EVO_VER), 'diag': _diag_in(a, info), 'zevo': _zevo_in(a, info),
+                'vsown': list(info.get('vsids') or ())}
     except HotfixError as ex:
         return {'evo': 'unknown', 'evo_ids': [], 'evo_why': str(ex)}
 
@@ -2315,17 +2447,19 @@ def status(data_dir):
 
 
 def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo_ids=(), opp_evo=False, diag=False,
-          zevo=False):
+          zevo=False, vsown_ids=()):
     """给所有副本打补丁（已打过的点跳过）。card：卡面异画；home：主页插画语音包；frame_gold：战场暗金框校验；
     foil_scenes：普卡显示为闪卡的生效场景（'battle'|'deck'|'collection' 的子集）；
     evo_ids：进化时卡牌放左上角（借豪华皮肤那组卡牌位置）的主战者皮肤编号（一代主战者用）。
     opp_evo：对手进化时主战者也出框、全屏播放进化动作（和我方一样），见 _opp_evo_point。
     diag：诊断补丁，开局被踢回标题时把被吞掉的异常写进游戏日志，见 _diag_bodies。
     zevo：一代主战者「进化后立绘」，进化后改播骨骼里登记的进化后动作，见 _zevo_bodies（2026-12-08）。
+    vsown_ids：开场 VS 立绘按皮肤自己的编号加载的皮肤（工具改过底子编号的目标），见 _vsown_bodies（2026-12-13）。
     返回 (记录 {路径: [{'off', 'orig', 'new'} | {'foil': [...]}]}, 认不出的副本 [(路径, 原因)])。"""
     rec, bad, skipped = {}, [], []
     norm_foil = tuple(sc for sc in FOIL_SCENES if sc in set(foil_scenes or ()))
     norm_evo = norm_evo_ids(evo_ids)
+    norm_vs = norm_evo_ids(vsown_ids)
     repair(data_dir)                 # 旧版留下的坏入口（打开牌组/手牌卡死）先修好
     sts = status(data_dir)
     active = _active_copy([st['path'] for st in sts])
@@ -2376,7 +2510,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
             _write_at(p, [(off, new) for off, _, new in todo])
             items += [{'off': off, 'orig': orig.hex(), 'new': new.hex()} for off, orig, new in todo]
         # 一代进化补丁写在最后一个节的最外层：先摘掉，等闪卡处理完再按新名单打回去
-        need_evo_op = bool(norm_evo) or diag or zevo or st.get('evo') in ('patched', 'partial')
+        need_evo_op = bool(norm_evo) or diag or zevo or bool(norm_vs) or st.get('evo') in ('patched', 'partial')
         if need_evo_op and st.get('evo') in ('patched', 'partial'):
             try:
                 stripped = _evo_strip(gamefs.FS.read(p))
@@ -2402,7 +2536,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                         items.append({'foil': list(norm_foil)})
                 except HotfixError as ex:
                     bad.append((p, str(ex)))
-        if norm_evo or diag or zevo:
+        if norm_evo or diag or zevo or norm_vs:
             ids_now = norm_evo
             if norm_evo and st.get('evo') == 'unknown':
                 if stale:
@@ -2410,11 +2544,20 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                 else:
                     bad.append((p, st.get('evo_why') or '找不到进化卡牌位置的代码（游戏代码可能更新了）'))
                 ids_now = ()
-            if ids_now or diag or zevo:
+            if ids_now or diag or zevo or norm_vs:
                 cur_raw = gamefs.FS.read(p)
                 plain = bytes(_plain(cur_raw))
                 diag_now = bool(diag)
                 zevo_now = bool(zevo)
+                vs_now = norm_vs
+                if vs_now:
+                    # 开场立绘补丁认不出代码也不能拖累别的补丁：先单独试一下（2026-12-13）
+                    try:
+                        _vsown_bodies(_Asm(bytearray(plain)), vs_now)
+                    except HotfixError as ex:
+                        why = f'开场 VS 立绘补丁没打上：{ex}'
+                        (skipped.append((p, _copy_ver(os.path.dirname(p)), why)) if stale else bad.append((p, why)))
+                        vs_now = ()
                 if zevo_now:
                     # 「进化后立绘」认不出代码不能拖累别的补丁：先单独试一下，不行就不带它（2026-12-08）
                     try:
@@ -2424,7 +2567,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                         (skipped.append((p, _copy_ver(os.path.dirname(p)), why)) if stale else bad.append((p, why)))
                         zevo_now = False
                 try:
-                    new_plain, changed = _evo_apply_raw(plain, ids_now, diag_now, zevo_now)
+                    new_plain, changed = _evo_apply_raw(plain, ids_now, diag_now, zevo_now, vs_now)
                 except HotfixError as ex:
                     new_plain, changed = plain, False
                     if diag_now:
@@ -2432,19 +2575,19 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                         why = f'诊断补丁没打上：{ex}'
                         (skipped.append((p, _copy_ver(os.path.dirname(p)), why)) if stale else bad.append((p, why)))
                         diag_now = False
-                        if ids_now or zevo_now:
+                        if ids_now or zevo_now or vs_now:
                             try:
-                                new_plain, changed = _evo_apply_raw(plain, ids_now, False, zevo_now)
+                                new_plain, changed = _evo_apply_raw(plain, ids_now, False, zevo_now, vs_now)
                             except HotfixError as ex2:
                                 bad.append((p, str(ex2)))
-                                ids_now, zevo_now = (), False
+                                ids_now, zevo_now, vs_now = (), False, ()
                     else:
                         bad.append((p, str(ex)))
-                        ids_now, zevo_now = (), False
+                        ids_now, zevo_now, vs_now = (), False, ()
                 if changed:
                     gamefs.FS.write_atomic(p, _encode_like(cur_raw, new_plain))
-                if ids_now or diag_now or zevo_now:
-                    items.append({'evo': list(ids_now), 'diag': diag_now, 'zevo': zevo_now})
+                if ids_now or diag_now or zevo_now or vs_now:
+                    items.append({'evo': list(ids_now), 'diag': diag_now, 'zevo': zevo_now, 'vsown': list(vs_now)})
         if items:
             rec[p] = items
     return rec, bad, skipped

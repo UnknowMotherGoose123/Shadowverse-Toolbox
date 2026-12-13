@@ -2736,13 +2736,17 @@ class SkinSwapper:
 
         # 主数据：字幕/名字 + 让原皮肤按来源的豪华进化方式演出（BaseSkinId/SkinType），保持文件大小不变
         mrow = rows.get(MASTER_NAME)
+        self._vsown_ids = []
         if mrow:
             mdata = self._read_orig(mrow)
             if mdata:
                 out, n_labels, n_evo = self._rewrite_master(mdata, swaps + donors, classic_done, donors, frame_slots)
+                if not (n_labels or n_evo):
+                    self._vsown_ids = []
                 if n_labels or n_evo:
                     fitted = fit_size('master', out, mrow['l'])
                     if fitted is None:
+                        self._vsown_ids = []
                         report.append('主数据：改完后放不下，跳过字幕与进化演出设置')
                     else:
                         files[mrow['h']] = (MASTER_NAME, xor_file(fitted, mrow['e']))
@@ -2813,12 +2817,15 @@ class SkinSwapper:
             zevo = self.classic_zevo_wanted(classic_done)
             diag = bool(self.diag_battle) and not self.is_intl()
             diag_off = not diag and not self.is_intl() and self.diag_applied()     # 关掉后要把打过的诊断补丁摘掉
-            want_code = ((card_code or home_voice or gold_code) and has_master) or foil_scenes or evo_ids or diag or zevo
+            vsown = [] if self.is_intl() or not has_master else list(getattr(self, '_vsown_ids', None) or [])
+            want_code = (((card_code or home_voice or gold_code) and has_master) or foil_scenes or evo_ids or diag or zevo
+                         or vsown)
             if want_code or (not self.is_intl() and self.park_rules()):
                 self._phone_seed(report)
             # 上次打过「进化后立绘」补丁、这次不要了（那位一代主战者换下来了）：也要走一遍把它摘掉
             zevo_off = not zevo and not self.is_intl() and bool(self.state.get('classic_zevo'))
-            if want_code or diag_off or zevo_off:
+            vsown_off = not vsown and not self.is_intl() and bool(self.state.get('vsown'))   # 名单清空了：把补丁摘掉
+            if want_code or diag_off or zevo_off or vsown_off:
                 # 卡面异画的人物动画按卡 ID 加载：改游戏代码让普通卡按主数据里的映射去找异画的动画；
                 # 主页插画的语音包按插画 ID 加载：同一张映射表，让没有语音的插画去加载来源插画的语音包；
                 # 暗金卡框：战场上只按 StyleId 查表改成带 CardId 校验，阻止未装备风格的普通卡变暗金框；
@@ -2832,7 +2839,7 @@ class SkinSwapper:
                     foil_scenes=foil_scenes,
                     # 进化卡牌位置、诊断、进化后立绘只有国服的补丁有；国际服的 apply 不认这几个参数
                     # （2026-12-09 用户转来的国际服日志：从 12-06 起每次一键替换都报 unexpected keyword argument 'evo_ids'）
-                    **({'evo_ids': evo_ids, 'diag': diag, 'zevo': zevo} if not self.is_intl() else {}),
+                    **({'evo_ids': evo_ids, 'diag': diag, 'zevo': zevo, 'vsown_ids': vsown} if not self.is_intl() else {}),
                 )
                 for p, why in bad:
                     report.append(f'游戏代码：认不出 {p}（{why}），这份没改，卡面效果或主页语音可能不完整')
@@ -2859,6 +2866,8 @@ class SkinSwapper:
                         parts_desc.append(f'{len(evo_ids)} 个主战者使用一代进化动画（进化卡牌放左上角）')
                     if zevo and any(isinstance(it, dict) and it.get('zevo') for it in all_items):
                         parts_desc.append('一代主战者进化后换成进化后的立绘')
+                    if vsown and any(isinstance(it, dict) and it.get('vsown') for it in all_items):
+                        parts_desc.append(f'{len(vsown)} 个主战者的对战开场立绘改成替换后的')
                     if diag and wrote_evo:
                         parts_desc.append('诊断：开局被踢回标题时把原因写进游戏日志')
                     if parts_desc:
@@ -2951,6 +2960,10 @@ class SkinSwapper:
                           'foil_scenes': foil_scenes if code_rec else [],
                           'classic_evo1': evo_ids if code_rec else [],
                           'classic_zevo': bool(zevo and code_rec),
+                          # 开场 VS 立绘按自己编号加载的名单（2026-12-13）；有这一项说明替换时已经按新规则处理过
+                          'vsown': sorted({int(x) for its in (code_rec or {}).values()
+                                           for it in (its if isinstance(its, list) else [its])
+                                           if isinstance(it, dict) for x in (it.get('vsown') or [])}),
                           'frame_gold': bool(self.frame_gold),
                           'frame_gold_cards': sorted(int(c) for c in self.frame_gold_cards),
                           'names': {str(k): str(v) for k, v in (self.names or {}).items()},
@@ -4760,6 +4773,12 @@ class SkinSwapper:
                     n_evo += 1
         if n_evo:
             mm.set_table('LeaderSkinMaster', lsm, high=True)
+        # 开场 VS 立绘按皮肤自己的编号加载的名单（2026-12-13，hotfix._vsown_bodies）：底子编号不是自己、自己又有 vs_ 的皮肤。
+        # 开场过场按底子编号加载 vs_，暂停菜单等按自己的编号，工具改了底子编号的目标开场就显示别的皮肤的原版立绘。
+        # 游戏原版里底子编号不是自己的（1316、1334）都没有自己的 vs_，不进名单，行为不变
+        arows = self._rows()
+        self._vsown_ids = sorted(int(r[0]) for r in lsm if len(r) > 9 and r[9] and int(r[9]) != int(r[0])
+                                 and f'Prefabs/LeaderSkin/vs_{r[0]}' in arows)
 
         # 各界面里立绘的摆放参数（位置/旋转/缩放）按皮肤单独配置：让原皮肤跟来源保持一致
         n_tf = 0
@@ -6366,6 +6385,10 @@ class SkinSwapper:
                         return True, '游戏更新了代码文件，一代进化动画需要重新替换一次'
                 except Exception:
                     pass
+        if (not self.is_intl() and (self.state.get('classic') or self.state.get('applied'))
+                and 'vsown' not in self.state):
+            # 2026-12-13 修：换了皮肤（选了进化演出/战斗边框）或放了一代主战者后，对战开场的 VS 画面显示原版立绘
+            return True, '工具修复了对战开场 VS 画面显示原版立绘（暂停菜单里却是替换后的）的问题，需要重新替换一次'
         if not self.is_intl():
             have_diag = self.diag_applied()
             if have_diag is not None and have_diag != bool(self.diag_battle):
