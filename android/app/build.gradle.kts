@@ -92,6 +92,7 @@ val syncPcCode by tasks.registering(Sync::class) {
         include("data/classic_bg.zip")
         include("data/classic_pfx.zip")
         include("data/classic_frames.zip")
+        include("data/classic_frames_add.zip")   // 附加一代边框（路西法 1530，2026-12-13）
         include("data/classic_evo_voice.zip")   // 双形态语音的进化形态（圣辉女剑士，2026-12-08）
         // data/xstyles.zip（国际服联动风格）不带：手机版 2.5.3 起不提供联动风格
         include("data/wb_fx.zip")

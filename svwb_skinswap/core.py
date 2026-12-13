@@ -3981,7 +3981,10 @@ class SkinSwapper:
                                              + ([f'{classic.UI_FRAME_VER}:{medal_fk if "leader_skin" in na else "icon"}']
                                                 if na in (f'UI/ClassChar/utx_btn_leader_skin_{a}',
                                                           f'UI/ClassChar/utx_btn_class_leader_{a}')
-                                                else [])).encode()).hexdigest()
+                                                else [])
+                                             # 附加边框包（2026-12-13 路西法 1530）：用到它的边框图/圆章把图的指纹进键，换了图会重画
+                                             + ([classic.frame_sig(cid)] if recipe and recipe[0] in ('frame', 'medal')
+                                                and classic.frame_sig(cid) else [])).encode()).hexdigest()
                 idx = len(jobs)
                 jobs.append((cid, nm, a, na, dst, kind, mk_override, base, head, key, recipe))
                 seq.append(('item', idx, None))

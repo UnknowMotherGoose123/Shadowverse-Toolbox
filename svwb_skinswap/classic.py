@@ -6198,9 +6198,10 @@ _FRAME_ZIP_LOCK = None
 
 
 def frame_key(cid: str) -> str:
-    """一代主战者编号 → 边框资源键（专用边框 / 赛马娘 uma / 三丽鸥 sn / 通用框 default）。"""
+    """一代主战者编号 → 边框资源键（专用边框 / 赛马娘 uma / 三丽鸥 sn / 通用框 default）。
+    附加边框包（classic_frames_add.zip）里有 leader/<编号>.png 的也算专用边框。"""
     cid = str(cid or '')
-    if cid in CLASSIC_FRAME_KEYS:
+    if cid in CLASSIC_FRAME_KEYS or cid in _add_frame_keys():
         return cid
     if cid.startswith('36'):
         return 'uma'
@@ -6220,8 +6221,69 @@ def _classic_frames_zip():
     return next((p for p in cands if os.path.isfile(p)), None)
 
 
+# 附加一代边框（2026-12-13 用户给的「路西法1530_进化与主战边框资源包」）：classic_frames.zip 是外壳自带的大文件，
+# 更新包只记校验值、改了它旧外壳就得重下安装包；新加的边框放这个小包，随更新包下发。读边框时先查它、再查 classic_frames.zip。
+# 结构和 classic_frames.zip 一样（leader/<编号>.png 500×480 主战圆环），另可带 evo/<编号>_active.png、
+# evo/<编号>_super_active.png：自己画好的进化点/超进化点外圈层（中间镂空，叠在游戏原来的光球上，见 _overlay_evo_bezel）。
+FRAMES_ADD = 'classic_frames_add.zip'
+# 自带外圈在「不能进化」时：新颜色 = 0.576×原色 + 0.224×灰度（调暗加部分去色；照资源包作者给的成品拟合，普通和超进化一样，误差 0.25）
+EVO_DIM_KEEP, EVO_DIM_GRAY = 0.576, 0.224
+_ADD_KEYS = None
+
+
+def _frames_add_zip():
+    """附加一代边框包 data/classic_frames_add.zip；没有时返回 None。"""
+    import os
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands = [os.path.join(here, 'data', FRAMES_ADD)]
+    if getattr(sys, '_MEIPASS', None):
+        cands.append(os.path.join(sys._MEIPASS, 'svwb_skinswap', 'data', FRAMES_ADD))
+    return next((p for p in cands if os.path.isfile(p)), None)
+
+
+def _add_frame_keys():
+    """附加边框包里有主战圆环的一代编号（集合；读一次缓存）。"""
+    global _ADD_KEYS
+    if _ADD_KEYS is None:
+        import zipfile
+        keys = set()
+        zp = _frames_add_zip()
+        if zp:
+            try:
+                with zipfile.ZipFile(zp) as zf:
+                    for n in zf.namelist():
+                        m = re.match(r'^leader/(\w+)\.png$', n)
+                        if m:
+                            keys.add(m.group(1))
+            except Exception:
+                pass
+        _ADD_KEYS = frozenset(keys)
+    return _ADD_KEYS
+
+
+def frame_sig(cid) -> str:
+    """一代主战者用到的附加边框的指纹（进生成缓存键：附加边框换了图，已经替换过的也会重画）；
+    不用附加边框时返回 ''（键和以前一样，旧缓存照用）。"""
+    import hashlib
+    import zipfile
+    fk = frame_key(cid)
+    if fk not in _add_frame_keys():
+        return ''
+    h = hashlib.sha1()
+    try:
+        with zipfile.ZipFile(_frames_add_zip()) as zf:
+            names = set(zf.namelist())
+            for n in (f'leader/{fk}.png', f'evo/{fk}_active.png', f'evo/{fk}_super_active.png'):
+                if n in names:
+                    h.update(n.encode() + b'\0' + zf.read(n))
+    except Exception:
+        return ''
+    return 'fadd:' + h.hexdigest()[:12]
+
+
 def _read_frame_asset(subpath: str):
-    """从 classic_frames.zip 读出一张 RGBA Image；失败返回 None。"""
+    """从附加边框包或 classic_frames.zip 读出一张 RGBA Image（附加包优先）；都没有返回 None。"""
     import io
     import threading
     import zipfile
@@ -6229,17 +6291,18 @@ def _read_frame_asset(subpath: str):
     global _FRAME_ZIP_LOCK
     if _FRAME_ZIP_LOCK is None:
         _FRAME_ZIP_LOCK = threading.Lock()
-    zp = _classic_frames_zip()
-    if not zp:
-        return None
-    with _FRAME_ZIP_LOCK:
-        try:
-            with zipfile.ZipFile(zp, 'r') as zf:
-                if subpath not in zf.namelist():
-                    return None
-                return Image.open(io.BytesIO(zf.read(subpath))).convert('RGBA')
-        except Exception:
-            return None
+    for zp in (_frames_add_zip(), _classic_frames_zip()):
+        if not zp:
+            continue
+        with _FRAME_ZIP_LOCK:
+            try:
+                with zipfile.ZipFile(zp, 'r') as zf:
+                    if subpath not in zf.namelist():
+                        continue
+                    return Image.open(io.BytesIO(zf.read(subpath))).convert('RGBA')
+            except Exception:
+                continue
+    return None
 
 
 def _bilinear_rgba(arr, sx, sy):
@@ -6303,6 +6366,29 @@ def _wrap_evo_bezel(frame_im, orig_im, is_super: bool, dim: bool):
     return Image.alpha_composite(Image.fromarray(orb, 'RGBA'), Image.fromarray(bez, 'RGBA'))
 
 
+def _overlay_evo_bezel(layer_im, orig_im, is_super: bool, dim: bool):
+    """附加边框包里自己画好的进化点/超进化点外圈层（中间镂空）叠在二代原来的中央光球上。
+    光球的取法和 _wrap_evo_bezel 一样（原图在光球半径 +2.5 内保留、往外羽化）；「不能进化」用游戏原来那张灰光球，
+    外圈按 EVO_DIM_KEEP/EVO_DIM_GRAY 调暗去色。资源包作者给的成品就是这样合成的（可用状态外圈逐像素一致）。"""
+    import numpy as np
+    from PIL import Image
+    w, h = orig_im.size
+    orb = np.array(orig_im.convert('RGBA'), dtype=np.uint8)
+    r_orb = h * (42.0 / 136.0) if is_super else min(w, h) * (35.0 / 116.0)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    dist = np.hypot(xx - w * 0.5, yy - h * 0.5)
+    orb[..., 3] = np.round(orb[..., 3].astype(np.float32) * np.clip((r_orb + 2.5 - dist) / 3.0, 0.0, 1.0)).astype(np.uint8)
+    lay = layer_im.convert('RGBA')
+    if lay.size != (w, h):
+        lay = lay.resize((w, h), Image.LANCZOS)
+    lay = np.array(lay, dtype=np.uint8)
+    if dim:
+        rgb = lay[..., :3].astype(np.float32)
+        gray = rgb @ np.array([0.299, 0.587, 0.114], np.float32)
+        lay[..., :3] = np.clip(np.round(rgb * EVO_DIM_KEEP + gray[..., None] * EVO_DIM_GRAY), 0, 255).astype(np.uint8)
+    return Image.alpha_composite(Image.fromarray(orb, 'RGBA'), Image.fromarray(lay, 'RGBA'))
+
+
 def frame_image_for(asset_name: str, cid: str):
     """为一代主战者的战斗边框、遮罩、进化点/超进化点框及法线贴图生成替换画笔；未启用边框包或无关资源返回 None。"""
     if not _classic_frames_zip():
@@ -6332,8 +6418,14 @@ def frame_image_for(asset_name: str, cid: str):
         dim = m.group(2) == 'disable'
 
         def mk_evo(tex, w, h, orig_fn=None):
+            if orig_fn is None:
+                return None
+            # 附加边框包里有自己画的外圈（如路西法 1530 的黄刀/红十字剑）就用它，没有就拿主战圆环绕一圈
+            lay = _read_frame_asset(f'evo/{fk}_{"super_" if is_super else ""}active.png')
+            if lay is not None:
+                return _overlay_evo_bezel(lay, orig_fn(), is_super, dim)
             im = _read_frame_asset(f'leader/{fk}.png') or _read_frame_asset('leader/default.png')
-            if not im or orig_fn is None:
+            if not im:
                 return None
             return _wrap_evo_bezel(im, orig_fn(), is_super, dim)
         mk_evo.needs_orig = True

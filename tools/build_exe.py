@@ -51,6 +51,7 @@ def main():
                      (r'svwb_skinswap\data\classic_pfx.zip', 'svwb_skinswap/data'),
                      # 一代主战者重绘边框 & 进化/超进化点边框（tools/build_classic_frames.py）
                      (r'svwb_skinswap\data\classic_frames.zip', 'svwb_skinswap/data'),
+                     (r'svwb_skinswap\data\classic_frames_add.zip', 'svwb_skinswap/data'),   # 附加一代边框（路西法 1530，2026-12-13）
                      # 双形态语音的进化形态（3917 圣辉女剑士 10 句，tools/build_classic_pack.py --evo-voice，2026-12-08）
                      (r'svwb_skinswap\data\classic_evo_voice.zip', 'svwb_skinswap/data'),
                      # 国际服联动风格（xstyles.zip，26 MB）2.5.4 起不打进 exe：发布页单独附一份，卡牌风格页点按钮下载（xstyle.py）
