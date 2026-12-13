@@ -959,6 +959,27 @@ img { user-select: none; -webkit-user-drag: none; }
 .pick-st.changed { color: var(--acc-text); background: rgba(var(--acc-rgb), .14); }
 .pick-st.remove { color: var(--danger); background: rgba(255, 91, 110, .12); }
 .pick-empty { padding: 20px; text-align: center; color: var(--text3); font-size: 13px; }
+/* 导出别的 Mod（2026-12-13） */
+.dialog-mex { width: min(760px, 100%); }
+.mex-meta { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+.mex-meta input { flex: 1; min-width: 0; }
+.mex-list { max-height: 58vh; }
+.mex-item { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg2, transparent); }
+.mex-item.on { border-color: rgba(var(--acc-rgb), .55); }
+.mex-head { display: flex; align-items: center; gap: 10px; padding: 9px 12px; }
+.mex-head input { width: 16px; height: 16px; accent-color: var(--violet); flex: none; }
+.mex-sid { font-size: 11.5px; font-weight: 500; color: var(--text3); }
+.mex-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.mex-chip { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; color: var(--acc-text); background: rgba(var(--acc-rgb), .14); }
+.mex-files { border-top: 1px solid var(--line); padding: 6px 12px 10px; display: flex; flex-direction: column; gap: 2px; }
+.mex-group { font-size: 12px; font-weight: 700; color: var(--gold-text); margin: 8px 0 2px; }
+.mex-file { display: grid; grid-template-columns: 16px minmax(120px, auto) 1fr auto; align-items: center; gap: 8px; padding: 3px 4px; border-radius: 6px; font-size: 12.5px; cursor: pointer; }
+.mex-file:hover { background: rgba(255, 255, 255, .04); }
+.mex-file input { width: 14px; height: 14px; accent-color: var(--violet); }
+.mex-file:not(.on) .mex-detail { color: var(--text3); }
+.mex-detail { font-weight: 600; white-space: nowrap; }
+.mex-name { color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.mex-size { color: var(--text3); font-size: 11.5px; white-space: nowrap; }
 
 /* 自选背景图片：铺在整个窗口最底层，界面面板本来就是半透明的 */
 .bg-layer { position: fixed; inset: 0; z-index: 0; pointer-events: none; background-position: center; background-size: cover; background-repeat: no-repeat; transition: opacity .2s; }

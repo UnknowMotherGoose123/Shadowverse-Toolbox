@@ -333,6 +333,7 @@ function renderBanners(st) {
     $('#btnRestoreForeign').disabled = !!run || !!st.task;
     $('#btnRestoreForeign').hidden = !!ew && !fo.n;
     $('#btnImportElsewhere').hidden = !ew;
+    $('#btnExportForeign').hidden = !fo.n;
     $('#btnImportElsewhere').disabled = !!st.task;
     if (ew) $('#btnImportElsewhere').title = `把「${ew.dir}」里的替换记录和原版备份复制过来，之后这些文件可以照常还原和替换`;
     // 有可导入的记录时导入是主按钮（金色），一键还原原版退成普通按钮，免得顺手点了把自己的替换覆盖掉
@@ -1524,6 +1525,109 @@ async function doWait(action) {
 }
 async function cancelWait() {
   try { onState(await api('/api/when_closed', { action: 'cancel' })); } catch (e) { fail(e); }
+}
+
+/* ------------------------------------------------------------------ 把别的 Mod 导出成压缩包（2026-12-13）*/
+const MEX = { items: [], sel: {}, open: {} };
+const fmtSize = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+async function openMex() {
+  $('#mexOverlay').hidden = false;
+  $('#mexList').innerHTML = '<div class="detected-loading"><div class="spinner"></div>正在检查游戏文件…</div>';
+  let d;
+  try { d = await api('/api/foreign_mods', {}); } catch (e) { fail(e); closeMex(); return; }
+  MEX.items = d.items || [];
+  // 手机上打不开文件夹：按钮藏起来，导出后提示里写完整路径
+  $('#mexOpenDir').hidden = !!(S.state && S.state.game && S.state.game.phone);
+  MEX.sel = {}; MEX.open = {};
+  for (const it of MEX.items) MEX.sel[it.sid] = new Set([...it.files.map((f) => f.name), ...(it.labels.length ? ['@labels'] : [])]);
+  if (MEX.items.length === 1) MEX.open[MEX.items[0].sid] = true;
+  renderMex();
+}
+function closeMex() { $('#mexOverlay').hidden = true; }
+function mexGroups(it, sel) {
+  const g = {};
+  for (const f of it.files) if (!sel || sel.has(f.name)) (g[f.groupName] = g[f.groupName] || []).push(f);
+  return g;
+}
+function renderMex() {
+  const box = $('#mexList');
+  if (!MEX.items.length) { box.innerHTML = '<div class="pick-empty">现在没有被别的 Mod 改过的主战者文件（可能已经还原了）</div>'; return; }
+  box.innerHTML = MEX.items.map((it) => {
+    const sel = MEX.sel[it.sid];
+    const n = sel.size;
+    const total = it.files.length + (it.labels.length ? 1 : 0);
+    const chips = Object.entries(mexGroups(it, null)).map(([g, fs]) => `<span class="mex-chip">${esc(g)} ${fs.length}</span>`).join('')
+      + (it.labels.length ? `<span class="mex-chip">名字/字幕 ${it.labels.length} 条</span>` : '');
+    let body = '';
+    if (MEX.open[it.sid]) {
+      body = '<div class="mex-files">' + Object.entries(mexGroups(it, null)).map(([g, fs]) => `
+        <div class="mex-group">${esc(g)}</div>` + fs.map((f) => `
+        <label class="mex-file${sel.has(f.name) ? ' on' : ''}" title="${esc(f.name)}">
+          <input type="checkbox" data-sid="${esc(it.sid)}" data-name="${esc(f.name)}"${sel.has(f.name) ? ' checked' : ''}>
+          <span class="mex-detail">${esc(f.detail)}</span>
+          <span class="mex-name">${esc(f.name.split('/').pop())}</span>
+          <span class="mex-size">${f.size ? fmtSize(f.size) : ''}</span>
+        </label>`).join('')).join('')
+        + (it.labels.length ? `<div class="mex-group">名字/字幕</div>
+        <label class="mex-file${sel.has('@labels') ? ' on' : ''}" title="${esc(it.labels.map((x) => `${x.key} = ${x.text}`).join('\n'))}">
+          <input type="checkbox" data-sid="${esc(it.sid)}" data-name="@labels"${sel.has('@labels') ? ' checked' : ''}>
+          <span class="mex-detail">改过的名字和字幕 ${it.labels.length} 条</span>
+          <span class="mex-name">${esc(it.labels.slice(0, 2).map((x) => x.text.replace(/\n/g, ' ')).join('；'))}</span>
+          <span class="mex-size"></span>
+        </label>` : '') + '</div>';
+    }
+    return `
+      <div class="mex-item${n ? ' on' : ''}">
+        <div class="mex-head">
+          <input type="checkbox" class="mex-all" data-sid="${esc(it.sid)}"${n === total ? ' checked' : ''}>
+          <div class="pick-main">
+            <div class="pick-label">${esc(it.name)} <span class="mex-sid">#${esc(it.sid)}</span></div>
+            <div class="mex-chips">${chips}</div>
+          </div>
+          <button class="btn btn-ghost btn-sm mex-toggle" data-sid="${esc(it.sid)}" type="button">${MEX.open[it.sid] ? '收起' : `看明细（${total}）`}</button>
+          <button class="btn btn-gold btn-sm mex-go" data-sid="${esc(it.sid)}" type="button"${n ? '' : ' disabled'}>导出${n < total ? `选中的 ${n} 项` : ''}</button>
+        </div>${body}
+      </div>`;
+  }).join('');
+  for (const el of box.querySelectorAll('.mex-all')) el.indeterminate = (() => { const it = MEX.items.find((x) => x.sid === el.dataset.sid); const n = MEX.sel[it.sid].size; return n > 0 && n < it.files.length + (it.labels.length ? 1 : 0); })();
+}
+async function doMex(sid) {
+  const it = MEX.items.find((x) => x.sid === sid);
+  const sel = MEX.sel[sid];
+  const btn = $(`.mex-go[data-sid="${CSS.escape(sid)}"]`);
+  if (btn) { btn.disabled = true; btn.textContent = '正在导出…'; }
+  try {
+    const r = await api('/api/foreign_mods/export', {
+      sid, files: it.files.map((f) => f.name).filter((n) => sel.has(n)), labels: sel.has('@labels'),
+      author: $('#mexAuthor').value.trim(),
+    });
+    const ph = !!(S.state && S.state.game && S.state.game.phone);
+    const fn = ph ? String(r.path || '') : String(r.path || '').split(/[\\/]/).pop();
+    toast('ok', '已导出', `${fn}（内容：${r.summary}）` + (r.skipped && r.skipped.length ? `；${r.skipped.length} 个文件读不到，没导出` : ''), 8000);
+  } catch (e) { fail(e); }
+  renderMex();
+}
+function initMex() {
+  $('#btnExportForeign').addEventListener('click', openMex);
+  $('#mexClose').addEventListener('click', closeMex);
+  $('#mexOpenDir').addEventListener('click', async () => { try { await api('/api/open', { what: 'modexport' }); } catch (e) { fail(e); } });
+  $('#mexList').addEventListener('click', (ev) => {
+    const t = ev.target.closest('.mex-toggle, .mex-go');
+    if (!t) return;
+    const sid = t.dataset.sid;
+    if (t.classList.contains('mex-toggle')) { MEX.open[sid] = !MEX.open[sid]; renderMex(); } else doMex(sid);
+  });
+  $('#mexList').addEventListener('change', (ev) => {
+    const t = ev.target;
+    const it = MEX.items.find((x) => x.sid === t.dataset.sid);
+    if (!it) return;
+    const sel = MEX.sel[it.sid];
+    if (t.classList.contains('mex-all')) {
+      sel.clear();
+      if (t.checked) { it.files.forEach((f) => sel.add(f.name)); if (it.labels.length) sel.add('@labels'); }
+    } else if (t.checked) sel.add(t.dataset.name); else sel.delete(t.dataset.name);
+    renderMex();
+  });
 }
 
 /* ------------------------------------------------------------------ 只替换选中的 */
@@ -4447,6 +4551,7 @@ function bind() {
   });
   $('#updGo').addEventListener('click', doInstall);
   initPatchDrop();
+  initMex();
   $('#confirmNo').addEventListener('click', closeConfirm);
   $('#confirmYes').addEventListener('click', doRevert);
   $('#waitYes').addEventListener('click', () => doWait('wait'));

@@ -68,9 +68,9 @@ def labels_text(labels):
                      for k, v in sorted(labels.items())) + '\n'
 
 
-def write_zip(path, manifest, assets, preview_png=None):
+def write_zip(path, manifest, assets, preview_png=None, extra=None):
     """写出 Mod 包。manifest：清单 dict（format 等会补上）；assets：[(资源名, 明文字节)]；preview_png：PNG 字节。
-    返回写进清单的完整 manifest。"""
+    extra：[(包内文件名, 字节)]，附带的说明文件之类（导入时不读）。返回写进清单的完整 manifest。"""
     import hashlib
     man = dict(manifest)
     man['format'] = FORMAT
@@ -89,6 +89,8 @@ def write_zip(path, manifest, assets, preview_png=None):
         if preview_png:
             zf.writestr(PREVIEW, preview_png)
             man['preview'] = PREVIEW
+        for arc, data in extra or ():
+            zf.writestr(zipfile.ZipInfo(arc, time.localtime()[:6]), data, compress_type=zipfile.ZIP_DEFLATED)
         if labels:
             zf.writestr(LABELS, labels_text(labels).encode('utf-8'))
         zf.writestr(MANIFEST, json.dumps(man, ensure_ascii=False, indent=1).encode('utf-8'))

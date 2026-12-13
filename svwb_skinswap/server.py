@@ -891,6 +891,7 @@ class Backend:
         ew_ids = set(ours_ids) - mod_ids
         with self.lock:
             self.foreign_info = info
+            self.foreign_other = (sw, other)          # 「导出成 Mod」用：只有不是本工具替换的那部分
             changed = False
             for s in self.skins:                      # 列表卡片上的「Mod」/「别处替换」标记
                 m, e = s['id'] in mod_ids, s['id'] in ew_ids
@@ -993,6 +994,62 @@ class Backend:
             self._start_catalogue(False)
             return summary, {}
         return self._start_task('restore', '还原原版', fn)
+
+    # ---- 把别的 Mod 改过的主战者导出成 Mod 包（2026-12-13）----
+    def _mod_export_dir(self):
+        return os.path.join(self.data_dir, '导出的Mod')
+
+    def foreign_mods(self):
+        """被别的 Mod 改过的主战者，按主战者列出每个文件是什么（头像/边框/语音……），给「导出成 Mod」窗口。"""
+        self._require_game()
+        from . import modexport
+        sw = self.sw
+        if sw.is_intl():
+            raise ApiError('国际服暂时不支持（核对不了国际服的原版文件）')
+        fo = getattr(self, 'foreign_other', None)
+        if fo and fo[0] is sw:
+            other = fo[1]
+        else:
+            found = sw.foreign_scan()
+            ew = self._elsewhere(sw, found)
+            mine = set(ew['hs']) if ew else set()
+            other = [x for x in found if x[0] not in mine]
+        with self.lock:
+            names = {s['id']: s['name'] for s in self.skins}
+        items = modexport.list_foreign(sw, other, names)
+        with self.lock:
+            self.foreign_items = (sw, {i['sid']: i for i in items})
+        return {'items': items, 'dir': self._mod_export_dir()}
+
+    def export_foreign_mod(self, body):
+        self._require_game()
+        from . import modexport
+        sw = self.sw
+        sid = str(body.get('sid') or '')
+        fi = getattr(self, 'foreign_items', None)
+        if not fi or fi[0] is not sw or sid not in fi[1]:
+            self.foreign_mods()
+            fi = self.foreign_items
+        item = fi[1].get(sid)
+        if not item:
+            raise ApiError('没找到这个主战者的 Mod 文件（可能已经还原了），重新打开窗口看看')
+        files = body.get('files')
+        picked = set(str(x) for x in files) if isinstance(files, list) else None
+        try:
+            path, summ, skipped = modexport.export(
+                sw, item, self._mod_export_dir(), picked, with_labels=bool(body.get('labels', True)),
+                mod_name=str(body.get('name') or ''), author=str(body.get('author') or ''))
+        except ValueError as ex:
+            raise ApiError(str(ex))
+        self.log(f'已把 {item["name"]}(#{sid}) 的 Mod 导出成「{os.path.basename(path)}」：{summ}'
+                 + (f'；{len(skipped)} 个文件读不到，没导出' if skipped else ''), 'ok')
+        if os.name == 'nt' and body.get('reveal', True):
+            try:
+                import subprocess
+                subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
+            except OSError:
+                pass
+        return {'path': path, 'summary': summ, 'skipped': skipped}
 
     def restore_meta(self):
         self._require_game()
@@ -4450,7 +4507,9 @@ class Backend:
                 url = updates.RELEASES_URL
             os.startfile(url)
             return {'ok': True}
-        path = {'game': self.cfg.get('game_dir'), 'data': self.data_dir}.get(what)
+        if what == 'modexport':
+            os.makedirs(self._mod_export_dir(), exist_ok=True)
+        path = {'game': self.cfg.get('game_dir'), 'data': self.data_dir, 'modexport': self._mod_export_dir()}.get(what)
         if not path or not os.path.isdir(path):
             raise ApiError('目录不存在')
         os.startfile(path)
@@ -4825,6 +4884,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.restore_meta())
             if path == '/api/restore_foreign':
                 return self._json(b.restore_foreign())
+            if path == '/api/foreign_mods':
+                return self._json(b.foreign_mods())
+            if path == '/api/foreign_mods/export':
+                return self._json(b.export_foreign_mod(body))
             if path == '/api/import_elsewhere':
                 return self._json(b.import_elsewhere())
             if path == '/api/open':

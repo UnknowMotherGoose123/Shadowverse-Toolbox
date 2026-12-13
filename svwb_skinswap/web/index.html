@@ -174,6 +174,7 @@
     <svg class="ico"><use href="#i-warn"/></svg>
     <span id="foreignText"></span>
     <button class="btn btn-sm btn-gold" id="btnImportElsewhere" type="button" hidden title="把之前的替换记录和原版备份复制过来，之后这些文件可以照常还原和替换">导入之前的替换记录</button>
+    <button class="btn btn-sm" id="btnExportForeign" type="button" hidden title="把别的 Mod 改过的主战者文件打包成 Mod 压缩包保存下来，能看到每个文件是头像、边框还是语音">导出成 Mod</button>
     <button class="btn btn-sm btn-gold" id="btnRestoreForeign" type="button" title="从官方服务器下载原版，覆盖没有替换记录的文件。之前替换的（记录在别的文件夹、找得到的）不动，导入记录后用「全部还原」">一键还原原版</button>
     <button class="icon-btn banner-x" id="bannerForeignX" type="button" aria-label="收起提示" title="收起：内容不变就不再弹出，顶栏留个小标记，点它能再打开"><svg class="ico"><use href="#i-close"/></svg></button>
   </div>
@@ -606,6 +607,23 @@
       <div class="dialog-actions">
         <button class="btn btn-ghost" id="pickNo" type="button">取消</button>
         <button class="btn btn-gold" id="pickYes" type="button"><svg class="ico"><use href="#i-bolt"/></svg><span id="pickYesText">替换选中的</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 导出别的 Mod（2026-12-13）================= -->
+  <div class="overlay" id="mexOverlay" hidden>
+    <div class="dialog dialog-pick dialog-mex" role="dialog" aria-modal="true" aria-labelledby="mexTitle">
+      <h2 id="mexTitle">把游戏里的 Mod 导出成压缩包</h2>
+      <p class="dialog-sub">下面这些主战者的文件被别的 Mod 改过（和官方原版对不上，工具里也没有替换记录）。勾选要的内容，点「导出」打成 Mod 压缩包（.zip），
+        包里附一份「内容说明.txt」写明换了什么。以后用「第三方 Mod 导入」可以重新导入、套到别的主战者上。</p>
+      <div class="mex-meta">
+        <input id="mexAuthor" type="text" maxlength="40" placeholder="作者（可不填，写进包里的说明）" spellcheck="false">
+        <button class="btn btn-ghost btn-sm" id="mexOpenDir" type="button">打开导出文件夹</button>
+      </div>
+      <div class="pick-list mex-list" id="mexList"><div class="detected-loading"><div class="spinner"></div>正在检查游戏文件…</div></div>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" id="mexClose" type="button">关闭</button>
       </div>
     </div>
   </div>
