@@ -490,7 +490,9 @@ def _sample(rgb, mx, my):
         return cv2.remap(rgb, mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
     except ImportError:
         pass
-    # 没有 OpenCV（手机版）：双线性插值
+    # 没有 OpenCV（手机版，以及电脑 exe：打包时排除了 OpenCV）：双线性插值。
+    # 2026-12-13 提速：以前每 128 行就把整张原图转一次浮点（2730×1535 的图每次 67 MB，6 个面 192 次），
+    # 一个场地 4096 天空盒要 23 秒；现在只取用到的四个邻点再转浮点，公式和运算顺序不变，结果逐字节一样
     h, w = rgb.shape[:2]
     x0 = np.floor(mx).astype(np.int32)
     y0 = np.floor(my).astype(np.int32)
@@ -500,9 +502,9 @@ def _sample(rgb, mx, my):
     y1 = np.minimum(y0 + 1, h - 1)
     x0 = np.clip(x0, 0, w - 1)
     y0 = np.clip(y0, 0, h - 1)
-    f = rgb.astype(np.float32)
-    top = f[y0, x0] * (1 - fx) + f[y0, x1] * fx
-    bot = f[y1, x0] * (1 - fx) + f[y1, x1] * fx
+    f = lambda yy, xx: rgb[yy, xx].astype(np.float32)
+    top = f(y0, x0) * (1 - fx) + f(y0, x1) * fx
+    bot = f(y1, x0) * (1 - fx) + f(y1, x1) * fx
     return np.clip(top * (1 - fy) + bot * fy + 0.5, 0, 255).astype(np.uint8)
 
 
@@ -514,24 +516,34 @@ def project_faces(img, basis, fov, size, fmt, cancel=None):
     axis = (np.arange(size, dtype=np.float32) + 0.5) * 2 / size - 1
     tan = math.tan(math.radians(fov) / 2)
     basis = basis.astype(np.float32)
-    parts = []
-    for face in range(6):
-        pixels = np.empty((size, size, 4), np.uint8)
-        for row in range(0, size, 128):
-            if cancel is not None and cancel.is_set():
-                from .usm import Cancelled
-                raise Cancelled()
-            u, v = np.meshgrid(axis, axis[row:row + 128])
-            one = np.ones_like(u)
-            xyz = [(one, -v, -u), (-one, -v, u), (u, one, v), (u, -one, -v), (u, -v, one), (-u, -v, -one)][face]
-            d = np.stack(xyz, -1) @ basis
-            depth = np.maximum(d[..., 2], 1e-4) * tan
-            mx = np.clip((0.5 + d[..., 0] / (2 * depth * w / h)) * w, 0, w - 1).astype(np.float32)
-            my = np.clip((0.5 - d[..., 1] / (2 * depth)) * h, 0, h - 1).astype(np.float32)
-            pixels[row:row + 128] = _sample(rgb, mx, my)
+    faces = [np.empty((size, size, 4), np.uint8) for _ in range(6)]
+
+    def strip(job):
+        face, row = job
+        if cancel is not None and cancel.is_set():
+            from .usm import Cancelled
+            raise Cancelled()
+        u, v = np.meshgrid(axis, axis[row:row + 128])
+        one = np.ones_like(u)
+        xyz = [(one, -v, -u), (-one, -v, u), (u, one, v), (u, -one, -v), (u, -v, one), (-u, -v, -one)][face]
+        d = np.stack(xyz, -1) @ basis
+        depth = np.maximum(d[..., 2], 1e-4) * tan
+        mx = np.clip((0.5 + d[..., 0] / (2 * depth * w / h)) * w, 0, w - 1).astype(np.float32)
+        my = np.clip((0.5 - d[..., 1] / (2 * depth)) * h, 0, h - 1).astype(np.float32)
+        faces[face][row:row + 128] = _sample(rgb, mx, my)
+
+    def encode(face):
         # encode_image 按 2D 贴图的习惯会上下翻转（Unity 2D 贴图从最下一行存起）；立方体贴图的面要从最上一行存起
         # （和 Atelier 直接用 etcpak 编码一致），先翻一次抵消
-        parts.append(encode_image(Image.fromarray(pixels, 'RGBA').transpose(Image.FLIP_TOP_BOTTOM), fmt))
+        return encode_image(Image.fromarray(faces[face], 'RGBA').transpose(Image.FLIP_TOP_BOTTOM), fmt)
+    # 六个面、每面按 128 行切条，互不相关，多线程同时算（numpy/OpenCV 计算时放开 GIL；2026-12-13 提速：
+    # 4096 天空盒 23 秒 → 见提交说明）。手机内存小、核少，两个线程
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    n = max(2, min(16, (os.cpu_count() or 2) - 2)) if os.name == 'nt' else 2
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        list(ex.map(strip, [(f, r) for f in range(6) for r in range(0, size, 128)]))
+        parts = list(ex.map(encode, range(6)))        # map 按面的顺序返回，拼起来和逐个算一样
     return b''.join(parts)
 
 

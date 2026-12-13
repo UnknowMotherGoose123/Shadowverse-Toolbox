@@ -5174,6 +5174,31 @@ def cleanup_old_exe():
         time.sleep(1.5)
 
 
+def cleanup_stale_mei(min_age=600):
+    """删掉以前留下的 exe 临时解压目录（_MEIxxxx，每个 150 MB 左右）。单文件 exe 每次启动都解压到临时目录、退出时自己删；
+    进程被强行结束（任务管理器、关机、更新时旧版没退干净）就会留下来，越积越多（2026-12-13 在用户电脑上找到两个 12-09 的，350 MB）。
+    只动里面有本工具文件、10 分钟没改过、不是自己这次的目录；先改名试探——里面有文件被别的进程占着（另一个工具还开着）
+    Windows 不让改名，就跳过。返回删掉的个数。"""
+    import glob
+    import shutil
+    import tempfile
+    mine = os.path.normcase(os.path.abspath(getattr(sys, '_MEIPASS', '') or ''))
+    gone = 0
+    for d in glob.glob(os.path.join(tempfile.gettempdir(), '_MEI*')):
+        try:
+            if (not os.path.isdir(d) or os.path.normcase(os.path.abspath(d)) == mine
+                    or not os.path.isdir(os.path.join(d, 'svwb_skinswap'))
+                    or time.time() - os.path.getmtime(d) < min_age):
+                continue
+            tmp = d + '.svwb_del'
+            os.rename(d, tmp)                  # 有文件被占用会失败 → 别的实例还在用，不动
+        except OSError:
+            continue
+        shutil.rmtree(tmp, ignore_errors=True)
+        gone += 1
+    return gone
+
+
 def selftest(args):
     """不开窗口：载入游戏、读皮肤列表、导出一张图并记录完整报错，用于排查打包/环境问题。"""
     data_dir = args.data_dir or pick_data_dir()
@@ -5366,6 +5391,7 @@ def main(argv=None):
     os.environ.pop('PYINSTALLER_RESET_ENVIRONMENT', None)
     if getattr(sys, 'frozen', False):
         threading.Thread(target=cleanup_old_exe, daemon=True).start()
+        threading.Thread(target=cleanup_stale_mei, daemon=True).start()     # 以前残留的临时解压目录（2026-12-13）
 
     data_dir = args.data_dir or pick_data_dir()
     os.makedirs(data_dir, exist_ok=True)

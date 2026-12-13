@@ -906,7 +906,8 @@ def _classic_job(t):
     t：只含可序列化数据的 dict（子进程里按 paths 重新打开数据包）。返回 dict：
     class/vs → {'out': 改写后的包}（定长在主进程做）；image → {'fitted', 'notes', 'img_fail'}；voice → {'fitted', 'notes'}。"""
     if t.get('child'):
-        _texfit.POOL_OK = False
+        # BC7 大图编码用的进程池：按主进程分到的核数开小池子（t['bc7']；1 = 不开，和以前一样，见 texfit.set_pool_workers）
+        _texfit.set_pool_workers(t.get('bc7') or 1)
         if t.get('enc_dir'):
             _texfit.set_encode_cache(t['enc_dir'])
         key = tuple(t['paths'])
@@ -3993,6 +3994,8 @@ class SkinSwapper:
                     hits[idx] = hit
             seq.append(('end', a, cid, nm))
 
+        bc7_each = [1]          # 每个子进程的 BC7 编码进程数（下面开子进程时按核数分）
+
         def task(job, child, pk):
             """这一项的生成参数（_classic_job 用）；child=True 时只放能传进子进程的数据。"""
             cid, nm, a, na, dst, kind, mk_override, base, head, key, recipe = job
@@ -4008,7 +4011,7 @@ class SkinSwapper:
                 elif recipe and recipe[0] == 'icon':
                     recipe = ('icon', None, self._ui_frame_template(rows, 'icon'))
                 t.update(child=True, paths=list(getattr(pk, 'paths', None) or [pk.path]),
-                         enc_dir=_texfit._ENC_CACHE['dir'], recipe=recipe)
+                         enc_dir=_texfit._ENC_CACHE['dir'], recipe=recipe, bc7=bc7_each[0])
             else:
                 t.update(pk=pk, mk=mk_override)
             return t
@@ -4087,6 +4090,10 @@ class SkinSwapper:
                 # 别的都做完了还要单独等它十几秒（2026-12-11 测时）
                 heavy = {'class': 0, 'vs': 1, 'voice': 2}
                 order = sorted(todo, key=lambda i: (heavy.get(jobs[i][5], 3), i))
+                # 子进程里的 BC7 大图编码分到的核数（2026-12-13）：以前子进程里不开编码进程池，战斗模型/对战立绘的大贴图
+                # 单进程编码，并行时反而比逐项跑慢 3 倍。按「核数 - 2」平分给同时在跑的子进程，最多 8
+                if proc is not None:
+                    bc7_each[0] = max(1, min(8, ((os.cpu_count() or 2) - 2) // max(1, min(workers, len(child)))))
                 with ThreadPoolExecutor(max_workers=workers) as ex:
                     futs = {ex.submit(gen_child if proc is not None and i in child else gen, jobs[i]): i
                             for i in order}

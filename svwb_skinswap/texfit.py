@@ -140,12 +140,25 @@ POOL_OK = True      # 一代生成的子进程里关掉（core._classic_job）�
 _pool_lock = threading.Lock()
 
 
+_POOL_MAX = None    # 编码进程池大小；None = 按核数（最多 8）。一代生成的子进程里按分到的核数设小（set_pool_workers）
+
+
+def set_pool_workers(n):
+    """一代生成的子进程里用（2026-12-13）：以前子进程里整个关掉 BC7 进程池（防进程套进程），战斗模型、对战立绘的大贴图
+    变成单进程编码，并行时比逐项跑还慢 3 倍（克里萨尔战斗模型 9.5 → 29.6 秒）。改成每个子进程开一个小池子，
+    池子大小 = 核数 ÷ 同时在跑的子进程数（主进程算好传进来）。只有 2048×2048 以上的 BC7 大图才会真的开。"""
+    global _POOL_MAX, POOL_OK
+    _POOL_MAX = max(1, int(n))
+    POOL_OK = _POOL_MAX > 1
+
+
 def _get_pool():
     global _pool
     with _pool_lock:
         if _pool is None:
             from concurrent.futures import ProcessPoolExecutor
-            _pool = ProcessPoolExecutor(max_workers=max(1, min(8, (os.cpu_count() or 2) - 1)))
+            n = _POOL_MAX or max(1, min(8, (os.cpu_count() or 2) - 1))
+            _pool = ProcessPoolExecutor(max_workers=n)
         return _pool
 
 
