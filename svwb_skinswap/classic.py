@@ -2034,8 +2034,24 @@ FACE_LAYOUT = {
 DECK_OVER_TOP = 0.184
 
 
-def face_crop(base, face, out_wh, layout):
-    """按脸框裁全身立绘：脸框中心放到 layout 的 (cx, cy)，脸框高 = layout 的比例 × 输出高。"""
+def adjust_box(box, hc, head_h, adjust):
+    """静态立绘的裁剪框按「位置调整」改（2026-12-13 用户：「工具里面那个移动位置也得验证一下可用性」——
+    低画质时对战开场显示 2D 图 vs_*_left_low，以前只按脸自动裁，调了位置看不出来）。
+    跟骨骼的 place_params 同一套含义：以头部中心 hc 为原点放大 s 倍，再右移 x、上移 y 个头高（head_h，原图像素）。
+    box/hc 都是原图像素坐标（y 向下）；adjust 为 None（不调整）原样返回。"""
+    adj = norm_adjust(adjust)
+    if not adj or head_h <= 0:
+        return box
+    left, top, right, bottom = box
+    k = adj['s']
+    nl = left - ((hc[0] - left) * (1 - k) + adj['x'] * head_h) / k
+    nt = top - ((hc[1] - top) * (1 - k) - adj['y'] * head_h) / k
+    return (nl, nt, nl + (right - left) / k, nt + (bottom - top) / k)
+
+
+def face_crop(base, face, out_wh, layout, adjust=None):
+    """按脸框裁全身立绘：脸框中心放到 layout 的 (cx, cy)，脸框高 = layout 的比例 × 输出高。
+    adjust：「位置调整」的值（见 adjust_box），None = 不调整。"""
     cx, cy, fh = layout
     ow, oh = out_wh
     x0, y0, x1, y1 = face[:4]
@@ -2043,7 +2059,12 @@ def face_crop(base, face, out_wh, layout):
     w = h * ow / oh
     left = (x0 + x1) / 2 - cx * w
     top = (y0 + y1) / 2 - cy * h
-    return _crop(base, (left, top, left + w, top + h), out_wh)
+    box = (left, top, left + w, top + h)
+    if adjust:
+        dx, dy, k = FACE_HEAD                     # 脸框 → 头部框（骨骼里 y 向上，这里 y 向下）
+        f = y1 - y0
+        box = adjust_box(box, ((x0 + x1) / 2 + dx * f, (y0 + y1) / 2 - dy * f), k * f, adjust)
+    return _crop(base, box, out_wh)
 
 
 def _deck_top_fade(img, face_cx, face_w):
@@ -5942,9 +5963,19 @@ def _alpha_box(img):
     return bb or (0, 0, img.width, img.height)
 
 
+CROP_MAX_PX = 36_000_000      # _crop 画布超过这么多像素先缩原图（约 144 MB RGBA）
+
+
 def _crop(img, box, out_wh, fill=(0, 0, 0, 0)):
     """按 box（可超出原图）裁剪并缩放到 out_wh；大图（如入场立绘）自动防暗边并做温和保锐。"""
     from PIL import Image, ImageFilter
+    bw, bh = box[2] - box[0], box[3] - box[1]
+    if bw * bh > CROP_MAX_PX and bw > 2 * out_wh[0]:
+        # 裁剪框特别大（位置调整缩小到 0.3 倍时框会放大 3 倍多，高清立绘能到上万像素见方、画布几百 MB）：
+        # 先把原图缩到「框 = 输出 2 倍宽」再裁。平常的框达不到这个大小，结果和以前一样
+        z = 2 * out_wh[0] / bw
+        img = img.resize((max(1, round(img.width * z)), max(1, round(img.height * z))), Image.LANCZOS)
+        box = [v * z for v in box]
     x0, y0, x1, y1 = [int(round(v)) for v in box]
     canvas = Image.new('RGBA', (x1 - x0, y1 - y0), fill)
     canvas.paste(img, (-x0, -y0))            # 背景全透明，直接复制像素（带透明度）
@@ -5960,9 +5991,10 @@ def _crop(img, box, out_wh, fill=(0, 0, 0, 0)):
     return canvas.resize(out_wh, Image.LANCZOS)
 
 
-def portrait_crop(base, out_wh, head_ratio, top_pad=0.06, cx_bias=0.0):
+def portrait_crop(base, out_wh, head_ratio, top_pad=0.06, cx_bias=0.0, adjust=None):
     """从一代全身立绘（透明背景）裁人物上半身：头顶留 top_pad，画面高度 = 人物高 × head_ratio。
-    Q 版、小动物（乌萨奇等）人物矮、头占比大，裁上半身只剩耳朵或半张脸：整只放进画面（上下各留一点边）。"""
+    Q 版、小动物（乌萨奇等）人物矮、头占比大，裁上半身只剩耳朵或半张脸：整只放进画面（上下各留一点边）。
+    adjust：「位置调整」的值；没有脸框可用，按画面中心、一个头高 = 正常主战者在这张图里的头高（FACE_LAYOUT['vs']）算。"""
     x0, y0, x1, y1 = _alpha_box(base)
     bh = y1 - y0
     ow, oh = out_wh
@@ -5973,12 +6005,17 @@ def portrait_crop(base, out_wh, head_ratio, top_pad=0.06, cx_bias=0.0):
             w = (x1 - x0) * 1.04
             h = w * oh / ow
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-        return _crop(base, (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), out_wh)
-    h = bh * head_ratio
-    w = h * ow / oh
-    cx = (x0 + x1) / 2 + cx_bias * w
-    top = y0 - h * top_pad
-    return _crop(base, (cx - w / 2, top, cx + w / 2, top + h), out_wh)
+        box = (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+    else:
+        h = bh * head_ratio
+        w = h * ow / oh
+        cx = (x0 + x1) / 2 + cx_bias * w
+        top = y0 - h * top_pad
+        box = (cx - w / 2, top, cx + w / 2, top + h)
+    if adjust:
+        box = adjust_box(box, ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2),
+                         (box[3] - box[1]) * FACE_LAYOUT['vs'][2] * FACE_HEAD[2], adjust)
+    return _crop(base, box, out_wh)
 
 
 def cover(img, out_wh):
@@ -6002,8 +6039,9 @@ def contain(img, out_wh):
     return c
 
 
-def image_for(asset_name, leader, pack):
-    """二代某个图片资源该画什么：返回 make_image 函数（给 paint_bundle 用），不认识的资源返回 None。"""
+def image_for(asset_name, leader, pack, vs_adjust=None):
+    """二代某个图片资源该画什么：返回 make_image 函数（给 paint_bundle 用），不认识的资源返回 None。
+    vs_adjust：「位置调整」里入场立绘那套值，只用于 LeaderSkinVs / LeaderSkinVsLow（低画质对战开场、卡组详情的立绘图）。"""
     f = leader['files']
     get = lambda k: pack.image(f[k]) if k in f else None  # noqa: E731
     n = asset_name
@@ -6015,21 +6053,21 @@ def image_for(asset_name, leader, pack):
             except Exception:
                 return None
         return mk
-    def by_face(kind, head_ratio, top_pad=0.06):
+    def by_face(kind, head_ratio, top_pad=0.06, adjust=None):
         """按脸定位裁全身立绘；Q 版、找不到脸的，用以前按人物高度裁的办法。"""
         def fn(w, h):
             base = get('base')
             face = None if is_chibi(leader, pack) else leader_face(leader, pack)
             if not face:
-                return portrait_crop(base, (w, h), head_ratio, top_pad)
+                return portrait_crop(base, (w, h), head_ratio, top_pad, adjust=adjust)
             if kind == 'deck':
                 return deck_char(base, face, (w, h))
-            return face_crop(base, face, (w, h), FACE_LAYOUT[kind])
+            return face_crop(base, face, (w, h), FACE_LAYOUT[kind], adjust=adjust)
         return fn
     if '/LeaderSkinLow/' in n:                         # 战斗低配模式的静态立绘（胸像）
         return maker(by_face('low', 0.55))
-    if '/LeaderSkinVs' in n:                           # 匹配界面左侧立绘（近景）
-        return maker(by_face('vs', 0.56))
+    if '/LeaderSkinVs' in n:                           # 低画质对战开场（VsLow）、卡组详情的立绘图（近景）
+        return maker(by_face('vs', 0.56, adjust=norm_adjust(vs_adjust)))
     if '/utx_pict_leader_' in n:                       # 职业/主战者选择的大立绘
         return maker(by_face('pict', 0.75, 0.03))
     if n.endswith('_char') and '/Deck/' in n:          # 卡组横幅里的人物

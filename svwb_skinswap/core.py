@@ -299,6 +299,8 @@ APPLY_LOGIC = 16          # 2026-12-10 名字/字幕改从原版标签取没有�
 # 国际服 LeaderSkinMaster 少一列，2026-12-06 以前按国服下标读写（SkinType/BaseSkinId 错位，改主数据时写错列）。
 # 修好后国际服替换过的要重新替换一次（替换总是从原版备份重新生成，重做就对了）；国服不受影响，不用重做。
 LSM_COLS_FIX = 1
+# 低画质对战开场 2D 立绘（LeaderSkinVsLow）以前不跟着一代「位置调整」走；修好后只提示调过入场立绘位置的人重新替换（2026-12-13）
+CLASSIC_VSIMG_ADJ = 1
 MERGE_LOGIC = 4
 IMAGE_LOGIC = 5
 
@@ -878,6 +880,8 @@ def _classic_mk(recipe, na, L, pk):
         return lambda tex, w, h: img.resize((w, h))
     if recipe[0] == 'frame':
         return classic.frame_image_for(na, recipe[1])
+    if recipe[0] == 'vsimg':
+        return classic.image_for(na, L, pk, recipe[1])
     if recipe[0] in ('medal', 'icon'):
         mk_new = (classic.medal_maker(L, pk, recipe[1] or None, recipe[2]) if recipe[0] == 'medal'
                   else classic.class_icon_maker(L, pk, recipe[2]))
@@ -2978,6 +2982,11 @@ class SkinSwapper:
                           'classic_adjust': {**{c: v for c, v in (prev.get('classic_adjust') or {}).items()
                                                 if c in {str(x[1]) for x in kept}},
                                              **self.classic_adjust_effective([x for x in classic_done if x not in kept])},
+                          # 低画质开场 2D 立绘跟着位置调整走（2026-12-13）；部分替换时没重做、又调过入场立绘的沿用旧标记
+                          'classic_vsimg_adj': (prev.get('classic_vsimg_adj', 0)
+                                                if any('vs' in v for c, v in (prev.get('classic_adjust') or {}).items()
+                                                       if c in {str(x[1]) for x in kept})
+                                                else CLASSIC_VSIMG_ADJ),
                           'custom_cards': norm_custom_cards(
                               getattr(self, '_eff_custom_cards', None) if only is not None else self.custom_cards),
                           'stages': stagemod.norm_stages(
@@ -3969,6 +3978,11 @@ class SkinSwapper:
                     recipe = ('medal', medal_fk or None) if 'leader_skin' in na else ('icon',)
                 elif na.startswith(IMAGE_PREFIXES) and classic.image_for(na, L, pk):
                     kind = 'image'
+                    vs_adj = self.classic_adjust_for(cid, 'vs') if '/LeaderSkinVs' in na else None
+                    if vs_adj:
+                        # 低画质对战开场的 2D 立绘也跟着「位置调整」走（2026-12-13）；没调过的照旧（recipe=None）
+                        mk_override = classic.image_for(na, L, pk, vs_adj)
+                        recipe = ('vsimg', vs_adj)
                 if not kind:
                     continue
                 if categorize(na) in (getattr(self, '_classic_yield', None) or {}).get(a, ()):
@@ -3989,6 +4003,8 @@ class SkinSwapper:
                                              + ([f'adj:{json.dumps(self.classic_adjust_for(cid, kind), sort_keys=True)}']
                                                 if kind in ('class', 'vs') and self.classic_adjust_for(cid, kind)
                                                 else [])
+                                             + ([f'vsadj:{json.dumps(recipe[1], sort_keys=True)}']
+                                                if recipe and recipe[0] == 'vsimg' else [])
                                              # 双形态语音（2026-12-08）：语音包不由一代生成时进化后动作不改事件名，结果不同
                                              + (['evovoice-off'] if kind == 'class' and not evo_vo else [])
                                              # 选择界面圆章/方形头像的边框（2026-12-08）：画法版本 + 用一代边框还是二代默认框
@@ -6363,6 +6379,9 @@ class SkinSwapper:
             return True, '一代主战者「带不带边框」的选择有变化'
         if self.state.get('classic') and self.applied_adjust() != self.classic_adjust_effective(self.state.get('classic')):
             return True, '一代主战者的位置调整有变化'
+        if (self.state.get('classic') and self.state.get('classic_vsimg_adj', 0) < CLASSIC_VSIMG_ADJ
+                and any('vs' in v for v in self.applied_adjust().values())):
+            return True, '工具修复了低画质时对战开场立绘不跟着「位置调整」走的问题，需要重新替换一次'
         if (self.is_intl() and (self.state.get('classic') or self.state.get('applied'))
                 and (self.state.get('lsm_cols') or 0) < LSM_COLS_FIX):
             return True, '工具修复了国际服读错主战者皮肤数据的问题（专属边框、豪华进化、一代边框会出错），需要重新替换一次'
