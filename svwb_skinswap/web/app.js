@@ -54,6 +54,8 @@ const S = {
   banOff: null,          // 关掉的顶部提示：{ 提示 id: 内容指纹 }，存在 localStorage（2026-12-11）
   banMuted: {},          // 现在该出现、但被关掉了的提示（顶栏「⚠ N 条提示」的 N）
   ppOpen: null,          // 电脑版「③ 替换部位」是否展开成开关；null = 按默认（有要紧说明时展开，否则一行摘要）
+  ck: null,              // 最近一次体检结果（2026-12-14）
+  ckBusy: false,
 };
 
 /* ------------------------------------------------------------------ 偏好 */
@@ -209,6 +211,10 @@ function onState(st) {
       else toast('err', `${nm}失败`, r.summary, 9000);
     }
   } else if (S.resultSeq === null) S.resultSeq = 0;
+  // 体检页开着时替换/还原做完了：结果变了，重新查一遍
+  if (S.tab === 'checkup' && S.ckTask && !st.task) runCheckup();
+  S.ckTask = !!st.task;
+  if (S.tab === 'checkup' && S.ck) $('#ckRevert').disabled = !S.ck.canRevert || !!st.task;
 
   if (!st.game.ok && !S.dirOpen && !S.dirDismissed) openDir(true);
   if (first) document.body.classList.add('ready');
@@ -352,7 +358,22 @@ function renderBanners(st) {
   if (showH) $('#healthText').textContent = `替换需要更新：${h.reason}。`;
   // 游戏开着也能点：会弹「游戏关闭后自动替换 / 现在关闭游戏」（runOrWait）；不能等待的（演示模式）才灰掉
   $('#bannerApply').disabled = !!run && !(st.game && st.game.canWait);
+  renderCheckupBanner(st);
   renderBanChip();
+}
+
+/* 体检提示（2026-12-14）：上次游戏的日志里有已知错误时提示一次。按那份日志记住（banOff 里的 checkup），
+   点 × 或进过体检页就不再弹；下次游戏再出错是另一份日志，会重新提示。不算进顶栏「N 条提示」：体检页随时能从设置里进 */
+function renderCheckupBanner(st) {
+  const a = st && st.checkupAlert;
+  const show = !!a && S.tab !== 'checkup' && !banIsOff('checkup', a.file || '');
+  $('#bannerCheckup').hidden = !show;
+  if (show) $('#checkupBanText').textContent = a.text;
+}
+function ckMarkSeen() {
+  const a = S.state && S.state.checkupAlert;
+  if (a) banSetOff('checkup', a.file || '');
+  if (S.state) renderCheckupBanner(S.state);
 }
 
 /* 顶部提示条点 × 之后（2026-12-11）：以前只是这次打开期间不显示，下次打开工具又整块出现，1366×768 上一条就占掉三四行，
@@ -2163,7 +2184,7 @@ const MNAV_DIRECT = ['skin', 'classic', 'art', 'settings'];
 function renderMNav() {
   const nav = $('#mnav');
   if (!nav) return;
-  const t = S.tab === 'morph' ? 'avatar' : S.tab;
+  const t = S.tab === 'morph' ? 'avatar' : S.tab === 'checkup' ? 'settings' : S.tab;
   const direct = MNAV_DIRECT.includes(t) || t === 'plan';
   nav.querySelectorAll('button').forEach((b) => {
     const g = b.dataset.go;
@@ -2198,23 +2219,28 @@ window.svBack = function () {
   if (!$('#logDrawer').hidden) { toggleLog(false); return true; }
   if (S.tab === 'skin' && app.dataset.mstep === 'review') { setMStep('pick'); scrollToEl($('.browser')); return true; }
   if (S.tab === 'plan') { setTab(S.prevTab || 'skin'); return true; }
+  if (S.tab === 'checkup') { setTab(S.prevTab || 'settings'); return true; }
   if (S.tab === 'morph') { setTab('avatar'); return true; }
   if (S.tab && S.tab !== 'skin') { setTab('skin'); window.scrollTo(0, 0); return true; }
   return false;
 };
 
 function setTab(t) {
-  if (!['skin', 'art', 'style', 'name', 'avatar', 'morph', 'face', 'customcard', 'home', 'sleeve', 'mods', 'classic', 'stage', 'settings', 'plan'].includes(t)) t = 'skin';
-  if (t === 'plan' && S.tab && S.tab !== 'plan') S.prevTab = S.tab;      // 「返回」回到点开前的那一页
+  if (!['skin', 'art', 'style', 'name', 'avatar', 'morph', 'face', 'customcard', 'home', 'sleeve', 'mods', 'classic', 'stage', 'settings', 'plan', 'checkup'].includes(t)) t = 'skin';
+  if ((t === 'plan' || t === 'checkup') && S.tab && S.tab !== t && S.tab !== 'plan' && S.tab !== 'checkup') S.prevTab = S.tab;      // 「返回」回到点开前的那一页
+  const enterCk = t === 'checkup' && S.tab !== 'checkup';
   S.tab = t;
   $('#app').dataset.tab = t;
-  document.querySelectorAll('#tabs .tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === (t === 'morph' ? 'avatar' : t)));   // 子页面仍点亮「乐园小人」
+  const lit = t === 'morph' ? 'avatar' : t === 'checkup' ? 'settings' : t;      // 子页面仍点亮「乐园小人」/「设置」
+  document.querySelectorAll('#tabs .tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === lit));
   $('.browser').hidden = t !== 'skin';
   for (const k of Object.keys(TAB_PANES)) { const p = $(`#pane-${k}`); if (p) p.hidden = t !== k; }
   $('#pane-settings').hidden = t !== 'settings';
   $('#pane-plan').hidden = t !== 'plan';
+  $('#pane-checkup').hidden = t !== 'checkup';
   $('#planSummary').classList.toggle('on', t === 'plan');
-  $('#btnSettings').classList.toggle('on', t === 'settings');
+  $('#btnSettings').classList.toggle('on', t === 'settings' || t === 'checkup');
+  if (enterCk) { ckMarkSeen(); runCheckup(); }
   renderMNav();
   if (S.state) renderXPackBanner(S.state);    // 进出卡牌风格页时顶部联动风格提示要跟着藏/显（复核 2026-12-11）
   if (t === 'settings') { renderSwatches(); loadProfiles(); }
@@ -2231,7 +2257,7 @@ function setTab(t) {
     else if (t === 'mods') openMods();
     else if (t === 'classic') openClassic();
   }
-  if (t !== 'plan') { try { localStorage.setItem('svwb.tab', t === 'morph' ? 'avatar' : t); } catch (e) { /* 忽略 */ } }
+  if (t !== 'plan' && t !== 'checkup') { try { localStorage.setItem('svwb.tab', t === 'morph' ? 'avatar' : t); } catch (e) { /* 忽略 */ } }
   if (S.state) renderRightPanel(S.state);
 }
 
@@ -4324,6 +4350,101 @@ async function exportRecentLogs() {
   }
 }
 
+/* ------------------------------------------------------------------ 体检（2026-12-14） */
+const CK_ICON = { ok: 'i-check', warn: 'i-warn', bad: 'i-warn', off: 'i-info', info: 'i-info' };
+function ckStamp() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+async function runCheckup() {
+  if (S.ckBusy) return;
+  S.ckBusy = true;
+  $('#ckRerun').disabled = true;
+  $('#ckSummary').dataset.level = 'busy';
+  $('#ckSummaryText').textContent = '检查中…';
+  $('#ckSummarySub').textContent = '只读检查，不改游戏文件；要读一遍写过的游戏文件，可能要几秒';
+  try {
+    S.ck = await api('/api/checkup');
+    renderCheckup();
+  } catch (e) {
+    $('#ckSummary').dataset.level = 'bad';
+    $('#ckSummaryText').textContent = '体检没做完';
+    $('#ckSummarySub').textContent = e.message || String(e);
+  } finally {
+    S.ckBusy = false;
+    $('#ckRerun').disabled = false;
+  }
+}
+function renderCheckup() {
+  const r = S.ck;
+  if (!r) return;
+  const d = new Date(r.time * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  $('#ckTime').textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} 检查`;
+  $('#ckSummary').dataset.level = r.level;
+  $('#ckSummaryText').textContent = r.summary;
+  $('#ckSummarySub').textContent = r.demo ? '演示模式：读游戏的项目不检查'
+    : r.running ? `游戏正在运行（${r.running}），资源索引等几项要退出游戏后再检查`
+      : r.level === 'ok' ? '游戏和工具的状态都正常' : '红色是要处理的问题，黄色是要注意的地方；看不懂可以导出体检报告发给作者';
+  $('#ckDiagOff').hidden = !r.diagOn;
+  const st = S.state;
+  $('#ckRevert').disabled = !r.canRevert || !!(st && st.task);
+  $('#ckBody').innerHTML = (r.sections || []).map((sec) => `<div class="set-card ck-card" data-key="${esc(sec.key)}">
+      <h3>${esc(sec.title)}</h3>
+      ${(sec.items || []).map((it) => `<div class="ck-row" data-st="${esc(it.status)}">
+        <svg class="ico ck-ico"><use href="#${CK_ICON[it.status] || 'i-info'}"/></svg>
+        <div class="ck-main">
+          <div class="ck-line"><span class="ck-label">${esc(it.label)}</span><span class="ck-val">${esc(it.value || '')}</span></div>
+          ${it.hint ? `<small class="ck-hint">${esc(it.hint)}</small>` : ''}
+          ${it.list && it.list.length ? `<ul class="ck-list">${it.list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        </div>
+      </div>`).join('')}
+    </div>`).join('');
+}
+/* 导出体检报告：电脑上下载 zip（和「导出最近日志」一样用浏览器下载）；
+   手机 App 的外壳只能分享文字：zip 存到手机的「下载」文件夹，再调起分享体检报告文本 */
+async function exportCheckup() {
+  const btn = $('#ckExport');
+  btn.disabled = true;
+  try {
+    if (window.SvApp && (window.SvApp.share || window.SvApp.copy)) {
+      const r = await api('/api/checkup/save', {});
+      if (window.SvApp.share) window.SvApp.share(r.text);
+      else window.SvApp.copy(r.text);
+      toast('ok', r.path ? '已导出体检报告' : '已调起分享体检报告',
+        r.path ? `压缩包（含工具日志）存在手机的「下载」文件夹：${r.path.split('/').pop()}，发给作者时一起发` : '压缩包没能存到「下载」文件夹，先把分享出去的文字发给作者', 9000);
+      return;
+    }
+    const res = await fetch('/api/checkup/export', { cache: 'no-store' });
+    if (!res.ok) {
+      let msg = `导出失败（${res.status}）`;
+      try { msg = (await res.json()).error || msg; } catch (e) { /* 非 JSON */ }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const fname = `影之诗工具箱体检-${ckStamp()}.zip`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    toast('ok', '已导出体检报告', `文件名：${fname}（体检结果、工具日志、最近几份游戏日志），发给作者即可`, 7000);
+  } catch (e) {
+    fail(e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+async function ckDiagOff() {
+  try {
+    onState(await api('/api/options', { diagBattle: false }));
+    toast('ok', '已关掉诊断补丁的开关', isPhone() ? '点底部的「一键替换」后才会从游戏代码里去掉。' : '点「一键替换」后才会从游戏代码里去掉。', 7000);
+    runCheckup();
+  } catch (e) { fail(e); }
+}
+
 /* ------------------------------------------------------------------ 事件 */
 function bind() {
   $('#classBar').addEventListener('click', (e) => {
@@ -5172,6 +5293,14 @@ function bind() {
   $('#logClose').addEventListener('click', () => toggleLog(false));
   $('#showDebug').addEventListener('change', renderLogs);
   $('#btnLogExport').addEventListener('click', exportRecentLogs);
+  $('#btnCheckup').addEventListener('click', () => { setTab('checkup'); window.scrollTo(0, 0); });
+  $('#checkupBanBtn').addEventListener('click', () => { setTab('checkup'); window.scrollTo(0, 0); });
+  $('#bannerCheckupX').addEventListener('click', ckMarkSeen);
+  $('#ckBack').addEventListener('click', () => setTab(S.prevTab || 'settings'));
+  $('#ckRerun').addEventListener('click', runCheckup);
+  $('#ckExport').addEventListener('click', exportCheckup);
+  $('#ckDiagOff').addEventListener('click', ckDiagOff);
+  $('#ckRevert').addEventListener('click', openConfirm);
   $('#dirChip').addEventListener('click', () => openDir(false));
   $('#dirCancel').addEventListener('click', closeDir);
   $('#dirUse').addEventListener('click', () => useDir($('#dirInput').value));
