@@ -52,6 +52,7 @@ from .core import (
     SkinSwapper, detect_game_dirs, find_persistent, game_running, is_game_proc_name,
     norm_faces, norm_styles, norm_parts, norm_custom_cards, custom_cards_sig, norm_foil_scenes, xstyles_missing_pack,
     FOIL_SCENE_LABELS, swap_list, swap_record, PART_KEYS, SLEEVE_PARTS, MASTER_NAME,
+    NeedFull, reason_kind, upgrade_info,
 )
 
 APP_ID = 'svwb-skinswap'
@@ -341,6 +342,9 @@ class Backend:
         except Exception:
             self.launcher = None
         self.whats_new = None       # 刚升级过：这次要弹出的更新公告
+        self.upgrade_notice = None  # 工具升级后要重做替换：合并成一条提示（见 _upgrade_check）
+        self._inc_plan = None       # 「一键替换」这次要改哪几项（后台算，见 _inc_plan_info）
+        self._inc_plan_busy = False
         self._patch_need_full = ''  # 更新包装不上（需要完整安装包）的版本号：之后改走完整更新
         if not demo and os.name == 'nt':
             threading.Thread(target=self._check_env, daemon=True).start()
@@ -803,6 +807,9 @@ class Backend:
                 'fps': dict(self.fps, want=self.cfg.get('fps120')) if self.fps else None,
                 'intl': self.intl_info(),
                 'whatsNew': dict(self.whats_new) if self.whats_new else None,
+                # 「一键替换」这次只重做哪几项（mode: inc 只改有变化的 / full 整套）；算好之前是 None
+                'incPlan': self._inc_plan_info(),
+                'upgradeNotice': dict(self.upgrade_notice) if self.upgrade_notice else None,
             }
 
     @staticmethod
@@ -3224,6 +3231,114 @@ class Backend:
         with self.lock:
             if self.task:
                 self.task.update(done=k, total=n, text=text)
+                est = self.task.get('est')
+                if est:
+                    # 预计剩余：按以前同类替换的耗时估（state.timing），不按进度条外推（生成大文件时进度会停很久）
+                    self.task['eta'] = max(0, round(est - (time.time() - self.task.get('started', time.time()))))
+
+    # ------------------------------------------------------------ 增量替换（2026-12-14）
+    GROUP_NAMES = {'cards': '卡面类设置（异画、风格、互换、普卡闪卡、联动风格）', 'avatar': '乐园小人'}
+
+    def _inc_labels(self, groups):
+        """组键 → 给人看的名字（和「只替换选中的」列表里一样）。"""
+        groups = sorted(groups or [])
+        if not groups:
+            return []
+        try:
+            lab = {g['key']: ('取消 ' if g['status'] == 'remove' else '') + g['label']
+                   for g in self.apply_groups()['groups']}
+        except Exception:
+            lab = {}
+        out = []
+        for g in groups:
+            if g in lab:
+                out.append(lab[g])
+                continue
+            kind, _, k = g.partition(':')
+            out.append(self.GROUP_NAMES.get(g) or {
+                'skin': f'主战者 {self._name(k)}', 'home': f'主页插画 {k}', 'sleeve': f'卡背 {k}',
+                'customcard': f'自定义卡面 {k}', 'stage': f'战场背景 {k} 号场地',
+                'stageswap': f'场景互换 {k} 号场地'}.get(kind, g))
+        return out
+
+    def _on_inc_plan(self, only, why):
+        """替换算出这次要改哪几项后（apply_auto 回调）：进度里显示这几项和预计用时。"""
+        try:
+            est = self.sw.estimate_seconds(set(only) if only is not None else None)
+            items = self._inc_labels(only) if only else []
+        except Exception:
+            est, items = None, []
+        with self.lock:
+            if self.task:
+                self.task.update(mode='inc' if only is not None else 'full', items=items, est=est, why=why or '',
+                                 n=len(only) if only is not None else None)
+
+    def _inc_plan_key(self):
+        sw = self.sw
+        if not sw or self.demo:
+            return None
+        try:
+            st = sw.state or {}
+            return (id(sw), json.dumps(self.cfg, sort_keys=True, default=str, ensure_ascii=False), st.get('time'),
+                    bool(st.get('inc_dirty')), gamefs.FS.stat_key(sw.meta), self.skins_ver)
+        except Exception:
+            return None
+
+    def _inc_plan_info(self):
+        """state() 用：「一键替换」这次要改几项。state() 调用很频繁，不在这里算：设置或游戏状态变了就在后台重算，
+        算好之前返回 None（按钮上不显示项数）。"""
+        key = self._inc_plan_key()
+        if key is None:
+            return None
+        cur = self._inc_plan
+        if cur and cur[0] == key:
+            return cur[1]
+        if not self._inc_plan_busy and not self.task:
+            self._inc_plan_busy = True
+            threading.Thread(target=self._calc_inc_plan, args=(key,), daemon=True).start()
+        return None
+
+    def _calc_inc_plan(self, key):
+        info = None
+        sw = self.sw
+        try:
+            if not sw or not sw._io_lock.acquire(blocking=False):
+                return                              # 正在替换/预计算：等它结束后下一次 state() 再算
+            try:
+                swaps = self._engine_swaps()
+                self._sync_classic(sw)
+                only, why = sw.plan_incremental(swaps, check_files=False)
+                info = {'mode': 'inc' if only is not None else 'full', 'n': len(only) if only is not None else None,
+                        'items': self._inc_labels(only) if only else [], 'why': why,
+                        'est': sw.estimate_seconds(only), 'estFull': sw.estimate_seconds(None)}
+            finally:
+                sw._io_lock.release()
+        except Exception as ex:
+            info = {'mode': 'full', 'n': None, 'items': [], 'why': f'算不出哪些项有变化（{ex}）', 'est': None,
+                    'estFull': None}
+        finally:
+            with self.lock:
+                self._inc_plan_busy = False
+                if info is not None and sw is self.sw:
+                    self._inc_plan = (key, info)
+
+    @staticmethod
+    def _upgrade_text(items, est):
+        fix = '；'.join(x['fix'] or x['text'] for x in items)
+        aff = '、'.join(dict.fromkeys(x['affects'] for x in items if x['affects']))
+        risk = '；'.join(x['risk'] for x in items if x['risk'])
+        out = f'这次更新修了：{fix}'
+        if aff:
+            out += f'。影响你的设置：{aff}'
+        if risk:
+            out += f'。不重做的话：{risk}'
+        out += f'。大约要 {max(1, round(est / 60))} 分钟' if est and est >= 90 else (f'。大约要 {round(est)} 秒' if est else '')
+        return out
+
+    def ack_upgrade_notice(self):
+        with self.lock:
+            self.upgrade_notice = None
+        return self.state()
 
     def _apply_fp(self, swaps):
         """整体替换的「输入指纹」：配置、方案、游戏资源索引、各数据包、工具代码版本。都一样，替换结果就一样。"""
@@ -3264,15 +3379,16 @@ class Backend:
                     add(stat(os.path.join(here, fn)))
         return h.hexdigest()
 
-    def _do_apply(self, swaps, only=None):
+    def _do_apply(self, swaps, only=None, full=False):
         if self.demo:
             return self._demo_apply(swaps)
         fp = None
         if only is None:
             # 2026-12-11 提速：方案、配置、游戏资源、工具版本都没变，上次写的文件和游戏代码也都原样在 → 不用重做
+            # （「全部重新替换」不走这条：用户就是要整套重做）
             try:
                 fp = self._apply_fp(swaps)
-                if fp == self.sw.state.get('fp') and self.sw.quick_intact():
+                if not full and fp == self.sw.state.get('fp') and self.sw.quick_intact():
                     self._progress(1, 1, '完成')
                     summary = '游戏里已经是这个替换方案（设置、游戏资源、工具版本都没变），这次没有需要改的'
                     xm = self._xstyle_missing_extra(summary)
@@ -3282,7 +3398,33 @@ class Backend:
             except Exception as ex:
                 self.log(f'快速检查失败，照常替换：{ex}', 'debug')
                 fp = None
-        changed, report = self.sw.apply(swaps, progress=self._progress, only=only)
+        t0 = time.time()
+        info = {'mode': 'pick', 'groups': list(only or []), 'why': ''}
+        if only is None:
+            changed, report, info = self.sw.apply_auto(swaps, progress=self._progress, full=full,
+                                                       on_plan=self._on_inc_plan)
+        else:
+            try:
+                changed, report = self.sw.apply(swaps, progress=self._progress, only=only)
+            except NeedFull as ex:
+                raise RuntimeError(f'{ex}。请把相关的项一起勾上，或者直接点「一键替换」')
+        secs = time.time() - t0
+        if info['mode'] == 'inc':
+            labs = self._inc_labels(info['groups'])
+            self.log(f'一键替换：只重做了有变化的 {len(labs)} 项（用时 {secs:.0f} 秒）'
+                     + ('：' + '；'.join(labs[:12]) + ('…' if len(labs) > 12 else '') if labs
+                        else '，其它设置没变，只重新核对了主数据和游戏代码'), 'info')
+        elif info['mode'] == 'full':
+            self.log(f'整套重新替换（用时 {secs:.0f} 秒）：{info.get("why") or "全部重做"}', 'info')
+        with self.lock:
+            self._inc_plan = None                        # 替换完了，「这次要改几项」重新算
+        if self.upgrade_notice:
+            try:
+                if not [r for r in self.sw.update_reasons(swaps) if reason_kind(r) == 'upgrade']:
+                    with self.lock:
+                        self.upgrade_notice = None
+            except Exception:
+                pass
         if fp:
             try:
                 if self._apply_fp(swaps) == fp:          # 替换期间设置没被改过才记
@@ -3296,6 +3438,8 @@ class Backend:
         self._note_dir()
         st = getattr(self.sw, 'last_stats', {}) or {}
         summary = f'替换完成：{changed} 个资源 · {st.get("labels", 0)} 条字幕'
+        if info['mode'] == 'inc':
+            summary += f' · 只重做了有变化的 {len(info["groups"])} 项'
         if st.get('evolve') or st.get('native'):
             summary += ' · 豪华进化演出已启用'
         if st.get('too_big'):
@@ -3452,8 +3596,9 @@ class Backend:
         stale = bool(self.sw.logic_stale()) if self.sw else False
         return {'groups': out, 'stale': stale}
 
-    def apply(self, groups=None, from_pending=False):
-        """from_pending：是 _run_pending（游戏关闭后自动开始）调用的，不是用户点的。"""
+    def apply(self, groups=None, from_pending=False, full=False):
+        """from_pending：是 _run_pending（游戏关闭后自动开始）调用的，不是用户点的。
+        full：「全部重新替换」（整套重做，出问题时用）；默认「一键替换」只重做有变化的项（见 SkinSwapper.apply_auto）。"""
         if groups is not None:
             return self.apply_only(groups, from_pending)
         self._require_game()
@@ -3480,7 +3625,8 @@ class Backend:
                                          + ([f'战场背景 {len(self._stages())} 个场地'] if self._stages() else [])
                                          + ([f'场景互换 {len(self._stage_swaps())} 个场地'] if self._stage_swaps() else [])
                                          + [f'一代主战者 {self._classic_name(c)} → {self._name(a)}' for a, c in self._classic_plan()]), 'info')
-        return self._start_task('apply', '替换', lambda: self._do_apply(swaps), user=not from_pending)
+        return self._start_task('apply', '全部重新替换' if full else '替换', lambda: self._do_apply(swaps, full=full),
+                                user=not from_pending)
 
     def apply_only(self, groups, from_pending=False):
         """只替换选中的组，其它组在游戏里的文件原样不动。"""
@@ -3492,6 +3638,11 @@ class Backend:
         only = [str(k) for k in groups if str(k) in valid]
         if not only:
             raise ApiError('选中的项已经不在方案里了，请刷新后重试')
+        # 防漏改：和选中项共用游戏文件的项要一起重做（同一个包被几项一起改过）
+        more = sorted(self.sw.expand_shared(only) - set(only)) if self.sw and not self.demo else []
+        if more:
+            self.log('和选中的项共用游戏文件，一起替换：' + '、'.join(self._inc_labels(more)), 'info')
+            only = only + more
         swaps = self._engine_swaps()
         self._sync_classic(self.sw)
         self.log('只替换选中的：' + '，'.join(('取消 ' if valid[k]['status'] == 'remove' else '') + valid[k]['label']
@@ -3619,7 +3770,7 @@ class Backend:
                 'closeFailed': bool(p.get('close_failed')),
                 'groups': len(p['groups']) if p['groups'] is not None else 0}
 
-    def when_closed(self, action, kind=None, groups=None, clear_plan=True):
+    def when_closed(self, action, kind=None, groups=None, clear_plan=True, full=False):
         """游戏开着时点了「一键替换」/「全部还原」，界面弹窗里选的：
         wait = 游戏关闭后自动开始；close = 现在结束游戏进程，退出后开始；cancel = 取消待办。
         参数照点按钮时的原样记（只替换哪些组、还原时清不清空方案），真正开始时再按当时的方案算。"""
@@ -3644,13 +3795,13 @@ class Backend:
         name = self._game_busy()
         if not name:
             # 弹窗开着的这会儿游戏已经关了：直接开始，不用再等
-            return self.apply(groups) if kind == 'apply' else self.revert(clear_plan=bool(clear_plan))
-        label = '还原' if kind == 'revert' else '替换'
+            return self.apply(groups, full=bool(full)) if kind == 'apply' else self.revert(clear_plan=bool(clear_plan))
+        label = '还原' if kind == 'revert' else ('全部重新替换' if full else '替换')
         with self.lock:
             old = self.pending
             now = time.time()
             self.pending = {'kind': kind, 'groups': [str(k) for k in groups] if groups is not None else None,
-                            'clear_plan': bool(clear_plan), 'label': label, 'since': now,
+                            'clear_plan': bool(clear_plan), 'label': label, 'since': now, 'full': bool(full),
                             'closing': action == 'close', 'closing_at': now, 'how': action}
             self.gone_rounds, self.gone_since = 0, None
         if old:
@@ -3764,7 +3915,7 @@ class Backend:
             if self.meta_info and self.meta_info.get('broken'):
                 raise ApiError('游戏把资源索引重置了，先点顶部的「一键恢复」')
             if p['kind'] == 'apply':
-                self.apply(p['groups'], from_pending=True)
+                self.apply(p['groups'], from_pending=True, full=bool(p.get('full')))
             else:
                 self.revert(clear_plan=p['clear_plan'], from_pending=True)
         except ApiError as ex:
@@ -3894,8 +4045,39 @@ class Backend:
             return False
         self._set_health(need, why)
         if not need:
+            with self.lock:
+                self.upgrade_notice = None
             if swaps:
                 self.log('启动检查：替换仍然有效，没有新增资源', 'ok')
+            return False
+        # 2026-12-14：工具升级后要重做的原因可能有好几条（以前每条各弹一次「需要重新替换一次」）：合并成一条提示，
+        # 写清修了什么、影响哪些设置、不重做会怎样、大约多久；开了「启动时自动重新扫描」且游戏没开就直接整套重做
+        try:
+            ups = [r for r in self.sw.update_reasons(swaps) if reason_kind(r) == 'upgrade']
+        except Exception:
+            ups = []
+        if ups:
+            items = [upgrade_info(r) for r in ups]
+            est = self.sw.estimate_seconds(None)
+            note = {'items': items, 'est': est, 'version': VERSION, 'auto': False, 'time': time.time(),
+                    'text': self._upgrade_text(items, est)}
+            if allow_apply and swaps and not (self.running and not self.demo):
+                note['auto'] = True
+                with self.lock:
+                    self.upgrade_notice = note
+                self.log(f'工具升级后要重做替换（{len(items)} 项）。{note["text"]}。'
+                         '已打开「启动时自动重新扫描」、游戏没在运行：自动整套重做，不用再点', 'warn')
+                try:
+                    self._start_task('apply', '升级后重做替换', lambda: self._do_apply(swaps, full=True))
+                    return True
+                except ApiError as ex:
+                    note['auto'] = False
+                    self.log(str(ex), 'warn')
+                    return False
+            with self.lock:
+                self.upgrade_notice = note
+            self.log(f'工具升级后要重做替换（{len(items)} 项）。{note["text"]}。点提示里的「现在重做」'
+                     + ('（游戏正在运行，先退出游戏）' if self.running and not self.demo else ''), 'warn')
             return False
         self.log(f'启动检查：{why}', 'warn')
         if not allow_apply or not swaps:
@@ -4862,12 +5044,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/foil_scenes':
                 return self._json(b.set_foil_scenes(body.get('scenes')))
             if path == '/api/apply':
-                return self._json(b.apply(body.get('groups')))
+                return self._json(b.apply(body.get('groups'), full=bool(body.get('full'))))
+            if path == '/api/upgrade_notice/ack':
+                return self._json(b.ack_upgrade_notice())
             if path == '/api/revert':
                 return self._json(b.revert(clear_plan=body.get('clearPlan', True)))
             if path == '/api/when_closed':
                 return self._json(b.when_closed(body.get('action'), body.get('kind'), body.get('groups'),
-                                                body.get('clearPlan', True)))
+                                                body.get('clearPlan', True), bool(body.get('full'))))
             if path == '/api/check':
                 return self._json(b.check())
             if path == '/api/app_update':
