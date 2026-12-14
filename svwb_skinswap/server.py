@@ -1226,7 +1226,9 @@ class Backend:
     PROFILE_KEYS = ('swaps', 'home_swaps', 'sleeves', 'card_art', 'card_quiet', 'card_style', 'card_style_keepvoice',
                     'card_style_voice', 'card_faces', 'classic', 'fps120', 'auto_rescan', 'ui',
                     'frame_gold_cards', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_evo1', 'swap_evo1',
-                    'classic_adjust', 'stage_swaps')
+                    'classic_adjust', 'stage_swaps', 'avatar', 'custom_cards', 'stages', 'mods')
+    # 2026-12-14 才加进配置的几项：以前存的配置里没有，载入旧配置时这几项保持现状（不清空），比较「当前是不是这份」时也跳过
+    PROFILE_LATE_KEYS = ('avatar', 'custom_cards', 'stages', 'mods')
 
     def _profiles_path(self):
         return os.path.join(self.data_dir, 'profiles.json')
@@ -1246,6 +1248,42 @@ class Backend:
             json.dump(items, fp, ensure_ascii=False, indent=1)
         os.replace(tmp, self._profiles_path())
 
+    def _drop_missing_images(self):
+        """cfg 里自定义卡面 / 战场背景引用的图片文件不在了就去掉那一项，返回去掉几项（调用方持锁）。"""
+        lost = 0
+        cc = norm_custom_cards(self.cfg.get('custom_cards'))
+        for k in list(cc):
+            files = [cc[k]['normal']['file']] + ([cc[k]['evo']['file']] if cc[k].get('evo') else [])
+            if not all(os.path.isfile(os.path.join(self._custom_cards_dir(), f)) for f in files):
+                cc.pop(k)
+                lost += 1
+        if 'custom_cards' in self.cfg:
+            self.cfg['custom_cards'] = cc
+        st = stagemod.norm_stages(self.cfg.get('stages'))
+        for k in list(st):
+            if not os.path.isfile(os.path.join(self._stages_dir(), st[k]['file'])):
+                st.pop(k)
+                lost += 1
+        if 'stages' in self.cfg:
+            self.cfg['stages'] = st
+        if lost:
+            self._save_cfg()
+        return lost
+
+    def _profile_image_files(self, key):
+        """保存过的配置里用到的自定义卡面 / 战场图片文件名：清理没用的图片时要留着，不然切回那份配置图片就没了。"""
+        out = set()
+        for p in self._load_profiles():
+            v = p['data'].get(key)
+            if key == 'custom_cards':
+                for item in norm_custom_cards(v).values():
+                    out.add(item['normal']['file'])
+                    if item.get('evo'):
+                        out.add(item['evo']['file'])
+            else:
+                out.update(x['file'] for x in stagemod.norm_stages(v).values())
+        return out
+
     def _profile_data(self):
         with self.lock:
             return {k: json.loads(json.dumps(self.cfg[k])) for k in self.PROFILE_KEYS if k in self.cfg}
@@ -1256,11 +1294,20 @@ class Backend:
         n = len(d.get('swaps') or [])
         if n:
             parts.append(f'换皮 {n} 组')
-        for key, label in (('card_art', '异画'), ('card_style', '风格'), ('card_faces', '卡面互换'), ('home_swaps', '主页插画'),
-                           ('sleeves', '卡背')):
+        n = len(d.get('classic') or [])
+        if n:
+            parts.append(f'一代主战者 {n}')
+        n = len(d.get('mods') or [])
+        if n:
+            parts.append(f'第三方 Mod {n}')
+        for key, label in (('card_art', '异画'), ('card_style', '风格'), ('card_faces', '卡面互换'), ('custom_cards', '自定义卡面'),
+                           ('names', '改名'), ('home_swaps', '主页插画'), ('sleeves', '卡背'), ('avatar', '乐园小人')):
             m = len(d.get(key) or [])
             if m:
                 parts.append(f'{label} {m}')
+        n = len(d.get('stage_swaps') or []) + len(d.get('stages') or [])
+        if n:
+            parts.append(f'战场 {n}')
         if d.get('foil_scenes'):
             parts.append('普卡闪卡')
         if d.get('fps120'):
@@ -1273,7 +1320,8 @@ class Backend:
         cur = self._profile_data()
         same = lambda d, k: json.dumps(d.get(k), sort_keys=True) == json.dumps(cur.get(k), sort_keys=True)
         return {'profiles': [{'name': p['name'], 'time': p.get('time', ''), 'summary': self._profile_summary(p['data']),
-                              'current': all(same(p['data'], k) for k in self.PROFILE_KEYS if k != 'ui')}
+                              'current': all(same(p['data'], k) for k in self.PROFILE_KEYS
+                                             if k != 'ui' and (k in p['data'] or k not in self.PROFILE_LATE_KEYS))}
                              for p in self._load_profiles()]}
 
     def profile_action(self, body):
@@ -1327,13 +1375,17 @@ class Backend:
                         continue
                     if k in data:
                         self.cfg[k] = json.loads(json.dumps(data[k]))
-                    elif k != 'ui':
+                    elif k != 'ui' and k not in self.PROFILE_LATE_KEYS:
                         self.cfg.pop(k, None)
+                # 自定义卡面、战场图片存在工具数据目录里，配置文件只记文件名：别的电脑导入的配置图片不在，这几张跳过
+                lost = self._drop_missing_images()
                 self.cfg['swaps'] = [swap_record(*x) for x in swap_list(self.cfg.get('swaps', []))]
                 self._save_cfg()
                 if self.sw:
                     self._sync_sw(self.sw)
             self.log(f'已载入配置「{name}」：{self._profile_summary(data)}。点「一键替换」写进游戏', 'ok')
+            if lost:
+                self.log(f'配置里有 {lost} 张自定义卡面 / 战场图片在这台电脑上找不到（配置是从别的电脑导入的？），已跳过这几张', 'warn')
             if want_fps is not None and bool(want_fps) != bool(self.cfg.get('fps120')) and self.sw and not self.demo:
                 if self.running or game_running():
                     self.log('配置里的 120 帧设置和现在不同；游戏正在运行，退出游戏后到「设置」里切换', 'warn')
@@ -1444,7 +1496,14 @@ class Backend:
             list(ex.map(one, ids))
 
     def detect(self):
-        return [{'dir': d, 'persist': find_persistent(d)} for d in detect_game_dirs()]
+        out = []
+        for d in detect_game_dirs():
+            try:
+                kind = game_kind(d)
+            except Exception:
+                kind = None
+            out.append({'dir': d, 'persist': find_persistent(d), 'kind': kind})   # kind：'cn' 国服 / 'intl' 国际服 / None
+        return out
 
     def browse(self):
         """弹出系统的“选择文件夹”对话框。"""
@@ -2067,7 +2126,7 @@ class Backend:
         d = self._custom_cards_dir()
         if not os.path.isdir(d):
             return
-        keep = set()
+        keep = self._profile_image_files('custom_cards')
         for src in (self._custom_cards(), self._custom_cards_applied()):
             for item in src.values():
                 if item.get('normal') and item['normal'].get('file'):
@@ -2235,6 +2294,7 @@ class Backend:
         if not os.path.isdir(d):
             return
         keep = {v['file'] for src in (self._stages(), self._stages_applied()) for v in src.values()}
+        keep |= self._profile_image_files('stages')
         for fn in os.listdir(d):
             if fn not in keep:
                 try:
@@ -5514,9 +5574,9 @@ def main(argv=None):
                 backend.log('自动检测到游戏目录：' + dirs[0], 'ok')
                 backend.set_game_dir(dirs[0], auto_check=True, quiet=True)
             elif dirs:
-                backend.log('检测到多个影之诗目录，请在界面里选择要用的那个', 'warn')
+                backend.log('检测到多个影之诗目录，请在界面里选择要用的那个', 'info')
             else:
-                backend.log('请先选择影之诗的安装目录', 'warn')
+                backend.log('请先选择影之诗的安装目录', 'info')
     except Exception as ex:
         backend.game_error = str(ex)
         backend.log(str(ex), 'error')

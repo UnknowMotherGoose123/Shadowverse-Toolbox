@@ -114,21 +114,21 @@
     <div class="msheet-grab" aria-hidden="true"></div>
     <nav class="tabs" id="tabs" aria-label="功能">
       <div class="side-sec">主战者</div>
-      <button class="tab on" type="button" data-tab="skin"><svg class="ico"><use href="#i-crown"/></svg><span class="tab-label">主战者换皮</span><b class="tab-n" data-n="skin" hidden></b></button>
-      <button class="tab" type="button" data-tab="classic"><svg class="ico"><use href="#i-history"/></svg><span class="tab-label">一代主战者</span><i class="tab-dot" id="dotClassic" hidden></i><b class="tab-n" data-n="classic" hidden></b></button>
-      <button class="tab" type="button" data-tab="avatar"><svg class="ico"><use href="#i-user"/></svg><span class="tab-label">乐园小人</span><b class="tab-n" data-n="avatar" hidden></b></button>
+      <button class="tab on" type="button" data-tab="skin" title="把你装备的二代主战者皮肤，显示成另一套二代皮肤"><svg class="ico"><use href="#i-crown"/></svg><span class="tab-label">主战者换皮</span><b class="tab-n" data-n="skin" hidden></b></button>
+      <button class="tab" type="button" data-tab="classic" title="把二代皮肤显示成一代（怀旧服）主战者，需要先导入一代数据包"><svg class="ico"><use href="#i-history"/></svg><span class="tab-label">一代主战者</span><i class="tab-dot" id="dotClassic" hidden></i><b class="tab-n" data-n="classic" hidden></b></button>
+      <button class="tab" type="button" data-tab="avatar" title="乐园里的小人：套装、动作显示成别的"><svg class="ico"><use href="#i-user"/></svg><span class="tab-label">乐园小人</span><b class="tab-n" data-n="avatar" hidden></b></button>
       <div class="side-sec">卡牌</div>
-      <button class="tab" type="button" data-tab="art"><svg class="ico"><use href="#i-cardplus"/></svg><span class="tab-label">卡面异画</span><i class="tab-dot" id="dotArt" hidden></i><b class="tab-n" data-n="art" hidden></b></button>
-      <button class="tab" type="button" data-tab="face"><svg class="ico"><use href="#i-swap"/></svg><span class="tab-label">卡面互换</span><i class="tab-dot" id="dotFace" hidden></i><b class="tab-n" data-n="face" hidden></b></button>
-      <button class="tab" type="button" data-tab="customcard"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">自定义卡面</span><i class="tab-dot" id="dotCustomCard" hidden></i><b class="tab-n" data-n="customcard" hidden></b></button>
-      <button class="tab" type="button" data-tab="style"><svg class="ico"><use href="#i-frame"/></svg><span class="tab-label">卡牌风格</span><i class="tab-dot" id="dotStyle" hidden></i><b class="tab-n" data-n="style" hidden></b></button>
-      <button class="tab" type="button" data-tab="name"><svg class="ico"><use href="#i-pen"/></svg><span class="tab-label">卡牌改名</span><i class="tab-dot" id="dotName" hidden></i><b class="tab-n" data-n="name" hidden></b></button>
-      <button class="tab" type="button" data-tab="sleeve"><svg class="ico"><use href="#i-layers"/></svg><span class="tab-label">卡背</span><i class="tab-dot" id="dotSleeve" hidden></i><b class="tab-n" data-n="sleeve" hidden></b></button>
+      <button class="tab" type="button" data-tab="art" title="卡牌换成官方的动态异画（会动的卡面和专属登场演出）"><svg class="ico"><use href="#i-cardplus"/></svg><span class="tab-label">卡面异画</span><i class="tab-dot" id="dotArt" hidden></i><b class="tab-n" data-n="art" hidden></b></button>
+      <button class="tab" type="button" data-tab="face" title="让一张卡显示成另一张卡的卡面（游戏里现成的卡面）"><svg class="ico"><use href="#i-swap"/></svg><span class="tab-label">卡面互换</span><i class="tab-dot" id="dotFace" hidden></i><b class="tab-n" data-n="face" hidden></b></button>
+      <button class="tab" type="button" data-tab="customcard" title="用你自己的图片当某张卡的卡面"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">自定义卡面</span><i class="tab-dot" id="dotCustomCard" hidden></i><b class="tab-n" data-n="customcard" hidden></b></button>
+      <button class="tab" type="button" data-tab="style" title="卡牌换成官方出过的其它风格（联动版、暗金框等）"><svg class="ico"><use href="#i-frame"/></svg><span class="tab-label">卡牌风格</span><i class="tab-dot" id="dotStyle" hidden></i><b class="tab-n" data-n="style" hidden></b></button>
+      <button class="tab" type="button" data-tab="name" title="把卡名改成你想要的文字"><svg class="ico"><use href="#i-pen"/></svg><span class="tab-label">卡牌改名</span><i class="tab-dot" id="dotName" hidden></i><b class="tab-n" data-n="name" hidden></b></button>
+      <button class="tab" type="button" data-tab="sleeve" title="卡背显示成别的卡背（二代、一代或卡背 Mod）"><svg class="ico"><use href="#i-layers"/></svg><span class="tab-label">卡背</span><i class="tab-dot" id="dotSleeve" hidden></i><b class="tab-n" data-n="sleeve" hidden></b></button>
       <div class="side-sec">其他</div>
-      <button class="tab" type="button" data-tab="home"><svg class="ico"><use href="#i-home"/></svg><span class="tab-label">主页插画</span><i class="tab-dot" id="dotHome" hidden></i><b class="tab-n" data-n="home" hidden></b></button>
-      <button class="tab" type="button" data-tab="stage"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">战场背景</span><i class="tab-dot" id="dotStage" hidden></i><b class="tab-n" data-n="stage" hidden></b></button>
-      <button class="tab" type="button" data-tab="mods"><svg class="ico"><use href="#i-puzzle"/></svg><span class="tab-label">第三方 Mod</span><i class="tab-dot" id="dotMods" hidden></i><b class="tab-n" data-n="mods" hidden></b></button>
-      <button class="tab tab-settings" type="button" data-tab="settings"><svg class="ico"><use href="#i-sliders"/></svg><span class="tab-label">设置</span></button>
+      <button class="tab" type="button" data-tab="home" title="主页的看板插画换成别的插画"><svg class="ico"><use href="#i-home"/></svg><span class="tab-label">主页插画</span><i class="tab-dot" id="dotHome" hidden></i><b class="tab-n" data-n="home" hidden></b></button>
+      <button class="tab" type="button" data-tab="stage" title="对战场地换成别的场景，或用自己的图片"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">战场背景</span><i class="tab-dot" id="dotStage" hidden></i><b class="tab-n" data-n="stage" hidden></b></button>
+      <button class="tab" type="button" data-tab="mods" title="导入别人做的主战者 Mod，套到你装备的皮肤上"><svg class="ico"><use href="#i-puzzle"/></svg><span class="tab-label">第三方 Mod</span><i class="tab-dot" id="dotMods" hidden></i><b class="tab-n" data-n="mods" hidden></b></button>
+      <button class="tab tab-settings" type="button" data-tab="settings" title="120 帧、配置方案、更新、外观、导出日志"><svg class="ico"><use href="#i-sliders"/></svg><span class="tab-label">设置</span></button>
     </nav>
     <button class="side-ver" id="sideVer" type="button" title="检查 GitHub 上有没有新版本"><span class="ver-dot"></span><span id="sideVerText">v—</span></button>
     <button class="side-ver side-patch" id="btnPatchFile" type="button" title="从文件安装更新包：选一个 Shadowverse-Toolbox-v…-patch-r….zip；也可以直接把它拖进工具窗口"><svg class="ico"><use href="#i-folder"/></svg><span class="side-patch-text">从文件安装更新包…</span></button>
@@ -291,7 +291,7 @@
 
         <div class="set-card set-profiles">
           <h3><svg class="ico"><use href="#i-save"/></svg>配置方案</h3>
-          <p class="set-desc">把现在的替换方案（主战者换皮、卡面异画、卡牌风格、卡面互换、主页插画）和设置（120 帧、自动重新扫描、主题）存成一份配置，以后一键切回。
+          <p class="set-desc">把现在的全部替换方案（各页里选的主战者、卡牌、卡背、主页插画、战场背景、乐园小人、第三方 Mod）和设置（120 帧、自动重新扫描、主题）存成一份配置，以后一键切回。
             载入配置只改方案，点「一键替换」后才写进游戏。</p>
           <div class="prof-new">
             <input id="profName" type="text" maxlength="40" placeholder="给这份配置起个名字，比如「国服常用」" autocomplete="off" spellcheck="false">
@@ -301,7 +301,7 @@
           <div class="prof-io">
             <button class="btn btn-ghost btn-sm" id="profImport" type="button">从文件导入配置…</button>
             <input type="file" id="profFile" accept=".json,.svconfig,application/json" hidden>
-            <span class="prof-hint">导出的配置文件可以发给别人，或者换电脑时导入。</span>
+            <span class="prof-hint">导出的配置文件可以发给别人，或者换电脑时导入（自己上传的卡面、战场图片不在文件里，导入后这几张会跳过）。</span>
           </div>
         </div>
 
@@ -678,7 +678,7 @@
   <div class="overlay" id="cardOverlay" hidden>
     <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="cardTitle">
       <h2 id="cardTitle">卡面换成动态异画</h2>
-      <p class="dialog-sub" data-intro="art" data-short="勾选的卡显示成它的动态异画（普通版、闪卡版都换），改好点「一键替换」生效。">勾选的卡，普通版和闪卡版都会显示成它的高级异画（带动画和专属登场特效）。只改你电脑上的显示，卡牌本身和对手看到的都不变。为了让人物动画显示出来，会改一处游戏代码，「全部还原」时一起恢复。勾选后可以用卡片下面的「入场立绘」按钮单独关掉这张卡打出时的异画专属登场演出。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="art" data-short="换成官方的动态异画（会动的卡面）：勾选的卡普通版、闪卡版都换，改好点「一键替换」生效。">勾选的卡，普通版和闪卡版都会显示成它的高级异画（带动画和专属登场特效）。只改你电脑上的显示，卡牌本身和对手看到的都不变。为了让人物动画显示出来，会改一处游戏代码，「全部还原」时一起恢复。勾选后可以用卡片下面的「入场立绘」按钮单独关掉这张卡打出时的异画专属登场演出。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="foil-panel" id="foilPanel">
         <label class="foil-main">
           <input type="checkbox" id="foilEnable">
@@ -710,7 +710,7 @@
   <div class="overlay" id="styleOverlay" hidden>
     <div class="dialog dialog-cards dialog-styles" role="dialog" aria-modal="true" aria-labelledby="styleTitle">
       <h2 id="styleTitle">换成其它卡牌风格</h2>
-      <p class="dialog-sub" data-intro="style" data-short="每张卡点一下想要的风格；暗金框在卡名下面逐张打开。改好点「一键替换」生效。">每张卡点一下想要的风格（不用拥有这个风格）。普通版、闪卡版都会换成它。只改你电脑上的显示，卡牌本身和对手看到的都不变。同一张卡也选了「卡面异画」时以异画为准。想要暗金框的卡，点卡名下面的「暗金框」按钮逐张打开（只有官方有暗金框版本的卡才有这个按钮，没打开的卡保持原版卡框）。标着「语音」的风格带专属语音，默认跟着换，可以在卡名下改回原版语音。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="style" data-short="换成官方出过的其它风格（联动版等）：每张卡点一下想要的风格；暗金框在卡名下面逐张打开。改好点「一键替换」生效。">每张卡点一下想要的风格（不用拥有这个风格）。普通版、闪卡版都会换成它。只改你电脑上的显示，卡牌本身和对手看到的都不变。同一张卡也选了「卡面异画」时以异画为准。想要暗金框的卡，点卡名下面的「暗金框」按钮逐张打开（只有官方有暗金框版本的卡才有这个按钮，没打开的卡保持原版卡框）。标着「语音」的风格带专属语音，默认跟着换，可以在卡名下改回原版语音。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="card-tools">
         <input id="styleSearch" type="text" placeholder="搜索卡名或风格名" spellcheck="false">
         <label class="style-only" title="关掉后，所有选了风格的卡都只换卡面和特效，语音保留这张卡原来的"><input type="checkbox" id="styleVoiceAll">风格语音也一起换</label>
@@ -860,7 +860,7 @@
   <div class="overlay" id="faceOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-face" role="dialog" aria-modal="true" aria-labelledby="faceTitle">
       <h2 id="faceTitle">卡面互换</h2>
-      <p class="dialog-sub" data-intro="face" data-short="先点要换卡面的卡，再点想显示成的那张，然后点「加入方案」。">先点要换卡面的卡，再点想显示成的那张。普通版、闪卡版都会换，进化后的卡面也跟着换；卡牌的效果、数值都不变，只改你电脑上的显示；勾「名字也换」时卡名也显示成来源卡的。随从要换成同样有进化卡面的卡（随从或部分护符），法术、护符可以换成任何卡。标着「异画」的卡有动态异画，选它当来源时可以连人物动画和异画的入场立绘一起换（会改一处游戏代码，「全部还原」时一起恢复）。同一张卡也选了「卡面异画」或「卡牌风格」时以那两个为准。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="face" data-short="借用游戏里另一张卡的卡面：先点要换卡面的卡，再点想显示成的那张，然后点「加入方案」。">先点要换卡面的卡，再点想显示成的那张。普通版、闪卡版都会换，进化后的卡面也跟着换；卡牌的效果、数值都不变，只改你电脑上的显示；勾「名字也换」时卡名也显示成来源卡的。随从要换成同样有进化卡面的卡（随从或部分护符），法术、护符可以换成任何卡。标着「异画」的卡有动态异画，选它当来源时可以连人物动画和异画的入场立绘一起换（会改一处游戏代码，「全部还原」时一起恢复）。同一张卡也选了「卡面异画」或「卡牌风格」时以那两个为准。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="faceSlotA" data-slot="a"><small>要换卡面的卡</small><b>点下面的卡</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
@@ -891,7 +891,7 @@
   <div class="overlay" id="customCardOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-customcard" role="dialog" aria-modal="true" aria-labelledby="customCardTitle">
       <h2 id="customCardTitle">自定义卡面</h2>
-      <p class="dialog-sub" data-intro="customcard" data-short="点一张卡，上传自己的图片当卡面；随从可以另外传进化后的图。">选择下面的任意卡牌，把自己的图片（JPG / PNG / WebP / BMP）直接画进它的高清原图、低配卡图和牌组横条里。随从支持分别为「进化前」与「进化后」传图；只传一张主图时，默认进化后也自动使用这张图。改动自动保存，点右边的「一键替换」写进游戏。</p>
+      <p class="dialog-sub" data-intro="customcard" data-short="用你自己的图片当卡面：点一张卡上传图片；随从可以另外传进化后的图。">选择下面的任意卡牌，把自己的图片（JPG / PNG / WebP / BMP）直接画进它的高清原图、低配卡图和牌组横条里。随从支持分别为「进化前」与「进化后」传图；只传一张主图时，默认进化后也自动使用这张图。改动自动保存，点右边的「一键替换」写进游戏。</p>
       <div class="cc-editor" id="ccEditor">
         <div class="cc-empty" id="ccEmpty">先在下方搜索并点击一张想要自定义卡面的卡牌</div>
         <div class="cc-panel" id="ccPanel" hidden>

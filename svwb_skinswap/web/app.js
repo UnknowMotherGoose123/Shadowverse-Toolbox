@@ -821,14 +821,15 @@ function renderRightPanel(st) {
   // 方案行的「名字 → 名字」（2026-12-11）：每边名字后面跟小号灰色编号，名字太长只省略名字，编号和箭头不被挤掉。
   // 换皮这组不管重不重名都带编号（这里最容易混，比如「芙莉莲 → 芙莉莲」）；一代那组只在二代皮肤重名时带
   const rpSide = (name, id) => `<span class="rp-nm"><span>${esc(name)}</span>${id != null ? `<small class="rp-id">#${esc(String(id))}</small>` : ''}</span>`;
-  const rpPair = (l, r) => `<b class="rp-pair">${l}<i>→</i>${r}</b>`;
+  // 放不下一行时箭头和右边的名字一起换到第二行（2026-12-14：以前挤在一行，1400 宽窗口里四个字的名字都只剩「拉…」）
+  const rpPair = (l, r) => `<b class="rp-pair">${l}<span class="rp-r"><i>→</i>${r}</span></b>`;
   // 主战者换皮：在换皮页完整列出，其它页收成一行
   const skinRows = st.plan.map((x) => {
     const A = S.byId.get(x.target), B = S.byId.get(x.source);
     const ok = skinOk(x);
     if (!ok) wait++;                                   // 每组算一次；收起的那一行（skinLine）不再另算
     const ps = partsSummary(x.parts) || '全部部位';
-    const evBit = evoOk ? ` · <label class="mini-switch" title="打开：用一代的进化动画，随从进化时放大的卡牌放到左上角（不挡主战者的脸）；关掉：用二代的进化动画，卡牌照原样放在中间。改完点「一键替换」生效"><input type="checkbox" data-ev-s="${x.target}"${evOn.has(x.target) ? ' checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span>一代进化动画</label>` : '';
+    const evBit = evoOk ? ` · <label class="mini-switch" title="打开：用一代的进化动画，随从进化时放大的卡牌放到左上角（不挡主战者的脸）；关掉：用二代的进化动画，卡牌照原样放在中间。改完点「一键替换」生效"><input type="checkbox" data-ev-s="${x.target}"${evOn.has(x.target) ? ' checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span>进化卡牌放左上角</label>` : '';
     const cur = tab === 'skin' && S.a === x.target && S.b === x.source;
     return `<div class="rp-item${cur ? ' cur' : ''}" data-skin="${x.target}" data-s="${x.source}" tabindex="0" title="点一下：在上面打开这一组">
       <span class="rp-avs"><img src="${imgSrc('icon', x.target)}" alt="" onerror="this.style.visibility='hidden'"><img src="${imgSrc('icon', x.source)}" alt="" onerror="this.style.visibility='hidden'"></span>
@@ -1134,7 +1135,7 @@ function renderPlan() {
     const A = S.byId.get(x.target), B = S.byId.get(x.source);
     const ok = applied.has(sig(x)) && (!evoOk || evOn.has(x.target) === evDone.has(x.target));
     const ps = partsSummary(x.parts);
-    const evBit = evoOk ? `<div class="plan-evo"><label class="mini-switch" title="打开：用一代的进化动画，随从进化时放大的卡牌放到左上角（不挡主战者的脸）；关掉：用二代的进化动画，卡牌照原样放在中间。改完点「一键替换」生效"><input type="checkbox" data-ev-s="${x.target}"${evOn.has(x.target) ? ' checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span>一代进化动画</label></div>` : '';
+    const evBit = evoOk ? `<div class="plan-evo"><label class="mini-switch" title="打开：用一代的进化动画，随从进化时放大的卡牌放到左上角（不挡主战者的脸）；关掉：用二代的进化动画，卡牌照原样放在中间。改完点「一键替换」生效"><input type="checkbox" data-ev-s="${x.target}"${evOn.has(x.target) ? ' checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span>进化卡牌放左上角</label></div>` : '';
     return `<div class="plan-row" data-t="${x.target}" data-s="${x.source}" tabindex="0" title="点击在右边查看这一组">
       <img class="av a" src="${imgSrc('icon', x.target)}" alt="" onerror="this.style.visibility='hidden'">
       <span class="nm">${esc(A ? A.name : x.target)}<small>#${x.target}</small></span>
@@ -2116,6 +2117,25 @@ function introSave(key, open) {
   if (open) m[key] = 1; else delete m[key];
   try { localStorage.setItem(INTRO_STORE, JSON.stringify(m)); } catch (e) { /* 忽略 */ }
 }
+/* 2026-12-14：新用户第一次进某一页时说明是展开的（收成一行时新人不知道这页是干什么的），
+   进过一次就记下（svwb.introSeen），下次打开工具起按原来的规则收起。老用户（已经用过工具）直接当全都看过，不突然全展开 */
+const INTRO_SEEN = 'svwb.introSeen';
+function introSeenMap() {
+  try {
+    const raw = localStorage.getItem(INTRO_SEEN);
+    if (raw) return JSON.parse(raw) || {};
+    if (localStorage.getItem('svwb.tab') || localStorage.getItem(INTRO_STORE)) return { all: 1 };
+  } catch (e) { /* 忽略 */ }
+  return {};
+}
+function introMarkSeen(paneEl) {
+  if (!paneEl) return;
+  const m = introSeenMap();
+  if (m.all) return;
+  let changed = false;
+  paneEl.querySelectorAll('[data-intro]').forEach((el) => { if (!m[el.dataset.intro]) { m[el.dataset.intro] = 1; changed = true; } });
+  if (changed) { try { localStorage.setItem(INTRO_SEEN, JSON.stringify(m)); } catch (e) { /* 忽略 */ } }
+}
 function setIntroOpen(el, open) {
   el.classList.toggle('open', open);
   const btn = el.querySelector('.intro-tog');
@@ -2124,6 +2144,9 @@ function setIntroOpen(el, open) {
 }
 function initIntros() {
   const m = introOpenMap();
+  const seen = introSeenMap();
+  // 新老用户只在这里判断一次就记下来（之后 svwb.tab 有了也不会把新用户误当老用户）
+  try { if (!localStorage.getItem(INTRO_SEEN)) localStorage.setItem(INTRO_SEEN, JSON.stringify(seen)); } catch (e) { /* 忽略 */ }
   document.querySelectorAll('[data-intro]').forEach((el) => {
     // 原来的整段说明原样搬进 .intro-full（里面的 <b> 等都保留），另加一行 .intro-short 和切换按钮
     const full = document.createElement('span');
@@ -2138,7 +2161,7 @@ function initIntros() {
     btn.className = 'intro-tog';
     el.append(short, full, btn);
     el.classList.add('intro');
-    setIntroOpen(el, !!m[el.dataset.intro]);
+    setIntroOpen(el, !!m[el.dataset.intro] || !(seen.all || seen[el.dataset.intro]));
     const toggle = (open) => { setIntroOpen(el, open); introSave(el.dataset.intro, open); };
     btn.addEventListener('click', () => toggle(!el.classList.contains('open')));
     short.addEventListener('click', () => toggle(true));
@@ -2231,6 +2254,7 @@ function setTab(t) {
     else if (t === 'mods') openMods();
     else if (t === 'classic') openClassic();
   }
+  introMarkSeen(document.getElementById(`pane-${t}`));
   if (t !== 'plan') { try { localStorage.setItem('svwb.tab', t === 'morph' ? 'avatar' : t); } catch (e) { /* 忽略 */ } }
   if (S.state) renderRightPanel(S.state);
 }
@@ -2702,6 +2726,9 @@ function renderClassicBar(st) {
   else sum.innerHTML = `<span class="on">已选 ${sel.length} 个</span> · 点「一键替换」生效`;
   $('#btnClassic').disabled = !st.game.ok || !!st.task;
   $('#dotClassic').hidden = pairKey(sel) === pairKey(done) && classicAdjSame(st);    // 位置调整改了也标红点（2026-12-08）
+  // 没导入数据包时菜单里这一项变暗、标「需数据包」：新用户点进去只有一段说明，先知道要什么再点（2026-12-14）
+  const ct = document.querySelector('.tab[data-tab="classic"]');
+  if (ct) ct.classList.toggle('tab-nopack', !pk && !sel.length && !done.length);
   if (S.tab === 'classic' && S.classicPackSeen !== JSON.stringify(pk)) openClassic();
 }
 
@@ -3736,6 +3763,10 @@ function renderModsPane() {
     return `<span class="home-pair">${esc(wbName(p.target))} ← ${esc(md ? md.name : p.modId)}<button type="button" data-md-del="${i}" title="移除">×</button></span>`;
   }).join('');
 
+  // 还没导入主战者 Mod（卡背 Mod 不算）时只留导入区：以前下面先列出一百多个主战者，空的 Mod 列表反而不显眼（2026-12-14）
+  const noLeaderMod = !mods.some((m) => m.kind !== 'sleeve') && !plan.length;
+  const dlg = $('#modsTitle') && $('#modsTitle').closest('.dialog');
+  if (dlg) dlg.classList.toggle('mods-none', noLeaderMod);
   $('#modLibCount').textContent = `${mods.length} 个`;
   $('#modLib').innerHTML = mods.length ? mods.map((m) => {
     const tags = Object.entries(m.cats || {}).map(([k, v]) => `<span class="mod-tag">${esc(MOD_CAT_ZH[k] || (k === 'sleeve' ? '卡背' : k))} ${v}</span>`).join('');
@@ -3753,7 +3784,7 @@ function renderModsPane() {
         <button type="button" class="btn btn-sm btn-danger-ghost" data-mod-rm="${esc(m.id)}">删除</button>
       </div>
     </div>`;
-  }).join('') : '<div class="pick-empty">还没有导入第三方 Mod，点上方「扫描 Mod 文件夹…」或「扫描压缩包…」添加。</div>';
+  }).join('') : '<div class="pick-empty">还没有导入第三方 Mod。点上方「扫描 Mod 文件夹…」或「扫描压缩包…」添加，导入后会出现选主战者的列表。</div>';
 
   const q = $('#modTargetSearch').value.trim().toLowerCase();
   const usedTargets = new Set(plan.map((p) => p.target));
@@ -4214,7 +4245,7 @@ function renderDetected() {
     const isCur = d.dir.toLowerCase() === cur;
     return `<button type="button" class="detected-item${isCur ? ' current' : ''}" data-dir="${esc(d.dir)}">
       <svg class="ico"><use href="#i-folder"/></svg>
-      <span class="p">${esc(d.dir)}<span class="s" style="display:block">自动检测到</span></span>
+      <span class="p">${esc(d.dir)}<span class="s" style="display:block">${d.kind === 'cn' ? '国服 · ' : d.kind === 'intl' ? '国际服 · ' : ''}自动检测到</span></span>
       <span class="go">${isCur ? '当前使用' : '使用这个'}</span></button>`;
   }).join('');
 }

@@ -559,6 +559,13 @@ img { user-select: none; -webkit-user-drag: none; }
 
 /* ============================== 提示 ============================== */
 .toasts { position: fixed; top: 76px; right: 20px; z-index: 60; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+/* 电脑上提示框放左下角（菜单右边）：以前在右上角，正好盖住右侧「替换方案」的标题和刚加进去的那一组（2026-12-14） */
+@media (min-width: 721px) {
+  .toasts { top: auto; bottom: 20px; right: auto; left: 204px; }
+}
+@media (min-width: 721px) and (max-width: 1180px) {
+  .toasts { left: 84px; }
+}
 .toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; width: 360px; padding: 12px 14px; border-radius: var(--r); border: 1px solid var(--line2); background: rgba(var(--bg-rgb), .97); box-shadow: var(--shadow); font-size: 13px; animation: toastin .25s var(--ease); }
 .toast.out { animation: toastout .2s var(--ease) forwards; }
 @keyframes toastin { from { transform: translateX(16px); opacity: 0; } }
@@ -1163,6 +1170,7 @@ img { user-select: none; -webkit-user-drag: none; }
 
 /* ------------------------------------------------------------------ 第三方 Mod */
 .mod-import-bar { flex-wrap: wrap; gap: 10px; }
+#modImportInfo { flex: 1 1 220px; min-width: 0; }   /* 手机上按钮换到下一行，说明文字不被挤成一窄条（2026-12-14） */
 .mod-split { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 12px; min-height: 0; flex: 1; }
 @media (max-width: 900px) { .mod-split { grid-template-columns: 1fr; } }
 .mod-col { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--line); border-radius: var(--r); background: rgba(var(--bg-rgb), .25); padding: 10px; gap: 8px; }
@@ -1771,10 +1779,12 @@ img { user-select: none; -webkit-user-drag: none; }
   .skin .dup-badge { display: block; position: absolute; left: 6px; bottom: 39px; z-index: 3; padding: 0 5px; border-radius: 5px; font-size: 10.5px; font-family: var(--num); line-height: 16px; color: rgba(255, 255, 255, .85); background: rgba(0, 0, 0, .62); pointer-events: none; }
 }
 /* 右栏方案行「名字 #编号 → 名字 #编号」：两边各自省略名字，箭头和编号不被挤掉 */
-.rp-txt b.rp-pair { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
-.rp-pair > i { flex: none; font-style: normal; }
-.rp-pair .rp-nm { display: flex; align-items: baseline; gap: 3px; min-width: 0; }
-.rp-pair .rp-nm > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-txt b.rp-pair { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 5px; min-width: 0; white-space: normal; }
+.rp-pair .rp-r { display: flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; }
+.rp-pair .rp-r > i { flex: none; font-style: normal; }
+.rp-pair > .rp-nm { max-width: 100%; }
+.rp-pair .rp-nm { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 3px; min-width: 0; }
+.rp-pair .rp-nm > span { min-width: 0; overflow-wrap: anywhere; }   /* 特别长的名字自己也换行，不再省略（2026-12-14） */
 .rp-txt .rp-pair .rp-id { display: inline; flex: none; font-size: 11px; font-weight: 500; line-height: inherit; font-family: var(--num); color: var(--text3); }
 
 /* ============================== 笔记本矮屏让内容多露一些（2026-12-11） ==============================
@@ -1834,3 +1844,12 @@ img { user-select: none; -webkit-user-drag: none; }
   .banner-x { width: 36px; height: 36px; }
 }
 :root[data-theme="light"] .ban-chip { color: #8a5300; }
+
+/* 没导入一代数据包：左侧菜单「一代主战者」变暗，后面标「需数据包」（2026-12-14） */
+.tab.tab-nopack:not(.on) { opacity: .6; }
+.tab.tab-nopack .tab-label::after { content: "需数据包"; margin-left: 6px; padding: 1px 5px; border-radius: 6px; font-size: 10.5px; font-weight: 500; vertical-align: 1px; background: rgba(var(--fg-rgb), .08); color: var(--text3); }
+
+/* 第三方 Mod 页：还没导入主战者 Mod 时只留导入区和空列表（2026-12-14） */
+.dialog-mods.mods-none .home-pick, .dialog-mods.mods-none .mod-split > .mod-col + .mod-col, .dialog-mods.mods-none #modClearPlan { display: none; }
+.dialog-mods.mods-none .mod-split { grid-template-columns: 1fr; flex: none; }
+.dialog-mods.mods-none .mod-lib { min-height: 0; flex: none; }
