@@ -2870,6 +2870,8 @@ const ADJ_ROWS = [
 ];
 function adjVal(v) { return { x: +(v && v.x) || 0, y: +(v && v.y) || 0, s: v && v.s != null && isFinite(+v.s) ? +v.s : 1 }; }
 function adjIsDef(v) { return Math.abs(v.x) < 5e-4 && Math.abs(v.y) < 5e-4 && Math.abs(v.s - 1) < 5e-4; }
+// 数字框显示：一般两位小数；手填了三位小数的照实显示（保存的就是三位），框里的字永远等于真正保存、出图用的值
+function adjFmt(n) { return Math.abs(n * 100 - Math.round(n * 100)) < 1e-6 ? n.toFixed(2) : n.toFixed(3); }
 function adjSaved(cid) { return (((S.state || {}).classic || {}).adjust || {})[cid] || {}; }
 function adjApplied(cid) { return (((S.state || {}).classic || {}).adjustApplied || {})[cid] || {}; }
 function classicAdjSame(st) {
@@ -2954,18 +2956,29 @@ function renderClassicAdjPanel(rebuild) {
   if (!rebuild && $('#classicAdjCards').dataset.cid === cid) return;
   const noBase = !(L.imgs || []).includes('base');
   $('#classicAdjCards').dataset.cid = cid;
+  const geom = adjGeomOf(cid);
+  const stage = (pv, cap) => {
+    const g = (geom && geom[pv]) || ADJ_PV_SIZE[pv];
+    return `<figure class="adj-pv" data-pv="${pv}">${cap ? `<figcaption>${cap}</figcaption>` : ''}
+      <div class="adj-stage" style="--ar:${g.w / g.h}" title="按住拖动改位置，滚轮（手机双指捏合）改大小">
+        <img alt="预览" draggable="false"><i class="adj-gl adj-gl-v"></i><i class="adj-gl adj-gl-h"></i><i class="adj-hc"></i></div></figure>`;
+  };
   $('#classicAdjCards').innerHTML = ADJ_KINDS.map((K) => {
     const v = S.classicAdjVal[K.k];
+    const pvs = noBase ? '<div class="adj-pv"><div class="adj-empty">这位没有全身立绘，无法预览（调整照样生效）</div></div>'
+      : K.k === 'vs' ? `<div class="adj-pvs two">${stage('vs', '高画质（骨骼动画）')}${stage('vslow', '低画质（静态图）')}</div>`
+        : `<div class="adj-pvs">${stage(K.k, '')}</div>`;
     return `<div class="adj-card" data-kind="${K.k}">
       <div class="adj-title">${K.name}<small>${K.sub}</small></div>
-      <div class="adj-pv">${noBase ? '<div class="adj-empty">这位没有全身立绘，无法预览（调整照样生效）</div>' : '<img alt="预览">'}</div>
+      ${pvs}
       ${ADJ_ROWS.map((R) => `<div class="adj-row" title="${esc(R.tip)}"><span>${R.label}</span>
         <input type="range" data-f="${R.f}" min="${R.min}" max="${R.max}" step="0.01" value="${v[R.f]}">
-        <input type="number" data-f="${R.f}" min="${R.nmin}" max="${R.nmax}" step="0.01" value="${v[R.f].toFixed(2)}"></div>`).join('')}
-      <div class="adj-acts"><span class="adj-hint"></span><button type="button" class="btn btn-ghost btn-sm" data-adj-reset>恢复默认</button></div>
+        <input type="number" data-f="${R.f}" min="${R.nmin}" max="${R.nmax}" step="0.01" value="${adjFmt(v[R.f])}"></div>`).join('')}
+      <div class="adj-acts"><span class="adj-hint"></span><button type="button" class="btn btn-ghost btn-sm" data-adj-reset title="回到自动摆放（不调整）">重置</button></div>
     </div>`;
   }).join('');
   ADJ_KINDS.forEach((K) => { classicAdjSync(K.k); classicAdjPreview(K.k, 0); });
+  if (!geom && !noBase) adjLoadGeom(cid);
 }
 
 function classicAdjSync(kind) {
@@ -2975,29 +2988,191 @@ function classicAdjSync(kind) {
   const v = S.classicAdjVal[kind];
   card.querySelectorAll('input[data-f]').forEach((el) => {
     if (document.activeElement === el && el.type === 'number') return;
-    el.value = el.type === 'number' ? v[el.dataset.f].toFixed(2) : v[el.dataset.f];
+    el.value = el.type === 'number' ? adjFmt(v[el.dataset.f]) : v[el.dataset.f];
   });
-  card.querySelector('.adj-hint').textContent = adjIsDef(v) ? '自动摆放' : '已调整';
+  card.querySelector('.adj-hint').textContent = (adjIsDef(v) ? '自动摆放' : '已调整') + ' · 在图上拖动移位置，滚轮 / 双指捏合改大小';
+  ADJ_PVS[kind].forEach((pv) => adjLive(pv));
 }
 
-function classicAdjPreview(kind, delay = 140) {
+/* ---- 在预览图上拖动 / 缩放（2026-12-14 用户要「按住拖动改位置、滚轮和双指缩放」）
+   像素 ↔ 调整值：后端 /api/classic/adjust_geom 给出每张预览图的像素大小 w×h、一个头高 = unit 像素、不调整时头部中心
+   head=[u,v]（classic.preview_geom / vslow_geom，和出图同一套算式）。拖动 Δ 屏幕像素 → Δ 图像素 = Δ × w / 显示宽度，
+   x += Δu / unit，y −= Δv / unit（图里 y 向下、调整值 y 向上为正）。缩放只改 s，中心固定在头部中心（place_params 的原点；
+   调过 x/y 时中心是 head + (x, −y)·unit），所以拖动和缩放互不影响。拖出来的值取两位小数，和数字框显示的一模一样，
+   直接填同样的数字出来的图完全相同。 */
+const ADJ_PVS = { class: ['class'], vs: ['vs', 'vslow'] };
+const ADJ_PV_SIZE = { class: { w: 360, h: 360 }, vs: { w: 456, h: 416 }, vslow: { w: 1024, h: 1024 } };   // 几何信息没到之前的占位
+const ADJ_LIM = { x: [-3, 3], y: [-3, 3], s: [0.3, 3] };          // 和 classic.ADJ_LIMITS 一致
+function adjKindOf(pv) { return pv === 'vslow' ? 'vs' : pv; }
+function adjFig(pv) { return document.querySelector(`#classicAdjCards .adj-pv[data-pv="${pv}"]`); }
+function adjClamp(f, v) { return Math.min(ADJ_LIM[f][1], Math.max(ADJ_LIM[f][0], v)); }
+function adjQ(f, v) { return Math.round(adjClamp(f, v) * 100) / 100; }        // 取两位小数（= 数字框显示的值）
+function adjGeomOf(cid) { const g = (S.classicAdjGeom || {})[cid]; return g && g.made === adjMade() ? g.geom : null; }
+function adjMade() { return (((S.state || {}).classic || {}).pack || {}).made || ''; }
+
+async function adjLoadGeom(cid) {
+  try {
+    const g = await api(`/api/classic/adjust_geom?id=${encodeURIComponent(cid)}`);
+    S.classicAdjGeom = S.classicAdjGeom || {};
+    S.classicAdjGeom[cid] = { made: adjMade(), geom: g };
+  } catch (e) { return; }                   // 拿不到就只能用数字框（不影响保存）
+  if (S.classicAdjId !== cid) return;
+  for (const pv of ['class', 'vs', 'vslow']) {
+    const fig = adjFig(pv), g = adjGeomOf(cid)[pv];
+    if (fig && g) fig.querySelector('.adj-stage').style.setProperty('--ar', g.w / g.h);
+    adjLive(pv);
+  }
+}
+
+function adjPvUrl(pv, cid, v) {
+  const q = `id=${cid}&x=${v.x.toFixed(3)}&y=${v.y.toFixed(3)}&s=${v.s.toFixed(3)}&p=${encodeURIComponent(adjMade())}`;
+  return pv === 'vslow' ? `/api/classic/preview_low?${q}&size=480` : `/api/classic/preview?${q}&kind=${pv}`;
+}
+
+function adjPvLoad(pv) {
+  // 一张图同时只请求一张：上一张回来了再按最新的值请求（拖动时不会堆一串请求），先在后台加载好再换上，不闪
+  S.adjPvSt = S.adjPvSt || {};
+  const st = S.adjPvSt[pv] || (S.adjPvSt[pv] = {});
+  const fig = adjFig(pv);
+  const img = fig && fig.querySelector('img');
+  const cid = S.classicAdjId;
+  if (!img || !cid || !S.classicAdjVal) return;
+  const v = { ...S.classicAdjVal[adjKindOf(pv)] };
+  const url = adjPvUrl(pv, cid, v);
+  if (img.dataset.url === url || st.busy || st.failed === url) { if (img.dataset.url === url) fig.classList.remove('loading'); return; }
+  st.busy = true;
+  fig.classList.add('loading');
+  const pre = new Image();
+  const done = () => { st.busy = false; adjPvLoad(pv); };       // 期间换了主战者也照样接着出新面板的图
+  pre.onload = () => {
+    if (adjFig(pv) === fig) {
+      img.src = url;
+      img.dataset.url = url;
+      img.dataset.v = JSON.stringify(v);       // 这张图是按哪组值画的（拖动中的即时预览按它换算）
+      adjLive(pv);
+    }
+    done();
+  };
+  pre.onerror = () => {
+    st.failed = url;
+    if (adjFig(pv) === fig && !img.dataset.url) fig.querySelector('.adj-stage').classList.add('failed');
+    done();
+  };
+  pre.src = url;
+}
+
+function adjLive(pv) {
+  // 即时预览：新图还没回来时，把手上这张图按「它的值 → 当前值」的差做 CSS 变换（缩放以头部中心为原点），拖动跟手；
+  // 中心线、头部中心标记也在这里摆
+  const fig = adjFig(pv);
+  const g = adjGeomOf(S.classicAdjId);
+  if (!fig || !S.classicAdjVal) return;
+  const img = fig.querySelector('img'), st = fig.querySelector('.adj-stage');
+  const v = S.classicAdjVal[adjKindOf(pv)];
+  const G = g && g[pv];
+  if (!G) { img.style.transform = ''; return; }
+  const W = st.clientWidth || 1, k = W / G.w;              // 显示像素 / 图像素
+  const hx = G.head[0] + v.x * G.unit, hy = G.head[1] - v.y * G.unit;   // 当前头部中心（图像素）
+  const hc = fig.querySelector('.adj-hc');
+  hc.style.left = `${(hx / G.w) * 100}%`;
+  hc.style.top = `${(hy / G.h) * 100}%`;
+  fig.querySelector('.adj-gl-v').style.left = `${((G.mid != null ? G.mid : G.w / 2) / G.w) * 100}%`;
+  let v0 = null;
+  try { v0 = img.dataset.v ? JSON.parse(img.dataset.v) : null; } catch (e) { v0 = null; }
+  if (!v0 || (v0.x === v.x && v0.y === v.y && v0.s === v.s)) { img.style.transform = ''; return; }
+  const ox = G.head[0] + v0.x * G.unit, oy = G.head[1] - v0.y * G.unit;
+  img.style.transformOrigin = `${ox * k}px ${oy * k}px`;
+  img.style.transform = `translate(${(v.x - v0.x) * G.unit * k}px, ${-(v.y - v0.y) * G.unit * k}px) scale(${v.s / v0.s})`;
+}
+
+function classicAdjPreview(kind, delay = 0) {
+  // 高画质预览随拖随出（一次一张）；低画质那张生成要 0.4 秒左右，停下 300ms 再出，拖动时先用 CSS 即时预览顶着
   S.classicAdjPv = S.classicAdjPv || {};
-  clearTimeout(S.classicAdjPv[kind]);
-  S.classicAdjPv[kind] = setTimeout(() => {
-    const cid = S.classicAdjId;
-    const card = document.querySelector(`#classicAdjCards .adj-card[data-kind="${kind}"]`);
-    const img = card && card.querySelector('.adj-pv img');
-    if (!img || !cid) return;
-    const v = S.classicAdjVal[kind];
-    const made = encodeURIComponent((((S.state || {}).classic || {}).pack || {}).made || '');
-    const url = `/api/classic/preview?id=${cid}&kind=${kind}&x=${v.x.toFixed(3)}&y=${v.y.toFixed(3)}&s=${v.s.toFixed(3)}&p=${made}`;
-    if (img.getAttribute('src') === url) return;
-    const box = img.parentNode;
-    box.classList.add('loading');
-    img.onload = () => box.classList.remove('loading');
-    img.onerror = () => { box.classList.remove('loading'); box.innerHTML = '<div class="adj-empty">预览生成失败（调整照样生效）</div>'; };
-    img.src = url;
-  }, delay);
+  ADJ_PVS[kind].forEach((pv) => {
+    adjLive(pv);
+    clearTimeout(S.classicAdjPv[pv]);
+    const d = pv === 'vslow' ? Math.max(delay, 300) : delay;
+    if (d) S.classicAdjPv[pv] = setTimeout(() => adjPvLoad(pv), d); else adjPvLoad(pv);
+  });
+}
+
+function adjSet(kind, nv, save) {
+  const cur = S.classicAdjVal[kind];
+  const v = { x: adjQ('x', nv.x), y: adjQ('y', nv.y), s: adjQ('s', nv.s) };
+  if (v.x === cur.x && v.y === cur.y && v.s === cur.s) return;
+  S.classicAdjVal[kind] = v;
+  if (save) classicAdjChanged(kind);
+  else { classicAdjSync(kind); classicAdjPreview(kind); }
+}
+
+function adjBindStage(root) {
+  // 预览图上的指针（鼠标 / 触摸 / 笔统一用 Pointer Events）：一根手指 = 拖动，两根 = 捏合缩放 + 平移；松手后才保存
+  const drag = { pts: new Map(), base: null };
+  const info = (e) => {
+    const st = e.target.closest && e.target.closest('.adj-stage');
+    const fig = st && st.closest('.adj-pv');
+    const g = fig && adjGeomOf(S.classicAdjId);
+    return g && g[fig.dataset.pv] ? { st, pv: fig.dataset.pv, kind: adjKindOf(fig.dataset.pv), G: g[fig.dataset.pv] } : null;
+  };
+  const rebase = () => {
+    // 手指数变了（加了 / 抬起一根）就以当前值、当前位置重新起算，不会跳
+    const ps = [...drag.pts.values()];
+    if (!drag.ctx || !ps.length) { drag.base = null; return; }
+    const mx = ps.reduce((a, p) => a + p.x, 0) / ps.length, my = ps.reduce((a, p) => a + p.y, 0) / ps.length;
+    const d = ps.length > 1 ? Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y) : 0;
+    drag.base = { mx, my, d, v: { ...S.classicAdjVal[drag.ctx.kind] } };
+  };
+  root.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const c = info(e);
+    if (!c || (drag.ctx && drag.ctx.st !== c.st)) return;
+    e.preventDefault();
+    try { c.st.setPointerCapture(e.pointerId); } catch (_) { /* 有的浏览器不支持也照样能拖 */ }
+    drag.ctx = c;
+    drag.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    c.st.closest('.adj-pv').classList.add('dragging');
+    rebase();
+  });
+  root.addEventListener('pointermove', (e) => {
+    if (!drag.ctx || !drag.pts.has(e.pointerId) || !drag.base) return;
+    drag.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const { st, kind, G } = drag.ctx, b = drag.base;
+    const k = G.w / (st.clientWidth || 1);                  // 屏幕像素 → 图像素
+    const ps = [...drag.pts.values()];
+    const mx = ps.reduce((a, p) => a + p.x, 0) / ps.length, my = ps.reduce((a, p) => a + p.y, 0) / ps.length;
+    let s = b.v.s;
+    if (ps.length > 1 && b.d > 4) s = b.v.s * Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y) / b.d;
+    adjSet(kind, { x: b.v.x + (mx - b.mx) * k / G.unit, y: b.v.y - (my - b.my) * k / G.unit, s }, false);
+  });
+  const up = (e) => {
+    if (!drag.pts.has(e.pointerId)) return;
+    drag.pts.delete(e.pointerId);
+    if (drag.pts.size) { rebase(); return; }
+    const c = drag.ctx;
+    drag.ctx = null;
+    drag.base = null;
+    c.st.closest('.adj-pv').classList.remove('dragging');
+    const sv = adjSaved(S.classicAdjId)[c.kind];
+    if (JSON.stringify(adjVal(sv)) !== JSON.stringify(S.classicAdjVal[c.kind]) || S.classicAdjPending) classicAdjChanged(c.kind);   // 松手才保存（防抖）
+  };
+  root.addEventListener('pointerup', up);
+  root.addEventListener('pointercancel', up);
+  root.addEventListener('wheel', (e) => {
+    const c = info(e);
+    if (!c) return;
+    e.preventDefault();
+    // 滚轮：每格约 ±10%；触控板的细小滚动累计在未取整的值上，不会被两位小数吃掉
+    const dy = e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 400 : 1);
+    const w = S.adjWheel && S.adjWheel.kind === c.kind && Date.now() - S.adjWheel.t < 800 ? S.adjWheel : { kind: c.kind, s: S.classicAdjVal[c.kind].s };
+    w.s = adjClamp('s', w.s * Math.exp(-dy * 0.001));
+    w.t = Date.now();
+    S.adjWheel = w;
+    const fig = c.st.closest('.adj-pv');
+    fig.classList.add('dragging');
+    clearTimeout(S.adjWheelT);
+    S.adjWheelT = setTimeout(() => fig.classList.remove('dragging'), 700);
+    adjSet(c.kind, { ...S.classicAdjVal[c.kind], s: w.s }, true);
+  }, { passive: false });
 }
 
 function classicAdjChanged(kind) {
@@ -4771,6 +4946,14 @@ function bind() {
     S.classicAdjVal[kind][f] = Math.round(x * 1000) / 1000;
     classicAdjChanged(kind);
   });
+  $('#classicAdjCards').addEventListener('change', (e) => {
+    // 数字框填完（回车 / 离开）：超出范围的已经夹到边界，这里把框里的字也改成夹过的值；没填数字的恢复成当前值
+    const el = e.target.closest('input[type="number"][data-f]');
+    const card = el && el.closest('.adj-card');
+    if (!card || !S.classicAdjVal) return;
+    el.value = adjFmt(S.classicAdjVal[card.dataset.kind][el.dataset.f]);
+  });
+  adjBindStage($('#classicAdjCards'));          // 预览图上拖动 / 滚轮 / 双指缩放（2026-12-14）
   $('#classicAdjCards').addEventListener('click', (e) => {
     const b = e.target.closest('[data-adj-reset]');
     const card = b && b.closest('.adj-card');

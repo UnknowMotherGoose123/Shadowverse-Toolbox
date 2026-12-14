@@ -1379,14 +1379,28 @@ img { user-select: none; -webkit-user-drag: none; }
 .classic-adj-head .cav { width: 40px; height: 40px; border-radius: 8px; object-fit: cover; background: rgba(0, 0, 0, .25); flex: none; }
 .classic-adj-head b { display: block; font-size: 15px; }
 .classic-adj-head small { display: block; color: var(--text2); font-size: 12.5px; margin-top: 2px; }
-.classic-adj-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.classic-adj-cards { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 12px; }   /* 入场立绘那张有高/低画质两张图，宽一点 */
 .adj-card { border: 1px solid var(--line2); border-radius: 10px; padding: 10px; background: rgba(var(--fg-rgb), .02); min-width: 0; }
 .adj-card .adj-title { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; font-weight: 600; font-size: 13.5px; }
 .adj-card .adj-title small { color: var(--text2); font-weight: 400; font-size: 12px; }
-.adj-pv { position: relative; display: flex; justify-content: center; align-items: center; background: #34363e; border-radius: 8px; overflow: hidden; }
-.adj-pv img { display: block; width: 100%; height: auto; max-height: 340px; object-fit: contain; }
-.adj-pv.loading img { opacity: .6; }
+.adj-pvs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.adj-pvs.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.adj-pv { position: relative; display: flex; flex-direction: column; justify-content: center; align-items: center; margin: 0; background: #34363e; border-radius: 8px; overflow: hidden; }
+.adj-pv figcaption { align-self: stretch; padding: 3px 8px; font-size: 12px; color: var(--text2); background: rgba(0, 0, 0, .25); }
+/* 预览图上直接拖动 / 缩放（2026-12-14）：舞台按图的宽高比撑开，图铺满舞台，指针像素 = 图像素 × 舞台宽 / 图宽 */
+.adj-stage { position: relative; width: 100%; max-width: calc(340px * var(--ar, 1)); aspect-ratio: var(--ar, 1); overflow: hidden;
+  cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.adj-pv.dragging .adj-stage { cursor: grabbing; }
+.adj-stage img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; will-change: transform; }
+.adj-stage.failed::after { content: '预览生成失败（调整照样生效）'; position: absolute; inset: 0; display: grid; place-items: center; color: var(--text2); font-size: 13px; }
+.adj-pv.loading img { opacity: .85; }
 .adj-pv .adj-empty { padding: 40px 10px; color: var(--text2); font-size: 13px; }
+/* 拖动时显示的参考线：竖线 = 画面中心（入场立绘是屏幕中线），横线 = 画面水平中线，小十字 = 当前头部中心（缩放的中心） */
+.adj-gl, .adj-hc { position: absolute; pointer-events: none; opacity: 0; transition: opacity .15s; }
+.adj-gl-v { top: 0; bottom: 0; left: 50%; width: 0; border-left: 1px dashed rgba(120, 220, 255, .9); }
+.adj-gl-h { left: 0; right: 0; top: 50%; height: 0; border-top: 1px dashed rgba(120, 220, 255, .9); }
+.adj-hc { width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #78dcff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, .5); }
+.adj-pv.dragging .adj-gl, .adj-pv.dragging .adj-hc { opacity: 1; }
 .adj-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) 64px; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--text2); }
 .adj-row input[type="range"] { width: 100%; accent-color: var(--violet); }
 .adj-row input[type="number"] { width: 64px; height: 28px; padding: 0 4px; border-radius: 6px; border: 1px solid var(--line2); background: var(--bg2); color: var(--text); font-size: 12.5px; text-align: right; }
@@ -1395,7 +1409,7 @@ img { user-select: none; -webkit-user-drag: none; }
 #classicAdjGrid .home-tile.is-b { border-color: var(--violet); box-shadow: 0 0 0 1px var(--violet); }
 @media (max-width: 720px) {
   .classic-adj-cards { grid-template-columns: 1fr; }
-  .adj-pv img { max-height: 300px; }
+  .adj-stage { max-width: calc(300px * var(--ar, 1)); }
   .adj-row { grid-template-columns: 34px minmax(0, 1fr) 58px; }
   .adj-row input[type="range"] { height: 28px; }      /* 手指好拖 */
   .adj-row input[type="number"] { width: 58px; }

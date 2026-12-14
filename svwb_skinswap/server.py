@@ -2532,6 +2532,34 @@ class Backend:
             return None
         return classic.preview_image(L, pk, kind, adj)
 
+    def classic_adjust_geom(self, cid):
+        """位置调整预览图的几何信息（只读，2026-12-14 拖动/缩放用）：各预览图的像素大小、一个头高多少像素、头部中心位置。
+        {'class': {...}, 'vs': {...}, 'vslow': {...}}，格式见 classic.preview_geom；没有全身立绘的项为 None。"""
+        pk = self._classic_pack()
+        L = pk.leaders.get(str(cid)) if pk else None
+        if not L:
+            raise ApiError('没有这位一代主战者', 404)
+        has_base = 'base' in (L.get('files') or {})
+        out = {}
+        for kind in ('class', 'vs'):
+            try:
+                out[kind] = classic.preview_geom(L, pk, kind) if has_base else None
+            except Exception:
+                out[kind] = None
+        try:
+            out['vslow'] = classic.vslow_geom(L, pk) if has_base else None
+        except Exception:
+            out['vslow'] = None
+        return out
+
+    def classic_preview_low(self, cid, adj, size=None, fmt='JPEG'):
+        """低画质对战开场静态图的预览（只读，和替换时 classic.image_for 生成的同一张）。没有立绘返回 None。"""
+        pk = self._classic_pack()
+        L = pk.leaders.get(str(cid)) if pk else None
+        if not L:
+            return None
+        return classic.vslow_preview(L, pk, adj, size, fmt)
+
     def _swap_evo1(self):
         """二代换皮里打开了「一代进化动画」（进化卡牌放左上角）的目标皮肤，默认关闭（2026-12-05）。"""
         return [str(x) for x in self.cfg.get('swap_evo1') or []]
@@ -4698,6 +4726,24 @@ class Handler(BaseHTTPRequestHandler):
                     if data is None:
                         return self._send(404, b'', 'image/jpeg', {'Cache-Control': 'no-store'})
                     return self._send(200, data, 'image/jpeg', {'Cache-Control': 'max-age=3600'})
+                if path == '/api/classic/adjust_geom':
+                    # 位置调整预览图的几何信息（2026-12-14）：拖动像素 ↔ 调整值换算用
+                    return self._json(b.classic_adjust_geom((qs.get('id') or [''])[0]))
+                if path == '/api/classic/preview_low':
+                    # 低画质对战开场静态图预览（2026-12-14）：?id=&x=&y=&s=[&size=像素][&fmt=png]，不给 size 的 png 是原尺寸原图
+                    q1 = lambda k, d='': (qs.get(k) or [d])[0]
+                    fmt = 'PNG' if q1('fmt').lower() == 'png' else 'JPEG'
+                    try:
+                        size = int(q1('size', '0')) or None
+                    except ValueError:
+                        size = None
+                    if fmt == 'JPEG' and not size:
+                        size = 400
+                    data = b.classic_preview_low(q1('id'), {'x': q1('x', '0'), 'y': q1('y', '0'), 's': q1('s', '1')}, size, fmt)
+                    ctype = 'image/png' if fmt == 'PNG' else 'image/jpeg'
+                    if data is None:
+                        return self._send(404, b'', ctype, {'Cache-Control': 'no-store'})
+                    return self._send(200, data, ctype, {'Cache-Control': 'max-age=3600'})
                 if path == '/api/mods':
                     return self._json(b.mods_payload())
                 raise ApiError('未知接口', 404)
