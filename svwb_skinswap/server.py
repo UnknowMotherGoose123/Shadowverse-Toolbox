@@ -3767,6 +3767,20 @@ class Backend:
                 except BaseException:
                     pass
             try:
+                if kind in ('apply', 'revert') and self.sw and not self.demo:
+                    # 替换期间界面可能改了设置（比如风格语音这类布尔值，core 结束时按 is 判断恢复会误判）：
+                    # 结束后以配置为准再同步一次，界面状态和「这次要改几项」才准（复核修正）
+                    with self.lock:
+                        self._sync_sw(self.sw)
+                    if kind == 'revert' and ok:
+                        with self.lock:
+                            self.upgrade_notice = None       # 全部还原后旧的「工具升级后要重做」已经不成立
+            except BaseException as ex:
+                try:
+                    self.log(f'替换结束后同步设置失败：{ex!r}', 'debug')
+                except BaseException:
+                    pass
+            try:
                 if kind in ('apply', 'revert'):
                     self.refresh_meta()
             except BaseException as ex:
@@ -3929,6 +3943,13 @@ class Backend:
         add(self.cfg if cfg is None else cfg)
         add([list(x) if isinstance(x, (list, tuple)) else x for x in swaps])
         add([VERSION, list(hotpatch.running_key()) if hasattr(hotpatch, 'running_key') else None])
+        # 工具代码的内容指纹（打包版带 SRC_HASH、更新包按内容算）：和增量替换的环境指纹用同一个，
+        # 不然同版本号、同构建号但代码不同的 exe/更新包，一键替换会走快速跳过说「没有需要改的」（复核修正）
+        try:
+            from .core import _code_fp
+            add(_code_fp())
+        except Exception:
+            add('code?')
         add(gamefs.FS.stat_key(self.sw.meta))
         add([stat(p) for p in self._classic_paths()])
         add(stat(os.path.join(self.data_dir, 'xstyles.zip')))

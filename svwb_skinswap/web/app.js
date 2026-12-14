@@ -4942,7 +4942,9 @@ function bind() {
     $('#bannerUpgrade').hidden = true;
     // 同一件事别马上换成「替换需要更新」横幅再弹一次：把当前这条原因也记成已关掉（原因变了照样弹）
     const h = S.state && S.state.health;
-    if (h && h.need) banSetOff('health', h.reason || '');
+    // 只静音「正是这件升级的事」：游戏把替换冲掉（h.game）那条照样要提示（复核修正）
+    const up = ((S.state && S.state.upgradeNotice) || {}).items || [];
+    if (h && h.need && !h.game && up.some((x) => (x.text || x.reason || x) === h.reason)) banSetOff('health', h.reason || '');
     api('/api/upgrade_notice/ack', {}).then(onState).catch(() => {});
   });
   $('#btnRevert').addEventListener('click', openConfirm);

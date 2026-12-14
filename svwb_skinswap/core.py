@@ -3252,8 +3252,14 @@ class SkinSwapper:
             # 4. 「只替换选中的」：没选中的组用的是游戏里现在的（旧）设置，选中组的结果可能受它们影响（跨组：比如没应用的
             # 新换皮 X←A 让 A 不挂边框）。选中组的签名按这次实际用的设置算；和按当前全部设置算的不一样，下次一键替换必须重做
             if not auto:
-                eff_sigs = self.group_sigs(eff)
-                for g in only:
+                try:
+                    eff_sigs = self.group_sigs(eff)
+                except Exception:
+                    eff_sigs = None          # 算不出来（旧方案里有已删的 Mod 等）：选中组都记成下次必须重做，别在这里抛出去
+                for g in only:              # 抛出去的话前面换上的临时设置不会恢复（try/finally 在后面才开始）
+                    if eff_sigs is None:
+                        self._inc_skip.add(g)
+                        continue
                     if g in eff_sigs:
                         self._inc_target[g] = eff_sigs[g]
                     if eff_sigs.get(g) != cur_sigs.get(g):

@@ -35,8 +35,18 @@ def src_hash():
     pkg = os.path.join(ROOT, 'svwb_skinswap')
     h = hashlib.sha1()
     names = sorted(f for f in os.listdir(pkg) if f.endswith('.py') and f != '_build.py')
-    data = os.path.join(pkg, 'data')
-    names += sorted('data/' + f for f in (os.listdir(data) if os.path.isdir(data) else []))
+    # data/ 递归（native_master、avatar_thumbs 等子目录也打进 exe）；native/ 下的 dll（语音校验值伪造用）也算进去。
+    # xstyles.zip 不打进 exe（2.5.4 起下载到数据目录），跳过免得白读（复核修正）
+    for sub in ('data', 'native'):
+        base = os.path.join(pkg, sub)
+        for root, dirs, files in os.walk(base):
+            dirs[:] = sorted(d for d in dirs if d != '__pycache__')
+            for f in sorted(files):
+                if sub == 'native' and not f.lower().endswith('.dll'):
+                    continue
+                if f == 'xstyles.zip':
+                    continue
+                names.append(os.path.relpath(os.path.join(root, f), pkg).replace(os.sep, '/'))
     for rel in names:
         p = os.path.join(pkg, rel)
         if not os.path.isfile(p):
