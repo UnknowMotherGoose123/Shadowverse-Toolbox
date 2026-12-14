@@ -2277,6 +2277,109 @@ def preview_image(leader, pack, kind, adjust=None, fmt='JPEG'):
     return buf.getvalue()
 
 
+# ------------------------------------------------------------------ 位置调整：在预览图上拖动/缩放（2026-12-14）
+# 界面在预览图上按住拖动改左右/上下、滚轮或双指捏合改大小，要知道「预览图里一个头高是多少像素」「头部中心在哪」
+# 才能把拖动的像素换算成调整值（不靠猜）。这里按和 preview_image / image_for 完全相同的算式给出来。
+# 低画质对战开场的静态图（LeaderSkinVsLow/vs_*_left_low）也给一张只读预览，直接调 image_for 生成（和替换时同一个函数）。
+VSLOW_ASSET = 'Battle/Textures/LeaderSkinVsLow/vs_0_left_low'   # image_for 只看路径里的 /LeaderSkinVs，编号无所谓
+VSLOW_SIZE = (1024, 1024)       # 游戏里这张贴图的尺寸（2026-12-13 沙箱实测 vs_1406 / vs_1224_left_low 都是 1024×1024）
+
+
+def preview_geom(leader, pack, kind):
+    """preview_image 那张图的几何信息：{'w','h'：图的像素大小, 'unit'：调整值 1（一个标准头高）= 多少像素,
+    'head'：[u, v] 不调整时头部中心的像素位置（缩放就以它为中心；调了 x/y 之后中心跟着平移 x·unit、−y·unit）}。
+    换算和 place_params 一致：二代坐标 = 头部中心 + s·(自动摆放后的坐标 − 头部中心) + (x, y)·头高。"""
+    if kind not in PREVIEW_VIEW:
+        raise ValueError(kind)
+    x0, y0, x1, y1 = PREVIEW_VIEW[kind]
+    W, H = PREVIEW_SIZE[kind]
+    ppu = W / (x1 - x0)
+    (cx, cy), hh = FRAMES[kind]
+    head = placement_head(leader, pack)
+    s, ox, oy = preview_place(leader, pack, kind, None)
+    if head and head[3] > head[1]:                 # 跟 place_params 里调整时取的原点一模一样
+        hx, hy = s * (head[0] + head[2]) / 2 + ox, s * (head[1] + head[3]) / 2 + oy
+    else:
+        hx, hy = cx, cy
+    out = {'w': W, 'h': H, 'unit': round(hh * ppu, 4), 'head': [round((hx - x0) * ppu, 3), round((y1 - hy) * ppu, 3)]}
+    if kind == 'vs':
+        out['mid'] = round((VS_MIDLINE - x0) * ppu, 3)        # 屏幕中线
+        out['clip'] = round((VS_CLIP_X - x0) * ppu, 3)        # 裁剪线（右边游戏里不画）
+    return out
+
+
+def vslow_geom(leader, pack, wh=VSLOW_SIZE):
+    """低画质开场静态图（image_for 的 LeaderSkinVs 分支）的几何信息，格式同 preview_geom。
+    有脸框：face_crop 把脸框中心放在 FACE_LAYOUT['vs'] 的位置，头部中心 = 脸框中心 + FACE_HEAD 偏移；
+    Q 版 / 找不到脸：portrait_crop，头部中心按画面中心算。两种情况一个头高都是 FACE_HEAD[2] × 0.32 × 图高（见 adjust_box）。"""
+    ow, oh = wh
+    cx, cy, fh = FACE_LAYOUT['vs']
+    dx, dy, k = FACE_HEAD
+    face = None if is_chibi(leader, pack) else leader_face(leader, pack)
+    if face:
+        head = [cx * ow + dx * fh * oh, cy * oh - dy * fh * oh]
+    else:
+        head = [ow / 2, oh / 2]
+    return {'w': ow, 'h': oh, 'unit': round(k * fh * oh, 4), 'head': [round(head[0], 3), round(head[1], 3)],
+            'mid': round(ow / 2, 3)}
+
+
+class _OneImageCache:
+    """给 image_for 用的数据包外壳：最近一张立绘解码结果留着（拖动时连续出图不用每次解码 4096 的大图）。
+    别的属性读写都转给真正的数据包；立绘内容不变，生成结果和直接用数据包逐像素一样。"""
+    _lock = threading.Lock()
+
+    def __init__(self, pack):
+        object.__setattr__(self, '_pk', pack)
+
+    def __getattr__(self, k):
+        return getattr(self._pk, k)
+
+    def __setattr__(self, k, v):
+        setattr(self._pk, k, v)
+
+    def image(self, name):
+        pk = self._pk
+        with self._lock:
+            hit = getattr(pk, '_vslow_img', None)
+            if hit and hit[0] == name:
+                return hit[1]
+        im = pk.image(name)
+        with self._lock:
+            pk._vslow_img = (name, im)              # 只留一张（4096² 的 RGBA 一张就 64 MB）
+        return im
+
+
+def vslow_image(leader, pack, adjust=None):
+    """低画质开场静态图（PIL RGBA，VSLOW_SIZE 大小），和替换时 image_for(...)(tex, 1024, 1024) 同一个函数生成。
+    画不出来（没有全身立绘）返回 None。"""
+    mk = image_for(VSLOW_ASSET, leader, _OneImageCache(pack), norm_adjust(adjust))
+    return mk(None, *VSLOW_SIZE) if mk else None
+
+
+def vslow_preview(leader, pack, adjust=None, size=None, fmt='JPEG'):
+    """低画质开场静态图的预览（字节）。fmt='PNG' 且不给 size：原样输出 1024 的 RGBA（核对用）；
+    否则缩到 size 见方、铺在预览底色上。画不出来返回 None。"""
+    import io as _io
+    from PIL import Image
+    im = vslow_image(leader, pack, adjust)
+    if im is None:
+        return None
+    buf = _io.BytesIO()
+    if fmt.upper() == 'PNG' and not size:
+        im.save(buf, 'PNG')
+        return buf.getvalue()
+    if size:
+        z = max(64, min(VSLOW_SIZE[0], int(size)))
+        im = im.resize((z, round(z * im.height / im.width)), Image.LANCZOS)
+    out = Image.alpha_composite(Image.new('RGBA', im.size, (52, 54, 62, 255)), im)
+    if fmt.upper() == 'PNG':
+        out.save(buf, 'PNG')
+    else:
+        out.convert('RGB').save(buf, 'JPEG', quality=86)
+    return buf.getvalue()
+
+
 def skeleton_names_of(skel_bytes):
     """二代模型里原骨骼（二进制 .skel，个别是 JSON）的动作名，读不了返回 []。"""
     try:
