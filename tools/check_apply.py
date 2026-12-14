@@ -11,9 +11,13 @@
 
 不改游戏目录，也不动工具的数据目录（状态、备份放在临时目录；配置只读）。
 
+  8. 增量替换（一键替换只重做有变化的项）和整套替换结果不一样 —— 2026-12-14 加增量替换时补：在虚拟游戏目录里
+     从同一起点分别做增量和整套，游戏里的全部文件逐字节比、状态记录比（组合见 inc_equivalence）
+
 用法：
-    python tools/check_apply.py <游戏目录> [工具数据目录]
+    python tools/check_apply.py <游戏目录> [工具数据目录] [--no-inc | --inc-only] [--no-guard]
 工具数据目录默认 %LOCALAPPDATA%\\SVWBSkinSwap（读里面的 config.json）。有问题时退出码为 1。
+--no-inc 只跑 1～7；--inc-only 只跑 8；--no-guard 去掉增量替换的防漏改机制做对照（应该报出不一致）。
 新出了问题、修好以后，把它的检查加到这里（check_bundle 里加一项），下次改动前跑一遍。
 """
 import os
@@ -387,26 +391,9 @@ def sweep_stale_temp(hours=12):
             pass
 
 
-def main():
-    sweep_stale_temp()
-    tmp = tempfile.mkdtemp(prefix='svwb_check_')
-    try:
-        _run(tmp)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-def _run(tmp):
-    game = sys.argv[1]
-    data_dir = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.environ.get('LOCALAPPDATA', '.'), 'SVWBSkinSwap')
-    t0 = time.time()
-    wrote = sandbox(game)
-    logs = []
-    sw = SkinSwapper(game, tmp, log=lambda m, level='info': logs.append((level, m)))
-    # 整体替换会跳过内容没变的文件（2026-12-11 提速）；检查要看到所有输出，这里当作上次写的都不在了，全部重写
-    sw._settle_files = lambda: set()
-    # 沙箱的状态是空的，替换时读「原版」会读到游戏里已经被工具改过的文件（来源皮肤、主数据都是改过的）：
-    # 工具备份里有的文件一律用备份里的原版（只读，备份目录不写）
+def use_user_backups(sw, data_dir):
+    """沙箱的状态是空的，替换时读「原版」会读到游戏里已经被工具改过的文件（来源皮肤、主数据都是改过的）：
+    工具备份里有的文件一律用备份里的原版（只读，备份目录不写）。"""
     import glob as _glob
     _bk = {os.path.basename(x): x for x in _glob.glob(os.path.join(data_dir, 'backup', '*', '*'))}
     _ro = sw._read_orig
@@ -418,6 +405,463 @@ def _run(tmp):
                 return xor_file(fp.read(), row['e'])
         return _ro(row, *a, **k)
     sw._read_orig = _read_orig
+
+
+# ============================================================ 增量替换 vs 整套替换（2026-12-14）
+# 「一键替换」默认只重做设置有变化的项（core.SkinSwapper.apply_auto）。这里在虚拟的游戏目录里，从同一个起点出发，
+# 分别用增量和整套做同一个方案，比「游戏里应有的全部文件内容」逐字节一致、状态记录一致。
+# 组合：改一项 / 改一个换皮 / 同时改多项 / 两项共用输出只改其中一项（普通换皮借一代主战者的边框、
+# 自定义卡面放在联动风格的卡上）/ 游戏更新冲掉一部分 / 工具升级标记 / 增量写到一半出错。
+# --no-guard：去掉防漏改机制（闭包、冲突检测、自校验、跨组有效签名、跳过标记）做对照，应该报出不一致。
+
+class VFS:
+    """虚拟游戏目录：读游戏目录里的文件先看覆盖层；写、删只进覆盖层（真实游戏目录只读）。"""
+    NAMES = ('getsize', 'exists', 'isfile', 'stat_key', 'read', 'write_atomic', 'copy_out', 'copy_in',
+             'remove', 'makedirs', 'listdir')
+
+    def __init__(self, game):
+        self.root = os.path.normcase(os.path.abspath(game))
+        self.over = {}                    # 规范路径 → 内容 bytes / None（删掉了）
+        self.fail_after = None            # 测试中途出错：再写这么多个资源文件后抛异常
+        self.real = {k: getattr(type(gamefs.FS), k).__get__(gamefs.FS) for k in self.NAMES}
+
+    def k(self, p):
+        return os.path.normcase(os.path.abspath(str(p)))
+
+    def mine(self, k):
+        return k.startswith(self.root + os.sep)
+
+    def real_bytes(self, k):
+        try:
+            with open(k, 'rb') as fp:
+                return fp.read()
+        except OSError:
+            return None
+
+    def install(self):
+        R, ov = self.real, self
+        import zlib
+
+        def getsize(p):
+            k = ov.k(p)
+            if k in ov.over:
+                return -1 if ov.over[k] is None else len(ov.over[k])
+            return R['getsize'](p)
+
+        def exists(p):
+            k = ov.k(p)
+            return (ov.over[k] is not None) if k in ov.over else R['exists'](p)
+
+        def isfile(p):
+            k = ov.k(p)
+            return (ov.over[k] is not None) if k in ov.over else R['isfile'](p)
+
+        def stat_key(p):
+            k = ov.k(p)
+            if k in ov.over:
+                v = ov.over[k]
+                return None if v is None else ('vfs', len(v), zlib.crc32(v))
+            return R['stat_key'](p)
+
+        def read(p):
+            k = ov.k(p)
+            if k in ov.over:
+                if ov.over[k] is None:
+                    raise FileNotFoundError(p)
+                return ov.over[k]
+            return R['read'](p)
+
+        def put(k, data, count=True):
+            if count and ov.fail_after is not None and os.sep + 'dat' + os.sep in k:
+                if ov.fail_after <= 0:
+                    raise OSError('（测试）模拟写到一半游戏启动、文件被占用')
+                ov.fail_after -= 1
+            ov.over[k] = data
+
+        def write_atomic(p, data):
+            k = ov.k(p)
+            if ov.mine(k):
+                return put(k, bytes(data))
+            return R['write_atomic'](p, data)
+
+        def copy_out(src, dst):
+            k = ov.k(src)
+            if k in ov.over:
+                if ov.over[k] is None:
+                    raise FileNotFoundError(src)
+                with open(dst, 'wb') as fp:
+                    fp.write(ov.over[k])
+                return
+            return R['copy_out'](src, dst)
+
+        def copy_in(src, dst):
+            k = ov.k(dst)
+            if ov.mine(k):
+                with open(src, 'rb') as fp:
+                    return put(k, fp.read(), False)      # 还原（拷回备份）不算，测的是写新内容写到一半
+            return R['copy_in'](src, dst)
+
+        def remove(p):
+            k = ov.k(p)
+            if ov.mine(k):
+                ov.over[k] = None
+                return
+            return R['remove'](p)
+
+        def makedirs(p):
+            if ov.mine(ov.k(p)):
+                return
+            return R['makedirs'](p)
+
+        def listdir(p):
+            kd = ov.k(p)
+            names = set(R['listdir'](p))
+            for k, v in ov.over.items():
+                if os.path.dirname(k) == kd:
+                    (names.add if v is not None else names.discard)(os.path.basename(k))
+            return sorted(names)
+        for n, f in (('getsize', getsize), ('exists', exists), ('isfile', isfile), ('stat_key', stat_key),
+                     ('read', read), ('write_atomic', write_atomic), ('copy_out', copy_out), ('copy_in', copy_in),
+                     ('remove', remove), ('makedirs', makedirs), ('listdir', listdir)):
+            setattr(gamefs.FS, n, f)
+
+    def diff(self, a, b):
+        """两份覆盖层「游戏里实际的内容」不一样的路径（没在覆盖层里的按真实游戏文件算）。"""
+        out = []
+        for k in sorted(set(a) | set(b)):
+            va = a[k] if k in a else self.real_bytes(k)
+            vb = b[k] if k in b else self.real_bytes(k)
+            if va != vb:
+                out.append(k)
+        return out
+
+
+def _link_tree(src, dst):
+    """备份目录快照：硬链接（备份文件写好后不会再改，只会新建/删除），不占空间、很快。"""
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)
+    if not os.path.isdir(src):
+        return
+
+    def cp(a, b):
+        try:
+            os.link(a, b)
+        except OSError:
+            shutil.copy2(a, b)
+    shutil.copytree(src, dst, copy_function=cp)
+
+
+STATE_KEYS = ('applied', 'card_art', 'card_style', 'xstyles', 'card_style_keepvoice', 'card_quiet', 'card_faces',
+              'foil_scenes', 'classic_evo1', 'classic_zevo', 'vsown', 'frame_gold', 'frame_gold_cards', 'names',
+              'avatar', 'park', 'classic', 'classic_noframe', 'classic_adjust', 'classic_vsimg_adj', 'custom_cards',
+              'stages', 'stage_swaps', 'classic_algo', 'classic_ident', 'hotfix', 'grow', 'logic')
+
+
+def _canon(x):
+    """比较用：列表不计顺序（增量时没重做的一代主战者排在前面，整套按方案顺序）。"""
+    import json as _j
+    if isinstance(x, dict):
+        return {str(k): _canon(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return sorted((_canon(v) for v in x), key=lambda v: _j.dumps(v, sort_keys=True, default=str))
+    return x
+
+
+def state_view(st):
+    v = {k: _canon(st.get(k)) for k in STATE_KEYS}
+    v['files'] = {h: [r.get('name'), r.get('new'), sorted(r.get('groups') or [])] for h, r in (st.get('files') or {}).items()}
+    v['inc.sigs'] = (st.get('inc') or {}).get('sigs')
+    v['inc_dirty'] = bool(st.get('inc_dirty'))
+    return v
+
+
+class IncTester:
+    def __init__(self, game, data_dir, tmp, no_guard=False):
+        import copy
+        self.copy = copy
+        self.game, self.data_dir, self.tmp = game, data_dir, tmp
+        self.vfs = VFS(game)
+        self.vfs.install()
+        self.logs = []
+        self.sw = SkinSwapper(game, tmp, log=lambda m, level='info': self.logs.append((level, m)))
+        use_user_backups(self.sw, data_dir)
+        # 自定义卡面、战场背景、Mod 的图片读用户数据目录里的（只读）；测试自己加的自定义卡面图放临时目录
+        self.sw.stages_dir = os.path.join(data_dir, 'stages')
+        self.sw.mods_dir = os.path.join(data_dir, 'mods')
+        self.sw.custom_cards_dir = os.path.join(tmp, 'test_custom_cards')
+        self.b = backend_for(data_dir)
+        self.cfg0 = copy.deepcopy(self.b.cfg)
+        self.no_guard = no_guard
+        self.results = []
+
+    # ---- 起点 / 快照
+    def snap(self, tag):
+        d = os.path.join(self.tmp, 'snap_' + tag)
+        _link_tree(self.sw.backup_dir, os.path.join(d, 'backup'))
+        import json as _j
+        return {'over': dict(self.vfs.over), 'state': _j.dumps(self.sw.state), 'dir': d}
+
+    def restore(self, s):
+        import json as _j
+        self.vfs.over = dict(s['over'])
+        self.vfs.fail_after = None
+        _link_tree(os.path.join(s['dir'], 'backup'), self.sw.backup_dir)
+        self.sw.state = _j.loads(s['state'])
+        self.sw._save_state()
+
+    def run(self, cfg, full):
+        self.b.cfg = self.copy.deepcopy(cfg)
+        self.b._sync_sw(self.sw)
+        swaps = self.b._engine_swaps()
+        t0 = time.time()
+        _c, report, info = self.sw.apply_auto(swaps, full=full)
+        info['secs'] = time.time() - t0
+        info['report'] = report
+        return info
+
+    def case(self, name, cfg, prep=None, mid_fail=None, expect=None):
+        """从起点 S0 出发：prep(self) 改游戏/状态 → 增量 → 记结果；再从 S0 出发 → prep → 整套；比较。
+        expect：'inc' 应该走增量 / 'full' 应该整套 / None 不管。"""
+        print(f'\n【{name}】', flush=True)
+        self.restore(self.s0)
+        if prep:
+            prep(self)
+        note = ''
+        if mid_fail is not None:
+            self.vfs.fail_after = mid_fail
+            try:
+                self.run(cfg, False)
+                note = '（没能在写到一半时出错）'
+            except Exception as ex:
+                note = f'第一次增量写到一半出错：{ex}；状态记录 inc_dirty={self.sw.state.get("inc_dirty")}'
+            self.vfs.fail_after = None
+            print('  ' + note, flush=True)
+            if not self.sw.state.get('inc_dirty'):
+                self.results.append((name, False, '写到一半出错后没有标记「未收尾」'))
+                print('  ✗ 写到一半出错后没有标记「未收尾」')
+        n_log = len(self.logs)
+        inc = self.run(cfg, False)
+        over_i, st_i = dict(self.vfs.over), state_view(self.sw.state)
+        seg = next((m for _lv, m in self.logs[n_log:] if m.startswith('增量替换：算变化')), '')
+        self.restore(self.s0)
+        if prep:
+            prep(self)
+        full = self.run(cfg, True)
+        over_f, st_f = dict(self.vfs.over), state_view(self.sw.state)
+        # 公平计时：第一次增量时这组的新内容还没算过（缓存是冷的），整套是在它之后跑的。再从起点用热缓存跑一次增量
+        hot = None
+        if mid_fail is None and inc['mode'] == 'inc':
+            self.restore(self.s0)
+            if prep:
+                prep(self)
+            hot = self.run(cfg, False)['secs']
+        fdiff = self.vfs.diff(over_i, over_f)
+        sdiff = sorted(k for k in st_f if st_i.get(k) != st_f.get(k))
+        mode = (f'增量，重做 {len(inc["groups"])} 项：{"、".join(inc["groups"]) or "（只重算主数据和游戏代码）"}'
+                if inc['mode'] == 'inc' else f'整套（{inc["why"]}）')
+        print(f'  增量路径：{mode}；用时 {inc["secs"]:.1f} 秒（缓存热时 {hot if hot is None else round(hot, 1)} 秒；'
+              f'整套 {full["secs"]:.1f} 秒）' + (f'\n  {seg}' if seg else ''))
+        ok = not fdiff and not sdiff
+        why = []
+        if fdiff:
+            why.append(f'{len(fdiff)} 个游戏文件和整套替换的不一样：' + '、'.join(self._fname(k) for k in fdiff[:6]))
+        if sdiff:
+            why.append('状态记录不一样：' + '、'.join(sdiff[:8]))
+            if 'files' in sdiff:
+                fi, ff = st_i['files'], st_f['files']
+                dd = [h for h in set(fi) | set(ff) if fi.get(h) != ff.get(h)]
+                why.append('（files 不同 ' + '、'.join(f'{(fi.get(h) or ff.get(h))[0]}：增量 {fi.get(h) and fi[h][1:]} / 整套 {ff.get(h) and ff[h][1:]}' for h in dd[:3]) + '）')
+        if expect and inc['mode'] != expect:
+            why.append(f'应该走{"增量" if expect == "inc" else "整套"}，实际走了{"增量" if inc["mode"] == "inc" else "整套"}')
+            ok = ok and self.no_guard     # 去掉机制时走哪条路不作要求
+        print(('  ✓ 和整套替换逐字节一致、状态一致' if ok else '  ✗ ' + '；'.join(why)), flush=True)
+        self.results.append((name, ok, '；'.join(why), inc['mode'], hot if hot is not None else inc['secs'],
+                             full['secs'], len(inc['groups'])))
+        return ok
+
+    def _fname(self, k):
+        h = os.path.basename(k)
+        rows = getattr(self, '_byh', None)
+        if rows is None:
+            rows = self._byh = {r['h']: n for n, r in self.sw._rows().items()}
+        return short_name(rows.get(h) or k)
+
+
+def short_name(n):
+    return n if len(n) < 60 else '…' + n[-57:]
+
+
+def inc_equivalence(game, data_dir, tmp, no_guard=False):
+    """增量替换和整套替换等价检查。返回有问题的组合数。"""
+    import copy
+    if no_guard:
+        os.environ['SVWB_INC_NO_GUARD'] = '1'
+        print('\n==== 去掉防漏改机制（对照）：增量 vs 整套等价检查 ====', flush=True)
+    else:
+        os.environ.pop('SVWB_INC_NO_GUARD', None)
+        print('\n==== 增量替换 vs 整套替换 等价检查 ====', flush=True)
+    T = IncTester(game, data_dir, tmp, no_guard)
+    sw, cfg0 = T.sw, T.cfg0
+    t0 = time.time()
+    # 起点 S0：按用户现在的配置整套替换一次（增量记录从这里开始有）
+    info = T.run(cfg0, True)
+    print(f'起点：整套替换用时 {info["secs"]:.0f} 秒，写了 {len(sw.state.get("files") or {})} 个文件', flush=True)
+    multi = [r for r in (sw.state.get('files') or {}).values() if len(r.get('groups') or []) > 1]
+    print(f'  其中 {len(multi)} 个文件由多项共同写成：'
+          + '、'.join(f'{short_name(r["name"])}（{"+".join(r["groups"])}）' for r in multi[:4]), flush=True)
+    T.s0 = T.snap('s0')
+    rows = sw._rows()
+
+    def cfg(**kw):
+        c = copy.deepcopy(cfg0)
+        c.update(kw)
+        return c
+
+    # 1. 改一项（卡面异画少一张：cards 组）
+    art = list(cfg0.get('card_art') or [])
+    c1 = cfg(card_art=art[:-1]) if art else cfg(card_art=[10174110])
+    T.case('改一项：卡面异画少一张', c1, expect='inc')
+    # 2. 改一个换皮（只换其中几部分）
+    swaps0 = [list(x) for x in cfg0.get('swaps') or []]
+    if swaps0:
+        s2 = copy.deepcopy(swaps0)
+        s2[-1] = [s2[-1][0], s2[-1][1], ['model', 'voice', 'subtitle']]
+        T.case(f'改一个换皮：{s2[-1][0]} 只换模型、语音、字幕', cfg(swaps=s2), expect='inc')
+    # 3. 同时改多项：异画 + 战场构图 + 乐园小人 + 删一张主页插画
+    st3 = copy.deepcopy(cfg0.get('stages') or {})
+    for v in st3.values():
+        v['zoom'] = round(float(v.get('zoom', 1)) * 1.25, 3)
+    c3 = cfg(card_art=c1['card_art'], stages=st3, avatar=(cfg0.get('avatar') or [])[:-1],
+             home_swaps=(cfg0.get('home_swaps') or [])[1:])
+    T.case('同时改多项：异画 + 战场背景构图 + 乐园小人 + 取消一张主页插画', c3, expect='inc')
+    # 4. 两项共用输出、只改其中一项：普通换皮把放了一代主战者（带专属边框）的皮肤当来源 → 那位一代主战者不挂边框
+    ft = sw.classic_frame_targets(rows)
+    pairs = [(str(a), str(c)) for a, c in cfg0.get('classic') or []]
+    tgt = next((a for a, _c in pairs if a in ft), None)
+    if tgt:
+        cat = sw.catalogue()
+        used = {str(x[0]) for x in swaps0} | {a for a, _ in pairs} | {str(x[1]) for x in swaps0}
+        x = next((c['id'] for c in cat if c['downloaded'] and sw.classic_plain(c) and c['id'] not in used), None)
+        if x:
+            s4 = copy.deepcopy(swaps0) + [[x, tgt, ['evolve']]]
+            T.case(f'共用输出只改一项：新换皮 {x} ← {tgt}（{tgt} 上的一代主战者因此不挂边框）', cfg(swaps=s4), expect='inc')
+    else:
+        print('（方案里没有挂专属边框的一代主战者，跳过「借边框」组合）')
+    # 5. 共用输出：给联动风格的卡加一张自定义卡面（联动风格让位，同一批卡牌文件换成自定义卡面写）
+    xs = sorted(sw.xstyles_effective())
+    if xs:
+        from PIL import Image
+        d = sw.custom_cards_dir
+        os.makedirs(d, exist_ok=True)
+        Image.new('RGB', (600, 800), (40, 120, 200)).save(os.path.join(d, 'test.png'))
+        import hashlib
+        h1 = hashlib.sha1(open(os.path.join(d, 'test.png'), 'rb').read()).hexdigest()
+        cc = {str(xs[0]): {'cid': xs[0], 'fit': 'cover', 'evoSame': True, 'normal': {'file': 'test.png', 'sha1': h1}}}
+        T.case(f'共用输出只改一项：联动风格卡 {xs[0]} 换成自定义卡面', cfg(custom_cards=cc), expect='inc')
+    else:
+        print('（没有生效的联动风格，跳过「自定义卡面占联动风格的卡」组合）')
+    # 5b. 一个文件由两项共写（状态记录里标成两项），只改其中一项：另一项也要一起重做（共享输出闭包）
+    if len(swaps0) >= 2:
+        A, B = str(swaps0[0][0]), str(swaps0[1][0])
+
+        def share(t):
+            st = t.sw.state
+            fs = st['files']
+            ha = next((h for h, r in fs.items() if r.get('groups') == [f'skin:{A}']), None)
+            if ha:
+                fs[ha]['groups'] = sorted([f'skin:{A}', f'skin:{B}'])
+                sg = st['inc']['sigs']
+                fs[ha]['sig'] = t.sw._file_sig(fs[ha]['groups'], sg, t.sw._global_sig(sg))
+            t.sw._save_state()
+        s5 = copy.deepcopy(swaps0)
+        s5[1] = [s5[1][0], s5[1][1], ['model', 'voice', 'subtitle']]
+        T.case(f'一个文件由 {A}、{B} 两项共写，只改 {B}', cfg(swaps=s5), prep=share, expect='inc')
+    # 6. 游戏更新冲掉一部分：两个换皮文件、主数据、游戏代码换回原版（设置不变）
+    files0 = json_loads(T.s0['state']).get('files') or {}
+    from svwb_skinswap.core import MASTER_NAME
+
+    def wipe(t):
+        hs = [h for h, r in files0.items() if r.get('name') == MASTER_NAME]
+        hs += [h for h, r in files0.items() if (r.get('groups') or [''])[0].startswith('skin:')][:2]
+        for h in hs:
+            t.vfs.over.pop(t.vfs.k(t.sw._path(h)), None)
+        for p in (json_loads(t.s0['state']).get('hotfix') or {}):
+            t.vfs.over.pop(t.vfs.k(p), None)
+    T.case('游戏更新冲掉一部分：主数据、两个换皮文件、游戏代码变回原版', cfg0, prep=wipe, expect='inc')
+
+    # 7. 工具升级标记（旧版状态缺新字段）：要整套，且合并成一条提示
+    def old_state(t):
+        st = t.sw.state
+        st.pop('vsown', None)
+        st.pop('classic_evo1', None)
+        st['sleeve1_algo'] = 'old'
+        t.sw._save_state()
+    T.restore(T.s0)
+    old_state(T)
+    T.b.cfg = copy.deepcopy(cfg0)
+    T.b._sync_sw(sw)
+    from svwb_skinswap.core import reason_kind
+    ups = [r for r in sw.update_reasons(T.b._engine_swaps()) if reason_kind(r) == 'upgrade']
+    print(f'\n工具升级标记：找到 {len(ups)} 条升级要重做的原因（合并成一条提示）：' + ' | '.join(u[:30] for u in ups))
+    if len(ups) < 2 and not no_guard:
+        T.results.append(('升级原因合并', False, f'只找到 {len(ups)} 条升级原因'))
+    T.case('工具升级标记（旧版状态）', cfg0, prep=old_state, expect='full')
+    # 8. 增量写到一半出错（游戏中途启动）：要标记未收尾，下次整套，结果一样
+    T.case('增量写到一半出错，再点一键替换', c1, mid_fail=1, expect='full')
+
+    bad = [r for r in T.results if not r[1]]
+    print(f'\n增量等价检查：{len(T.results)} 项，{len(bad)} 项有问题；用时 {time.time() - t0:.0f} 秒', flush=True)
+    for r in T.results:
+        if len(r) > 4:
+            print(f'  {"✓" if r[1] else "✗"} {r[0]}：{"增量" if r[3] == "inc" else "整套"} {r[4]:.1f}s / 整套 {r[5]:.1f}s')
+        elif not r[1]:
+            print(f'  ✗ {r[0]}：{r[2]}')
+    # 清掉快照
+    shutil.rmtree(os.path.join(tmp, 'snap_s0'), ignore_errors=True)
+    return len(bad)
+
+
+def json_loads(s):
+    import json as _j
+    return _j.loads(s)
+
+
+def main():
+    sweep_stale_temp()
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    flags = {a for a in sys.argv[1:] if a.startswith('--')}
+    sys.argv = [sys.argv[0]] + args
+    tmp = tempfile.mkdtemp(prefix='svwb_check_')
+    try:
+        bad = 0
+        if '--inc-only' not in flags:
+            bad += _run(tmp)
+        if '--no-inc' not in flags:
+            game = args[0]
+            data_dir = args[1] if len(args) > 1 else os.path.join(os.environ.get('LOCALAPPDATA', '.'), 'SVWBSkinSwap')
+            # 换一个干净的状态（贴图、生成结果的缓存留着，省时间）
+            tmp2 = os.path.join(tmp, 'inc')
+            os.makedirs(tmp2, exist_ok=True)
+            for n in ('texcache', 'fitcache'):
+                if os.path.isdir(os.path.join(tmp, n)) and not os.path.exists(os.path.join(tmp2, n)):
+                    os.rename(os.path.join(tmp, n), os.path.join(tmp2, n))
+            bad += inc_equivalence(game, data_dir, tmp2, no_guard='--no-guard' in flags)
+        sys.exit(1 if bad else 0)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _run(tmp):
+    """原有检查：按当前配置整套替换一次，逐个检查要写进游戏的资源包。返回有问题的个数。"""
+    game = sys.argv[1]
+    data_dir = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.environ.get('LOCALAPPDATA', '.'), 'SVWBSkinSwap')
+    t0 = time.time()
+    wrote = sandbox(game)
+    logs = []
+    sw = SkinSwapper(game, tmp, log=lambda m, level='info': logs.append((level, m)))
+    # 整体替换会跳过内容没变的文件（2026-12-11 提速）；检查要看到所有输出，这里当作上次写的都不在了，全部重写
+    sw._settle_files = lambda: set()
+    use_user_backups(sw, data_dir)
     b = backend_for(data_dir)
     b._sync_sw(sw)
     swaps = b._engine_swaps()
@@ -476,8 +920,10 @@ def _run(tmp):
     except Exception as ex:
         print(f'（名字检查出错：{ex!r}）')
     print(f'检查了 {n_ok + n_bad} 个资源包：{n_bad} 个有问题；另有 {n_skip} 个不是资源包的文件没查。'
-          f'用时 {time.time() - t0:.0f} 秒')
-    sys.exit(1 if n_bad else 0)
+          f'用时 {time.time() - t0:.0f} 秒', flush=True)
+    for k in ('write_atomic', 'copy_in', 'remove', 'makedirs'):      # 撤掉拦截（后面的增量检查换成虚拟游戏目录）
+        gamefs.FS.__dict__.pop(k, None)
+    return n_bad
 
 
 if __name__ == '__main__':

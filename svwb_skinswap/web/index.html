@@ -190,6 +190,12 @@
     <span id="checkupBanText"></span>
     <button class="btn btn-sm btn-gold" id="checkupBanBtn" type="button">体检</button>
     <button class="icon-btn banner-x" id="bannerCheckupX" type="button" aria-label="收起提示" title="收起：这次的提示不再弹出，下次游戏再出错时会重新提示"><svg class="ico"><use href="#i-close"/></svg></button>
+  <!-- 2026-12-14：工具升级后要重做替换的几条原因合并成一条：修了什么、影响哪些设置、不重做会怎样、大约多久 -->
+  <div class="banner banner-warn" id="bannerUpgrade" hidden>
+    <svg class="ico"><use href="#i-warn"/></svg>
+    <span id="upgradeText"></span>
+    <button class="btn btn-sm btn-gold" id="upgradeNow" type="button" title="按全部设置整套重做一次替换">现在重做</button>
+    <button class="icon-btn banner-x" id="upgradeLater" type="button" aria-label="稍后再说" title="稍后再说（这次打开期间不再提示；之后点「一键替换」也会一起重做）"><svg class="ico"><use href="#i-close"/></svg></button>
   </div>
   <!-- 2026-12-11：选了联动风格却没下载数据包（替换时这几张保持原版），任何页面顶部都提示 -->
   <div class="banner banner-warn" id="bannerXpack" hidden>
@@ -532,6 +538,7 @@
         <button class="btn btn-gold btn-lg" id="btnApply" type="button"><svg class="ico"><use href="#i-bolt"/></svg><span id="applyText">一键替换</span></button>
         <button class="btn btn-danger-ghost" id="btnRevert" type="button" title="把本工具改过的游戏文件全部恢复原样，并清空替换方案（别的 Mod 改的不管，那些用顶部提示条的「一键还原原版」）"><svg class="ico"><use href="#i-undo"/></svg>全部还原</button>
         <button class="btn btn-ghost btn-sm stage-pick" id="btnPick" type="button" title="列出所有替换，只替换勾选的几项（其它的保持现在游戏里的样子，比一键替换快）"><svg class="ico"><use href="#i-check"/></svg>只替换选中的…</button>
+        <button class="btn btn-ghost btn-sm stage-pick" id="btnFull" type="button" title="不管哪些有变化，按全部设置整套重新替换一遍（比一键替换慢）。替换后游戏里显示不对时用"><svg class="ico"><use href="#i-refresh"/></svg>全部重新替换</button>
         <p class="fineprint">只在你的电脑上生效，对手看到的仍是你实际装备的皮肤。替换或还原前请先完全退出游戏。</p>
         <div class="ver-row"><span>当前版本</span><button id="verChip" class="ver-chip" type="button" title="检查 GitHub 上有没有新版本"><span class="ver-dot"></span><span id="verText">v—</span></button></div>      </div>
 

@@ -353,7 +353,16 @@ function renderBanners(st) {
   // 2026-12-11：游戏更新冲掉了替换（h.game）时，就算还有没替换的设置改动也要提示，不然只看到「有改动」，看不出游戏把替换变回了原版
   const needH = !!(h && h.need && planCounts(st).plan && (!st.dirty || h.game) && !st.task);
   S.banMuted.health = needH && banIsOff('health', h.reason || '');
-  const showH = needH && !S.banMuted.health;
+  // 2026-12-14：工具升级后要重做（几条原因合并成一条）。自动重做了的（auto）不再弹，日志里有记录
+  const un = st.upgradeNotice;
+  const showU = !!(un && !un.auto && !st.task && !S.upgradeLater);
+  $('#bannerUpgrade').hidden = !showU;
+  if (showU) {
+    $('#upgradeText').textContent = `工具升级后要重做一次替换（${un.items.length} 项）。${un.text}。`;
+    $('#upgradeText').title = un.items.map((x, i) => `${i + 1}. ${x.fix || x.text}${x.affects ? `\n   影响：${x.affects}` : ''}${x.risk ? `\n   不重做：${x.risk}` : ''}`).join('\n');
+    $('#upgradeNow').disabled = !!run && !(st.game && st.game.canWait);
+  }
+  const showH = needH && !S.banMuted.health && !showU;      // 升级提示里已经说了，同一件事不再弹第二条
   $('#bannerHealth').hidden = !showH;
   if (showH) $('#healthText').textContent = `替换需要更新：${h.reason}。`;
   // 游戏开着也能点：会弹「游戏关闭后自动替换 / 现在关闭游戏」（runOrWait）；不能等待的（演示模式）才灰掉
@@ -1239,8 +1248,20 @@ function renderActions(st) {
   else if (st.dirty) { label = '一键替换'; btn.title = ''; }
   else if (st.health && st.health.need) { label = '重新替换'; btn.title = st.health.reason; }
   else { label = '已生效 · 重新替换'; btn.title = '替换已生效；游戏更新后也可以点这里重新替换'; }
+  // 2026-12-14 增量替换：只重做有变化的项，按钮上写这次要改几项；要整套重做时在提示里说为什么
+  const ip = st.incPlan;
+  if (ip && planN && (st.dirty || (st.health && st.health.need))) {
+    if (ip.mode === 'inc' && ip.n > 0) {
+      label += ` · 这次要改 ${ip.n} 项`;
+      btn.title = `只重做有变化的 ${ip.n} 项${ip.est ? `（预计约 ${fmtSecs(ip.est)}）` : ''}：\n` + ip.items.join('\n')
+        + (btn.title ? `\n\n${btn.title}` : '');
+    } else if (ip.mode === 'full') {
+      btn.title = `这次要整套重做：${ip.why}${ip.estFull ? `（预计约 ${fmtSecs(ip.estFull)}）` : ''}` + (btn.title ? `\n${btn.title}` : '');
+    }
+  }
   txt.textContent = label;
   btn.disabled = disabled;
+  $('#btnFull').disabled = blocked || !planN;
   $('#btnRevert').disabled = blocked || (!appliedN && !planN);
   $('#btnPick').disabled = blocked || (!appliedN && !planN);
   $('#btnCheck').disabled = !st.game.ok || busy;
@@ -1260,6 +1281,12 @@ async function doLaunch() {
 
 /* 手机竖屏：顶部固定的方案栏（电脑上 CSS 不显示它） */
 function isPhone() { return window.matchMedia('(max-width: 720px)').matches; }
+
+/* 秒数 → 「40 秒」「3 分钟」 */
+function fmtSecs(s) {
+  s = Math.max(0, Math.round(s || 0));
+  return s < 90 ? `${s} 秒` : `${Math.round(s / 60)} 分钟`;
+}
 
 function renderMbar(st) {
   const names = st.plan.map((x) => `${wbName(x.target)}→${wbName(x.source)}`);   // 重名时带编号
@@ -1353,7 +1380,8 @@ function renderTask(task) {
   $('#taskPct').textContent = `${pct}%`;
   $('#taskLabel').textContent = `正在${task.label}`;
   const isApply = task.kind === 'apply';
-  $('#taskSub').textContent = isApply ? '替换期间请不要启动游戏。完成后这里会提示你。'
+  const eta = isApply && task.eta != null ? (task.eta > 0 ? `预计还要约 ${fmtSecs(task.eta)}。` : '马上就好。') : '';
+  $('#taskSub').textContent = isApply ? `${eta}替换期间请不要启动游戏。完成后这里会提示你。`
     : task.kind === 'revert' ? '还原期间请不要启动游戏。完成后这里会提示你。' : '请稍候，完成后这里会提示你。';
   const steps = $('#taskSteps');
   steps.hidden = !isApply;
@@ -1366,7 +1394,14 @@ function renderTask(task) {
     if (i !== cur) return APPLY_STEPS[i][1] && i > cur ? APPLY_STEPS[i][1] : '';
     if (i === 1) {
       const t = task.text ? base(task.text) : '';
-      return `共 ${task.total ? Math.max(0, task.total - 1) : '—'} 项${sum.length ? '：' + sum.join(' · ') : ''}${t ? `\n当前：${t}` : ''}`;
+      // 2026-12-14 增量替换：列出这次只重做的那几项；整套时说明原因
+      if (task.mode === 'inc') {
+        const its = task.items || [];
+        return (task.n ? `只重做有变化的 ${task.n} 项：${its.slice(0, 8).join(' · ')}${its.length > 8 ? ' …' : ''}`
+          : '设置没变，只重新核对主数据和游戏代码') + (t ? `\n当前：${t}` : '');
+      }
+      const why = task.mode === 'full' && task.why ? `整套重新替换（${task.why}）\n` : '';
+      return `${why}共 ${task.total ? Math.max(0, task.total - 1) : '—'} 项${sum.length ? '：' + sum.join(' · ') : ''}${t ? `\n当前：${t}` : ''}`;
     }
     return APPLY_STEPS[i][1] || (task.text ? base(task.text) : '');
   };
@@ -1535,7 +1570,7 @@ async function doWait(action) {
   const w = waitWord();
   const b = WAIT.body || {};
   try {
-    const st = await api('/api/when_closed', { action, kind: WAIT.kind, groups: b.groups, clearPlan: b.clearPlan });
+    const st = await api('/api/when_closed', { action, kind: WAIT.kind, groups: b.groups, clearPlan: b.clearPlan, full: !!b.full });
     onState(st);
     // 弹窗开着时游戏刚好关了，后台会直接开始，就不用再提示「会等」
     if (st.game && st.game.pending) {
@@ -1662,7 +1697,7 @@ async function openPick() {
   try { d = await api('/api/groups'); } catch (e) { fail(e); return; }
   S.pickGroups = d.groups || [];
   S.pickSel = new Set(S.pickGroups.filter((g) => g.status !== 'done').map((g) => g.key));
-  if (d.stale) toast('info', '工具更新了替换方式', '建议用「一键替换」全部重新替换一次。', 6000);
+  if (d.stale) toast('info', '工具更新了替换方式', '建议点「全部重新替换」整套重做一次。', 6000);
   renderPick();
   $('#pickOverlay').hidden = false;
 }
@@ -4886,6 +4921,13 @@ function bind() {
     try { onState(await api('/api/restore_meta', {})); } catch (e) { fail(e); }
   });
   $('#bannerApply').addEventListener('click', doApply);
+  $('#btnFull').addEventListener('click', () => runOrWait('apply', { full: true }));
+  $('#upgradeNow').addEventListener('click', () => runOrWait('apply', { full: true }));
+  $('#upgradeLater').addEventListener('click', () => {
+    S.upgradeLater = true;
+    $('#bannerUpgrade').hidden = true;
+    api('/api/upgrade_notice/ack', {}).then(onState).catch(() => {});
+  });
   $('#btnRevert').addEventListener('click', openConfirm);
   $('#newsOk').addEventListener('click', closeWhatsNew);
   $('#updLater').addEventListener('click', closeUpdate);

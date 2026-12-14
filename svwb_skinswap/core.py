@@ -750,6 +750,135 @@ CLASSIC_WORKERS_MAX = 12                # 一代主战者同时生成几项（�
 CLASSIC_PROCS = os.name == 'nt'         # 一代生成的重活交给子进程（电脑版；手机版本来就一项一项做）
 CLASSIC_WORKER_GB = 2.0                 # 每项生成大约占的内存（超分大图、扩色、编码），可用内存不够就少开几个
 
+# ------------------------------------------------------------ 增量替换（2026-12-14）
+# 「一键替换」默认只重做设置有变化的那几项（功能组，键和「只替换选中的」一样：skin:A / home:A / sleeve:A /
+# customcard:卡 / stage:场地 / stageswap:场地 / cards（卡面类设置和联动风格文件）/ avatar）。
+# 防漏改：
+#   * 每个写进游戏的文件记下「是哪些组写的」（state.files[h].groups）和「按什么设置生成的」（.sig）。
+#     多个组共用的文件（同一个包被几项一起改），只要其中一组变了，所有贡献组一起重做（闭包）；
+#     主数据、游戏代码补丁所有组共用，每次都按全部当前设置重算。
+#   * 游戏资源索引、工具版本、数据包、各种算法版本号任何一样变了（state.inc.env），整套重做。
+#   * 某组上次有「没下载/失败/放不下跳过」的项（结果取决于下载状态），这组每次都重做。
+#   * 增量算完、写入之前：这次生成的文件如果也属于没选中的组 → 退回整套；写完后自校验（每个文件的指纹 =
+#     它的贡献组按当前设置的签名）对不上也退回整套。
+#   * 开始替换就记 inc_dirty，正常写完才清掉：中途出错、游戏中途打开导致写入失败，下次一定整套重做。
+INC_VER = 1
+# 测试用（tools/check_apply.py 的「去掉防漏改机制」对照）：设成 '1' 时不做闭包、冲突检测和自校验
+INC_NO_GUARD_ENV = 'SVWB_INC_NO_GUARD'
+
+
+class NeedFull(Exception):
+    """增量替换途中发现不能只重做一部分（共享输出冲突、自校验没过）：退回整套重新替换。"""
+
+
+def _inc_guard():
+    return os.environ.get(INC_NO_GUARD_ENV) != '1'
+
+
+def _fstat(p):
+    """[文件名, 大小, 修改时间]；不存在给 [名, None]。"""
+    if not p:
+        return ['', None]
+    try:
+        st = os.stat(p)
+        return [os.path.basename(p), st.st_size, st.st_mtime_ns]
+    except OSError:
+        return [os.path.basename(p), None]
+
+
+def _dir_stat(root):
+    """目录里所有文件的 [相对路径, 大小, 修改时间]（排好序）。"""
+    out = []
+    for dp, _dn, fns in sorted(os.walk(root)):
+        for fn in sorted(fns):
+            p = os.path.join(dp, fn)
+            out.append([os.path.relpath(p, root)] + _fstat(p)[1:])
+    return out
+
+
+def _code_fp():
+    """工具代码的指纹：版本号 + 热更新标识；直接跑源码时加上源码文件的大小和修改时间（开发时改了代码版本号不变）。"""
+    import sys as _sys
+    from .version import VERSION
+    parts = [VERSION]
+    try:
+        from . import hotpatch
+        parts.append(json.dumps(list(hotpatch.running_key()), default=str))
+    except Exception:
+        parts.append('hotpatch?')
+    if not getattr(_sys, 'frozen', False):
+        here = os.path.dirname(os.path.abspath(__file__))
+        for fn in sorted(os.listdir(here)):
+            if fn.endswith('.py'):
+                parts.append(':'.join(map(str, _fstat(os.path.join(here, fn)))))
+    return hashlib.sha1('|'.join(parts).encode('utf-8')).hexdigest()
+
+
+def _sig_of(x):
+    return hashlib.sha1(json.dumps(x, sort_keys=True, default=str, ensure_ascii=False).encode('utf-8')).hexdigest()[:20]
+
+
+class _GroupLog(dict):
+    """{哈希: 组}，同时记下每个文件所有写过它的组（contrib），一个文件被几项一起改时都记得。"""
+
+    def __init__(self):
+        super().__init__()
+        self.contrib = {}
+
+    def __setitem__(self, h, g):
+        super().__setitem__(h, g)
+        if g:
+            self.contrib.setdefault(h, set()).add(g)
+
+    def touch(self, h, g):
+        if g:
+            self.contrib.setdefault(h, set()).add(g)
+
+
+# 工具升级后要重做的原因：修了什么、影响哪些设置、不重做会怎样（合并提示用；按原因里的关键字认）
+UPGRADE_INFO = (
+    ('对战开场 VS 画面', '对战开场 VS 画面显示原版立绘（暂停菜单里却是替换后的）',
+     '换了皮肤（选了进化演出/战斗边框）或放了一代主战者', '开场 VS 画面仍然显示原版立绘'),
+    ('低画质时对战开场立绘', '低画质时对战开场立绘不跟着「位置调整」走', '调过入场立绘位置的一代主战者',
+     '低画质时开场立绘还在原来的位置'),
+    ('一代卡背的生成方式', '动态一代卡背有黑斑、点卡背时游戏可能崩溃', '一代卡背', '一代卡背还是旧的做法'),
+    ('国际服读错主战者皮肤数据', '国际服读错主战者皮肤数据', '国际服的换皮和一代主战者',
+     '专属边框、豪华进化、一代边框可能出错'),
+    ('一代主战者的生成方式', '一代主战者的生成方式（赛马娘进化、待机动画等）', '一代主战者', '游戏里还是旧效果'),
+    ('一代主战者数据包已更新', '一代主战者数据包换成了新的', '一代主战者', '游戏里还是旧数据包做的'),
+    ('普卡显示为闪卡', '普卡显示为闪卡（战斗中复制出来的卡卡名不是金色、查看与编辑牌组没效果）', '普卡显示为闪卡',
+     '那几处还是旧效果'),
+    ('游戏代码补丁（一代进化动画', '游戏代码补丁（一代进化动画、开局诊断等）', '一代进化动画、开局诊断',
+     '游戏里还是旧版补丁'),
+    ('一代进化动画」（进化卡牌放左上角）', '新增「一代进化动画」（进化卡牌放左上角）', '一代主战者、开了一代进化动画的换皮',
+     '进化时卡牌还在中间'),
+    ('进化后换立绘', '一代主战者进化后换立绘和字幕', '圣辉女剑士这类一代主战者', '进化后还是进化前的样子'),
+    ('手机版暂时去掉了国际服联动风格', '手机版暂时去掉了国际服联动风格', '选了联动风格的卡',
+     '这些卡面在手机上显示不出来'),
+    ('对手进化动画改回游戏原版', '对手进化动画改回游戏原版', '全部换皮', '对手进化还是全屏'),
+    ('替换方式', '换皮后名字、字幕可能拿错', '换皮', '名字、字幕可能不对'),
+    ('写入更大的文件', '放不下时直接写入更大的文件（画质更好）', '全部替换', '画质还是压缩过的'),
+)
+
+
+def upgrade_info(text):
+    """工具升级原因 → {'text', 'fix', 'affects', 'risk'}（认不出的只有 text）。"""
+    for key, fix, affects, risk in UPGRADE_INFO:
+        if key in text:
+            return {'text': text, 'fix': fix, 'affects': affects, 'risk': risk}
+    return {'text': text, 'fix': '', 'affects': '', 'risk': ''}
+
+
+def reason_kind(text):
+    """needs_update 的原因归类：'game' 游戏覆盖了替换 / 'upgrade' 工具升级要重做 / 'settings' 设置改了。"""
+    t = str(text or '')
+    if t.startswith('游戏'):
+        return 'game'
+    if t.startswith(('工具', '新增了', '手机版暂时去掉', '对手进化动画改回', '一代主战者数据包已更新',
+                     '一代主战者进化后换立绘')):
+        return 'upgrade'
+    return 'settings'
+
 
 def _free_mem_gb():
     """Windows 可用物理内存（GB），读不到返回 None。"""
@@ -1989,7 +2118,17 @@ class SkinSwapper:
 
     # ------------------------------------------------------------ catalogue
     def catalogue(self):
-        """全部主战者皮肤的信息（取原始资源，不受当前替换影响）。"""
+        """全部主战者皮肤的信息（取原始资源，不受当前替换影响）。
+        一键替换期间（apply_auto）算一次就记住：增量替换算签名、替换、自校验都要用，每次都要逐个检查两千多个文件。"""
+        memo = getattr(self, '_cat_memo', None)
+        if memo is not None and 'v' in memo:
+            return memo['v']
+        out = self._catalogue()
+        if memo is not None:
+            memo['v'] = out
+        return out
+
+    def _catalogue(self):
         rows = self._rows()
         mm = self._master(rows)
         if mm is None:
@@ -2432,6 +2571,346 @@ class SkinSwapper:
         """要改的游戏代码：国服是 Hotfix 程序集（View.bytes），国际服是 GameAssembly.dll 的原生代码。"""
         return hotfix_intl if self.is_intl() else hotfix
 
+    # ------------------------------------------------------------ 增量替换（2026-12-14，说明见模块里 INC_VER 那段）
+    def _custom_all(self):
+        """全部自定义卡面设置：部分替换时 self.custom_cards 只剩这次要重做的，判断联动风格让不让位要看全部的。"""
+        eff = getattr(self, '_eff_custom_cards', None)
+        if getattr(self, '_inc_only', None) is not None and eff is not None:
+            return eff
+        return self.custom_cards
+
+    def _inc_note_skip(self, g):
+        """这组这次有「没下载 / 失败 / 放不下」跳过的项：结果取决于下载状态，下次一键替换也重做。"""
+        sk = getattr(self, '_inc_skip', None)
+        if sk is not None and g:
+            sk.add(g)
+
+    def _rows_fp(self, rows):
+        """游戏资源索引的指纹（每个资源的名字、哈希、大小、密钥、校验值），按 meta 文件缓存。"""
+        mk = gamefs.FS.stat_key(self.meta)
+        c = getattr(self, '_rows_fp_cache', None)
+        if mk and c and c[0] == mk and c[1] == len(rows):
+            return c[2]
+        h = hashlib.sha1()
+        for n in sorted(rows):
+            r = rows[n]
+            h.update(f'{n}\0{r.get("h")}\0{r.get("l")}\0{r.get("e")!r}\0{r.get("c")!r}\n'.encode('utf-8', 'surrogatepass'))
+        fp = h.hexdigest()
+        if mk:
+            self._rows_fp_cache = (mk, len(rows), fp)
+        return fp
+
+    ENV_LABELS = {'code': '工具版本', 'rows': '游戏资源', 'logic': '替换算法', 'grow': '大文件写入', 'intl': '游戏版本',
+                  'plat': '平台', 'classic': '一代主战者数据包', 'sleeve1': '一代卡背数据包', 'frames': '一代边框开关',
+                  'zips': '数据包', 'bg': '游戏资源下载状态', 'ver': '记录格式'}
+
+    def inc_env(self, rows=None):
+        """影响所有组的输入：工具代码、游戏资源索引、各种算法版本号、数据包。任何一样变了，增量记录作废、整套重做。"""
+        rows = rows if rows is not None else self._rows()
+        pk, s1 = self.classic_pack, self.sleeve1
+        try:
+            z = classic._classic_idle_zip()
+            idle = getattr(z, 'filename', None) or (z if isinstance(z, str) else None)
+        except Exception:
+            idle = None
+        bg = rows.get('UI/BattleLeaderSkinBG/utx_base_btl_leader_100000_bg')
+        return {'ver': INC_VER, 'code': _code_fp(), 'rows': self._rows_fp(rows),
+                'logic': [APPLY_LOGIC, classic.ALGO_VER, sleeve1.VER, CLASSIC_VSIMG_ADJ, LSM_COLS_FIX, FIT_CACHE_VER,
+                          getattr(stagemod, 'VER', ''), filememo.VER],
+                'grow': bool(self.allow_grow), 'intl': bool(self.is_intl()), 'plat': self._platform(),
+                'classic': getattr(pk, 'ident', '') if pk else '', 'sleeve1': getattr(s1, 'ident', '') if s1 else '',
+                'frames': bool(self.classic_frames),
+                'zips': [_fstat(xstyle._zip_path()), _fstat(idle), _fstat(classic._classic_frames_zip())],
+                # 一代主战者共用的普通战损背景图下没下载（_classic_files 的 bg100k）
+                'bg': bool(bg is not None and self._file_ok(bg))}
+
+    def group_sigs(self, swaps, rows=None):
+        """每个功能组的「有效设置」签名 {组: 签名}。用和替换时一样的函数把设置解析成实际生效的值
+        （一代主战者让不让位、借哪个底子、挂不挂边框、联动风格让不让位给异画/自定义卡面……），
+        所以一项设置影响到别的组时（比如普通换皮把一代主战者的目标当来源 → 那位不挂边框），别的组签名也跟着变。"""
+        swaps = swap_list(swaps)
+        rows = rows if rows is not None else self._rows()
+        sig = {}
+
+        def put(g, *x):
+            sig.setdefault(g, []).append(list(x))
+        user_targets = {a for a, _, parts in swaps if parts not in (('home',), SLEEVE_PARTS) and wants(parts, 'model')}
+        yld = {}
+        for a, _, parts in swaps:
+            if parts and parts not in (('home',), SLEEVE_PARTS) and not wants(parts, 'model'):
+                yld.setdefault(str(a), set()).update(p for p in parts if p != 'subtitle')
+        for a, b, parts in swaps:
+            g = self.group_of(a, parts)
+            put(g, 'swap', a, b, list(parts) if parts else None)
+            if str(b).startswith(thirdmod.MOD_PREFIX):
+                mid = thirdmod.norm_mod_id(b) or str(b)[len(thirdmod.MOD_PREFIX):]
+                put(g, 'mod', None if parts == SLEEVE_PARTS else self._mod_base(a, b, rows),
+                    _dir_stat(os.path.join(self.mods_dir, mid)))
+            if parts == SLEEVE_PARTS:
+                if sleeve1.is_classic(b) and self.sleeve1 and b[len(sleeve1.PREFIX):] in self.sleeve1.items:
+                    fxd = self.sleeve1.fx(b)
+                    put(g, 'sleeve1', self._sleeve_template(a, rows, anim=bool(fxd)), bool(fxd))
+            elif not _inc_guard():
+                pass
+            else:
+                put(g, 'kv', bool(self.home_voice_borrow(a, b, rows)))
+        # naive：去掉防漏改机制的对照实验（tools/check_apply.py --no-guard）——每组只看自己那几项配置，
+        # 不把别的组带来的影响（让位、借边框、联动风格让给自定义卡面）算进来
+        naive = not _inc_guard()
+        pairs = dict(self._classic_pairs(user_targets))
+        donors = self._classic_donor_swaps(user_targets) if pairs and not naive else []
+        fslots = self._classic_frame_slots(rows, user_targets, swaps) if pairs and not naive else {}
+        for a, cid in self.classic or []:
+            a, cid = str(a), str(cid)
+            if naive:
+                put(f'skin:{a}', 'classic', cid, self.classic_adjust_for(cid, 'class'),
+                    self.classic_adjust_for(cid, 'vs'), a in self.classic_noframe)
+                continue
+            put(f'skin:{a}', 'classic', cid, pairs.get(a) == cid, self.classic_adjust_for(cid, 'class'),
+                self.classic_adjust_for(cid, 'vs'), a in self.classic_noframe, fslots.get(a),
+                sorted(yld.get(a, ())), a in user_targets)
+        for d in donors:
+            put(f'skin:{d[0]}', 'donor', d[1], list(d[2]))
+        put('cards', sorted(int(c) for c in self.card_art), sorted(norm_styles(self.card_style).items()),
+            sorted(int(c) for c in self.card_quiet), sorted(int(c) for c in self.card_style_keepvoice),
+            bool(self.card_style_voice), norm_faces(self.card_faces), norm_foil_scenes(self.foil_scenes),
+            *([] if naive else [sorted(self.xstyles_effective()), self.keepvoice_effective()]))
+        for cid, item in norm_custom_cards(self._custom_all()).items():
+            put(f'customcard:{cid}', item)
+        stages = getattr(self, '_eff_stages', None) if getattr(self, '_inc_only', None) is not None else None
+        for k, item in stagemod.norm_stages(stages if stages is not None else self.stages).items():
+            put(f'stage:{k}', item)
+        for k, v in stagemod.norm_stage_swaps(self.stage_swaps).items():
+            put(f'stageswap:{k}', v)
+        put('avatar', [list(x) for x in self.avatar or []])
+        return {g: _sig_of(v) for g, v in sig.items()}
+
+    def _global_sig(self, sigs):
+        """主数据、游戏代码补丁（所有组共用，每次按全部设置重算）的签名：全部组 + 不分组的全局设置。"""
+        return _sig_of([sorted(sigs.items()), sorted((str(k), str(v)) for k, v in (self.names or {}).items()),
+                        sorted(int(c) for c in self.frame_gold_cards), bool(self.frame_gold), bool(self.diag_battle),
+                        sorted(map(str, self.swap_evo1)), sorted(map(str, self.classic_evo1))])
+
+    def _file_sig(self, groups, sigs, glob):
+        """一个文件的指纹：它的贡献组按 sigs 的签名（主数据用全局签名）。"""
+        return _sig_of([[g, glob if g == 'master' else sigs.get(g)] for g in sorted(groups)])
+
+    def _rec_intact(self, h, rec):
+        """上次写进游戏的这个文件还是写完时的样子、备份也在吗。"""
+        p, bp = self._path(h), self._backup_path(h)
+        if not os.path.exists(bp):
+            return False
+        try:
+            st = rec.get('stat')
+            if st and list(gamefs.FS.stat_key(p) or []) == list(st):
+                return True
+            exp = rec.get('size')
+            n = gamefs.FS.getsize(p)
+            return n >= 0 and (exp is None or n == exp) and sha1(gamefs.FS.read(p)) == rec.get('new')
+        except OSError:
+            return False
+
+    def expand_shared(self, only):
+        """共享输出闭包：一个文件由几个组一起写的，只要其中一组要重做，其它贡献组也一起重做。返回扩展后的集合。"""
+        only = set(only)
+        if not _inc_guard():
+            return only
+        files = self.state.get('files') or {}
+        grow = True
+        while grow:
+            grow = False
+            for rec in files.values():
+                gs = set(rec.get('groups') or ([rec['group']] if rec.get('group') else [])) - {'master'}
+                if gs & only and not gs <= only:
+                    only |= gs
+                    grow = True
+        return only
+
+    def plan_incremental(self, swaps, check_files=True):
+        """这次「一键替换」要重做哪些组。返回 (组集合, 原因)：组集合为空 = 只重算主数据和游戏代码；
+        None = 必须整套重做，原因说明为什么。check_files=False 不核对游戏里的文件（界面频繁查询时用）。"""
+        st = self.state or {}
+        inc = st.get('inc')
+        files = st.get('files') or {}
+        if not files and not st.get('applied') and not st.get('hotfix') and not st.get('classic'):
+            return None, '游戏里还没有替换过'
+        if not isinstance(inc, dict) or inc.get('ver') != INC_VER:
+            return None, '还没有增量替换的记录（新版本第一次替换要整套做一次）'
+        if st.get('inc_dirty'):
+            return None, '上次替换没有正常完成'
+        rows = self._rows()
+        env = self.inc_env(rows)
+        old_env = inc.get('env') or {}
+        if env != old_env:
+            diff = [self.ENV_LABELS.get(k, k) for k in env if env.get(k) != old_env.get(k)]
+            return None, '、'.join(diff or ['环境']) + '有变化'
+        for h, rec in files.items():
+            gs = rec.get('groups')
+            if not isinstance(gs, list) or not gs or any(not g for g in gs):
+                return None, f'有文件没记下是哪项设置写的（{short(rec.get("name", h))}）'
+        up = self._stale_state_reasons()
+        if up:
+            return None, up[0]
+        cur = self.group_sigs(swaps, rows)
+        old = inc.get('sigs') or {}
+        changed = {g for g in set(cur) | set(old) if cur.get(g) != old.get(g)}
+        # 上次有「没下载 / 失败 / 放不下」跳过的组：结果取决于游戏下了什么，每次都重做
+        if _inc_guard():
+            changed |= {g for g in inc.get('skip') or [] if g in cur or g in old}
+        if check_files:
+            for h, rec in files.items():
+                if not self._rec_intact(h, rec):
+                    changed |= set(rec['groups'])         # 被游戏换掉或备份丢了：这些组重做
+        changed.discard('master')
+        return self.expand_shared(changed), ''
+
+    def _stale_state_reasons(self):
+        """状态记录是旧版工具做的（缺新字段、算法版本号旧）：要整套重做。只看状态字段，不读游戏代码文件
+        （needs_update 里读代码文件的那些检查，增量替换每次都会按全部设置重打代码补丁，不用在这里管）。"""
+        st = self.state or {}
+        out = []
+        has = bool(st.get('classic') or st.get('applied'))
+        if has and not self.is_intl() and 'vsown' not in st:
+            out.append('工具修复了对战开场 VS 画面显示原版立绘的问题')
+        if has and 'classic_evo1' not in st:
+            out.append('新增了「一代进化动画」')
+        if has and st.get('logic') != APPLY_LOGIC:
+            out.append('工具更新了替换方式')
+        if any(sleeve1.is_classic(b) for _a, b, _p in swap_list(st.get('applied') or [])) \
+                and st.get('sleeve1_algo') != sleeve1.VER:
+            out.append('工具更新了一代卡背的生成方式')
+        if st.get('classic') and st.get('classic_algo') != classic.ALGO_VER:
+            out.append('工具更新了一代主战者的生成方式')
+        if st.get('classic') and self.classic_pack and st.get('classic_ident') != self.classic_pack.ident:
+            out.append('一代主战者数据包已更新')
+        if st.get('classic') and st.get('classic_vsimg_adj', 0) < CLASSIC_VSIMG_ADJ:
+            out.append('工具修复了低画质时对战开场立绘不跟着「位置调整」走的问题')
+        if st.get('opp_evo') and not self.is_intl():
+            out.append('对手进化动画改回游戏原版')
+        if self.is_intl() and has and (st.get('lsm_cols') or 0) < LSM_COLS_FIX:
+            out.append('工具修复了国际服读错主战者皮肤数据的问题')
+        if self.allow_grow and not st.get('grow') and st.get('files'):
+            out.append('工具改成放不下时直接写入更大的文件')
+        return out
+
+    def verify_incremental(self, swaps):
+        """增量替换写完后的自校验：每个文件的指纹都等于它的贡献组按当前设置的签名、没有属于已取消组的文件、
+        记录的方案和当前一致、收尾标记清掉了。返回问题列表（空 = 通过）。"""
+        st = self.state or {}
+        probs = []
+        if st.get('inc_dirty'):
+            probs.append('替换记录没有收尾')
+        inc = st.get('inc') or {}
+        rows = self._rows()
+        cur = self.group_sigs(swaps, rows)
+        rec_sigs = inc.get('sigs') or {}
+        bad = sorted(g for g in set(cur) | set(rec_sigs) if cur.get(g) != rec_sigs.get(g))
+        if bad:
+            probs.append('这些项记录的设置和现在的不一样：' + '、'.join(bad[:6]))
+        if inc.get('env') != self.inc_env(rows):
+            probs.append('环境指纹和记录的不一样')
+        glob = self._global_sig(cur)
+        for h, rec in (st.get('files') or {}).items():
+            gs = rec.get('groups') or []
+            if not gs:
+                probs.append(f'{short(rec.get("name", h))} 没记下是哪项写的')
+                continue
+            orphan = [g for g in gs if g != 'master' and g not in cur]
+            if orphan:
+                probs.append(f'{short(rec.get("name", h))} 属于已经取消的 {"、".join(orphan)}')
+            elif rec.get('sig') != self._file_sig(gs, cur, glob):
+                probs.append(f'{short(rec.get("name", h))} 是按旧设置生成的（{"、".join(gs)}）')
+        want = sorted(repr(x) for x in swap_list(swaps))
+        have = sorted(repr(x) for x in swap_list(st.get('applied') or []))
+        if want != have:
+            probs.append('记录的替换方案和现在的不一样')
+        return probs
+
+    def estimate_seconds(self, only=None):
+        """按以前的耗时估这次要多久（秒）；没有记录返回 None。only=None 是整套。"""
+        t = (self.state or {}).get('timing') or {}
+        if only is None:
+            return t.get('full')
+        base = t.get('base', 5.0)
+        per = t.get('groups') or {}
+        avg = t.get('avg')
+        if avg is None and t.get('full') and t.get('n'):
+            avg = max(1.0, (t['full'] - base) / max(1, t['n']))
+        return round(base + sum(per.get(g, avg or 10.0) for g in only), 1)
+
+    def _note_timing(self, only, secs, n_groups):
+        t = dict((self.state or {}).get('timing') or {})
+        if only is None:
+            t['full'] = round(secs, 1)
+            t['n'] = n_groups
+            t['avg'] = round(max(1.0, (secs - t.get('base', 5.0)) / max(1, n_groups)), 1)
+        elif not only:
+            t['base'] = round(secs, 1)
+        elif len(only) == 1:
+            g = next(iter(only))
+            per = dict(t.get('groups') or {})
+            per[g] = round(max(0.5, secs - t.get('base', 5.0)), 1)
+            if len(per) > 200:
+                per = dict(list(per.items())[-200:])
+            t['groups'] = per
+        self.state['timing'] = t
+
+    def apply_auto(self, swaps, progress=None, full=False, on_plan=None):
+        """「一键替换」：只重做有变化的组（full=True 或不能安全增量时整套）。
+        on_plan(组集合 或 None=整套, 原因)：算出这次要改哪些后回调（界面显示项目和预计用时）。
+        返回 (changed, report, info)，info = {'mode': 'inc'|'full', 'groups': [...], 'why': 整套的原因}。"""
+
+        def tell(o, w):
+            if on_plan:
+                try:
+                    on_plan(o, w)
+                except Exception:
+                    pass
+        swaps = self._norm_swaps(swaps)
+        self._wait_precompute(swaps, progress)
+        with self._io_lock, gamefs.buffered():
+            self._cat_memo = {}
+            try:
+                return self._apply_auto_locked(swaps, progress, full, tell)
+            finally:
+                self._cat_memo = None
+
+    def _apply_auto_locked(self, swaps, progress, full, tell):
+        t_plan = time.time()
+        if full:
+            only, why = None, '选了「全部重新替换」'
+        else:
+            try:
+                only, why = self.plan_incremental(swaps)
+            except Exception as ex:
+                only, why = None, f'算不出哪些项有变化（{ex}）'
+        t_plan = time.time() - t_plan
+        tell(only, why)
+        if only is not None:
+            try:
+                t0 = time.time()
+                res = self._apply_locked(swaps, progress, set(only), auto=True)
+                t_ver = time.time()
+                probs = self.verify_incremental(swaps) if _inc_guard() else []
+                t_ver = time.time() - t_ver
+                self.log(f'增量替换：算变化 {t_plan:.1f} 秒，替换 {time.time() - t0 - t_ver:.1f} 秒，'
+                         f'自校验 {t_ver:.1f} 秒', 'debug')
+                if not probs:
+                    self._note_timing(set(only), time.time() - t0, len(only))
+                    self._save_state()
+                    return res[0], res[1], {'mode': 'inc', 'groups': sorted(only), 'why': ''}
+                why = '增量替换后自校验没通过：' + '；'.join(probs[:3])
+                self.log(why + '，改成整套重新替换', 'warn')
+            except NeedFull as ex:
+                why = str(ex)
+                self.log(f'{why}，改成整套重新替换', 'warn')
+            tell(None, why)
+        t0 = time.time()
+        res = self._apply_locked(swaps, progress, None)
+        self._note_timing(None, time.time() - t0, len((self.state.get('inc') or {}).get('sigs') or {}))
+        self._save_state()
+        return res[0], res[1], {'mode': 'full', 'groups': [], 'why': why}
+
     # ------------------------------------------------------------ apply
     @classmethod
     def _norm_swaps(cls, swaps):
@@ -2591,11 +3070,32 @@ class SkinSwapper:
             files.pop(h, None)
         return n
 
-    def _apply_locked(self, swaps, progress, only=None):
+    def _apply_locked(self, swaps, progress, only=None, auto=False):
+        """only=None 整套；only=组集合：只重新生成这些组的文件，主数据和游戏代码按完整方案重算。
+        auto=True（一键替换的增量模式）：没选中的组设置没变，直接用当前设置；
+        auto=False（「只替换选中的」）：没选中的组保持游戏里现在的样子（用上次替换时的设置）。"""
         prev = json.loads(json.dumps(self.state or {}))
         keep = {}                       # 部分替换时没选中、原样保留的文件记录
         saved = None                    # 部分替换时临时换掉的设置（结束后恢复）
         self._intact = None             # 整体替换时：上次写的、还完好的文件（见 _settle_files）
+        # 增量记录：先按当前设置算好各组签名（下面会临时换掉设置），这次写完后游戏里应是的签名 = 选中组用新的、其它沿用
+        self._inc_only = None
+        cur_sigs = self.group_sigs(swaps)
+        self._inc_env = self.inc_env()
+        old_inc = prev.get('inc') if isinstance(prev.get('inc'), dict) else {}
+        old_ok = old_inc.get('ver') == INC_VER and old_inc.get('env') == self._inc_env and not prev.get('inc_dirty')
+        if only is None:
+            self._inc_target = dict(cur_sigs)
+        else:
+            base = dict(old_inc.get('sigs') or {}) if old_ok else {}
+            self._inc_target = {g: s for g, s in base.items() if g not in only}
+            self._inc_target.update({g: s for g, s in cur_sigs.items() if g in only})
+            # 没选中的组沿用上次记的签名（auto 时按理和当前一样；不一样说明漏选了，写完后的自校验会查出来）
+        self._inc_skip = set()
+        self._inc_contrib = {}
+        self.state['inc_dirty'] = True          # 正常写完才清掉；中途出错下次整套重做
+        self._save_state()
+        self._inc_only = set(only) if only is not None else None
         if only is None:
             # 2026-12-11 提速：不再整体还原（几百个文件从备份拷回、删备份，算完再备份、全部重写）。
             # 只还原游戏代码补丁；上次写进去、现在还完好的文件留在游戏里（原版在备份里，_read_orig 读备份），
@@ -2607,60 +3107,74 @@ class SkinSwapper:
         else:
             prev_applied = swap_list(prev.get('applied') or [])
             prev_classic = [(str(a), str(c)) for a, c in prev.get('classic') or []]
-            # 没选中的组保持现在游戏里的样子，选中的组按新方案
-            eff = [x for x in prev_applied if self.group_of(x[0], x[2]) not in only] + \
-                  [x for x in swaps if self.group_of(x[0], x[2]) in only]
-            home_targets = {x[0] for x in eff if x[2] == ('home',)}
-            eff_clean = []
-            for a, b, parts in eff:
-                if parts not in (('home',), SLEEVE_PARTS) and a in home_targets and wants(parts, 'home'):
-                    keep_p = tuple(k for k in (parts or PART_KEYS) if k != 'home')
-                    if not keep_p:
-                        continue
-                    eff_clean.append((a, b, keep_p))
-                else:
-                    eff_clean.append((a, b, parts))
-            eff = eff_clean
-            sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
-            saved = {k: getattr(self, k) for k in ('classic', 'card_art', 'card_style', 'card_quiet',
-                                                   'card_style_keepvoice', 'card_style_voice', 'card_faces',
-                                                   'custom_cards', 'foil_scenes', 'avatar', 'stages',
-                                                   'stage_swaps')}
-            if 'avatar' not in only:        # 乐园小人没选中：保持游戏里现在的样子
-                self.avatar = [tuple(x) for x in prev.get('avatar') or [] if len(x) == 3]
-            self.classic = [x for x in prev_classic if f'skin:{x[0]}' not in only] + \
-                           [(str(a), str(c)) for a, c in (saved['classic'] or []) if f'skin:{a}' in only]
-            prev_custom = norm_custom_cards(prev.get('custom_cards'))
-            eff_custom = {cid: v for cid, v in prev_custom.items() if f'customcard:{cid}' not in only}
-            eff_custom.update({cid: v for cid, v in norm_custom_cards(saved['custom_cards']).items()
-                               if f'customcard:{cid}' in only})
-            self.custom_cards = {cid: v for cid, v in eff_custom.items() if f'customcard:{cid}' in only}
-            self._eff_custom_cards = eff_custom
-            prev_st = stagemod.norm_stages(prev.get('stages'))
-            eff_st = {k: v for k, v in prev_st.items() if f'stage:{k}' not in only}
-            eff_st.update({k: v for k, v in stagemod.norm_stages(saved['stages']).items() if f'stage:{k}' in only})
-            self.stages = {k: v for k, v in eff_st.items() if f'stage:{k}' in only}
-            self._eff_stages = eff_st
-            # 场景互换只改主数据（每次按完整方案重算）：没选中的场地保持游戏里现在的样子
-            prev_ss = stagemod.norm_stage_swaps(prev.get('stage_swaps'))
-            eff_ss = {k: v for k, v in prev_ss.items() if f'stageswap:{k}' not in only}
-            eff_ss.update({k: v for k, v in stagemod.norm_stage_swaps(saved['stage_swaps']).items()
-                           if f'stageswap:{k}' in only})
-            self.stage_swaps = eff_ss
-            if 'cards' not in only:
-                self.card_art = [int(c) for c in prev.get('card_art') or []]
-                self.card_style = norm_styles(prev.get('card_style'))
-                self.card_quiet = [int(c) for c in prev.get('card_quiet') or []]
-                self.card_style_keepvoice = [int(c) for c in prev.get('card_style_keepvoice') or []]
-                self.card_style_voice = True
-                self.card_faces = norm_faces(prev.get('card_faces'))
-                self.foil_scenes = norm_foil_scenes(prev.get('foil_scenes'))
+            if auto:
+                # 一键替换的增量模式：没选中的组设置没变，直接用当前设置；只把自定义卡面、战场背景限制到选中的
+                # （这两项按 self.custom_cards / self.stages 生成文件），全部的另存一份给联动风格让位、写状态用
+                eff = list(swaps)
+                sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
+                saved = {k: getattr(self, k) for k in ('custom_cards', 'stages')}
+                cc_all = norm_custom_cards(self.custom_cards)
+                self.custom_cards = {c: v for c, v in cc_all.items() if f'customcard:{c}' in only}
+                self._eff_custom_cards = cc_all
+                st_all = stagemod.norm_stages(self.stages)
+                self.stages = {k: v for k, v in st_all.items() if f'stage:{k}' in only}
+                self._eff_stages = st_all
+            else:
+                # 没选中的组保持现在游戏里的样子，选中的组按新方案
+                eff = [x for x in prev_applied if self.group_of(x[0], x[2]) not in only] + \
+                      [x for x in swaps if self.group_of(x[0], x[2]) in only]
+                home_targets = {x[0] for x in eff if x[2] == ('home',)}
+                eff_clean = []
+                for a, b, parts in eff:
+                    if parts not in (('home',), SLEEVE_PARTS) and a in home_targets and wants(parts, 'home'):
+                        keep_p = tuple(k for k in (parts or PART_KEYS) if k != 'home')
+                        if not keep_p:
+                            continue
+                        eff_clean.append((a, b, keep_p))
+                    else:
+                        eff_clean.append((a, b, parts))
+                eff = eff_clean
+                sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
+                saved = {k: getattr(self, k) for k in ('classic', 'card_art', 'card_style', 'card_quiet',
+                                                       'card_style_keepvoice', 'card_style_voice', 'card_faces',
+                                                       'custom_cards', 'foil_scenes', 'avatar', 'stages',
+                                                       'stage_swaps')}
+                if 'avatar' not in only:        # 乐园小人没选中：保持游戏里现在的样子
+                    self.avatar = [tuple(x) for x in prev.get('avatar') or [] if len(x) == 3]
+                self.classic = [x for x in prev_classic if f'skin:{x[0]}' not in only] + \
+                               [(str(a), str(c)) for a, c in (saved['classic'] or []) if f'skin:{a}' in only]
+                prev_custom = norm_custom_cards(prev.get('custom_cards'))
+                eff_custom = {cid: v for cid, v in prev_custom.items() if f'customcard:{cid}' not in only}
+                eff_custom.update({cid: v for cid, v in norm_custom_cards(saved['custom_cards']).items()
+                                   if f'customcard:{cid}' in only})
+                self.custom_cards = {cid: v for cid, v in eff_custom.items() if f'customcard:{cid}' in only}
+                self._eff_custom_cards = eff_custom
+                prev_st = stagemod.norm_stages(prev.get('stages'))
+                eff_st = {k: v for k, v in prev_st.items() if f'stage:{k}' not in only}
+                eff_st.update({k: v for k, v in stagemod.norm_stages(saved['stages']).items() if f'stage:{k}' in only})
+                self.stages = {k: v for k, v in eff_st.items() if f'stage:{k}' in only}
+                self._eff_stages = eff_st
+                # 场景互换只改主数据（每次按完整方案重算）：没选中的场地保持游戏里现在的样子
+                prev_ss = stagemod.norm_stage_swaps(prev.get('stage_swaps'))
+                eff_ss = {k: v for k, v in prev_ss.items() if f'stageswap:{k}' not in only}
+                eff_ss.update({k: v for k, v in stagemod.norm_stage_swaps(saved['stage_swaps']).items()
+                               if f'stageswap:{k}' in only})
+                self.stage_swaps = eff_ss
+                if 'cards' not in only:
+                    self.card_art = [int(c) for c in prev.get('card_art') or []]
+                    self.card_style = norm_styles(prev.get('card_style'))
+                    self.card_quiet = [int(c) for c in prev.get('card_quiet') or []]
+                    self.card_style_keepvoice = [int(c) for c in prev.get('card_style_keepvoice') or []]
+                    self.card_style_voice = True
+                    self.card_faces = norm_faces(prev.get('card_faces'))
+                    self.foil_scenes = norm_foil_scenes(prev.get('foil_scenes'))
             # 只还原选中组的文件 + 主数据（所有组共用，每次按完整方案重算）+ 游戏代码补丁
             files = self.state.get('files', {})
             drop = []
             for h, rec in files.items():
                 g = rec.get('group') or self._guess_group(rec['name'], prev_applied, prev_classic)
-                if rec['name'] == MASTER_NAME or g in only:
+                gs = set(rec.get('groups') or ([g] if g else []))
+                if rec['name'] == MASTER_NAME or g in only or gs & only:
                     drop.append(h)
                 else:
                     keep[h] = dict(rec, group=g) if g else dict(rec)
@@ -2674,7 +3188,7 @@ class SkinSwapper:
                 pass
             self._save_state()
         try:
-            return self._apply_inner(swaps if only is None else eff, sel, progress, only, keep, prev)
+            res = self._apply_inner(swaps if only is None else eff, sel, progress, only, keep, prev)
         finally:
             pool = getattr(self, '_classic_pool', None)
             if pool is not None:                         # 预开的子进程没用上（中途出错等）：关掉
@@ -2683,6 +3197,19 @@ class SkinSwapper:
             if saved:
                 for k, v in saved.items():
                     setattr(self, k, v)
+            self._inc_only = None
+            self._eff_custom_cards = None
+            self._eff_stages = None
+        # 正常写完：记下这次之后游戏里各组是按什么设置生成的，清掉「未收尾」标记
+        skip = set(self._inc_skip)
+        if only is not None and old_ok:
+            skip |= set(old_inc.get('skip') or []) - set(only)
+        elif only is not None:
+            skip |= set(self._inc_target)       # 没有可信的旧记录：都当作要重做（下次整套）
+        self.state['inc'] = {'ver': INC_VER, 'env': self._inc_env, 'sigs': self._inc_target, 'skip': sorted(skip)}
+        self.state['inc_dirty'] = False
+        self._save_state()
+        return res
 
     def _apply_inner(self, swaps, sel, progress, only, keep, prev):
         """swaps：完整生效的方案（主数据、代码补丁按它算）；sel：这次要重新生成文件的部分。"""
@@ -2707,7 +3234,7 @@ class SkinSwapper:
         self._classic_pool = self._classic_prewarm(only)
         plan, results, total = self._compute(sel + sel_donors, rows, stats, progress)
         plan_groups = getattr(self, '_plan_groups', [])
-        groups = {}                     # 哈希 → 组（写进状态记录，下次可以只替换某一组）
+        groups = _GroupLog()            # 哈希 → 组（写进状态记录，下次可以只替换某一组）；contrib 记下所有写过它的组
 
         # 借来的模型包（一代骨骼写在它上面）：{A: (底子 ID, 明文 或 None)}
         donor_models = {}
@@ -2721,6 +3248,10 @@ class SkinSwapper:
             report.extend(notes)
             for sk, v in add.items():
                 stats[sk] = stats.get(sk, 0) + v
+            if add.get('skipped') or add.get('failed') or add.get('too_big'):
+                # 结果取决于下载状态 / 偶发失败：这组下次一键替换也重做（增量替换）
+                self._inc_skip.add(plan_groups[k] if k < len(plan_groups) else
+                                   self.group_of(a, next((p for x, y, p in sel + sel_donors if x == a and y == b), None)))
             if fitted is not None:
                 dst = rows[na]
                 files[dst['h']] = (na, xor_file(fitted, dst['e']))
@@ -2733,6 +3264,7 @@ class SkinSwapper:
         frame_groups = {}
         frame_slots = self._classic_frame_slots(rows, user_targets, swaps)
         kept = []
+        before_classic = dict(files)
         if only is None:
             classic_done = self._classic_files(rows, user_targets, files, stats, report, progress, total,
                                                donor_models, frame_slots, frame_groups)
@@ -2747,15 +3279,25 @@ class SkinSwapper:
                 self.classic = all_classic
             kept = [x for x in (prev.get('classic') or []) if f'skin:{x[0]}' not in only]
             classic_done = kept + list(classic_done)
+        new_classic = [x for x in classic_done if x not in kept]
         for h, (na, _) in files.items():
-            if h not in groups:
+            if h not in groups or before_classic.get(h) is not files[h]:
                 if h in frame_groups:
-                    groups[h] = frame_groups[h]
+                    g = frame_groups[h]
                 else:
-                    a = next((str(x[0]) for x in classic_done if is_skin_asset(na, str(x[0]))), None)
-                    groups[h] = f'skin:{a}' if a else None
+                    a = next((str(x[0]) for x in new_classic if is_skin_asset(na, str(x[0]))), None)
+                    a = a or next((str(x[0]) for x in classic_done if is_skin_asset(na, str(x[0]))), None)
+                    g = f'skin:{a}' if a else None
+                if h not in groups:
+                    groups[h] = g
+                else:
+                    groups.touch(h, g)       # 一代写在了别的项生成的包上（借来的底子模型等）
         self._custom_card_files(rows, files, groups, stats, report, progress, total)
+        before_x = dict(files)
         self._xstyle_files(rows, files, groups, stats, report)
+        for h in files:
+            if before_x.get(h) is not files[h]:
+                groups.touch(h, 'cards')     # 联动风格写的、或校正过卡面引用的（可能是别的项生成的材质）
         self._stage_files(rows, files, groups, stats, report, progress, total)
         for a, b, _ in (donors if only is None else sel_donors):
             report.append(f'一代主战者：{self._skin_label(a)} 是特殊皮肤，模型借用了普通皮肤 {self._skin_label(b)} 的底子，'
@@ -2824,9 +3366,21 @@ class SkinSwapper:
                 report.append(f'卡牌风格：{x_names} 选的是联动风格，但还没有下载联动风格数据包，这次保持原版；'
                               f'到「卡牌风格」页点「下载联动风格数据包」，下载好后再点「一键替换」')
 
+        # 增量替换的防漏改：这次生成的文件也属于没选中的组（多项共用一个文件、新加的项写到了别的项的文件上）→ 退回整套
+        self._inc_contrib = contrib = {h: set(v) for h, v in groups.contrib.items()}
+        if mrow and mrow['h'] in files:
+            contrib[mrow['h']] = {'master'}
+        if only is not None and _inc_guard():
+            clash = sorted(short(keep[h].get('name', h)) for h in files if h in keep)
+            extra = sorted({g for h in files for g in contrib.get(h, ()) if g != 'master' and g not in only})
+            if clash or extra:
+                raise NeedFull('这次要改的文件也属于没改的项（' + '、'.join((clash + extra)[:4]) + '），只重做一部分会漏改')
+
         # 写入：先备份原文件，再原子替换
         if progress:
             progress(total - 1, total, '写入游戏文件…')
+        inc_target = getattr(self, '_inc_target', None) or {}
+        inc_glob = self._global_sig(inc_target)
         written = {}
         code_rec = {}
         try:
@@ -2949,9 +3503,12 @@ class SkinSwapper:
                             with open(bp, 'rb') as fp:
                                 self._mirror_put(h, fp.read())
                     gamefs.FS.write_atomic(p, enc)
+                gl = ['master'] if name == MASTER_NAME else sorted(contrib.get(h) or ([groups[h]] if groups.get(h) else []))
                 written[h] = {'name': name, 'new': new_sha, 'group': 'master' if name == MASTER_NAME else groups.get(h),
                               # 写完时的（修改时间, 大小）：下次方案没变时只比它就知道文件还在（quick_intact）
-                              'stat': list(gamefs.FS.stat_key(p) or [])}
+                              'stat': list(gamefs.FS.stat_key(p) or []),
+                              # 增量替换：哪些组写的、按什么设置生成的（见 plan_incremental / verify_incremental）
+                              'groups': gl, 'sig': self._file_sig(gl, inc_target, inc_glob)}
                 if foreign:
                     written[h]['foreign'] = True
                 if len(enc) != (rows.get(name) or {}).get('l', len(enc)):
@@ -3022,6 +3579,8 @@ class SkinSwapper:
                           'classic_ident': (prev.get('classic_ident', '') if kept else (self.classic_pack.ident if self.classic_pack else '')) if classic_done else '',
                           'sleeve1_algo': sleeve1.VER,
                           'lsm_cols': LSM_COLS_FIX,
+                          # 增量替换的记录（_apply_locked 正常写完后更新、清掉 inc_dirty）和耗时
+                          'inc': prev.get('inc'), 'inc_dirty': True, 'timing': prev.get('timing'),
                           'logic': APPLY_LOGIC, 'time': time.time()}
             self._save_state()
         stats['changed'] = len(fresh)
@@ -3084,6 +3643,7 @@ class SkinSwapper:
                     raw = thirdmod.read_mod_asset(self.mods_dir, b, rec)
                     if raw is None:
                         stats['skipped'] = stats.get('skipped', 0) + 1
+                        self._inc_note_skip(grp)
                         continue
                     mem_srcs[(a, nb)] = raw
                     src_ids[(a, nb)] = src_sid
@@ -3233,6 +3793,7 @@ class SkinSwapper:
                     data = self._read_orig(rows[nb])
                 if not data or data[:7] != b'UnityFS':
                     stats['skipped'] = stats.get('skipped', 0) + 1
+                    self._inc_note_skip(f'skin:{a}')
                     continue
                 add_cabs(a, data)
                 got.append((nb, data))
@@ -3244,6 +3805,10 @@ class SkinSwapper:
                     data = self._read_orig(rows[dn])
                 if data and data[:7] == b'UnityFS':
                     embeds.setdefault((a, nb), []).append((dn, data, True))
+                else:
+                    # 要并进来的共享包读不到（没下载）：结果取决于下载状态，这组下次也重做
+                    k0 = next((i for i, x in enumerate(plan) if x[0] == a and x[2] == nb), None)
+                    self._inc_note_skip(plan_groups[k0] if k0 is not None and k0 < len(plan_groups) else f'skin:{a}')
 
         results, todo, futures = {}, [], {}
         video_pool = ThreadPoolExecutor(max_workers=2)    # 视频编码一开始就放到后台线程，和模型包处理全程并行
@@ -4012,6 +4577,7 @@ class SkinSwapper:
                     continue                     # 这部分用户另外设了普通换皮（比如开战立绘用二代原生的）
                 if not self._file_ok(dst):
                     seq.append(('msg', f'一代 {nm}：{short(na)} 没下载，跳过', 'skipped'))
+                    self._inc_note_skip(f'skin:{a}')
                     continue
                 donor, base = '', None
                 if kind == 'class' and a in donor_models:
@@ -4186,6 +4752,7 @@ class SkinSwapper:
             for k2, v in add.items():
                 stats[k2] = stats.get(k2, 0) + v
             if fitted is None:
+                self._inc_note_skip(f'skin:{a}')
                 if not add:
                     report.append(f'一代 {nm}：{short(na)} 放不进原文件，跳过')
                     stats['too_big'] = stats.get('too_big', 0) + 1
@@ -5406,7 +5973,7 @@ class SkinSwapper:
         if not self.xstyles_supported():
             return {}          # 手机版不提供：以前选过的也不写，下次替换时先还原，装过的文件回到原版
         art = {int(x) for x in self.card_art}
-        custom = {int(k) for k in norm_custom_cards(self.custom_cards)}
+        custom = {int(k) for k in norm_custom_cards(self._custom_all())}
         out = {}
         for cid, sid in (self.card_style or {}).items():
             st = xstyle.get(sid)
@@ -5419,7 +5986,7 @@ class SkinSwapper:
         手机版本来就不提供联动风格（xstyles_effective 直接不写），不算缺包，返回空。"""
         if not self.xstyles_supported():
             return []
-        return xstyles_missing_pack(self.card_style, self.card_art, self.custom_cards)
+        return xstyles_missing_pack(self.card_style, self.card_art, self._custom_all())
 
     def _xstyle_layout(self, mm):
         """国际服风格的插画构图和原卡不同：这张卡的资源行（普通、闪卡……）里立绘缩放/偏移换成风格的。"""
@@ -5580,7 +6147,8 @@ class SkinSwapper:
             return
         keep = set(self.keepvoice_effective())
         phone = self._platform() == 'Android'
-        for cid, st in eff.items():
+        inc_only = getattr(self, '_inc_only', None)
+        for cid, st in (eff.items() if inc_only is None or 'cards' in inc_only else ()):
             cname = st.get('label') or str(cid)
             done, skipped = 0, []
             for f in st['files']:
@@ -5623,7 +6191,7 @@ class SkinSwapper:
                             skipped.append(f'{short(na)}（写不进去）')
                             continue
                         files[dst['h']] = (na, xor_file(fitted, dst['e']))
-                        groups[dst['h']] = None
+                        groups[dst['h']] = 'cards'
                         done += 1
                         continue
                     # 结果只取决于数据包里这一项、目标原包（哈希名即内容）、要并进来的依赖包：整项按这些缓存（2026-12-11 提速，
@@ -5636,7 +6204,7 @@ class SkinSwapper:
                     hit = self._cache_get(bkey)
                     if hit is not None and hit[0] is not None:
                         files[dst['h']] = (na, xor_file(hit[0], dst['e']))
-                        groups[dst['h']] = None
+                        groups[dst['h']] = 'cards'
                         done += 1
                         continue
                     data_a = self._read_orig(dst)
@@ -5676,8 +6244,10 @@ class SkinSwapper:
                     skipped.append(f'{short(na)}（写不进去）')
                     continue
                 files[dst['h']] = (na, xor_file(fitted, dst['e']))
-                groups[dst['h']] = None
+                groups[dst['h']] = 'cards'
                 done += 1
+            if skipped:
+                self._inc_note_skip('cards')
             stats['xstyle'] = stats.get('xstyle', 0) + done
             report.append(f'卡牌风格：{cname} 写入了 {done} 个文件' + (f'；跳过 {"、".join(skipped)}' if skipped else ''))
         n_fix = self._xstyle_fix_tex_refs(files, rows)
@@ -5969,12 +6539,14 @@ class SkinSwapper:
             if tex is None:
                 report.append(f'自定义卡面：找不到卡 {cid_s} 的贴图编号，跳过')
                 stats['skipped'] = stats.get('skipped', 0) + 1
+                self._inc_note_skip(f'customcard:{cid_s}')
                 continue
             cname = lab.get(f'CN_{cid}') or cid_s
             n_file = os.path.join(self.custom_cards_dir, item['normal']['file'])
             if not os.path.isfile(n_file):
                 report.append(f'自定义卡面 {cname}：主图片文件丢失（{item["normal"]["file"]}），跳过')
                 stats['skipped'] = stats.get('skipped', 0) + 1
+                self._inc_note_skip(f'customcard:{cid_s}')
                 continue
             slots = [(tex, n_file, item['normal']['sha1'], '未进化/主卡面')]
             if self._has_evo(rows, tex):
@@ -5995,6 +6567,8 @@ class SkinSwapper:
                 for na, centering in targets:
                     dst = rows.get(na)
                     if not dst or not self._file_ok(dst):
+                        if dst:
+                            self._inc_note_skip(f'customcard:{cid_s}')     # 没下载：下载后要重做
                         continue
                     tasks.append((cid_s, cname, item['fit'], slot_label, na, dst, ipath, isha, centering))
 
@@ -6038,6 +6612,8 @@ class SkinSwapper:
         with ThreadPoolExecutor(max_workers=workers) as ex:
             for t, (fitted, notes, add) in ex.map(run_one, tasks):
                 cid_s, cname, fit, slot_label, na, dst, *_ = t
+                if fitted is None:
+                    self._inc_note_skip(f'customcard:{cid_s}')
                 report.extend(notes)
                 for sk, v in add.items():
                     stats[sk] = stats.get(sk, 0) + v
@@ -6062,9 +6638,12 @@ class SkinSwapper:
             ipath = os.path.join(self.stages_dir, item['file'])
             if not os.path.isfile(ipath):
                 report.append(f'战场背景 {sid} 号场地：图片文件不见了，请重新选一次图片')
+                self._inc_note_skip(f'stage:{sid_s}')
                 continue
             recipe = stagemod.norm_recipe(item)
             names = [(f.format(sid), 'scene') for f in stagemod.SCENES] + [(f.format(sid), 'flat') for f in stagemod.FLATS]
+            if any(n in rows and not self._file_ok(rows[n]) for n, _k in names):
+                self._inc_note_skip(f'stage:{sid_s}')       # 有没下载的：下载后要重做
             names = [(n, k) for n, k in names if n in rows and self._file_ok(rows[n])]
             if not names:
                 report.append(f'战场背景 {sid} 号场地：游戏里还没下载这个场地，跳过')
@@ -6139,6 +6718,8 @@ class SkinSwapper:
                 report.extend(notes)
                 for sk, v in add.items():
                     stats[sk] = stats.get(sk, 0) + v
+                if fitted is None:
+                    self._inc_note_skip(f'stage:{sid_s}')
                 if fitted is not None:
                     files[dst['h']] = (n, xor_file(fitted, dst['e']))
                     groups[dst['h']] = f'stage:{sid_s}'
@@ -6349,126 +6930,148 @@ class SkinSwapper:
                 return f'游戏更新替换了已改的资源（{rec["name"]}）'
         return None
 
-    def needs_update(self, swaps):
-        """返回 (是否需要更新, 原因)。"""
+    def _update_reasons_iter(self, swaps):
+        """逐条给出需要重新替换的原因（顺序和以前 needs_update 的判断顺序一样）。"""
         # 2026-12-11：游戏覆盖了写过的文件放最前面。以前放在最后，用户改过设置还没替换时原因只显示「卡面异画设置有变化」，
         # 看不出游戏刚下载新主数据把卡牌风格、名字全变回了原版
         moved = self.game_overwrote()
         if moved:
-            return True, moved
+            yield moved
         want = sorted(swap_list(swaps), key=repr)
         have = sorted(swap_list(self.state.get('applied', [])), key=repr)
         if want != have:
-            return True, '替换方案有变化'
+            yield '替换方案有变化'
         if sorted(map(int, self.card_art)) != sorted(map(int, self.state.get('card_art') or [])):
-            return True, '卡面异画设置有变化'
+            yield '卡面异画设置有变化'
         if norm_styles(self.card_style) != norm_styles(self.state.get('card_style')):
-            return True, '卡牌风格设置有变化'
+            yield '卡牌风格设置有变化'
         if self.quiet_effective() != sorted(map(int, self.state.get('card_quiet') or [])):
-            return True, '异画入场立绘设置有变化'
+            yield '异画入场立绘设置有变化'
         if self.keepvoice_effective() != sorted(map(int, self.state.get('card_style_keepvoice') or [])):
-            return True, '卡牌风格语音设置有变化'
+            yield '卡牌风格语音设置有变化'
         if self.faces_effective() != norm_faces(self.state.get('card_faces')):
-            return True, '卡面互换设置有变化'
+            yield '卡面互换设置有变化'
         if self.stage_swaps_effective() != stagemod.norm_stage_swaps(self.state.get('stage_swaps')):
-            return True, '场景互换设置有变化'
+            yield '场景互换设置有变化'
         if (bool(self.frame_gold) != bool(self.state.get('frame_gold'))
                 or sorted(int(c) for c in self.frame_gold_cards)
                 != sorted(int(c) for c in self.state.get('frame_gold_cards') or [])):
-            return True, '暗金卡框设置有变化'
+            yield '暗金卡框设置有变化'
         foil_sc = norm_foil_scenes(self.foil_scenes)
         if foil_sc != norm_foil_scenes(self.state.get('foil_scenes')):
-            return True, '普卡显示为闪卡设置有变化'
+            yield '普卡显示为闪卡设置有变化'
         need_foil = self.uses_foil_code()
         need_home = self.home_voice_map(want)
         if need_foil or need_home or self.frame_gold or (foil_sc and not self.is_intl()):
             sts = self._code_patch().status(self.data_dir)
             if need_foil and any(st['state'] in ('orig', 'partial') for st in sts):
-                return True, '游戏更新了代码文件，卡面异画需要重新替换一次'
+                yield '游戏更新了代码文件，卡面异画需要重新替换一次'
             if need_home and any(st['home'] in ('orig', 'partial') for st in sts):
-                return True, '游戏更新了代码文件，主页插画的语音需要重新替换一次'
+                yield '游戏更新了代码文件，主页插画的语音需要重新替换一次'
             if self.frame_gold and any(st.get('frame_gold') in ('orig', 'partial') for st in sts):
-                return True, '游戏更新了代码文件，暗金卡框修复需要重新应用'
+                yield '游戏更新了代码文件，暗金卡框修复需要重新应用'
             if foil_sc and not self.is_intl() and any(
                     st.get('foil') in ('orig', 'partial') or norm_foil_scenes(st.get('foil_scenes')) != foil_sc
                     for st in sts):
-                return True, '游戏更新了代码文件，普卡显示为闪卡需要重新替换一次'
+                yield '游戏更新了代码文件，普卡显示为闪卡需要重新替换一次'
             # 2026-12-08 普卡闪卡第 2 版：补了战斗中复制出来的卡金字被刷掉、「查看与编辑牌组」没效果，打的是旧版就提示重打
             if foil_sc and not self.is_intl() and any(
                     st.get('foil') == 'patched' and st.get('foil_ver', hotfix.FOIL_VER) < hotfix.FOIL_VER for st in sts):
-                return True, '工具修复了普卡显示为闪卡（战斗中复制出来的卡卡名不是金色、查看与编辑牌组没效果），需要重新替换一次'
+                yield '工具修复了普卡显示为闪卡（战斗中复制出来的卡卡名不是金色、查看与编辑牌组没效果），需要重新替换一次'
         if (any(sleeve1.is_classic(b) for _a, b, _p in have) and self.state.get('sleeve1_algo') != sleeve1.VER):
             # 一代卡背的处理方式更新了（2026-12-02：动态卡背载体贴图丢透明通道出黑斑，修好后要重新生成）
-            return True, '工具更新了一代卡背的生成方式（修复动态卡背的黑斑和点卡背时游戏崩溃），需要重新替换一次'
+            yield '工具更新了一代卡背的生成方式（修复动态卡背的黑斑和点卡背时游戏崩溃），需要重新替换一次'
         if self.state.get('classic') and self.applied_noframe() != self.classic_noframe_effective(self.state.get('classic')):
-            return True, '一代主战者「带不带边框」的选择有变化'
+            yield '一代主战者「带不带边框」的选择有变化'
         if self.state.get('classic') and self.applied_adjust() != self.classic_adjust_effective(self.state.get('classic')):
-            return True, '一代主战者的位置调整有变化'
+            yield '一代主战者的位置调整有变化'
         if (self.state.get('classic') and self.state.get('classic_vsimg_adj', 0) < CLASSIC_VSIMG_ADJ
                 and any('vs' in v for v in self.applied_adjust().values())):
-            return True, '工具修复了低画质时对战开场立绘不跟着「位置调整」走的问题，需要重新替换一次'
+            yield '工具修复了低画质时对战开场立绘不跟着「位置调整」走的问题，需要重新替换一次'
         if (self.is_intl() and (self.state.get('classic') or self.state.get('applied'))
                 and (self.state.get('lsm_cols') or 0) < LSM_COLS_FIX):
-            return True, '工具修复了国际服读错主战者皮肤数据的问题（专属边框、豪华进化、一代边框会出错），需要重新替换一次'
+            yield '工具修复了国际服读错主战者皮肤数据的问题（专属边框、豪华进化、一代边框会出错），需要重新替换一次'
         if self.state.get('classic') or self.state.get('applied'):
             want_evo =self.evo1_ids(self.state.get('applied'), self.state.get('classic'))
             have_evo = self.applied_evo1()
             if have_evo is None and want_evo:
-                return True, '新增了「一代进化动画」（进化卡牌放左上角），需要重新替换一次'
+                yield '新增了「一代进化动画」（进化卡牌放左上角），需要重新替换一次'
             if have_evo is not None and have_evo != want_evo:
-                return True, '主战者「一代 / 二代进化动画」的选择有变化'
+                yield '主战者「一代 / 二代进化动画」的选择有变化'
             if want_evo and have_evo == want_evo:
                 try:
                     sts = hotfix.status(self.data_dir)
                     act = hotfix._active_copy([st['path'] for st in sts])
                     if any(st['path'] == act and st.get('evo') == 'patched'
                            and st.get('evo_ver', hotfix.EVO_VER) < hotfix.EVO_VER for st in sts):
-                        return True, '工具更新了游戏代码补丁（一代进化动画、开局诊断等），需要重新替换一次'
+                        yield '工具更新了游戏代码补丁（一代进化动画、开局诊断等），需要重新替换一次'
                     if any(st['path'] == act and (st.get('evo') != 'patched'
                                                   or sorted(st.get('evo_ids') or []) != want_evo) for st in sts):
-                        return True, '游戏更新了代码文件，一代进化动画需要重新替换一次'
+                        yield '游戏更新了代码文件，一代进化动画需要重新替换一次'
                 except Exception:
                     pass
         if (not self.is_intl() and (self.state.get('classic') or self.state.get('applied'))
                 and 'vsown' not in self.state):
             # 2026-12-13 修：换了皮肤（选了进化演出/战斗边框）或放了一代主战者后，对战开场的 VS 画面显示原版立绘
-            return True, '工具修复了对战开场 VS 画面显示原版立绘（暂停菜单里却是替换后的）的问题，需要重新替换一次'
+            yield '工具修复了对战开场 VS 画面显示原版立绘（暂停菜单里却是替换后的）的问题，需要重新替换一次'
         if not self.is_intl():
             have_diag = self.diag_applied()
             if have_diag is not None and have_diag != bool(self.diag_battle):
-                return True, ('打开了「诊断：记录开局被踢的原因」，需要重新替换一次' if self.diag_battle
+                yield ('打开了「诊断：记录开局被踢的原因」，需要重新替换一次' if self.diag_battle
                               else '关掉了「诊断：记录开局被踢的原因」，需要重新替换一次把诊断补丁去掉')
             # 一代「进化后立绘」（2026-12-08）：装着圣辉女剑士这类一代主战者，游戏当前那份代码里却没有补丁
             # （刚加的功能，或游戏更新把代码文件换掉了）→ 进化后还是进化前的样子
             if self.state.get('classic') and self.classic_zevo_wanted(self.state.get('classic')) \
                     and self.zevo_applied() is False:
-                return True, '一代主战者进化后换立绘和字幕（圣辉女剑士进化后面罩抬起、字幕换成进化形态台词）需要改游戏代码，需要重新替换一次'
+                yield '一代主战者进化后换立绘和字幕（圣辉女剑士进化后面罩抬起、字幕换成进化形态台词）需要改游戏代码，需要重新替换一次'
         if self.state.get('opp_evo') and not self.is_intl():
             # 2026-12-07 试过「对手进化也全屏」（hotfix._opp_evo_point，对手主战者出框全屏），用户实测有问题、要求改回游戏原版
             # （对手只在头像框里播）：打过的那次替换记录里有这个补丁点，重新替换时按记录还原、不再打
-            return True, '对手进化动画改回游戏原版（在对手头像框里播放），需要重新替换一次'
+            yield '对手进化动画改回游戏原版（在对手头像框里播放），需要重新替换一次'
         if self.state.get('park') and not self.is_intl():
             try:
                 if [list(x) for x in parkpatch.applied_rules(self.data_dir)] != [list(x) for x in self.state['park']]:
-                    return True, '游戏更新了代码文件，乐园小人「无变身套装替换」需要重新替换一次'
+                    yield '游戏更新了代码文件，乐园小人「无变身套装替换」需要重新替换一次'
             except Exception:
                 pass
         if self.state.get('classic') and self.state.get('classic_algo') != classic.ALGO_VER:
             # 一代主战者的生成方式更新了（2026-12-01：换了新版工具后自动检查仍说「替换仍然有效」，游戏里还是旧效果）
-            return True, '工具更新了一代主战者的生成方式（赛马娘进化、待机动画等），需要重新替换一次'
+            yield '工具更新了一代主战者的生成方式（赛马娘进化、待机动画等），需要重新替换一次'
         if self.state.get('classic') and self.classic_pack and self.state.get('classic_ident') != self.classic_pack.ident:
-            return True, '一代主战者数据包已更新，需要重新替换一次'
+            yield '一代主战者数据包已更新，需要重新替换一次'
         if not self.xstyles_supported():
             written_x = self.state.get('xstyles')
             if written_x is None:      # 旧版做的替换没记：选过联动风格就当写过
                 written_x = [k for k, v in (self.state.get('card_style') or {}).items() if xstyle.is_xstyle(v)]
             if written_x:
-                return True, '手机版暂时去掉了国际服联动风格（哥斯拉、王者基多拉卡面显示不出来），需要重新替换一次恢复原版卡面'
+                yield '手机版暂时去掉了国际服联动风格（哥斯拉、王者基多拉卡面显示不出来），需要重新替换一次恢复原版卡面'
         if self.logic_stale():
-            return True, '工具更新了替换方式（修复了换皮后名字、字幕可能拿错等问题），需要重新替换一次'
+            yield '工具更新了替换方式（修复了换皮后名字、字幕可能拿错等问题），需要重新替换一次'
         files = self.state.get('files', {})
         if self.allow_grow and not self.state.get('grow') and files:
-            return True, '工具改成放不下时直接写入更大的文件（画质更好），需要重新替换一次'
+            yield '工具改成放不下时直接写入更大的文件（画质更好），需要重新替换一次'
         if not self.allow_grow and any(r.get('size') for r in files.values()):
-            return True, '关闭了「允许写入比原文件大的文件」，需要重新替换一次（压回原文件大小）'
-        return False, '没有变化'
+            yield '关闭了「允许写入比原文件大的文件」，需要重新替换一次（压回原文件大小）'
+
+    def update_reasons(self, swaps, first=False):
+        """需要重新替换的全部原因（first=True 只要第一条）。后面的检查出错就停在那里，已经找到的照样返回。"""
+        out = []
+        it = self._update_reasons_iter(swaps)
+        while True:
+            try:
+                r = next(it)
+            except StopIteration:
+                break
+            except Exception:
+                if not out:
+                    raise
+                break
+            out.append(r)
+            if first:
+                break
+        return out
+
+    def needs_update(self, swaps):
+        """返回 (是否需要更新, 原因)。"""
+        r = self.update_reasons(swaps, first=True)
+        return (True, r[0]) if r else (False, '没有变化')
