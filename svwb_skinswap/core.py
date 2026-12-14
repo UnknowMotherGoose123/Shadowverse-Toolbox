@@ -1264,6 +1264,8 @@ class SkinSwapper:
     def _connect(self):
         from pathlib import Path
         meta = self._meta_local()          # 手机版：拷一份到本地再打开；国际服：解出普通 SQLite 副本
+        if getattr(self, 'hold_meta', False) and os.path.normcase(os.path.abspath(meta)) == os.path.normcase(os.path.abspath(self.meta)):
+            meta = self._meta_snapshot()   # 游戏开着又没有缓存（比如游戏运行中才打开工具）：读一份副本，不在游戏的索引上加锁
         con = sqlite3.connect(Path(meta).resolve().as_uri() + '?mode=ro', uri=True, timeout=10)
         con.row_factory = sqlite3.Row
         return con
@@ -2216,6 +2218,24 @@ class SkinSwapper:
                 except Exception:
                     pass
         return [(p, st) for _, p, st in sorted(out, reverse=True)]
+
+    def _meta_snapshot(self):
+        """游戏运行时读资源索引用的副本（2026-12-14）。
+        12-13 查到：游戏登录同步资源清单时要整理数据库，这时别的程序用 SQLite 打开着 meta（哪怕只读也会持有共享锁），
+        游戏就同步失败、下次启动把索引清空（要求重新下载约 31.5 GB）。游戏开着时一般用缓存，但工具是在游戏运行中
+        才打开的、还没有缓存时，只能读一次：这里按普通文件把字节复制出来（不走 SQLite、不加锁），再打开副本。
+        复制前后文件的修改时间/大小要一致（游戏正好在写就重试），三次都不一致就报错，由调用方按「读不出索引」处理。"""
+        os.makedirs(self.cache_dir, exist_ok=True)
+        dst = os.path.join(self.cache_dir, 'meta_snapshot.db')
+        for _ in range(3):
+            k1 = gamefs.FS.stat_key(self.meta)
+            with open(self.meta, 'rb') as src, open(dst + '.tmp', 'wb') as out:
+                shutil.copyfileobj(src, out, 1 << 20)
+            if k1 and gamefs.FS.stat_key(self.meta) == k1:
+                os.replace(dst + '.tmp', dst)
+                return dst
+            time.sleep(0.5)
+        raise RuntimeError('游戏正在写资源索引，暂时读不了，退出游戏后再试')
 
     def _meta_local(self):
         """当前 meta 的本地可读路径（电脑版就是游戏里那份；手机版是拷到本地的副本；

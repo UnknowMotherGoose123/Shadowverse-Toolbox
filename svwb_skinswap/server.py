@@ -1530,6 +1530,13 @@ class Backend:
         if self.task:
             raise ApiError('正在执行：' + self.task['label'] + '，完成后再更换目录', 409)
         sw = SkinSwapper(path, self.data_dir, log=lambda m, level='info': self.log(m, level))
+        # 2026-12-14：一创建就按游戏是否在运行设好 hold_meta，不等监视线程下一轮（最多 4 秒）。游戏运行中打开工具时，
+        # 第一次读资源索引改读副本（core._meta_snapshot），不在游戏的 meta 上加锁（12-13 那次 30GB 的成因）
+        if not self.demo:
+            try:
+                sw.hold_meta = bool(game_running())
+            except Exception:
+                pass
         self._sync_sw(sw)
         with self.lock:
             self.sw = sw
