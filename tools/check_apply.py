@@ -423,6 +423,7 @@ class VFS:
         self.root = os.path.normcase(os.path.abspath(game))
         self.over = {}                    # 规范路径 → 内容 bytes / None（删掉了）
         self.fail_after = None            # 测试中途出错：再写这么多个资源文件后抛异常
+        self.fail_copy_in = False         # 测试：还原（拷回备份）资源文件时就出错
         self.real = {k: getattr(type(gamefs.FS), k).__get__(gamefs.FS) for k in self.NAMES}
 
     def k(self, p):
@@ -497,6 +498,8 @@ class VFS:
         def copy_in(src, dst):
             k = ov.k(dst)
             if ov.mine(k):
+                if ov.fail_copy_in and os.sep + 'dat' + os.sep in k:
+                    raise OSError('（测试）模拟还原到一半游戏启动、文件被占用')
                 with open(src, 'rb') as fp:
                     return put(k, fp.read(), False)      # 还原（拷回备份）不算，测的是写新内容写到一半
             return R['copy_in'](src, dst)
@@ -605,6 +608,7 @@ class IncTester:
         import json as _j
         self.vfs.over = dict(s['over'])
         self.vfs.fail_after = None
+        self.vfs.fail_copy_in = False
         _link_tree(os.path.join(s['dir'], 'backup'), self.sw.backup_dir)
         self.sw.state = _j.loads(s['state'])
         self.sw._save_state()
@@ -679,6 +683,37 @@ class IncTester:
                              full['secs'], len(inc['groups'])))
         return ok
 
+    def against_full(self, name, cfg, act, extra=None):
+        """从起点出发做 act(self)（出异常算问题），结果和「从起点按 cfg 整套替换」比；extra(self) 返回额外问题列表。"""
+        print(f'\n【{name}】', flush=True)
+        self.restore(self.s0)
+        why = []
+        try:
+            act(self)
+        except Exception as ex:
+            why.append(f'出错：{ex!r}'[:200])
+        if extra:
+            why += extra(self)
+        over_a, st_a = dict(self.vfs.over), state_view(self.sw.state)
+        self.restore(self.s0)
+        self.run(cfg, True)
+        over_f, st_f = dict(self.vfs.over), state_view(self.sw.state)
+        fdiff = self.vfs.diff(over_a, over_f)
+        sdiff = sorted(k for k in st_f if st_a.get(k) != st_f.get(k))
+        if fdiff:
+            why.append(f'{len(fdiff)} 个游戏文件和整套替换的不一样：' + '、'.join(self._fname(k) for k in fdiff[:6]))
+        if sdiff:
+            why.append('状态记录不一样：' + '、'.join(sdiff[:8]))
+        ok = not why
+        print(('  ✓ 和整套替换逐字节一致、状态一致' if ok else '  ✗ ' + '；'.join(why)), flush=True)
+        self.results.append((name, ok, '；'.join(why)))
+        return ok
+
+    def sync(self, cfg):
+        self.b.cfg = self.copy.deepcopy(cfg)
+        self.b._sync_sw(self.sw)
+        return self.b._engine_swaps()
+
     def _fname(self, k):
         h = os.path.basename(k)
         rows = getattr(self, '_byh', None)
@@ -738,6 +773,7 @@ def inc_equivalence(game, data_dir, tmp, no_guard=False):
     ft = sw.classic_frame_targets(rows)
     pairs = [(str(a), str(c)) for a, c in cfg0.get('classic') or []]
     tgt = next((a for a, _c in pairs if a in ft), None)
+    x = cc = None
     if tgt:
         cat = sw.catalogue()
         used = {str(x[0]) for x in swaps0} | {a for a, _ in pairs} | {str(x[1]) for x in swaps0}
@@ -808,6 +844,83 @@ def inc_equivalence(game, data_dir, tmp, no_guard=False):
     T.case('工具升级标记（旧版状态）', cfg0, prep=old_state, expect='full')
     # 8. 增量写到一半出错（游戏中途启动）：要标记未收尾，下次整套，结果一样
     T.case('增量写到一半出错，再点一键替换', c1, mid_fail=1, expect='full')
+
+    # ---- 2026-12-14 增量替换专项审查查出的问题（每项都先在没修的代码上确认能报出，修好后通过）----
+    # 审查 1：游戏开着（hold_meta）时资源索引指纹的缓存被记到新 meta 名下 → 游戏更新后本该整套却走增量
+    print('\n【审查 1：游戏开着时资源索引指纹不能张冠李戴】', flush=True)
+    T.restore(T.s0)
+    r1 = sw._rows()
+    fp1 = sw._rows_fp(r1)
+    r2 = dict(r1)                                   # 模拟游戏更新后新读的资源表：有一项换了哈希
+    k1 = next(iter(r2))
+    r2[k1] = dict(r2[k1], h='AAAAAAAAAAAAAAAAAAAAAAAAAA')
+    sw.hold_meta = True
+    try:
+        sw._rows_fp(r1)                             # 游戏开着时拿旧表算一次
+    finally:
+        sw.hold_meta = False
+    fp2 = sw._rows_fp(r2)
+    ok1 = fp2 != fp1
+    print('  ✓ 新资源表的指纹和旧表不同' if ok1 else '  ✗ 新资源表拿到了旧表的指纹（游戏更新后会误走增量）', flush=True)
+    T.results.append(('审查 1：游戏开着时资源索引指纹缓存', ok1, '' if ok1 else '新资源表拿到了旧表的指纹'))
+
+    # 审查 3：「只替换选中的」遇到共用文件冲突，不能停在已经还原了一半的状态
+    if xs:
+        def pick_conflict(t):
+            swaps_ = t.sync(cfg(custom_cards=cc))
+            t.sw.apply(swaps_, only={f'customcard:{xs[0]}'})
+        T.against_full(f'审查 3：只替换选中的（联动风格卡 {xs[0]} 换自定义卡面）遇到共用文件', cfg(custom_cards=cc),
+                       pick_conflict)
+
+    # 审查 4：「只替换选中的」按旧设置做出来的组要按实际用的设置记签名，之后一键替换才不会漏改
+    if tgt and x:
+        c4 = cfg(swaps=copy.deepcopy(swaps0) + [[x, tgt, ['evolve']]])
+
+        def pick_then_inc(t):
+            swaps_ = t.sync(c4)
+            t.sw.apply(swaps_, only={f'skin:{tgt}'})      # 只替换 tgt：新换皮 X←tgt 还没应用，tgt 照旧挂边框
+            t.run(c4, False)                                # 再点一键替换
+        T.against_full(f'审查 4：只替换选中的 {tgt}（{x}←{tgt} 还没应用）后再一键替换', c4, pick_then_inc)
+
+    # 审查 5：增量替换期间界面改了自定义卡面，替换结束不能把它恢复成旧值
+    print('\n【审查 5：替换期间界面改的设置不能被替换结束时覆盖】', flush=True)
+    T.restore(T.s0)
+    T.sync(c1)
+    new_cc = {}
+    orig_ccf = sw._custom_card_files
+
+    def ccf(*a, **k):
+        sw.custom_cards = new_cc                  # 模拟界面在替换中途保存了新的自定义卡面设置
+        return orig_ccf(*a, **k)
+    sw._custom_card_files = ccf
+    try:
+        sw.apply_auto(T.b._engine_swaps())
+    finally:
+        sw.__dict__.pop('_custom_card_files', None)
+    ok5 = sw.custom_cards is new_cc
+    print('  ✓ 保留了界面新改的设置' if ok5 else '  ✗ 替换结束把界面新改的设置恢复成了开始时的旧值', flush=True)
+    T.results.append(('审查 5：替换期间界面改的设置', ok5, '' if ok5 else '被恢复成旧值'))
+
+    # 审查 7：增量替换还原到一半出错后，「设置没变就跳过」不能直接说没有要改的
+    print('\n【审查 7：还原到一半出错后不能快速跳过】', flush=True)
+    T.restore(T.s0)
+    sw.state['fp'] = 'test-fp'
+    sw._save_state()
+    T.sync(c1)
+    T.vfs.fail_copy_in = True
+    try:
+        sw.apply_auto(T.b._engine_swaps())
+        err = ''
+    except Exception as ex:
+        err = str(ex)
+    T.vfs.fail_copy_in = False
+    T.b.sw = sw
+    skip = (T.b._quick_skip_ok('test-fp') if hasattr(T.b, '_quick_skip_ok')
+            else 'test-fp' == sw.state.get('fp') and sw.quick_intact())     # 没修的版本：原来的判断
+    ok7 = bool(err) and not skip
+    print(f'  （还原时出错：{err or "没出错"}）')
+    print('  ✓ 不会快速跳过，下次一键替换会整套重做' if ok7 else '  ✗ 下次一键替换会直接说「没有需要改的」', flush=True)
+    T.results.append(('审查 7：还原到一半出错后快速跳过', ok7, '' if ok7 else '会被快速跳过'))
 
     bad = [r for r in T.results if not r[1]]
     print(f'\n增量等价检查：{len(T.results)} 项，{len(bad)} 项有问题；用时 {time.time() - t0:.0f} 秒', flush=True)
