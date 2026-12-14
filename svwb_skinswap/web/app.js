@@ -3064,7 +3064,11 @@ function renderClassicAdjPanel(rebuild) {
   $('#classicAdjName').textContent = `${L.name} · ${L.clsName}`;
   $('#classicAdjState').textContent = classicAdjStateText(cid);
   if (av.getAttribute('src') !== `/classic/head/${cid}.webp`) { av.hidden = false; av.onerror = () => { av.hidden = true; }; av.src = `/classic/head/${cid}.webp`; }
-  if (!rebuild && $('#classicAdjCards').dataset.cid === cid) return;
+  if (!rebuild && $('#classicAdjCards').dataset.cid === cid) {
+    // 同一位主战者但数据包换过（几何信息按 made 失效）：重新取，不然拖动/滚轮悄悄没反应
+    if (!adjGeomOf(cid) && (L.imgs || []).includes('base')) adjLoadGeom(cid);
+    return;
+  }
   const noBase = !(L.imgs || []).includes('base');
   $('#classicAdjCards').dataset.cid = cid;
   const geom = adjGeomOf(cid);
@@ -3157,6 +3161,7 @@ function adjPvLoad(pv) {
   const done = () => { st.busy = false; adjPvLoad(pv); };       // 期间换了主战者也照样接着出新面板的图
   pre.onload = () => {
     if (adjFig(pv) === fig) {
+      fig.querySelector('.adj-stage').classList.remove('failed');   // 之前失败过、这次成功了：去掉「预览生成失败」
       img.src = url;
       img.dataset.url = url;
       img.dataset.v = JSON.stringify(v);       // 这张图是按哪组值画的（拖动中的即时预览按它换算）
@@ -3233,11 +3238,14 @@ function adjBindStage(root) {
     const d = ps.length > 1 ? Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y) : 0;
     drag.base = { mx, my, d, v: { ...S.classicAdjVal[drag.ctx.kind] } };
   };
+  // 数字框有焦点时 classicAdjSync 不改它（怕打断打字）；在图上拖动/滚轮前先让它失焦，框里的数字才跟着变
+  const blurNum = () => { const a = document.activeElement; if (a && a.matches && a.matches('#classicAdjCards input[type=number]')) a.blur(); };
   root.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const c = info(e);
     if (!c || (drag.ctx && drag.ctx.st !== c.st)) return;
     e.preventDefault();
+    blurNum();
     try { c.st.setPointerCapture(e.pointerId); } catch (_) { /* 有的浏览器不支持也照样能拖 */ }
     drag.ctx = c;
     drag.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -3272,6 +3280,7 @@ function adjBindStage(root) {
     const c = info(e);
     if (!c) return;
     e.preventDefault();
+    blurNum();
     // 滚轮：每格约 ±10%；触控板的细小滚动累计在未取整的值上，不会被两位小数吃掉
     const dy = e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 400 : 1);
     const w = S.adjWheel && S.adjWheel.kind === c.kind && Date.now() - S.adjWheel.t < 800 ? S.adjWheel : { kind: c.kind, s: S.classicAdjVal[c.kind].s };

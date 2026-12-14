@@ -528,6 +528,12 @@ class Backend:
             # 现在游戏开着时一律用缓存，退出后再完整检查（_check_after_exit）。
             if self.sw:
                 self.sw.hold_meta = bool(name)
+            if exited and self.sw and str(self.game_error or '').startswith('读取皮肤列表失败'):
+                # 游戏运行中打开工具、皮肤列表没读出来（比如游戏正好在写资源索引）：游戏退出后自动重读，不用重开工具
+                try:
+                    self._start_catalogue(False)
+                except Exception as ex:
+                    self.log(f'游戏退出后重读皮肤列表失败：{ex}', 'debug')
             if exited:
                 self.refresh_meta()
                 self.keep_fps()
@@ -780,7 +786,11 @@ class Backend:
         ck = self._ck
         demo, phone = self.demo, self.is_phone()
         sw = None if demo else self.sw
-        name = None if demo else self._game_busy()
+        # 体检只读进程状态：不能用 _game_busy()（它会改写 self.running，游戏刚退出时点体检，监视线程就漏掉这次退出的收尾）
+        try:
+            name = None if demo else game_running()
+        except Exception:
+            name = None
         # 游戏开着（或刚退出、后台还没放开）时不打开资源索引
         meta_ok = bool(sw) and not name and not getattr(sw, 'hold_meta', False)
         res = {'time': time.time(), 'version': VERSION, 'demo': demo, 'phone': phone, 'running': name,
@@ -1745,7 +1755,11 @@ class Backend:
 
     def _profile_data(self):
         with self.lock:
-            return {k: json.loads(json.dumps(self.cfg[k])) for k in self.PROFILE_KEYS if k in self.cfg}
+            d = {k: json.loads(json.dumps(self.cfg[k])) for k in self.PROFILE_KEYS if k in self.cfg}
+        # 12-14 新加进配置的几项，没用过时也写上空值：不然这份配置载入时会被当成「旧配置」，清不掉后来加的设置
+        for k in self.PROFILE_LATE_KEYS:
+            d.setdefault(k, [] if k in ('avatar', 'mods') else {})
+        return d
 
     @staticmethod
     def _profile_summary(d):

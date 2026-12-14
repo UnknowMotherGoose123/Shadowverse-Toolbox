@@ -1216,6 +1216,8 @@ def _level_log(log):
     return out
 
 
+_META_SNAP_LOCK = threading.Lock()      # 游戏运行时读 meta 副本：多个线程同时第一次读，只复制一次（见 _meta_snapshot）
+
 class SkinSwapper:
     def __init__(self, game_dir, state_dir, log=print):
         self.persist = find_persistent(game_dir)
@@ -2363,17 +2365,35 @@ class SkinSwapper:
         12-13 查到：游戏登录同步资源清单时要整理数据库，这时别的程序用 SQLite 打开着 meta（哪怕只读也会持有共享锁），
         游戏就同步失败、下次启动把索引清空（要求重新下载约 31.5 GB）。游戏开着时一般用缓存，但工具是在游戏运行中
         才打开的、还没有缓存时，只能读一次：这里按普通文件把字节复制出来（不走 SQLite、不加锁），再打开副本。
-        复制前后文件的修改时间/大小要一致（游戏正好在写就重试），三次都不一致就报错，由调用方按「读不出索引」处理。"""
+        复制前后文件的修改时间/大小要一致（游戏正好在写就重试），三次都不一致就报错，由调用方按「读不出索引」处理。
+        审查修正：多个线程（皮肤列表、各图片请求）会同时第一次读，所以加锁；副本按 meta 的修改时间/大小起名，
+        同一份 meta 只复制一次、大家共用，不去替换别的线程正开着读的文件；旧副本能删就删，删不掉（正在读）下次再删。"""
         os.makedirs(self.cache_dir, exist_ok=True)
-        dst = os.path.join(self.cache_dir, 'meta_snapshot.db')
-        for _ in range(3):
-            k1 = gamefs.FS.stat_key(self.meta)
-            with open(self.meta, 'rb') as src, open(dst + '.tmp', 'wb') as out:
-                shutil.copyfileobj(src, out, 1 << 20)
-            if k1 and gamefs.FS.stat_key(self.meta) == k1:
-                os.replace(dst + '.tmp', dst)
-                return dst
-            time.sleep(0.5)
+        with _META_SNAP_LOCK:
+            for _ in range(3):
+                k1 = gamefs.FS.stat_key(self.meta)
+                if not k1:
+                    break
+                dst = os.path.join(self.cache_dir, f'meta_snapshot_{k1[0]:x}_{k1[1]:x}.db')
+                if os.path.exists(dst):
+                    return dst
+                tmp = dst + f'.{threading.get_ident()}.tmp'
+                with open(self.meta, 'rb') as src, open(tmp, 'wb') as out:
+                    shutil.copyfileobj(src, out, 1 << 20)
+                if gamefs.FS.stat_key(self.meta) == k1:
+                    os.replace(tmp, dst)
+                    for f in os.listdir(self.cache_dir):
+                        if f.startswith('meta_snapshot_') and os.path.join(self.cache_dir, f) != dst:
+                            try:
+                                os.remove(os.path.join(self.cache_dir, f))
+                            except OSError:
+                                pass
+                    return dst
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                time.sleep(0.5)
         raise RuntimeError('游戏正在写资源索引，暂时读不了，退出游戏后再试')
 
     def _meta_local(self):

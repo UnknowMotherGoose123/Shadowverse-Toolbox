@@ -566,6 +566,10 @@ img { user-select: none; -webkit-user-drag: none; }
 @media (min-width: 721px) and (max-width: 1180px) {
   .toasts { left: 84px; }
 }
+/* 后台任务的小进度条（.task-mini）也贴在底部：它显示时提示框往上让，别盖住进度（审查修正） */
+@media (min-width: 721px) {
+  body:has(#taskMini:not([hidden])) .toasts { bottom: 76px; }
+}
 .toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; width: 360px; padding: 12px 14px; border-radius: var(--r); border: 1px solid var(--line2); background: rgba(var(--bg-rgb), .97); box-shadow: var(--shadow); font-size: 13px; animation: toastin .25s var(--ease); }
 .toast.out { animation: toastout .2s var(--ease) forwards; }
 @keyframes toastin { from { transform: translateX(16px); opacity: 0; } }
