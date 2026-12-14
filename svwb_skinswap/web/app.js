@@ -5383,12 +5383,21 @@ async function avatarInit() {
     }
     if (!avatarCostume(AVATAR.pickSrc)) AVATAR.pickSrc = cs[0].id;
     if (!avatarCostume(AVATAR.pickDst)) AVATAR.pickDst = (cs[1] || cs[0]).id;
-    $('#avatarSrcGrid').innerHTML = cs.map((c) => avatarThumb(c, c.id === AVATAR.pickSrc)).join('');
-    $('#avatarDstGrid').innerHTML = cs.map((c) => avatarThumb(c, c.id === AVATAR.pickDst)).join('');
-    $('#avatarSrcGrid').querySelectorAll('.avatar-thumb').forEach((el) => el.addEventListener('click', () => {
+    // 未上架的套装（游戏数据里有、还没开放）默认收起：没有预览图、名字只是内部编号，新人看不懂（2026-12-14）。
+    // 已经选中或在方案里的照常显示
+    const used = new Set(AVATAR.list.flatMap((x) => [String(x[1]), String(x[2])]).concat([AVATAR.pickSrc, AVATAR.pickDst].map(String)));
+    const nHidden = cs.filter((c) => c.hidden).length;
+    const vis = cs.filter((c) => !c.hidden || AVATAR.showHidden || used.has(String(c.id)));
+    const more = nHidden ? `<button type="button" class="avatar-thumb avatar-more" data-more="1" title="游戏数据里有、但还没开放获取的套装；没有预览图，名字是游戏内部编号">${AVATAR.showHidden ? '收起未上架的套装' : `显示 ${nHidden} 个未上架的套装`}</button>` : '';
+    $('#avatarSrcGrid').innerHTML = vis.map((c) => avatarThumb(c, c.id === AVATAR.pickSrc)).join('') + more;
+    $('#avatarDstGrid').innerHTML = vis.map((c) => avatarThumb(c, c.id === AVATAR.pickDst)).join('') + more;
+    document.querySelectorAll('#avatarSrcGrid .avatar-more, #avatarDstGrid .avatar-more').forEach((el) => el.addEventListener('click', () => {
+      AVATAR.showHidden = !AVATAR.showHidden; paintGrids();
+    }));
+    $('#avatarSrcGrid').querySelectorAll('.avatar-thumb:not(.avatar-more)').forEach((el) => el.addEventListener('click', () => {
       AVATAR.pickSrc = el.dataset.id; paintGrids();
     }));
-    $('#avatarDstGrid').querySelectorAll('.avatar-thumb').forEach((el) => el.addEventListener('click', () => {
+    $('#avatarDstGrid').querySelectorAll('.avatar-thumb:not(.avatar-more)').forEach((el) => el.addEventListener('click', () => {
       if (AVATAR.pickDst !== el.dataset.id) AVATAR.pickCol = '0';
       AVATAR.pickDst = el.dataset.id; paintGrids();
     }));
