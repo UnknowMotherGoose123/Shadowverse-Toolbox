@@ -349,7 +349,8 @@ function renderBanners(st) {
   S.banMuted.health = needH && banIsOff('health', h.reason || '');
   // 2026-12-14：工具升级后要重做（几条原因合并成一条）。自动重做了的（auto）不再弹，日志里有记录
   const un = st.upgradeNotice;
-  const showU = !!(un && !un.auto && !st.task && !S.upgradeLater);
+  // 方案已经清空时不提示（这时「现在重做」等于全部还原，走主按钮的确认框）
+  const showU = !!(un && !un.auto && !st.task && !S.upgradeLater && planCounts(st).plan);
   $('#bannerUpgrade').hidden = !showU;
   if (showU) {
     $('#upgradeText').textContent = `工具升级后要重做一次替换（${un.items.length} 项）。${un.text}。`;
@@ -4572,10 +4573,17 @@ function bind() {
   });
   $('#bannerApply').addEventListener('click', doApply);
   $('#btnFull').addEventListener('click', () => runOrWait('apply', { full: true }));
-  $('#upgradeNow').addEventListener('click', () => runOrWait('apply', { full: true }));
+  $('#upgradeNow').addEventListener('click', () => {
+    const c = S.state ? planCounts(S.state) : { plan: 1, applied: 0 };
+    if (!c.plan && c.applied) { openConfirm(); return; }       // 方案清空了：重做就是全部还原，先确认
+    runOrWait('apply', { full: true });
+  });
   $('#upgradeLater').addEventListener('click', () => {
     S.upgradeLater = true;
     $('#bannerUpgrade').hidden = true;
+    // 同一件事别马上换成「替换需要更新」横幅再弹一次：把当前这条原因也记成已关掉（原因变了照样弹）
+    const h = S.state && S.state.health;
+    if (h && h.need) banSetOff('health', h.reason || '');
     api('/api/upgrade_notice/ack', {}).then(onState).catch(() => {});
   });
   $('#btnRevert').addEventListener('click', openConfirm);

@@ -808,7 +808,52 @@ def _code_fp():
         for fn in sorted(os.listdir(here)):
             if fn.endswith('.py'):
                 parts.append(':'.join(map(str, _fstat(os.path.join(here, fn)))))
+    else:
+        # 2026-12-14 复核：打包版原来只看版本号 + 构建号，同一个提交带着没提交的改动打出来的 exe 分不出来。
+        # 打包时把源码和数据包的内容哈希写进 _build.py（tools/build_exe.py）；在用更新包时再加上更新包里源码的哈希
+        try:
+            from ._build import SRC_HASH
+            parts.append('src:' + str(SRC_HASH))
+        except Exception:
+            parts.append('src?')
+        if os.environ.get('SVWB_PATCH_VERSION'):
+            parts.append('patch:' + _patch_src_hash(os.environ.get('SVWB_PATCH_DIR') or ''))
     return hashlib.sha1('|'.join(parts).encode('utf-8')).hexdigest()
+
+
+_PATCH_HASH = {}
+
+
+def _patch_src_hash(sub):
+    """正在用的更新包目录里源码和数据的内容哈希（按目录里文件的大小和修改时间缓存）。"""
+    try:
+        from . import hotpatch
+        d = os.path.join(hotpatch.root_dir() or '', sub, 'svwb_skinswap')
+    except Exception:
+        return '?'
+    if not sub or not os.path.isdir(d):
+        return '?'
+    files = []
+    for dp, dn, fns in os.walk(d):
+        dn[:] = sorted(x for x in dn if x != '__pycache__')
+        for fn in sorted(fns):
+            if fn.endswith(('.pyc', '.pyo')):
+                continue
+            p = os.path.join(dp, fn)
+            files.append((os.path.relpath(p, d), *_fstat(p)[1:]))
+    key = (d, tuple(files))
+    if key not in _PATCH_HASH:
+        h = hashlib.sha1()
+        for rel, *_st in files:
+            h.update(rel.encode('utf-8') + b'\0')
+            try:
+                with open(os.path.join(d, rel), 'rb') as fp:
+                    h.update(hashlib.sha1(fp.read()).digest())
+            except OSError:
+                h.update(b'?')
+        _PATCH_HASH.clear()
+        _PATCH_HASH[key] = h.hexdigest()
+    return _PATCH_HASH[key]
 
 
 def _sig_of(x):
@@ -2563,18 +2608,20 @@ class SkinSwapper:
             sk.add(g)
 
     def _rows_fp(self, rows):
-        """游戏资源索引的指纹（每个资源的名字、哈希、大小、密钥、校验值），按 meta 文件缓存。"""
-        mk = gamefs.FS.stat_key(self.meta)
+        """游戏资源索引的指纹（每个资源的名字、哈希、大小、密钥、校验值）。按 rows 这个对象本身缓存（_rows 换了新读的表
+        就是另一个对象）；2026-12-14 复核：原来按 meta 当前的修改时间缓存，游戏开着时 _rows 还给旧表，旧表的指纹被记到
+        新 meta 名下，游戏更新后本该整套却走了增量。游戏开着（hold_meta）时不读也不写这个缓存。"""
+        hold = getattr(self, 'hold_meta', False)
         c = getattr(self, '_rows_fp_cache', None)
-        if mk and c and c[0] == mk and c[1] == len(rows):
-            return c[2]
+        if not hold and c and c[0] is rows:
+            return c[1]
         h = hashlib.sha1()
         for n in sorted(rows):
             r = rows[n]
             h.update(f'{n}\0{r.get("h")}\0{r.get("l")}\0{r.get("e")!r}\0{r.get("c")!r}\n'.encode('utf-8', 'surrogatepass'))
         fp = h.hexdigest()
-        if mk:
-            self._rows_fp_cache = (mk, len(rows), fp)
+        if not hold:
+            self._rows_fp_cache = (rows, fp)
         return fp
 
     ENV_LABELS = {'code': '工具版本', 'rows': '游戏资源', 'logic': '替换算法', 'grow': '大文件写入', 'intl': '游戏版本',
@@ -2626,7 +2673,10 @@ class SkinSwapper:
             if parts == SLEEVE_PARTS:
                 if sleeve1.is_classic(b) and self.sleeve1 and b[len(sleeve1.PREFIX):] in self.sleeve1.items:
                     fxd = self.sleeve1.fx(b)
-                    put(g, 'sleeve1', self._sleeve_template(a, rows, anim=bool(fxd)), bool(fxd))
+                    # 豪华卡背的特效贴图放进哪个包（同名的、借来当载体的、缺的）取决于下载了哪些闪卡贴图：整个方案进签名
+                    spec, merge = self._sleeve_fx_plan(fxd, rows) if fxd else ({}, [])
+                    put(g, 'sleeve1', self._sleeve_template(a, rows, anim=bool(fxd)), bool(fxd),
+                        sorted((k, list(v)) for k, v in spec.items()), sorted(merge))
             elif not _inc_guard():
                 pass
             else:
@@ -2903,7 +2953,16 @@ class SkinSwapper:
         swaps = self._norm_swaps(swaps)
         self._wait_precompute(swaps, progress)
         with self._io_lock, gamefs.buffered():      # 游戏代码文件先还原再分几步打补丁：攒到最后，内容变了才写一次
-            return self._apply_locked(swaps, progress, set(only) if only is not None else None)
+            if only is None:
+                return self._apply_locked(swaps, progress, None)
+            try:
+                return self._apply_locked(swaps, progress, set(only))
+            except NeedFull as ex:
+                # 2026-12-14 复核：发现冲突时选中组的文件、主数据、游戏代码补丁已经还原了，停在这里游戏就是半套。
+                # 同一把锁里直接按全部设置整套重做（结果和一键替换「全部重新替换」一样），报告里写明
+                self.log(f'只替换选中的项：{ex}，改成按全部设置整套重新替换', 'warn')
+                changed, report = self._apply_locked(swaps, progress, None)
+                return changed, [f'只替换选中的项时发现{ex}；为了不漏改，已按全部设置整套重新替换'] + list(report)
 
     @staticmethod
     def group_of(a, parts):
@@ -3054,6 +3113,7 @@ class SkinSwapper:
         prev = json.loads(json.dumps(self.state or {}))
         keep = {}                       # 部分替换时没选中、原样保留的文件记录
         saved = None                    # 部分替换时临时换掉的设置（结束后恢复）
+        temp = {}
         self._intact = None             # 整体替换时：上次写的、还完好的文件（见 _settle_files）
         # 增量记录：先按当前设置算好各组签名（下面会临时换掉设置），这次写完后游戏里应是的签名 = 选中组用新的、其它沿用
         self._inc_only = None
@@ -3071,6 +3131,7 @@ class SkinSwapper:
         self._inc_skip = set()
         self._inc_contrib = {}
         self.state['inc_dirty'] = True          # 正常写完才清掉；中途出错下次整套重做
+        self.state.pop('fp', None)              # 7. 界面的「设置没变就跳过」指纹作废（server._do_apply 写完才重新记）
         self._save_state()
         self._inc_only = set(only) if only is not None else None
         if only is None:
@@ -3145,6 +3206,16 @@ class SkinSwapper:
                     self.card_style_voice = True
                     self.card_faces = norm_faces(prev.get('card_faces'))
                     self.foil_scenes = norm_foil_scenes(prev.get('foil_scenes'))
+            # 4. 「只替换选中的」：没选中的组用的是游戏里现在的（旧）设置，选中组的结果可能受它们影响（跨组：比如没应用的
+            # 新换皮 X←A 让 A 不挂边框）。选中组的签名按这次实际用的设置算；和按当前全部设置算的不一样，下次一键替换必须重做
+            if not auto:
+                eff_sigs = self.group_sigs(eff)
+                for g in only:
+                    if g in eff_sigs:
+                        self._inc_target[g] = eff_sigs[g]
+                    if eff_sigs.get(g) != cur_sigs.get(g):
+                        self._inc_skip.add(g)
+            temp = {k: getattr(self, k) for k in saved}     # 这次临时设的对象（结束时只恢复还是它们的）
             # 只还原选中组的文件 + 主数据（所有组共用，每次按完整方案重算）+ 游戏代码补丁
             files = self.state.get('files', {})
             drop = []
@@ -3172,8 +3243,11 @@ class SkinSwapper:
                 self._classic_pool = None
                 pool.shutdown(wait=False, cancel_futures=True)
             if saved:
+                # 5. 2026-12-14 复核：替换期间界面改了自定义卡面/战场背景等（set_custom_cards、载入配置都不拦），
+                # 属性已经换成新对象：不能再恢复成开始时的旧值，不然新设置永远写不进去
                 for k, v in saved.items():
-                    setattr(self, k, v)
+                    if getattr(self, k) is temp.get(k):
+                        setattr(self, k, v)
             self._inc_only = None
             self._eff_custom_cards = None
             self._eff_stages = None
@@ -3225,7 +3299,7 @@ class SkinSwapper:
             report.extend(notes)
             for sk, v in add.items():
                 stats[sk] = stats.get(sk, 0) + v
-            if add.get('skipped') or add.get('failed') or add.get('too_big'):
+            if add.get('skipped') or add.get('failed') or add.get('too_big') or add.get('kept_voice') or add.get('kept'):
                 # 结果取决于下载状态 / 偶发失败：这组下次一键替换也重做（增量替换）
                 self._inc_skip.add(plan_groups[k] if k < len(plan_groups) else
                                    self.group_of(a, next((p for x, y, p in sel + sel_donors if x == a and y == b), None)))
@@ -3247,13 +3321,15 @@ class SkinSwapper:
                                                donor_models, frame_slots, frame_groups)
         else:
             all_classic = list(self.classic or [])
-            self.classic = [x for x in all_classic if f'skin:{x[0]}' in only]
+            orig_classic = self.classic
+            self.classic = part_classic = [x for x in all_classic if f'skin:{x[0]}' in only]
             before = set(files)
             try:
                 classic_done = self._classic_files(rows, user_targets, files, stats, report, progress, total,
                                                    donor_models, frame_slots, frame_groups)
             finally:
-                self.classic = all_classic
+                if self.classic is part_classic:     # 期间界面改了一代主战者方案：用新的，别恢复成旧的
+                    self.classic = orig_classic
             kept = [x for x in (prev.get('classic') or []) if f'skin:{x[0]}' not in only]
             classic_done = kept + list(classic_done)
         new_classic = [x for x in classic_done if x not in kept]

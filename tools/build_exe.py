@@ -29,6 +29,25 @@ def build(name, tmp_name, script, extra):
     print('完成：', dst, round(os.path.getsize(dst) / 1048576, 1), 'MB')
 
 
+def src_hash():
+    """svwb_skinswap 下的 .py 和 data/ 里的文件（打进 exe 的）的内容哈希。"""
+    import hashlib
+    pkg = os.path.join(ROOT, 'svwb_skinswap')
+    h = hashlib.sha1()
+    names = sorted(f for f in os.listdir(pkg) if f.endswith('.py') and f != '_build.py')
+    data = os.path.join(pkg, 'data')
+    names += sorted('data/' + f for f in (os.listdir(data) if os.path.isdir(data) else []))
+    for rel in names:
+        p = os.path.join(pkg, rel)
+        if not os.path.isfile(p):
+            continue
+        h.update(rel.encode('utf-8') + b'\0')
+        with open(p, 'rb') as fp:
+            for chunk in iter(lambda: fp.read(1 << 20), b''):
+                h.update(chunk)
+    return h.hexdigest()
+
+
 def main():
     # GitHub Actions 的 Windows 机器上输出被重定向时默认是 cp1252，打印中文会直接报错退出
     for s in (sys.stdout, sys.stderr):
@@ -41,6 +60,9 @@ def main():
     from build_patch import build_number
     with open(os.path.join(ROOT, 'svwb_skinswap', '_build.py'), 'w', encoding='utf-8') as fp:
         fp.write(f'BUILD = {build_number()}\n')
+        # 源码和数据包的内容哈希（2026-12-14）：增量替换按它判断工具代码变没变（core._code_fp）。
+        # 同一个提交带着没提交的改动打出来的 exe 构建号一样，靠它区分
+        fp.write(f'SRC_HASH = {src_hash()!r}\n')
     extra = []
     # 语音包校验值搜索（长度除以 32 余数不到 8 的语音包，native/xxclaw.c 编译）、二代进化特效烘焙数据（一代主战者用）
     for rel, dst in ((r'svwb_skinswap\native\xxclaw.dll', 'svwb_skinswap/native'),

@@ -3234,7 +3234,8 @@ class Backend:
                 est = self.task.get('est')
                 if est:
                     # 预计剩余：按以前同类替换的耗时估（state.timing），不按进度条外推（生成大文件时进度会停很久）
-                    self.task['eta'] = max(0, round(est - (time.time() - self.task.get('started', time.time()))))
+                    t0 = self.task.get('est_at') or self.task.get('started', time.time())
+                    self.task['eta'] = max(0, round(est - (time.time() - t0)))
 
     # ------------------------------------------------------------ 增量替换（2026-12-14）
     GROUP_NAMES = {'cards': '卡面类设置（异画、风格、互换、普卡闪卡、联动风格）', 'avatar': '乐园小人'}
@@ -3271,7 +3272,7 @@ class Backend:
         with self.lock:
             if self.task:
                 self.task.update(mode='inc' if only is not None else 'full', items=items, est=est, why=why or '',
-                                 n=len(only) if only is not None else None)
+                                 n=len(only) if only is not None else None, est_at=time.time())
 
     def _inc_plan_key(self):
         sw = self.sw
@@ -3281,8 +3282,9 @@ class Backend:
             st = sw.state or {}
             # 界面偏好（ui）、缩略图标记这些和替换无关、又改得勤的不算进去，免得拖个窗口就在后台重算一遍
             cfg = {k: v for k, v in self.cfg.items() if k not in ('ui', 'thumb_flags', 'pending_mark')}
-            return (id(sw), json.dumps(cfg, sort_keys=True, default=str, ensure_ascii=False), st.get('time'),
-                    bool(st.get('inc_dirty')), gamefs.FS.stat_key(sw.meta), self.skins_ver)
+            # 2026-12-14 复核：Mod 目录、各数据包、资源索引、工具代码（_apply_fp 里都有）变了，「这次要改几项」也要重算
+            return (id(sw), self._apply_fp(self._engine_swaps(), cfg), st.get('time'), bool(st.get('inc_dirty')),
+                    self.skins_ver, bool(getattr(sw, 'hold_meta', False)))
         except Exception:
             return None
 
@@ -3292,6 +3294,8 @@ class Backend:
         key = self._inc_plan_key()
         if key is None:
             return None
+        if getattr(self.sw, 'hold_meta', False):
+            return None             # 游戏开着：不碰资源索引（见 core._rows），不算
         cur = self._inc_plan
         if cur and cur[0] == key:
             return cur[1]
@@ -3304,8 +3308,8 @@ class Backend:
         info = None
         sw = self.sw
         try:
-            if not sw or not sw._io_lock.acquire(blocking=False):
-                return                              # 正在替换/预计算：等它结束后下一次 state() 再算
+            if not sw or getattr(sw, 'hold_meta', False) or not sw._io_lock.acquire(blocking=False):
+                return                              # 正在替换/预计算、游戏开着：等之后下一次 state() 再算
             try:
                 swaps = self._engine_swaps()
                 self._sync_classic(sw)
@@ -3342,7 +3346,16 @@ class Backend:
             self.upgrade_notice = None
         return self.state()
 
-    def _apply_fp(self, swaps):
+    def _quick_skip_ok(self, fp):
+        """一键替换能不能直接说「没有需要改的」：输入指纹和上次一样、上次写的文件和游戏代码都原样在，
+        而且上次替换正常收尾了、没有每次都要重做的组（没下载/失败跳过的）。2026-12-14 复核：原来不看收尾标记，
+        增量替换写到一半出错（已经还原了一部分）后，下次可能直接说没有要改的。"""
+        st = self.sw.state or {}
+        if st.get('inc_dirty') or (st.get('inc') or {}).get('skip'):
+            return False
+        return bool(fp) and fp == st.get('fp') and self.sw.quick_intact()
+
+    def _apply_fp(self, swaps, cfg=None):
         """整体替换的「输入指纹」：配置、方案、游戏资源索引、各数据包、工具代码版本。都一样，替换结果就一样。"""
         import hashlib
         h = hashlib.sha1()
@@ -3357,7 +3370,7 @@ class Backend:
                 return [p, st.st_size, st.st_mtime_ns]
             except OSError:
                 return [p, None]
-        add(self.cfg)
+        add(self.cfg if cfg is None else cfg)
         add([list(x) if isinstance(x, (list, tuple)) else x for x in swaps])
         add([VERSION, list(hotpatch.running_key()) if hasattr(hotpatch, 'running_key') else None])
         add(gamefs.FS.stat_key(self.sw.meta))
@@ -3390,7 +3403,7 @@ class Backend:
             # （「全部重新替换」不走这条：用户就是要整套重做）
             try:
                 fp = self._apply_fp(swaps)
-                if not full and fp == self.sw.state.get('fp') and self.sw.quick_intact():
+                if not full and self._quick_skip_ok(fp):
                     self._progress(1, 1, '完成')
                     summary = '游戏里已经是这个替换方案（设置、游戏资源、工具版本都没变），这次没有需要改的'
                     xm = self._xstyle_missing_extra(summary)
@@ -3606,7 +3619,8 @@ class Backend:
         self._require_game()
         self._require_idle()
         swaps = self._engine_swaps()
-        self._sync_classic(self.sw)
+        # 2026-12-14 复核：以配置为准把全部设置同步给替换引擎（上次替换期间界面改的自定义卡面、战场背景等都带上）
+        self._sync_sw(self.sw)
         if (not swaps and not self._has_cards() and not self._classic_plan() and not self._avatar()
                 and not self._stages()):
             return self._start_task('revert', '还原', self._do_revert, user=not from_pending)
@@ -3646,7 +3660,7 @@ class Backend:
             self.log('和选中的项共用游戏文件，一起替换：' + '、'.join(self._inc_labels(more)), 'info')
             only = only + more
         swaps = self._engine_swaps()
-        self._sync_classic(self.sw)
+        self._sync_sw(self.sw)
         self.log('只替换选中的：' + '，'.join(('取消 ' if valid[k]['status'] == 'remove' else '') + valid[k]['label']
                                              for k in only), 'info')
         return self._start_task('apply', '替换', lambda: self._do_apply(swaps, only), user=not from_pending)
