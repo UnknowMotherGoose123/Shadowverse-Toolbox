@@ -28,6 +28,7 @@ from . import stage as stagemod
 from . import gamefs
 from . import hotpatch
 from . import xstyle
+from . import checkup as checkupmod
 
 
 def _exe_stamp():
@@ -323,6 +324,11 @@ class Backend:
         self._exit_check_due = False
         self.meta_info = None       # 资源索引是否被游戏重置：{'broken','needGb','canRestore'}
         self.foreign_info = None    # 被别的 Mod 改过的主战者文件（启动后后台核对）：{'n','skins','master'}，界面顶部提示 + 一键还原原版
+        self.foreign_checked = None  # 上面那次核对完成的时间（体检里区分「没发现」和「还没核对完」）
+        # 体检（2026-12-14）：最近一次游戏日志里有已知错误（开局被踢、资源同步失败）时给顶部横幅的提示，见 _refresh_checkup_alert
+        self.checkup_alert = None
+        self._log_scanner = checkupmod.LogScanner()
+        self._checkup_lock = threading.Lock()
         self.env_problem = None     # 运行环境的问题（组件没解压全、磁盘快满）：{'level','text'}，界面顶部提示
         self.last_seen = time.time()
         self.bye_at = None
@@ -543,13 +549,9 @@ class Backend:
         2026-12-04 用户：「匹配到人了突然报错然后就被踢到标题」，出事那局的日志已经被覆盖，查不到原因。"""
         if self.demo or sys.platform != 'win32':
             return []
-        import glob
         import shutil
-        low = os.path.join(os.path.expanduser('~'), 'AppData', 'LocalLow')
-        found = [(p, '国服') for p in glob.glob(os.path.join(low, 'netease', '*', 'Player*.log'))
-                 if '影之诗' in p or 'shadowverse' in p.lower()]
-        found += [(p, '国际服') for p in glob.glob(os.path.join(low, 'Cygames', 'ShadowverseWB', 'Player*.log'))]
-        out_dir = os.path.join(self.data_dir, 'gamelogs')
+        found = self._player_logs()
+        out_dir = self._gamelogs_dir()
         saved = []
         try:
             for p, tag in found:
@@ -573,7 +575,448 @@ class Backend:
                 self.log(f'已备份游戏日志 {len(saved)} 份到 {out_dir}', 'debug')
         except OSError as ex:
             self.log(f'备份游戏日志失败：{ex}', 'debug')
+        self._refresh_checkup_alert()
         return saved
+
+    @staticmethod
+    def _player_logs():
+        """游戏自己的日志 [(路径, '国服'|'国际服')]：LocalLow 下的 Player.log / Player-prev.log（只读）。"""
+        if sys.platform != 'win32':
+            return []
+        import glob
+        low = os.path.join(os.path.expanduser('~'), 'AppData', 'LocalLow')
+        found = [(p, '国服') for p in glob.glob(os.path.join(low, 'netease', '*', 'Player*.log'))
+                 if '影之诗' in p or 'shadowverse' in p.lower()]
+        found += [(p, '国际服') for p in glob.glob(os.path.join(low, 'Cygames', 'ShadowverseWB', 'Player*.log'))]
+        return found
+
+    def _gamelogs_dir(self):
+        return os.path.join(self.data_dir, 'gamelogs')
+
+    # ------------------------------------------------------------ 体检（2026-12-14）
+    # 用户出问题（匹配后被踢回标题、游戏突然要重新下载约 30GB、替换不生效）时一屏看清游戏现在的状态，一键导出报告发给作者。
+    # 体检只读：不写游戏文件。资源索引（meta）只在游戏没开时以只读方式打开（游戏开着时打开会撞上游戏同步，见 _watch_game）。
+    def _refresh_checkup_alert(self):
+        """最近一次游戏的日志里有已知错误时记一条横幅提示（界面按内容记住关没关过，新的才弹）。"""
+        if self.demo or sys.platform != 'win32':
+            return
+        try:
+            alert = checkupmod.alert_for(self._log_scanner.sessions(self._gamelogs_dir(), limit=3))
+        except Exception as ex:
+            self.log(f'检查游戏日志里的错误时出错：{ex}', 'debug')
+            return
+        with self.lock:
+            self.checkup_alert = alert
+
+    def _tool_logs(self):
+        return [self.log_file + '.old', self.log_file]
+
+    def _checkup_sessions(self):
+        """gamelogs 里最近的游戏（旧的在前），每次都标上「那时工具是否刚替换过」。"""
+        sessions = self._log_scanner.sessions(self._gamelogs_dir())
+        applies = checkupmod.apply_times(self._tool_logs())
+        t = (self.sw.state.get('time') if self.sw and not self.demo else None)
+        if t and not any(abs(a[0] - t) < 120 for a in applies):
+            applies = sorted(applies + [(float(t), '替换')])         # 工具日志被清过时用替换记录里的时间兜底
+        return checkupmod.annotate(sessions, applies), applies
+
+    def _checkup_files(self, sw, rows):
+        """写进游戏的文件：(总数, 还在几个, [被游戏换回/删掉的资源名], 其中写大的几个)。rows 为 None 时不看资源索引。"""
+        from .core import sha1
+        files = dict(sw.state.get('files') or {})
+        kept, lost, grown = 0, [], 0
+        for h, rec in files.items():
+            name = rec.get('name') or h
+            if rec.get('size'):
+                grown += 1
+            if rows is not None:
+                r = rows.get(rec.get('name'))
+                if r is not None and r.get('h') != h:
+                    lost.append(name)            # 游戏下载了新版资源、索引改指别的文件：写过的那份游戏不再用
+                    continue
+            p = sw._path(h)
+            st = rec.get('stat')
+            try:
+                key = gamefs.FS.stat_key(p)
+                if st and key and list(key) == list(st):
+                    kept += 1                    # 修改时间和大小都和写完时一样，不用读整个文件
+                    continue
+                same = bool(key) and sha1(gamefs.FS.read(p)) == rec.get('new')
+            except OSError:
+                same = False
+            if same:
+                kept += 1
+            else:
+                lost.append(name)
+        return len(files), kept, lost, grown
+
+    def _checkup_plan_counts(self):
+        """当前生效（已经写进游戏）的方案，按功能列出：['主战者换皮 3 组', …]。"""
+        out = []
+
+        def add(n, txt):
+            if n:
+                out.append(txt.format(n=n))
+        add(len(self._applied()), '主战者换皮 {n} 组')
+        add(len(self._classic_applied()), '一代主战者 {n} 位')
+        add(len(self._mods_applied()), '第三方 Mod {n} 个')
+        add(len(self._home_applied()), '主页插画 {n} 张')
+        add(len(self._sleeve_applied()), '卡背 {n} 个')
+        add(len(self._card_art_applied()), '卡面异画 {n} 张')
+        add(len(self._card_style_applied()), '卡牌风格 {n} 张')
+        add(len(self._frame_gold_applied()), '暗金卡框 {n} 张')
+        add(len(self._card_faces_applied()), '卡面互换 {n} 张')
+        add(len(self._custom_cards_applied()), '自定义卡面 {n} 张')
+        add(len(self._names_applied()), '卡牌改名 {n} 张')
+        add(len(self._foil_scenes_applied()), '普卡显示为闪卡 {n} 个场景')
+        add(len(self._stages_applied()), '战场背景 {n} 个场地')
+        add(len(self._stage_swaps_applied()), '场景互换 {n} 个场地')
+        add(len(self._avatar_applied()), '乐园小人 {n} 项')
+        return out
+
+    @staticmethod
+    def _ck(label, status, value='', hint='', lst=None):
+        """体检的一行：status 是 ok 正常 / warn 注意 / bad 有问题 / off 没有或不适用 / info 只是说明。"""
+        d = {'label': label, 'status': status, 'value': value, 'hint': hint}
+        if lst:
+            d['list'] = list(lst)
+        return d
+
+    def _ck_code_patches(self, sw):
+        """卡面异画补丁、诊断补丁（读游戏代码文件，只读）。返回 (行列表, 诊断补丁是否打开着)。"""
+        ck = self._ck
+        items, diag_on = [], bool(self.cfg.get('diag_battle'))
+        intl_game = sw.is_intl()
+        mod = sw._code_patch()
+        try:
+            sts = mod.status(sw.data_dir)
+        except Exception as ex:
+            sts, err = [], str(ex)
+        else:
+            err = ''
+        act = None
+        if sts:
+            act_path = hotfix._active_copy([x['path'] for x in sts]) if mod is hotfix else sts[0]['path']
+            act = next((x for x in sts if x['path'] == act_path), sts[0])
+        # 卡面异画补丁：上次替换选了异画（或卡面互换里用了异画）才需要
+        st0 = sw.state
+        want = bool(st0.get('card_art')) or any(isinstance(x, (list, tuple)) and len(x) > 3 and x[3]
+                                                for x in st0.get('card_faces') or [])
+        label = '卡面异画补丁'
+        cs = act.get('state') if act else 'unknown'
+        why = (act.get('why') if act else '') or err
+        if not act:
+            items.append(ck(label, 'bad' if want else 'off', '已损坏' if want else '未打',
+                            '找不到游戏代码文件' + (f'（{err}）' if err else '')))
+        elif cs == 'patched':
+            items.append(ck(label, 'ok', '正常', '' if want else '现在的方案里没有异画，这个补丁不影响游戏'))
+        elif cs == 'partial':
+            items.append(ck(label, 'bad', '已损坏', '只打上了一部分。点「一键替换」重新打；还不行就导出体检报告发给作者'))
+        elif cs == 'orig':
+            items.append(ck(label, 'warn' if want else 'off', '已过期' if want else '未打',
+                            '游戏更新换掉了代码文件，异画卡的人物动画会变回普通版。点「一键替换」重新打上' if want else ''))
+        else:
+            items.append(ck(label, 'bad' if want else 'off', '已损坏' if want else '未打',
+                            f'认不出这一版游戏代码（{why or "原因不明"}）' if want else ''))
+        # 诊断补丁（设置里「诊断：记录开局被踢的原因」，只有国服有）
+        label = '诊断补丁（记录开局被踢的原因）'
+        want = bool(self.cfg.get('diag_battle'))
+        if intl_game:
+            items.append(ck(label, 'off', '未打', '国际服没有这个补丁'))
+            return items, False
+        have = None if act is None or (act.get('evo') == 'unknown' and not act.get('diag')) else bool(act.get('diag'))
+        old = bool(have and act.get('evo') == 'patched' and act.get('evo_ver', hotfix.EVO_VER) < hotfix.EVO_VER)
+        diag_on = want or bool(have)
+        if have is None:
+            items.append(ck(label, 'bad' if want else 'off', '已损坏' if want else '未打',
+                            '读不出游戏代码，判断不了有没有打上' if want else ''))
+        elif have and want and not old:
+            items.append(ck(label, 'ok', '正常（已打开）',
+                            '开局被踢回标题时会把原因写进游戏日志。查完原因可以点下面的「关掉诊断补丁」'))
+        elif have and want:
+            items.append(ck(label, 'warn', '已过期', '工具更新了诊断补丁，点「一键替换」换成新版'))
+        elif have:
+            items.append(ck(label, 'warn', '已过期', '设置里已经关了，点「一键替换」后才会从游戏代码里去掉'))
+        elif want:
+            items.append(ck(label, 'warn', '已过期',
+                            '设置里打开了，但游戏代码里没有（还没替换，或者被游戏更新覆盖了）。点「一键替换」打上'))
+        else:
+            items.append(ck(label, 'off', '未打', ''))
+        return items, diag_on
+
+    def _ck_fps(self):
+        try:
+            f = self.refresh_fps()
+        except Exception as ex:
+            f = {'state': 'unknown', 'error': str(ex)}
+        want = self.cfg.get('fps120')
+        label = '120 帧补丁'
+        if not f:
+            return self._ck(label, 'off', '未打', '')
+        st = f.get('state')
+        if st == '120':
+            return self._ck(label, 'ok', '正常（120 帧）', '')
+        if st == '60':
+            if want:
+                tip = ('退出游戏后工具会自动重新打上' if self.cfg.get('auto_rescan', True)
+                       else '到「设置」里重新打开「120 帧」开关')
+                return self._ck(label, 'warn', '已过期', f'游戏更新把 120 帧补丁覆盖了，{tip}')
+            return self._ck(label, 'off', '未打', '')
+        if st == 'mixed':
+            return self._ck(label, 'bad', '已损坏', '只有一部分游戏代码副本打上了。到「设置」里把「120 帧」关掉再打开')
+        return self._ck(label, 'bad' if want else 'off', '已损坏' if want else '未打',
+                        f'认不出这一版游戏代码（{f.get("error") or "原因不明"}）' if want else '')
+
+    def checkup(self):
+        """体检：游戏、工具的改动、别的 Mod、最近的游戏。只读。返回给界面的字典（render_text 能写成文本）。"""
+        with self._checkup_lock:
+            return self._checkup()
+
+    def _checkup(self):
+        ck = self._ck
+        demo, phone = self.demo, self.is_phone()
+        sw = None if demo else self.sw
+        name = None if demo else self._game_busy()
+        # 游戏开着（或刚退出、后台还没放开）时不打开资源索引
+        meta_ok = bool(sw) and not name and not getattr(sw, 'hold_meta', False)
+        res = {'time': time.time(), 'version': VERSION, 'demo': demo, 'phone': phone, 'running': name,
+               'sections': []}
+        held = '游戏运行中，退出后再检查'
+        held_tip = '游戏开着时工具不读资源索引：正好碰上游戏整理索引的话，游戏下次启动会要求重新下载约 30 GB'
+
+        # 1. 游戏
+        items = []
+        gdir = self.cfg.get('game_dir') or ''
+        if demo:
+            items.append(ck('游戏', 'info', '演示模式下不检查'))
+        else:
+            items.append(ck('游戏目录', 'ok' if sw else 'bad', gdir or '未设置',
+                            '' if sw else (self.game_error or '在顶部选好影之诗的安装目录')))
+            if sw:
+                kind = {'cn': '国服', 'intl': '国际服'}.get(game_kind(gdir) if not phone else 'cn', '认不出')
+                if phone:
+                    kind = '手机版（' + ('国际服' if sw.is_intl() else '国服') + '）'
+                items.append(ck('版本', 'info', kind))
+            items.append(ck('游戏进程', 'warn' if name else 'ok', f'正在运行（{name}）' if name else '没在运行',
+                            '替换、还原要等游戏关闭后进行' if name else ''))
+            if not sw:
+                items.append(ck('资源索引', 'off', '没有选游戏目录'))
+            elif not meta_ok:
+                items.append(ck('资源索引', 'warn', held if name else '游戏刚退出，几秒后点「重新检查」', held_tip))
+            else:
+                self.refresh_meta()
+                m = dict(self.meta_info or {})
+                if m.get('unreadable'):
+                    items.append(ck('资源索引', 'bad', '读不出来',
+                                    f'{m.get("error") or "原因不明"}。先完全退出游戏再点「重新检查」；还不行就导出体检报告发给作者'))
+                elif m.get('broken'):
+                    gb = m.get('needGb', 0)
+                    tip = (f'下次启动游戏会要求重新下载约 {gb} GB。'
+                           + ('没有找到可用的索引备份，只能在游戏里重新下载。' if not m.get('canRestore') else
+                              '缓存文件都还在。游戏上次登录时同步资源清单失败了，现在恢复会被游戏再次清掉：先启动一次游戏，'
+                              '出现下载提示时直接关掉（不要下载），再回工具点顶部的「一键恢复」。' if m.get('syncFailed') else
+                              '缓存文件都还在，点顶部的「一键恢复」就行，不用重新下载。'))
+                    items.append(ck('资源索引', 'bad', '被游戏清空了', tip))
+                else:
+                    gb = m.get('needGb', 0) or 0
+                    items.append(ck('资源索引', 'ok', '正常' + (f'（游戏里还有约 {gb} GB 资源没下载）' if gb >= 1 else '')))
+            if sw and not phone:
+                try:
+                    sf = sw.last_sync_failed()          # 读游戏自己的 Player.log（只读）
+                except Exception:
+                    sf = None
+                if sf:
+                    items.append(ck('上次登录的资源同步', 'bad', '失败了',
+                                    '游戏上次登录时同步资源清单失败、之后没进过主页。这种情况下次启动游戏会把资源索引清空，'
+                                    '要求重新下载约 30 GB。先别重新下载：启动一次游戏，出现下载提示时直接关掉，'
+                                    '再回工具看顶部有没有「一键恢复」'))
+                elif sf is False:
+                    items.append(ck('上次登录的资源同步', 'ok', '正常'))
+        res['sections'].append({'key': 'game', 'title': '游戏', 'items': items})
+
+        # 2. 工具的改动
+        items = []
+        plan = self._checkup_plan_counts()
+        items.append(ck('生效的方案', 'info' if plan else 'off',
+                        f'共 {len(plan)} 类' if plan else '没有（游戏里是原版）', '', plan))
+        try:
+            dirty = bool(self.state().get('dirty'))
+        except Exception:
+            dirty = False
+        items.append(ck('设置有没有改了还没替换', 'warn' if dirty else 'ok', '有改动还没替换' if dirty else '没有',
+                        '点「一键替换」把改动写进游戏' if dirty else ''))
+        if demo:
+            items.append(ck('写进游戏的文件', 'info', '演示模式下不检查'))
+        elif sw:
+            rows = None
+            if meta_ok:
+                try:
+                    rows = sw._rows()
+                except Exception:
+                    rows = None
+            try:
+                total, kept, lost, grown = self._checkup_files(sw, rows)
+            except Exception as ex:
+                total, kept, lost, grown = -1, 0, [], 0
+                items.append(ck('写进游戏的文件', 'bad', '检查出错', str(ex)))
+            if total == 0:
+                items.append(ck('写进游戏的文件', 'off', '没有'))
+            elif total > 0:
+                txt = f'共 {total} 个：还在 {kept} 个，被游戏换回 {len(lost)} 个'
+                tip = (f'其中 {grown} 个比原文件大。' if grown else '') + (
+                    '游戏更新会把替换过的文件换回原版，点「一键替换」重新替换' if lost else '')
+                if rows is None and meta_ok is False:
+                    tip += ('；' if tip else '') + '游戏开着，没看资源索引，只核对了文件内容'
+                items.append(ck('写进游戏的文件', 'warn' if lost else 'ok', txt, tip,
+                                lost[:12] + ([f'…等 {len(lost)} 个'] if len(lost) > 12 else [])))
+        # 替换是否最新（游戏开着时只给上次检查的结果，免得打开资源索引）
+        if demo or meta_ok:
+            try:
+                need, why = self._needs_update(self._engine_swaps())
+                if not demo:
+                    self._set_health(need, why)
+                items.append(ck('替换是否最新', ('bad' if str(why).startswith('游戏') else 'warn') if need else 'ok',
+                                '需要重新替换' if need else '最新', why if need else ''))
+            except Exception as ex:
+                items.append(ck('替换是否最新', 'bad', '检查出错', str(ex)))
+            if sw:
+                try:
+                    stale = bool(sw.logic_stale())
+                except Exception:
+                    stale = False
+                items.append(ck('替换方式', 'warn' if stale else 'ok', '已过期' if stale else '正常',
+                                '工具更新了替换方式，点「一键替换」重新替换一次' if stale else ''))
+        elif sw:
+            h = dict(self.health or {})
+            if h:
+                items.append(ck('替换是否最新', 'warn' if h.get('need') else 'ok',
+                                ('需要重新替换' if h.get('need') else '最新') + f'（{checkupmod.fmt_time(h.get("time"))} 检查的）',
+                                (h.get('reason') or '') + '。' + held if h.get('need') else held))
+            else:
+                items.append(ck('替换是否最新', 'warn', held, held_tip))
+        diag_on = bool(self.cfg.get('diag_battle'))
+        if demo:
+            items.append(ck('游戏代码补丁', 'info', '演示模式下不检查', '卡面异画补丁、120 帧补丁、诊断补丁'))
+        elif sw:
+            try:
+                rows_p, diag_on = self._ck_code_patches(sw)
+                items += rows_p
+            except Exception as ex:
+                items.append(ck('游戏代码补丁', 'bad', '检查出错', str(ex)))
+            items.append(self._ck_fps())
+        res['diagOn'] = diag_on
+        res['sections'].append({'key': 'tool', 'title': '工具的改动', 'items': items})
+
+        # 3. 别的 Mod
+        items = []
+        if demo:
+            items.append(ck('别的 Mod', 'info', '演示模式下不检查'))
+        elif not sw:
+            items.append(ck('别的 Mod', 'off', '没有选游戏目录'))
+        elif sw.is_intl():
+            items.append(ck('别的 Mod', 'off', '国际服不检查（核对不了国际服的原版文件）'))
+        elif self.foreign_checked is None:
+            items.append(ck('别的 Mod', 'info', '还在核对', '打开工具后要十几秒（第一次更久），稍后点「重新检查」'))
+        else:
+            fo = dict(self.foreign_info or {})
+            ew = fo.get('elsewhere')
+            if not fo.get('n') and not ew:
+                items.append(ck('别的 Mod', 'ok', '没有发现', f'{checkupmod.fmt_time(self.foreign_checked)} 核对的'))
+            if fo.get('n'):
+                who = list(fo.get('skins') or []) + (['游戏主数据'] if fo.get('master') else [])
+                items.append(ck('别的 Mod', 'warn', f'{fo["n"]} 个文件被改过、工具里没有记录（可能是别的 Mod）',
+                                '涉及下面这些主战者。想换回原版点顶部的「一键还原原版」；想留着可以先「导出成 Mod」', who))
+            if ew:
+                who = list(ew.get('skins') or []) + (['游戏主数据'] if ew.get('master') else [])
+                items.append(ck('之前替换的文件', 'warn', f'{ew.get("n", 0)} 个文件是本工具之前替换的',
+                                f'记录在「{ew.get("dir")}」，当前数据目录里没有。点顶部的「导入之前的替换记录」后就能照常还原和替换', who))
+        res['sections'].append({'key': 'mods', 'title': '别的 Mod', 'items': items})
+
+        # 4. 最近的游戏
+        items = []
+        if demo:
+            items.append(ck('游戏日志', 'info', '演示模式下不检查'))
+        elif phone or sys.platform != 'win32':
+            items.append(ck('游戏日志', 'off', '手机版读不到游戏日志'))
+        else:
+            sessions, applies = self._checkup_sessions()
+            if applies:
+                items.append(ck('工具上次替换/还原', 'info', checkupmod.fmt_time(applies[-1][0]), applies[-1][1]))
+            if not sessions:
+                items.append(ck('游戏日志', 'info', '还没有备份',
+                                f'游戏退出后工具会把游戏日志备份到 {self._gamelogs_dir()}（留 {self.GAME_LOG_KEEP} 份）'))
+            else:
+                n_kick = sum(len(s['kicks']) for s in sessions)
+                n_sync = sum(1 for s in sessions if s['sync'])
+                st = 'ok' if not (n_kick or n_sync) else 'bad'
+                items.append(ck(f'最近 {len(sessions)} 次游戏', st,
+                                ('没有发现已知错误' if st == 'ok' else
+                                 '、'.join(x for x in (f'开局被踢 {n_kick} 次' if n_kick else '',
+                                                      f'资源同步失败 {n_sync} 次' if n_sync else '') if x)),
+                                f'{checkupmod.fmt_time(sessions[0]["time"])} 到 {checkupmod.fmt_time(sessions[-1]["time"])}'
+                                f'（按游戏退出的时间）'))
+                shown = 0
+                for s in reversed(sessions):
+                    probs = checkupmod.session_problems(s)
+                    if not probs:
+                        continue
+                    kinds = []
+                    for k, _ in probs:
+                        if checkupmod.KIND_LABEL[k] not in kinds:
+                            kinds.append(checkupmod.KIND_LABEL[k])
+                    items.append(ck(f'{checkupmod.fmt_time(s["time"])} 退出的那次游戏', 'bad', '、'.join(kinds),
+                                    checkupmod.apply_note(s), [t for _, t in probs]))
+                    shown += 1
+                    if shown >= 12:
+                        break
+        res['sections'].append({'key': 'games', 'title': '最近的游戏', 'items': items})
+
+        n_bad = sum(1 for sec in res['sections'] for it in sec['items'] if it['status'] == 'bad')
+        n_warn = sum(1 for sec in res['sections'] for it in sec['items'] if it['status'] == 'warn')
+        res['level'] = 'bad' if n_bad else 'warn' if n_warn else 'ok'
+        res['summary'] = (f'发现 {n_bad} 个问题' + (f'、{n_warn} 处要注意' if n_warn else '') if n_bad else
+                          f'{n_warn} 处要注意' if n_warn else '没有发现问题')
+        res['canRevert'] = bool(not demo and sw and (self._applied_all() or self._classic_applied())) or bool(
+            demo and self.demo_applied)
+        res['alert'] = dict(self.checkup_alert) if self.checkup_alert else None
+        res['text'] = checkupmod.render_text(res, APP_NAME)
+        return res
+
+    def checkup_zip(self):
+        """导出体检报告：体检结果 + 工具最近日志 + 最近几份游戏日志，打成一个 zip。返回 (zip 字节, 文件名, 体检结果)。"""
+        res = self.checkup()
+        logs = []
+        if not self.demo and sys.platform == 'win32' and not self.is_phone():
+            d = self._gamelogs_dir()
+            try:
+                names = sorted(f for f in os.listdir(d) if f.endswith('.log'))[-5:]
+            except OSError:
+                names = []
+            logs += [(f, os.path.join(d, f)) for f in names]
+            for p, tag in self._player_logs():             # 游戏自己的日志（可能还没备份的这一次），只读
+                logs.append((f'当前_{tag}_{os.path.basename(p)}', p))
+        data = checkupmod.build_zip(res['text'], self.export_logs(), logs)
+        name = f'影之诗工具箱体检-{time.strftime("%Y%m%d-%H%M%S")}.zip'
+        return data, name, res
+
+    def checkup_save(self):
+        """手机版导出：zip 存到手机的「下载」文件夹（外壳只能分享文字，分享的是体检报告文本）。"""
+        data, name, res = self.checkup_zip()
+        path = ''
+        if self.is_phone():
+            d = '/storage/emulated/0/Download'
+            path = f'{d}/{name}'
+            try:
+                gamefs.FS.makedirs(d)
+                gamefs.FS.write_atomic(path, data)
+            except Exception as ex:
+                path = ''
+                self.log(f'体检报告没能存到下载文件夹：{ex}', 'warn')
+        else:
+            raise ApiError('电脑版请用「导出体检报告」下载')
+        if path:
+            self.log(f'已导出体检报告：{path}', 'ok')
+        return {'path': path, 'text': res['text']}
 
     # ------------------------------------------------------------ state
     def _applied_all(self):
@@ -803,6 +1246,7 @@ class Backend:
                 'fps': dict(self.fps, want=self.cfg.get('fps120')) if self.fps else None,
                 'intl': self.intl_info(),
                 'whatsNew': dict(self.whats_new) if self.whats_new else None,
+                'checkupAlert': dict(self.checkup_alert) if self.checkup_alert else None,
             }
 
     @staticmethod
@@ -891,6 +1335,7 @@ class Backend:
         ew_ids = set(ours_ids) - mod_ids
         with self.lock:
             self.foreign_info = info
+            self.foreign_checked = time.time()
             self.foreign_other = (sw, other)          # 「导出成 Mod」用：只有不是本工具替换的那部分
             changed = False
             for s in self.skins:                      # 列表卡片上的「Mod」/「别处替换」标记
@@ -1470,6 +1915,8 @@ class Backend:
                 self._report_lost_pending(bool(started))
             if sw is self.sw and not self.running:
                 self._backup_game_logs()
+            else:
+                self._refresh_checkup_alert()      # 游戏开着没备份：按已有的备份看上次游戏有没有出错
             self._prewarm(sw)
 
         threading.Thread(target=run, daemon=True).start()
@@ -4769,6 +5216,15 @@ class Handler(BaseHTTPRequestHandler):
                         'Cache-Control': 'no-store',
                         'Content-Disposition': f'attachment; filename="{fname}"',
                     })
+                if path == '/api/checkup':
+                    return self._json(b.checkup())
+                if path == '/api/checkup/export':
+                    # 体检报告压缩包（2026-12-14）：电脑版浏览器下载；手机版走 POST /api/checkup/save 存到「下载」文件夹
+                    data, fname, _res = b.checkup_zip()
+                    return self._send(200, data, 'application/zip', {
+                        'Cache-Control': 'no-store',
+                        'Content-Disposition': f"attachment; filename=\"checkup.zip\"; filename*=UTF-8''{urllib.parse.quote(fname)}",
+                    })
                 if path == '/api/preview':
                     return self._json(b.preview((qs.get('target') or [''])[0], (qs.get('source') or [''])[0]))
                 if path == '/api/profiles':
@@ -4986,6 +5442,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.ack_whats_new())
             if path == '/api/diag':
                 return self._json(b.diag())
+            if path == '/api/checkup/save':
+                return self._json(b.checkup_save())
             if path == '/api/restore_meta':
                 return self._json(b.restore_meta())
             if path == '/api/restore_foreign':

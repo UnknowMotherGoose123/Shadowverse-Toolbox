@@ -184,6 +184,13 @@
     <button class="btn btn-sm btn-gold" id="bannerApply" type="button">重新替换</button>
     <button class="icon-btn banner-x" id="bannerHealthX" type="button" aria-label="收起提示" title="收起：内容不变就不再弹出，顶栏留个小标记，点它能再打开"><svg class="ico"><use href="#i-close"/></svg></button>
   </div>
+  <!-- 2026-12-14 体检：上次游戏的日志里有已知错误（开局被踢、资源同步失败）时提示一次，点了进体检页 -->
+  <div class="banner banner-warn" id="bannerCheckup" hidden>
+    <svg class="ico"><use href="#i-warn"/></svg>
+    <span id="checkupBanText"></span>
+    <button class="btn btn-sm btn-gold" id="checkupBanBtn" type="button">体检</button>
+    <button class="icon-btn banner-x" id="bannerCheckupX" type="button" aria-label="收起提示" title="收起：这次的提示不再弹出，下次游戏再出错时会重新提示"><svg class="ico"><use href="#i-close"/></svg></button>
+  </div>
   <!-- 2026-12-11：选了联动风格却没下载数据包（替换时这几张保持原版），任何页面顶部都提示 -->
   <div class="banner banner-warn" id="bannerXpack" hidden>
     <svg class="ico"><use href="#i-warn"/></svg>
@@ -375,12 +382,38 @@
         <div class="set-card" id="setLogs">
           <h3><svg class="ico"><use href="#i-log"/></svg>日志与诊断</h3>
           <div class="set-row">
+            <div class="set-text"><b>体检</b><small>遇到开局被踢回标题、游戏突然要重新下载约 30 GB、替换不生效时，先来这里看一眼：游戏、工具的改动、别的 Mod、最近几次游戏有没有出错，一屏看清；可以一键导出报告发给作者。只读，不改游戏文件</small></div>
+            <div class="bg-acts">
+              <button class="btn btn-sm btn-gold" id="btnCheckup" type="button"><svg class="ico"><use href="#i-check"/></svg>开始体检</button>
+            </div>
+          </div>
+          <div class="set-row">
             <div class="set-text"><b>导出最近日志</b><small id="logExportNote">把最近的运行记录、环境信息和详细报错保存成文本文件（.txt），方便排查或反馈问题</small></div>
             <div class="bg-acts">
               <button class="btn btn-sm btn-ghost" id="btnLogExport" type="button">导出最近日志…</button>
             </div>
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- ---------- 体检（2026-12-14，从设置页的「开始体检」或顶部提示进来） ---------- -->
+    <section class="pane pane-checkup" id="pane-checkup" hidden aria-label="体检">
+      <div class="ck-scroll">
+        <div class="plan-head">
+          <button class="btn btn-ghost btn-sm" id="ckBack" type="button"><svg class="ico back"><use href="#i-arrow"/></svg>返回</button>
+          <h2 class="settings-title">体检</h2>
+          <span class="ck-time" id="ckTime"></span>
+        </div>
+        <div class="ck-summary" id="ckSummary"><span class="ck-dot"></span><b id="ckSummaryText">检查中…</b><small id="ckSummarySub">只读检查，不改游戏文件</small></div>
+        <div class="ck-acts">
+          <button class="btn btn-sm" id="ckRerun" type="button"><svg class="ico"><use href="#i-refresh"/></svg>重新检查</button>
+          <button class="btn btn-sm btn-gold" id="ckExport" type="button" title="体检结果、工具最近日志和最近几份游戏日志打成一个压缩包，发给作者"><svg class="ico"><use href="#i-save"/></svg>导出体检报告</button>
+          <button class="btn btn-sm btn-ghost" id="ckDiagOff" type="button" hidden title="和设置里「诊断：记录开局被踢的原因」是同一个开关">关掉诊断补丁</button>
+          <button class="btn btn-sm btn-danger-ghost" id="ckRevert" type="button"><svg class="ico"><use href="#i-undo"/></svg>全部还原</button>
+        </div>
+        <div class="ck-body" id="ckBody"></div>
+        <p class="ck-foot">体检只读：不改游戏文件。游戏开着时不读资源索引（读的时候正好碰上游戏整理索引，会让游戏下次启动要求重新下载约 30 GB），退出游戏后点「重新检查」。</p>
       </div>
     </section>
 
