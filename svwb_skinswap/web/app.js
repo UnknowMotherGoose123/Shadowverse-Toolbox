@@ -1751,12 +1751,35 @@ function renderCards() {
     const quiet = S.cardQuiet.has(c.id);
     return `<label class="art-tile${on ? ' on' : ''}${c.downloaded ? '' : ' off'}" title="${esc(tip)}">
       <input type="checkbox" data-id="${c.id}"${on ? ' checked' : ''}${c.downloaded ? '' : ' disabled'}>
-      <span class="art-img">${c.tex ? `<img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ''}<i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}</span>
+      <span class="art-img">${c.tex ? `<img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`
+        : c.shop ? `<img class="art-img-hp" src="/img/hpcard/${c.shop}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ''}<i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}${c.shop ? `<button type="button" class="art-peek" data-peek="${c.id}" title="看看换成动态异画后是什么样">看异画</button>` : ''}</span>
       <span class="art-nm">${esc(c.name)}</span>
       <button type="button" class="quiet-btn${quiet ? ' off' : ''}" data-quiet="${c.id}" title="${esc(QUIET_TIP)}">入场立绘：${quiet ? '关' : '开'}</button>
     </label>`;
   }).join('') : '<div class="plan-empty">没有找到这张卡</div>';
   $('#cardCount').textContent = `已选 ${S.cardSel.size} / ${all.length}`;
+}
+
+/* 「看异画」：普通版卡面和换成动态异画后的样子并排看（2026-12-14）。异画本身是骨骼动画，这里用商店里的成品卡图 */
+function openArtPeek(id) {
+  const c = (S.cards || []).find((x) => x.id === id);
+  if (!c || !c.shop) return;
+  $('#artPeekTitle').textContent = c.name;
+  const a = $('#artPeekA');
+  a.hidden = !c.tex;
+  if (c.tex) a.src = `/img/cardtex/${c.tex}`;
+  $('#artPeekNoA').hidden = !!c.tex;
+  $('#artPeekB').src = `/img/hpcard/${c.shop}`;
+  const on = S.cardSel.has(id);
+  const btn = $('#artPeekPick');
+  btn.disabled = !c.downloaded;
+  btn.textContent = !c.downloaded ? '异画资源还没下载' : on ? '取消勾选' : '勾选这张';
+  btn.onclick = () => {
+    const box = document.querySelector(`#cardList input[data-id="${id}"]`);
+    if (box && !box.disabled) { box.checked = !box.checked; box.dispatchEvent(new Event('change', { bubbles: true })); }
+    $('#artPeekOverlay').hidden = true;
+  };
+  $('#artPeekOverlay').hidden = false;
 }
 
 async function saveCards() {
@@ -5153,6 +5176,8 @@ function bind() {
   });
   $('#cardSearch').addEventListener('input', renderCards);
   $('#cardList').addEventListener('click', (e) => {
+    const pk = e.target.closest('.art-peek');
+    if (pk) { e.preventDefault(); e.stopPropagation(); openArtPeek(Number(pk.dataset.peek)); return; }
     const b = e.target.closest('.quiet-btn');
     if (!b) return;
     e.preventDefault();
@@ -5163,6 +5188,8 @@ function bind() {
     b.textContent = `入场立绘：${q ? '关' : '开'}`;
     saveCards();
   });
+  $('#artPeekClose').addEventListener('click', () => { $('#artPeekOverlay').hidden = true; });
+  $('#artPeekOverlay').addEventListener('click', (e) => { if (e.target.id === 'artPeekOverlay') e.target.hidden = true; });
   $('#cardList').addEventListener('change', (e) => {
     const id = Number(e.target.dataset.id);
     if (!id) return;

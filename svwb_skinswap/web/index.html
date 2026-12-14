@@ -561,6 +561,22 @@
   </div>
 
   <!-- ================= 确认框 ================= -->
+  <!-- 卡面异画「看异画」：普通版和换成动态异画后的样子并排（2026-12-14） -->
+  <div class="overlay" id="artPeekOverlay" hidden>
+    <div class="dialog art-peek-dlg" role="dialog" aria-modal="true" aria-labelledby="artPeekTitle">
+      <h2 id="artPeekTitle"></h2>
+      <div class="art-peek-row">
+        <figure><img id="artPeekA" alt=""><div class="art-peek-none" id="artPeekNoA" hidden>普通版卡面没下载</div><figcaption>现在（普通版卡面）</figcaption></figure>
+        <figure><img id="artPeekB" alt=""><figcaption>换成动态异画后</figcaption></figure>
+      </div>
+      <p class="dialog-sub">游戏里的异画是会动的（人物动画和专属登场演出），这里是商店里的静态卡图。卡牌效果和对手看到的都不变。</p>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" id="artPeekClose" type="button">关闭</button>
+        <button class="btn btn-gold" id="artPeekPick" type="button">勾选这张</button>
+      </div>
+    </div>
+  </div>
+
   <div class="overlay" id="confirmOverlay" hidden>
     <div class="dialog dialog-confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle">
       <div class="confirm-icon"><svg class="ico"><use href="#i-undo"/></svg></div>

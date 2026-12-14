@@ -259,6 +259,9 @@ IMAGE_KINDS = {
     'card': [('Card/Header/log_{id}0', None)],                 # 卡牌在卡组列表里的横条图（普通卡 ID）
     'home': [('UI/Home/utx_pict_Illustration_{id}', (480, 480))],               # 主页插画（插画 ID）
     'cardtex': [('Assets/_Wizard2Resources/Card/Textures/{id}', (300, 300))],   # 卡面贴图（卡面资源 ID）
+    # 动态异画的成品卡图（商店卡牌列表的按钮图，带卡框，544×1120）：异画本身是骨骼动画，游戏里没有现成的静态大图，
+    # 这张是唯一能直接看出「换成异画后长什么样」的（2026-12-14 卡面异画页「看异画」预览用）。ID 是异画卡面资源号去掉最后一位
+    'hpcard': [('UI/Shop/utx_btn_shop_card_list_{id}', (340, 700))],
     'stage': [('UI/BattleStage/utx_pict_stage_{id}', None)],                     # 战场封面（场地 ID）
     'field': [('Battle/Textures/FieldLow/Field{id2}', None)],                    # 战场原背景（低画质预渲染图）
     'sleeve': [('Sleeve/Materials/sleeve_{id}_M', (360, 360)),                  # 卡背（卡背 ID）
@@ -4914,7 +4917,9 @@ class SkinSwapper:
             ok = all(self._file_ok(rows[n]) for n in (f'Card/Materials/{res}_2_M', f'Prefabs/Foil/{res}') if n in rows)
             bres = crm.get((cm.get(base) or [0, 0, None])[2])
             tex = bres[1] if bres and (self.TEX_PREFIX + str(bres[1])) in rows else 0
-            out.append({'id': base, 'hp': hp[0], 'name': lab.get(f'CN_{base}') or r[1], 'downloaded': ok, 'tex': tex})
+            shop = res[:-1] if f'UI/Shop/utx_btn_shop_card_list_{res[:-1]}' in rows else ''
+            out.append({'id': base, 'hp': hp[0], 'name': lab.get(f'CN_{base}') or r[1], 'downloaded': ok, 'tex': tex,
+                        'shop': shop})
         return out
 
     def home_list(self):
