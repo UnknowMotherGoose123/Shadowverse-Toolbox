@@ -3279,7 +3279,9 @@ class Backend:
             return None
         try:
             st = sw.state or {}
-            return (id(sw), json.dumps(self.cfg, sort_keys=True, default=str, ensure_ascii=False), st.get('time'),
+            # 界面偏好（ui）、缩略图标记这些和替换无关、又改得勤的不算进去，免得拖个窗口就在后台重算一遍
+            cfg = {k: v for k, v in self.cfg.items() if k not in ('ui', 'thumb_flags', 'pending_mark')}
+            return (id(sw), json.dumps(cfg, sort_keys=True, default=str, ensure_ascii=False), st.get('time'),
                     bool(st.get('inc_dirty')), gamefs.FS.stat_key(sw.meta), self.skins_ver)
         except Exception:
             return None
