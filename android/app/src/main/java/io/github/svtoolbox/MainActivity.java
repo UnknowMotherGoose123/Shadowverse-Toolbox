@@ -37,6 +37,8 @@ import rikka.shizuku.Shizuku;
 public class MainActivity extends Activity {
     private static final int REQ_SHIZUKU = 1;
     private static final String GAME_PKG = "com.netease.yzs";
+    /** 官服和 B 站服：装了任意一个就能用（2026-12-15：以前只认官服，只装 B 站服的手机卡在这一页进不去）。 */
+    private static final String[] GAME_PKGS = {GAME_PKG, GAME_PKG + ".bili"};
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView status;
@@ -191,8 +193,8 @@ public class MainActivity extends Activity {
     /** 按当前情况更新准备页；都准备好了就启动界面。 */
     private void refresh() {
         if (web != null || starting || status == null) return;
-        if (!installed(GAME_PKG)) {
-            status.setText("没有找到影之诗（网易版 " + GAME_PKG + "）。\n请先安装游戏并登录，进游戏把资源下载完。");
+        if (!anyInstalled(GAME_PKGS)) {
+            status.setText("没有找到影之诗（官服 " + GAME_PKGS[0] + " 或 B 站服 " + GAME_PKGS[1] + "）。\n请先安装游戏并登录，进游戏把资源下载完。");
             setAction("重新检查", this::refresh);
             return;
         }
@@ -404,6 +406,11 @@ public class MainActivity extends Activity {
             }
         });
         return box;
+    }
+
+    private boolean anyInstalled(String[] pkgs) {
+        for (String p : pkgs) if (installed(p)) return true;
+        return false;
     }
 
     private boolean installed(String pkg) {

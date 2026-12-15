@@ -30,6 +30,12 @@ def _running(*_a, **_k):
     return '影之诗' if GameFs.isRunning(_current['pkg']) else None
 
 
+def _fps_running(game_dir=None):
+    """120 帧开关用：路径里看得出包名就查那个，看不出就查当前在用的。"""
+    m = re.search(r'/Android/data/([^/]+)', str(game_dir or ''))
+    return bool(GameFs.isRunning(m.group(1) if m else _current['pkg']))
+
+
 def scan_game_dirs():
     """手机上找影之诗：各用户（主用户 0、应用双开 999 等）的 Android/data 下，包名带 yzs / shadowverse / cygames、
     files（或 files/Persistent）里有 meta 和 dat 的。国服 com.netease.yzs、主用户排前面。"""
@@ -106,7 +112,8 @@ def _patch(server, core, fps, data_dir):
     # 备份另存一份到游戏数据目录旁边（Android/data/<游戏包名>/svtoolbox_backup/）：卸载工具不会删，卸载游戏才跟着删
     core.MIRROR = lambda persist, key: f'{os.path.dirname(persist.rstrip("/"))}/svtoolbox_backup/{key}'
     core.game_running = _running
-    fps.game_running = lambda game_dir=None: bool(GameFs.isRunning(PKG))
+    # 120 帧开关查的是实际在用的那个游戏（B 站服、日服等），以前固定查官服，玩 B 站服时拦不住（2026-12-15）
+    fps.game_running = _fps_running
     fps.DATA_DIR = os.path.join(data_dir, 'fps120')
     server.detect_game_dirs = lambda: scan_game_dirs() or [GAME_DIR]
 

@@ -6,6 +6,7 @@
     <!-- 安卓 11 起要声明才能查到别的应用（读游戏版本号） -->
     <queries>
         <package android:name="com.netease.yzs" />
+        <package android:name="com.netease.yzs.bili" />
         <package android:name="moe.shizuku.privileged.api" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
