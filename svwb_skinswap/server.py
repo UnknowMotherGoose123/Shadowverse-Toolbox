@@ -4988,7 +4988,10 @@ class Backend:
         pad = 0
         try:
             from java import jclass, jarray, jint
-            Cls = jclass('java.lang.Class').forName('io.github.svtoolbox.MainActivity')
+            # 用 App 自己的类加载器找：单参数 forName 按「调用者」的加载器找，Python 的请求线程上没有 App 的 Java 调用帧，
+            # 会落到系统加载器，报 ClassNotFoundException（2026-12-16 诊断日志：第一次量成功，之后每次都失败）
+            app = jclass('com.chaquo.python.Python').getPlatform().getApplication()
+            Cls = jclass('java.lang.Class').forName('io.github.svtoolbox.MainActivity', True, app.getClassLoader())
             fa = Cls.getDeclaredField('current')
             fa.setAccessible(True)
             act = fa.get(None)
