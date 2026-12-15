@@ -1879,6 +1879,7 @@ class Backend:
 
         def run():
             if sw is self.sw:
+                self._fix_phone_stale_code(sw)       # 先于 120 帧和自动重新替换：它们都要在新代码上打补丁
                 self.keep_fps(allow=auto_check)      # 先于自动重新替换，免得两边同时写 View.bytes
             try:
                 skins = sw.catalogue()
@@ -4750,6 +4751,23 @@ class Backend:
                 self.cfg['fps120'] = info['state'] == '120'
                 self._save_cfg()
         return info
+
+    def _fix_phone_stale_code(self, sw):
+        """手机版：游戏更新了安装包，旧版游戏代码还留在 files/Hotfix/Android/Release，且可能被旧版工具抬过版本号
+        （游戏会去加载这份旧代码，一进游戏就闪退）。打开工具时换成新安装包自带的；补丁随之没了，
+        状态检查会提示重新替换（开着自动重新替换就自动补上）。游戏开着不动。（2026-12-15）"""
+        if getattr(self, 'demo', False) or self.running or not hasattr(sw, '_phone_dir'):
+            return
+        try:
+            d = sw._phone_dir()
+            if not d or not fps.android_stale(d) or game_running():
+                return
+            lines = []
+            if fps.android_seed(d, log=lines.append):
+                for x in lines:
+                    self.log(x, 'ok')
+        except Exception as ex:
+            self.log(f'检查手机上的游戏代码时出错：{ex}', 'warn')
 
     def keep_fps(self, allow=True):
         """开关开着，但游戏下载新的热更新代码时把补丁盖掉了：自动重新开启（游戏下次启动才加载新代码）。"""

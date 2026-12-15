@@ -498,24 +498,73 @@ def android_seed(game_dir, log=print):
     120 帧、卡面异画这些代码补丁没地方打（2026-12-08 vivo 重装 11.10.15 后 120 帧失效、异画卡变黑）。
     从游戏安装包里把自带的热更新代码原样复制一份过去（版本号相同，游戏照常用安装包里的；
     打补丁后 android_sync_version 把版本号加一，游戏才改用这份）。返回 True 表示新建了。"""
-    if not is_phone_dir(game_dir) or is_android(game_dir):
+    if not is_phone_dir(game_dir):
+        return False
+    stale = is_android(game_dir)
+    if stale and not android_stale(game_dir):
         return False
     src = _apk_path(game_dir)
     if not src:
         raise PatchError('读不到游戏安装包，没法准备热更新代码')
     import zipfile
     dst = os.path.join(game_dir, ANDROID_REL)
+    ver_path = os.path.join(dst, ANDROID_VER)
+    old_ver = _version(dst, ANDROID_VER) if stale else ()
     with zipfile.ZipFile(src) as z:
         names = [n for n in z.namelist() if n.startswith(APK_HOTFIX) and not n.endswith('/')]
         if APK_HOTFIX + 'Application.bytes' not in names or APK_HOTFIX + ANDROID_VER not in names:
             raise PatchError('游戏安装包里没找到热更新代码（assets/Hotfix/Release）')
+        if stale:
+            # 旧代码的版本号可能被旧版工具抬得比安装包还新：先把版本号改成和安装包一样，
+            # 中途失败的话游戏照常用安装包里的，不会去加载一半新一半旧的代码
+            _write(ver_path, z.read(APK_HOTFIX + ANDROID_VER))
         # 版本号文件最后写：中途失败的话游戏看到的还是「没有补丁目录」或版本相同，照常用安装包里的
         for n in sorted(names, key=lambda n: n.endswith(ANDROID_VER)):
             out = os.path.join(dst, *n[len(APK_HOTFIX):].split('/'))
             gamefs.FS.makedirs(os.path.dirname(out))
             _write(out, z.read(n))
-    log(f'手机上还没有游戏下载的热更新代码，已从游戏安装包复制一份（{len(names)} 个文件）用来打补丁')
+    if stale:
+        # 旧代码「改过版本号」的记录作废：新安装包的版本号可能刚好等于记录里改成的那个，留着会被当成工具改的、又被改回旧版本号
+        man = _load_manifest()
+        if man.pop(os.path.join(os.path.normpath(dst), ANDROID_VER), None) is not None:
+            _save_manifest(man)
+        log(f'手机上的游戏代码（{ver_str(old_ver)}）是游戏更新安装包之前留下的旧版，'
+            f'已换成新安装包自带的（{ver_str(_version(dst, ANDROID_VER))}，{len(names)} 个文件），免得游戏加载旧代码闪退')
+    else:
+        log(f'手机上还没有游戏下载的热更新代码，已从游戏安装包复制一份（{len(names)} 个文件）用来打补丁')
     return True
+
+
+def _android_orig_version(c):
+    """手机副本本来的版本号：版本号是工具抬过的（现在的内容和记录里改成的一样）就取抬之前的。"""
+    path = os.path.join(c['path'], ANDROID_VER)
+    rec = _load_manifest().get(path)
+    if isinstance(rec, dict) and 'orig_text' in rec:
+        try:
+            cur = gamefs.FS.read(path).decode('utf-8', 'replace')
+        except OSError:
+            cur = None
+        if cur is not None and cur == rec.get('new_text'):
+            try:
+                return tuple(int(x) for x in rec['orig_text'].strip().split('.'))
+            except ValueError:
+                return ()
+    return c['version']
+
+
+def android_stale(game_dir):
+    """手机版：files/Hotfix/Android/Release 里的代码比游戏安装包自带的旧（2026-12-15）。
+    游戏更新安装包后，旧版游戏下载的热更新代码还留在这里；游戏本来按版本号改用安装包里的新代码，
+    但旧版工具替换时会把这份旧代码的版本号抬成「安装包 +1」，游戏就去加载旧代码，和新安装包对不上，一进游戏就闪退。
+    版本号读不出来的也算（没法判断，换成安装包的最稳）。读不到安装包版本时返回 False。"""
+    if not is_android(game_dir):
+        return False
+    c = hotfix_copies(game_dir)[0]
+    apk = c.get('apk_version')
+    if not apk:
+        return False
+    ov = _android_orig_version(c)
+    return not ov or ov < apk
 
 
 def android_differs(game_dir):
@@ -543,6 +592,9 @@ def android_sync_version(game_dir, log=print):
     游戏才会加载这份；全都和安装包一样了，就把工具改过的版本号改回去。"""
     if not is_android(game_dir):
         return False
+    if android_stale(game_dir):
+        # 正常流程打补丁前已经换过（core._phone_seed）；走到这里说明补丁打在了旧代码上，宁可丢掉补丁也不让游戏加载旧代码
+        android_seed(game_dir, log)
     copies = hotfix_copies(game_dir)
     if android_differs(game_dir):
         return any(_android_bump(c, log) for c in copies)
@@ -753,6 +805,9 @@ def _android_bump(c, log):
         return False                                   # 本来就比安装包新，游戏会加载这里
     if not v:
         raise PatchError(f'读不出热更新的版本号（{ANDROID_VER}）')
+    if apk and v < apk:
+        # 比安装包旧的代码（游戏更新安装包前留下的）绝不能抬版本号，否则游戏会加载旧代码闪退
+        raise PatchError(f'手机上的游戏代码（{ver_str(v)}）比游戏安装包（{ver_str(apk)}）旧，没有改版本号')
     old = gamefs.FS.read(path)
     new_v = _bumped(max(v, apk or v))
     new = '.'.join(str(x) for x in new_v).encode()
