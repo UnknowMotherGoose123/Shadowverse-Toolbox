@@ -5316,15 +5316,51 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
         self._send(status, body, 'application/json; charset=utf-8', {'Cache-Control': 'no-store'})
 
-    def _body(self):
-        n = int(self.headers.get('Content-Length') or 0)
+    JSON_MAX = 64 << 20            # 普通接口：图片前端限 30 MB，base64 后约 40 MB
+    MOD_JSON_MAX = 1 << 30         # 拖进来的第三方 Mod 压缩包（base64）可能很大
+
+    def _body(self, limit=None):
+        """读 JSON 请求体。2026-12-15 安全修复：限制大小（以前多大都整个读进内存），
+        Content-Type 必须是 application/json（工具自己的界面都这样发）。"""
+        try:
+            n = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > (limit or self.JSON_MAX):
+            self.close_connection = True         # 请求体没读，这个连接不能再复用
+            raise ApiError('请求太大', 413)
         if not n:
             return {}
+        ctype = (self.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+        if ctype != 'application/json':
+            self.close_connection = True
+            raise ApiError('请求格式错误', 415)
         raw = self.rfile.read(n)
         try:
             return json.loads(raw.decode('utf-8') or '{}')
         except Exception:
             raise ApiError('请求格式错误')
+
+    LOCAL_NAMES = ('127.0.0.1', 'localhost', '::1')
+    API_HEADER = 'X-SVWB'          # 工具自己的界面每个 POST 都带；别的网站跨站带自定义头要先预检，本服务不回应预检
+
+    def _from_local(self):
+        """2026-12-15 安全修复：只接受工具自己窗口发来的请求。
+        Host 必须是本机名（防 DNS 重绑定：恶意域名解析到 127.0.0.1 时 Host 是那个域名）；
+        带 Origin 时必须是本机、同一个端口（防别的网页、本机别的网页服务跨站发请求）。"""
+        my_port = self.server.server_address[1]
+        try:
+            hp = urllib.parse.urlsplit('//' + (self.headers.get('Host') or ''))
+            if hp.hostname not in self.LOCAL_NAMES or hp.port not in (None, my_port):
+                return False
+            origin = self.headers.get('Origin')
+            if origin is not None:
+                op = urllib.parse.urlsplit(origin)
+                if op.hostname not in self.LOCAL_NAMES or op.port != my_port:
+                    return False                 # Origin: null 也不收
+        except ValueError:
+            return False
+        return True
 
     UPLOAD_MAX = 64 << 20          # 更新包约 4 MB，留足余量；再大的肯定不是更新包
 
@@ -5414,6 +5450,8 @@ class Handler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(url.query)
         b = self.backend
         try:
+            if not self._from_local():
+                raise ApiError('只接受工具自己窗口发来的请求', 403)
             if path.startswith('/api/'):
                 self._touch()
                 if path == '/api/ping':
@@ -5585,8 +5623,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
         b = self.backend
-        self._touch()
         try:
+            # 2026-12-15 安全修复：以前 JSON 接口不看来源，任何网页都能跨站发 text/plain 请求（不用预检）
+            # 改方案、开始替换、还原、换目录、退出工具
+            if not self._from_local() or self.headers.get(self.API_HEADER) != '1':
+                self.close_connection = True     # 请求体没读，这个连接不能再复用
+                raise ApiError('只接受工具自己窗口发来的请求', 403)
+            self._touch()
             if path == '/api/bye':
                 b.bye_at = time.time()
                 return self._json({'ok': True})
@@ -5595,7 +5638,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.install_patch_file(self._upload(), os.path.basename(name.replace('\\', '/'))))
             if path == '/api/classic/upload':                   # 请求体是拖进来的 .svpack 本身（2026-12-11）
                 return self._json(self._classic_upload())
-            body = self._body()
+            body = self._body(self.MOD_JSON_MAX if path == '/api/mods/import' else None)
             if path == '/api/dir':
                 return self._json(b.set_game_dir(body.get('path', ''), auto_check=False))
             if path == '/api/browse':
@@ -5617,7 +5660,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/profiles':
                 return self._json(b.profile_action(body))
             if path == '/api/classic/import':
-                return self._json(b.import_classic(body.get('paths') or body.get('path')))
+                return self._json(b.import_classic(None))          # 路径只来自系统对话框（2026-12-15 安全修复）
             if path == '/api/classic/upload_check':
                 return self._json(b.classic_upload_check(body.get('name') or '', body.get('size')))
             if path == '/api/classic/remove_patch':
@@ -5635,7 +5678,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/sleeves':
                 return self._json(b.set_sleeves(body.get('pairs')))
             if path == '/api/sleeve1/import':
-                return self._json(b.import_sleeve1(body.get('path')))
+                return self._json(b.import_sleeve1(None))          # 路径只来自系统对话框（2026-12-15 安全修复）
             if path == '/api/card_faces':
                 return self._json(b.set_card_faces(body.get('pairs')))
             if path == '/api/custom_cards':
@@ -5645,7 +5688,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/stage_swap':
                 return self._json(b.set_stage_swap(body))
             if path == '/api/mods/import':
-                return self._json(b.import_mod(body))
+                # 路径只来自系统对话框，或界面上传的压缩包数据（2026-12-15 安全修复：不收请求体里的路径）
+                return self._json(b.import_mod({k: v for k, v in body.items() if k != 'path'}))
             if path == '/api/mods/plan':
                 return self._json(b.set_mods_plan(body.get('items')))
             if path == '/api/mods/act':
@@ -5843,7 +5887,7 @@ def _replace_old_instance(port):
             if json.loads(r.read().decode('utf-8')).get('task'):
                 return False
         req = urllib.request.Request(f'http://127.0.0.1:{port}/api/quit', data=b'{}', method='POST',
-                                     headers={'Content-Type': 'application/json'})
+                                     headers={'Content-Type': 'application/json', Handler.API_HEADER: '1'})
         urllib.request.urlopen(req, timeout=3).read()
     except Exception:
         return False

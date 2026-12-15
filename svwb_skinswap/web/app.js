@@ -72,7 +72,8 @@ function savePrefs() {
 
 /* ------------------------------------------------------------------ 接口 */
 async function api(path, body) {
-  const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  // X-SVWB：后台只接受带这个头的 POST（别的网站跨站带自定义头要先预检，后台不回应预检；2026-12-15 安全修复）
+  const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SVWB': '1' }, body: JSON.stringify(body) };
   let res;
   try {
     res = await fetch(path, opt);
@@ -4191,7 +4192,7 @@ async function installPatchFile(f) {
     try {
       res = await fetch('/api/app_update/install_file', {
         method: 'POST', body: buf,
-        headers: { 'Content-Type': 'application/zip', 'X-File-Name': encodeURIComponent(f.name) },
+        headers: { 'Content-Type': 'application/zip', 'X-File-Name': encodeURIComponent(f.name), 'X-SVWB': '1' },
       });
     } catch (e) { throw new Error('无法连接到工具后台，请确认程序仍在运行'); }
     let data = null;
@@ -4225,7 +4226,7 @@ async function importClassicFiles(fs) {
       try {
         res = await fetch('/api/classic/upload', {
           method: 'POST', body: f,
-          headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(f.name) },
+          headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(f.name), 'X-SVWB': '1' },
         });
       } catch (e) { throw new Error(`「${f.name}」没有传完（与工具后台的连接中断），请重新拖入`); }
       let data = null;
@@ -5636,7 +5637,10 @@ function bind() {
       if (c) c.click();
     }
   });
-  window.addEventListener('pagehide', () => { try { navigator.sendBeacon('/api/bye', ''); } catch (e) { /* 忽略 */ } });
+  // sendBeacon 带不了 X-SVWB 头，改用 keepalive 的 fetch（页面关掉后照样发出去）
+  window.addEventListener('pagehide', () => {
+    try { fetch('/api/bye', { method: 'POST', keepalive: true, headers: { 'X-SVWB': '1' } }).catch(() => {}); } catch (e) { /* 忽略 */ }
+  });
 }
 
 /* ------------------------------------------------------------------ 启动 */

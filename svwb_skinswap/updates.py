@@ -340,8 +340,8 @@ def _download_one(url, info, dest, user_agent, progress, limit=MAX_EXE, check_ex
                     break                                     # 连了几次一个字节都没收到：别再耗着了
         if want and done != want:
             raise last_err or UpdateError(f'下载不完整（{done} / {want} 字节）')
-        if info.get('sha256') and sha.hexdigest() != info['sha256']:
-            raise UpdateError('校验不通过（SHA-256 不一致）')
+        if not info.get('sha256') or sha.hexdigest() != str(info['sha256']).lower():
+            raise UpdateError('校验不通过（SHA-256 不一致或没有校验值）')
         if check_exe:
             with open(dest, 'rb') as fp:
                 head = fp.read(4096)
@@ -363,6 +363,9 @@ def download_exe(info, dest, user_agent, progress=None):
     url = info.get('download') or ''
     if not _allowed(url):
         raise UpdateError('这个版本在 GitHub 上还没有可下载的 exe')
+    if not info.get('sha256'):
+        # 2026-12-15 安全修复：以前没有校验值就跳过 SHA-256 检查，直接装下载来的 exe
+        raise UpdateError('这个版本的 exe 没有校验值，不能自动更新，请打开更新页面手动下载')
     try:
         return _download_one(url, info, dest, user_agent, progress)
     except UpdateError as ex:
