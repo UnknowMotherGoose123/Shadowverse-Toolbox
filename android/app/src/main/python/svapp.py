@@ -87,7 +87,7 @@ def game_label(game_dir):
     if not m:
         return str(game_dir or '')
     pkg = m.group(2)
-    name = {PKG: '官服', PKG + '.bili': 'B 站服'}.get(pkg, pkg)
+    name = '官服' if pkg == PKG else 'B 站服' if 'bili' in pkg.lower() else pkg
     return name + ('' if m.group(1) == '0' else '（双开）')
 
 

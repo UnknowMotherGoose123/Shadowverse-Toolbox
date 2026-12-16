@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -38,7 +39,7 @@ public class MainActivity extends Activity {
     private static final int REQ_SHIZUKU = 1;
     private static final String GAME_PKG = "com.netease.yzs";
     /** 官服和 B 站服：装了任意一个就能用（2026-12-15：以前只认官服，只装 B 站服的手机卡在这一页进不去）。 */
-    private static final String[] GAME_PKGS = {GAME_PKG, GAME_PKG + ".bili"};
+    private static final String[] GAME_PKGS = {GAME_PKG, GAME_PKG + ".bili", GAME_PKG + ".bilibili"};
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView status;
@@ -193,8 +194,8 @@ public class MainActivity extends Activity {
     /** 按当前情况更新准备页；都准备好了就启动界面。 */
     private void refresh() {
         if (web != null || starting || status == null) return;
-        if (!anyInstalled(GAME_PKGS)) {
-            status.setText("没有找到影之诗（官服 " + GAME_PKGS[0] + " 或 B 站服 " + GAME_PKGS[1] + "）。\n请先安装游戏并登录，进游戏把资源下载完。");
+        if (!gameInstalled()) {
+            status.setText("没有找到影之诗（官服或 B 站服等渠道服都可以）。\n请先安装游戏并登录，进游戏把资源下载完。");
             setAction("重新检查", this::refresh);
             return;
         }
@@ -408,8 +409,21 @@ public class MainActivity extends Activity {
         return box;
     }
 
-    private boolean anyInstalled(String[] pkgs) {
-        for (String p : pkgs) if (installed(p)) return true;
+    /**
+     * 手机上装没装影之诗：先查已知包名（官服、B 站服），再看所有带桌面图标的应用里有没有包名带
+     * yzs / shadowverse 的（B 站服等渠道服包名不固定，和 Python 端找游戏目录的规则一致）。
+     */
+    private boolean gameInstalled() {
+        for (String p : GAME_PKGS) if (installed(p)) return true;
+        try {
+            Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            for (ResolveInfo ri : getPackageManager().queryIntentActivities(i, 0)) {
+                String p = ri.activityInfo == null ? "" : ri.activityInfo.packageName;
+                String low = p == null ? "" : p.toLowerCase(java.util.Locale.ROOT);
+                if (low.contains("yzs") || low.contains("shadowverse")) return true;
+            }
+        } catch (Exception ignored) {
+        }
         return false;
     }
 
