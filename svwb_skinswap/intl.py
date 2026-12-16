@@ -10,8 +10,10 @@ dat 里的资源文件两边的加密方式完全一样，主战者资源的命�
 import ctypes
 import hashlib
 import os
+import re
 import shutil
 import time
+import zipfile
 
 PLAIN_HEAD = b'SQLite format 3\x00'
 CIPHER_ID = 3                      # sqlite3mc_config(db, "cipher", 3)：游戏用的加密方案
@@ -44,6 +46,82 @@ def libnative_path(meta_path):
         p = os.path.join(data_dir, 'Plugins', sub, 'libnative.dll') if sub else os.path.join(data_dir, 'Plugins', 'libnative.dll')
         if os.path.isfile(p):
             return p
+    return None
+
+
+ANDROID_LIB = 'libnative.so'
+_LIB_MARK = b'sqlite3mc_config'
+
+
+def _android_app_info(pkg):
+    """手机版：别的应用的 ApplicationInfo（安装包路径、分包、本地库目录）。拿不到返回 None。"""
+    try:
+        from java import jclass
+        app = jclass('com.chaquo.python.Python').getPlatform().getApplication()
+        return app.getPackageManager().getApplicationInfo(pkg, 0)
+    except Exception:
+        return None
+
+
+def _android_abis():
+    try:
+        from java import jclass
+        return [str(a) for a in jclass('android.os.Build').SUPPORTED_ABIS]
+    except Exception:
+        return ['arm64-v8a']
+
+
+def android_libnative(src_meta, cache_dir):
+    """手机版国际服：从游戏安装包里取出它自己的解密库（ARM 版 libnative.so，和电脑版 libnative.dll 是同一套
+    SQLite3MC），复制到工具自己的缓存目录再加载（别的应用目录里的库不一定能直接加载）。找不到返回 None。
+
+    国际服 meta 的加密是游戏改过的 SQLite3MC（3 号方案，和公开的 ChaCha20 实现对不上，2026-12-16 用电脑版的库
+    加密对照试过），所以不自己实现解密，直接借游戏的库：结果和游戏自己读到的一致。"""
+    m = re.search(r'/Android/data/([^/\\]+)', str(src_meta).replace('\\', '/'))
+    info = _android_app_info(m.group(1)) if m else None
+    if info is None:
+        return None
+    os.makedirs(cache_dir, exist_ok=True)
+
+    def keep(data, tag):
+        if _LIB_MARK not in data:
+            return None
+        out = os.path.join(cache_dir, f'libnative_{hashlib.sha1(data).hexdigest()[:12]}.so')
+        if not os.path.isfile(out):
+            tmp = out + '.tmp'
+            with open(tmp, 'wb') as fp:
+                fp.write(data)
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, out)
+        return out
+    # 1. 系统已经解压出来的本地库
+    try:
+        d = str(info.nativeLibraryDir or '')
+        p = os.path.join(d, ANDROID_LIB)
+        if d and os.path.isfile(p):
+            with open(p, 'rb') as fp:
+                r = keep(fp.read(), 'dir')
+            if r:
+                return r
+    except Exception:
+        pass
+    # 2. 安装包里（不解压本地库的安装方式；从商店装的常在架构分包 split_config.arm64_v8a.apk 里）
+    apks = [str(info.sourceDir)]
+    try:
+        apks += [str(x) for x in (info.splitSourceDirs or [])]
+    except Exception:
+        pass
+    for abi in _android_abis():
+        for apk in apks:
+            try:
+                with zipfile.ZipFile(apk) as z:
+                    name = f'lib/{abi}/{ANDROID_LIB}'
+                    if name in z.namelist():
+                        r = keep(z.read(name), 'apk')
+                        if r:
+                            return r
+            except Exception:
+                continue
     return None
 
 
@@ -124,7 +202,10 @@ def capture_key(dat_dir, state_dir, timeout=90.0, restart=False, stop_game=True,
 def _decrypt_copy(dll, src, dst, key):
     """src（加密 meta 的副本）→ dst（普通 SQLite）。失败抛 IntlError。"""
     C = ctypes
-    lib = C.CDLL(dll)
+    try:
+        lib = C.CDLL(dll)
+    except OSError as ex:
+        raise IntlError(f'加载游戏的解密库失败（{ex}）')
     lib.sqlite3_open_v2.argtypes = [C.c_char_p, C.POINTER(C.c_void_p), C.c_int, C.c_char_p]
     lib.sqlite3_key_v2.argtypes = [C.c_void_p, C.c_char_p, C.c_char_p, C.c_int]
     lib.sqlite3_rekey_v2.argtypes = [C.c_void_p, C.c_char_p, C.c_char_p, C.c_int]
@@ -157,13 +238,18 @@ def _decrypt_copy(dll, src, dst, key):
             lib.sqlite3_close(db)
 
 
-def plain_meta(meta_path, state_dir, cache_dir):
+def plain_meta(meta_path, state_dir, cache_dir, src=None):
     """返回一份普通 SQLite 的 meta 副本路径（meta 没变就复用上次解出来的）。
 
-    meta_path 不是加密的就原样返回。游戏正在运行时 meta 可能被锁，所以先复制再处理。"""
+    meta_path 不是加密的就原样返回。游戏正在运行时 meta 可能被锁，所以先复制再处理。
+    src：游戏里 meta 的原始路径（手机版 meta_path 是拷到本地的副本，按 src 找国际服游戏的安装包取解密库）。"""
     if not is_encrypted(meta_path):
         return meta_path
     dll = libnative_path(meta_path)
+    if not dll and src and '/Android/data/' in str(src).replace('\\', '/'):
+        dll = android_libnative(src, cache_dir)
+        if not dll:
+            raise IntlError('没能从国际服游戏的安装包里取出它的解密库（libnative.so）')
     if not dll:
         raise IntlError('找不到游戏自带的 libnative.dll（应在 …_Data\\Plugins\\x86_64 下），无法读取国际服的资源索引')
     key = read_key(state_dir)

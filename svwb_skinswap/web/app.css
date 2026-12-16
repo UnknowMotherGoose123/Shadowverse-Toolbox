@@ -1081,7 +1081,13 @@ img { user-select: none; -webkit-user-drag: none; }
   #btnSettings.on { color: var(--acc-text); border-color: rgba(var(--acc-rgb), .5); background: rgba(var(--acc-rgb), .1); }
   .side .tab-settings::before { display: none; }
   .side .tab-dot { top: 5px; right: 5px; transform: none; }
-  .settings-scroll { grid-template-columns: 1fr; overflow: visible; padding: 0; }
+  /* 2026-12-16 手机截图：设置页卡片超出屏幕右边、说明文字被截掉。1fr 的最小宽度是内容的最小宽度，
+     里面有一项不能换行就把整列撑宽；改成 minmax(0, 1fr) 锁定为屏幕宽，文字允许任意处换行 */
+  .settings-scroll { grid-template-columns: minmax(0, 1fr); overflow: visible; padding: 0; }
+  .set-card { min-width: 0; }
+  .set-card .set-text, .set-card small, .prof-hint, .set-card p { overflow-wrap: anywhere; }
+  .prof-io { flex-wrap: wrap; }
+  .prof-io .prof-hint { flex-basis: 100%; }
   .set-row { flex-wrap: wrap; gap: 10px; }
   .set-row > .set-text { flex-basis: 100%; }
   .bg-alpha { flex: 1; }

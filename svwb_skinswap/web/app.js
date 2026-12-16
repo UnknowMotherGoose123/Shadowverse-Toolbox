@@ -308,6 +308,7 @@ function renderBanners(st) {
   // 只有本工具自己的替换、没有别人的 Mod 时（fo.n 为 0），不再显示「一键还原原版」：那时它唯一的作用是把自己的替换覆盖掉
   const fo = st.foreign;
   const ew = fo && fo.elsewhere;
+  const isIntl = !!(st.game && st.game.intl) || !!(st.intl && st.intl.encrypted);
   let fText = '';
   let fTip = '';
   const nameOnly = (x) => String(x).replace(/\(#\d+\)$/, '');
@@ -324,12 +325,16 @@ function renderBanners(st) {
     fTip = `替换记录在：${ew.dir}\n涉及：${whoFull(ew.skins, ew.master) || '—'}`;
     if (fo.n) {
       fText += `另有 ${fo.n} 个文件改过但没有记录（可能是别的 Mod）。`;
-      fTip += `\n没有记录的：${whoFull(fo.skins, fo.master) || '—'}\n「一键还原原版」只把没有记录的这些换回官方原版，之前替换的不动。`;
+      fTip += `\n没有记录的：${whoFull(fo.skins, fo.master) || '—'}`
+        + (isIntl ? '\n国际服暂不支持无备份时自动下载原版，可以先「导出成 Mod」保存。'
+          : '\n「一键还原原版」只把没有记录的这些换回官方原版，之前替换的不动。');
     }
   } else if (fo) {
     fText = `有 ${fo.n} 个游戏文件改过、工具里没有替换记录${whoShort(fo.skins, fo.master)}，可能是别的 Mod。`
-      + '列表按改过的样子显示（标了「Mod」），「一键还原原版」会下载官方原版覆盖它们。';
-    fTip = `涉及：${whoFull(fo.skins, fo.master) || '—'}\n如果其实是本工具之前替换的（记录在别的文件夹、这里没找到），一键还原原版也会把它覆盖。`;
+      + (isIntl ? '列表按改过的样子显示（标了「Mod」），可以点「导出成 Mod」保存（国际服暂不支持无备份时自动下载原版）。'
+        : '列表按改过的样子显示（标了「Mod」），「一键还原原版」会下载官方原版覆盖它们。');
+    fTip = `涉及：${whoFull(fo.skins, fo.master) || '—'}`
+      + (isIntl ? '' : '\n如果其实是本工具之前替换的（记录在别的文件夹、这里没找到），一键还原原版也会把它覆盖。');
   }
   S.banMuted.foreign = !!fo && banIsOff('foreign', fText);
   const showF = !!fo && !S.banMuted.foreign;
@@ -338,7 +343,7 @@ function renderBanners(st) {
     $('#foreignText').textContent = fText;
     $('#foreignText').title = fTip;
     $('#btnRestoreForeign').disabled = !!run || !!st.task;
-    $('#btnRestoreForeign').hidden = !!ew && !fo.n;
+    $('#btnRestoreForeign').hidden = isIntl || (!!ew && !fo.n);
     $('#btnImportElsewhere').hidden = !ew;
     $('#btnExportForeign').hidden = !fo.n;
     $('#btnImportElsewhere').disabled = !!st.task;
@@ -1747,7 +1752,8 @@ async function doPick() {
 }
 
 function renderFoilPanel(st) {
-  const intl = !!(st.intl && st.intl.encrypted);
+  // 2026-12-16 电脑版国际服也有了（GameAssembly.dll 补丁 ⑦）；只有手机国际服改不了
+  const intl = !!(st.game && st.game.foilOk === false);
   const sc = st.foilScenes || [];
   if (sc.length) S.foilLast = sc.slice();
   const en = $('#foilEnable');
@@ -1764,7 +1770,7 @@ function renderFoilPanel(st) {
   const note = $('#foilNote');
   if (note) {
     note.textContent = intl
-      ? '国际服暂时不支持“普卡显示为官方闪卡”（仅国服生效）。'
+      ? '手机版国际服暂时不支持“普卡显示为官方闪卡”（国服和电脑版国际服可以用）。'
       : '仅修改所选场景的客户端视觉效果，100% 不影响抽卡包开包、分解合成与对手视角；改动后点右边的「一键替换」生效。';
   }
 }
@@ -2119,7 +2125,7 @@ function styleBatch(kind) {
 function renderStyles() {
   const all = S.styleCards || [];
   const gsel = S.goldSel || (S.goldSel = new Set());
-  const intl = !!(S.state && S.state.intl && S.state.intl.encrypted);
+  const goldNo = !!(S.state && S.state.game && S.state.game.goldOk === false);
   renderStyleFilters();
   const list = styleFiltered();
   const selF = $('#styleSelFilter').value;
@@ -2153,7 +2159,7 @@ function renderStyles() {
       ? `<button type="button" class="quiet-btn voice-btn${keep ? ' off' : ''}" data-voice="${c.id}" title="${esc(VOICE_TIP)}">语音：${keep ? '原版' : '风格版'}</button>` : '';
     const gOn = gsel.has(String(c.id));
     const gbtn = c.gold
-      ? `<button type="button" class="quiet-btn gold-btn${gOn ? '' : ' off'}" data-gold="${c.id}"${intl ? ' disabled' : ''} title="${esc(intl ? GOLD_TIP_INTL : GOLD_TIP)}">暗金框：${gOn ? '开' : '关'}</button>` : '';
+      ? `<button type="button" class="quiet-btn gold-btn${gOn ? '' : ' off'}" data-gold="${c.id}"${goldNo ? ' disabled' : ''} title="${esc(goldNo ? GOLD_TIP_INTL : GOLD_TIP)}">暗金框：${gOn ? '开' : '关'}</button>` : '';
     const fold = compact ? `<button type="button" class="quiet-btn off fold-btn" data-fold="${c.id}">收起</button>` : '';
     return `<div class="style-card${cur || gOn ? ' on' : ''}${compact ? ' open' : ''}" data-card-id="${c.id}">
       <div class="nm">${esc(c.name)}<small>#${c.id}</small>${also}${vbtn}${gbtn}${fold}</div>
@@ -2170,7 +2176,7 @@ function renderStyles() {
 
 const GOLD_TIP = '给这张卡显示官方暗金框（普通版、闪卡版一起），其它卡不受影响。插画不变：没选风格就是原版插画 + 暗金框，'
   + '选了风格就是风格插画 + 暗金框。只有你自己的屏幕上看得到；改完要完全退出游戏再替换。';
-const GOLD_TIP_INTL = '国际服暂不支持暗金卡框（缺少战场卡框的修复，开了会让战场上所有卡都变暗金）。';
+const GOLD_TIP_INTL = '手机版国际服暂不支持暗金卡框（改不了安装包里的游戏代码）。';
 
 const VOICE_TIP = '这个风格带专属语音（打出、攻击、进化、破坏时的台词）。默认跟着风格换；选「原版」就保留这张卡原来的语音，插画和特效照样换成风格的。'
   + '注意：如果你本来就拥有这个风格，它的语音也会一起变回原版。';
@@ -2597,6 +2603,19 @@ async function onProfileClick(e) {
       await profileAct('delete', name);
     } else if (act === 'export') {
       const r = await api('/api/profiles', { action: 'export', name });
+      if (window.SvApp && (window.SvApp.share || window.SvApp.copy)) {
+        if (r.path) {
+          toast('ok', '已导出配置', `已存到手机「下载」文件夹：${r.name}（可直接发给别人或传到电脑导入）`, 9000);
+        } else if (r.text && window.SvApp.share) {
+          window.SvApp.share(r.text);
+          toast('warn', '没能存到「下载」文件夹', '已改为调起分享配置内容（可保存成 .json 后导入）', 7000);
+        } else if (r.text && window.SvApp.copy && window.SvApp.copy(r.text)) {
+          toast('warn', '没能存到「下载」文件夹', '已改为复制配置内容到剪贴板', 7000);
+        } else {
+          toast('err', '导出配置失败', '没能存到手机「下载」文件夹');
+        }
+        return;
+      }
       const blob = new Blob([JSON.stringify(r.file, null, 1)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);

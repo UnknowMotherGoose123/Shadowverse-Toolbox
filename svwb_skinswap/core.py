@@ -2449,7 +2449,7 @@ class SkinSwapper:
         国际服的 meta 是加密的，换成解密后的普通 SQLite 副本——只读，游戏里的 meta 不动）。"""
         p = gamefs.FS.local_path(self.meta, self.cache_dir)
         try:
-            return intl.plain_meta(p, self.state_dir, self.cache_dir)
+            return intl.plain_meta(p, self.state_dir, self.cache_dir, src=self.meta)
         except intl.IntlError as ex:
             raise RuntimeError(f'读不了国际服的资源索引：{ex}。')
 
@@ -2607,7 +2607,12 @@ class SkinSwapper:
 
     # ------------------------------------------------------------ intl
     def is_intl(self):
-        """国际服的 meta 是加密的（国服是明文 SQLite）。"""
+        """国际服的 meta 是加密的（国服是明文 SQLite）。
+        手机版游戏目录只能经 Shizuku 读，直接打开 meta 会失败（以前就被当成国服）：按包名判断，
+        国服官服 com.netease.yzs、B 站服 com.netease.yzs.bili 都带 yzs，国际服 jp.co.cygames.ShadowverseWorldsBeyond 不带。"""
+        m = re.search(r'/Android/data/([^/\\]+)', str(self.meta).replace('\\', '/'))
+        if m:
+            return 'yzs' not in m.group(1).lower()
         try:
             return intl.is_encrypted(self.meta)
         except OSError:
@@ -2643,6 +2648,14 @@ class SkinSwapper:
     def _code_patch(self):
         """要改的游戏代码：国服是 Hotfix 程序集（View.bytes），国际服是 GameAssembly.dll 的原生代码。"""
         return hotfix_intl if self.is_intl() else hotfix
+
+    def _can_foil(self):
+        """普卡显示为闪卡是否可用：国服全平台；国际服要有可写的 GameAssembly.dll（电脑版，hotfix_intl ⑦），手机国际服没有。"""
+        return not self.is_intl() or bool(hotfix_intl.copies(self.data_dir))
+
+    def _can_gold(self):
+        """暗金卡框是否可用：国服全平台支持；国际服需有可写 GameAssembly.dll（电脑版支持，手机版不支持）。"""
+        return not self.is_intl() or bool(hotfix_intl.copies(self.data_dir))
 
     # ------------------------------------------------------------ 增量替换（2026-12-14，说明见模块里 INC_VER 那段）
     def _custom_all(self):
@@ -3497,11 +3510,11 @@ class SkinSwapper:
         try:
             card_code = self.uses_foil_code()
             home_voice = self.home_voice_map(swaps, rows)
-            gold_code = bool(self.frame_gold and getattr(self, '_gold_rows', 0))
+            gold_code = bool(self.frame_gold and self._can_gold() and getattr(self, '_gold_rows', 0))
             foil_scenes = norm_foil_scenes(self.foil_scenes)
-            if foil_scenes and self.is_intl():
-                # 国际服还没有「普卡显示为闪卡」的补丁（界面上已灰掉），配置里带着国服的设置时直接忽略
-                self.log('普卡显示为闪卡：国际服暂不支持，这次没有生效')
+            if foil_scenes and not self._can_foil():
+                # 手机国际服没有 GameAssembly.dll 可改（界面上已灰掉），配置里带着别处的设置时直接忽略
+                self.log('普卡显示为闪卡：手机国际服暂不支持，这次没有生效')
                 foil_scenes = ()
             has_master = MASTER_NAME in {n for n, _ in files.values()}
             evo_ids = self.evo1_ids(swaps, classic_done)
@@ -5516,11 +5529,11 @@ class SkinSwapper:
             mm.set_table('MasterTextLabel', newlab, high=True)
 
         # 暗金卡框：只给「官方有暗金框版本」的卡把 FrameId 改成 101，其它卡保持默认银色框
-        # 国际服没有战场卡框的修复补丁（GameAssembly.dll 里还没找到对应代码），开了会让战场上所有没装备风格的卡都变暗金，
-        # 所以国际服先不生效（界面上灰掉并说明）
-        n_gold = darkframe.apply_to_master(mm, self.frame_gold_cards) if self.frame_gold and not self.is_intl() else 0
-        if self.frame_gold and self.is_intl():
-            self.log('暗金卡框：国际服暂不支持（缺少战场卡框修复，开了会让战场上所有卡都变暗金），这次没有生效')
+        # 电脑版国际服已通过 hotfix_intl 在 GameAssembly.dll 补齐战场卡框修复；手机版国际服代码在安装包内改不了，先不生效
+        can_gold = self._can_gold()
+        n_gold = darkframe.apply_to_master(mm, self.frame_gold_cards) if self.frame_gold and can_gold else 0
+        if self.frame_gold and not can_gold:
+            self.log('暗金卡框：手机版国际服暂不支持（改不了安装包里的游戏代码），这次没有生效')
         # 乐园小人：把装扮部件的模型名换成另一个已有模型（骨架/动作共用 p1，换名即可）
         n_av = 0
         if self.avatar:
@@ -5693,12 +5706,25 @@ class SkinSwapper:
             mm.set_table('StarterCardIdMapper', sorted(by.values(), key=lambda r: r[0]), high=True)
         return n
 
+    def _card_art_ok(self, rows, deps, res):
+        """检查高级异画资源（含材质依赖的高清背景贴图及进化后资源）是否已在本地下载完整。"""
+        res = str(res)
+        evo = str(int(res) + 1) if res.isdigit() else ''
+        roots = [f'Card/Materials/{res}_2_M', f'Prefabs/Foil/{res}']
+        if evo:
+            roots += [f'Card/Materials/{evo}_2_M', f'Prefabs/Foil/{evo}']
+        need = {n for n in roots if n in rows}
+        for n in list(need):
+            need |= {d for d in deps.get(n, ()) if d in rows}
+        return all(self._file_ok(rows[n]) for n in need)
+
     def card_art_list(self):
         """可以换成动态异画的卡：[{id: 普通卡 ID, hp: 高级异画卡 ID, name, downloaded, tex}]。
         tex：普通卡的卡面贴图编号（走 /img/cardtex/<tex>，和卡面互换页同一个缩略图接口），没有就是 0。
         2026-12-11：异画页原来用卡组列表的横条图（log_<id>0），太窄认不出是哪张卡，改成网格显示普通卡的卡面插画——
         用普通版而不用异画版，是因为玩家认得的是自己手里那张普通卡，而且普通卡贴图一般都已下载，异画的不一定。"""
         rows = self._rows()
+        deps = self._deps()
         mm = self._master(rows)
         if not mm:
             return []
@@ -5712,7 +5738,7 @@ class SkinSwapper:
                 continue                                 # 只列真正的异画卡（不列本工具复制出来的普通卡行）
             base = hp[6]
             res = str(hp[2])
-            ok = all(self._file_ok(rows[n]) for n in (f'Card/Materials/{res}_2_M', f'Prefabs/Foil/{res}') if n in rows)
+            ok = self._card_art_ok(rows, deps, res)
             bres = crm.get((cm.get(base) or [0, 0, None])[2])
             tex = bres[1] if bres and (self.TEX_PREFIX + str(bres[1])) in rows else 0
             shop = res[:-1] if f'UI/Shop/utx_btn_shop_card_list_{res[:-1]}' in rows else ''
@@ -6880,7 +6906,10 @@ class SkinSwapper:
                         if kind == 'scene' and stagemod.is_panel(recipe):
                             # 中间一块（2026-12-13）：原场景不动，加一块正对战场相机的面片
                             if pcam is None:
-                                pcam = stagemod.camera_world(self._read_orig(rows[stagemod.CAMERA.format(sid)]),
+                                cam_key = stagemod.CAMERA.format(sid)
+                                if cam_key not in rows:
+                                    raise RuntimeError('游戏里没有这个场地的相机预设')
+                                pcam = stagemod.camera_world(self._read_orig(rows[cam_key]),
                                                              stagemod.field_override(data_a))
                             if panel_ref is None:
                                 panel_ref = stagemod.find_shader(self._read_orig(rows[stagemod.SHADER]),
@@ -6893,7 +6922,10 @@ class SkinSwapper:
                         elif kind == 'scene':
                             if cam is None:
                                 # 2026-12-13 起按场景给的实际相机算朝向（芙莉莲 502 等场地和预制体不一样）
-                                cam = stagemod.camera(self._read_orig(rows[stagemod.CAMERA.format(sid)]),
+                                cam_key = stagemod.CAMERA.format(sid)
+                                if cam_key not in rows:
+                                    raise RuntimeError('游戏里没有这个场地的相机预设')
+                                cam = stagemod.camera(self._read_orig(rows[cam_key]),
                                                       stagemod.field_override(data_a))
                             if shader_ref is None:
                                 shader_ref = stagemod.sky_shader(self._read_orig(rows[stagemod.SHADER]))
@@ -6968,10 +7000,15 @@ class SkinSwapper:
         # （目标卡, 异画卡）：卡面异画是这张卡自己的异画；卡面互换选了“异画”的是来源卡的异画
         todo = [(int(base), (ocm.get(int(base)) or [0] * 9)[8]) for base in self.card_art]
         todo += [(a, h) for a, h, _ in foil_faces]
+        rows = self._rows() if self.is_intl() else None
+        deps = self._deps() if self.is_intl() else None
         for base, hid in todo:
             rb = by.get(base)
             hp = ocm.get(hid)                           # [8] HighRankFoilCardId
             if not rb or not hp or hp[5] != 2 or hp[0] not in hpby:
+                continue
+            if rows is not None and not self._card_art_ok(rows, deps, hp[2]):
+                self.log(f'卡面异画：卡 {base} 的异画资源（含贴图/进化包）未下载完整，已跳过', 'warn')
                 continue
             own = {rb[6], rb[7]}                        # [6] NormalCardId [7] FoilCardId
             for cid in own | {s for c in own for s in starters.get(c, ()) if s != hp[0]}:
@@ -7173,15 +7210,17 @@ class SkinSwapper:
             yield '普卡显示为闪卡设置有变化'
         need_foil = self.uses_foil_code()
         need_home = self.home_voice_map(want)
-        if need_foil or need_home or self.frame_gold or (foil_sc and not self.is_intl()):
+        can_gold = self._can_gold()
+        can_foil = self._can_foil()
+        if need_foil or need_home or (self.frame_gold and can_gold) or (foil_sc and can_foil):
             sts = self._code_patch().status(self.data_dir)
             if need_foil and any(st['state'] in ('orig', 'partial') for st in sts):
                 yield '游戏更新了代码文件，卡面异画需要重新替换一次'
             if need_home and any(st['home'] in ('orig', 'partial') for st in sts):
                 yield '游戏更新了代码文件，主页插画的语音需要重新替换一次'
-            if self.frame_gold and any(st.get('frame_gold') in ('orig', 'partial') for st in sts):
+            if self.frame_gold and can_gold and any(st.get('frame_gold') in ('orig', 'partial') for st in sts):
                 yield '游戏更新了代码文件，暗金卡框修复需要重新应用'
-            if foil_sc and not self.is_intl() and any(
+            if foil_sc and can_foil and any(
                     st.get('foil') in ('orig', 'partial') or norm_foil_scenes(st.get('foil_scenes')) != foil_sc
                     for st in sts):
                 yield '游戏更新了代码文件，普卡显示为闪卡需要重新替换一次'

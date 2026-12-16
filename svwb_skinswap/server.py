@@ -729,6 +729,29 @@ class Backend:
         else:
             items.append(ck(label, 'bad' if want else 'off', '已损坏' if want else '未打',
                             f'认不出这一版游戏代码（{why or "原因不明"}）' if want else ''))
+        # 普卡显示为闪卡补丁（2026-12-16：国服改热更新程序集，电脑国际服改 GameAssembly.dll ⑦，手机国际服没有）
+        label = '普卡显示为闪卡补丁'
+        want_sc = norm_foil_scenes(st0.get('foil_scenes'))
+        set_sc = norm_foil_scenes(self.cfg.get('foil_scenes'))
+        fs = act.get('foil') if act else 'unknown'
+        have_sc = norm_foil_scenes(act.get('foil_scenes')) if act else []
+        sc_txt = '、'.join(FOIL_SCENE_LABELS.get(x, x) for x in (want_sc or set_sc))
+        if not sw._can_foil():
+            items.append(ck(label, 'off', '不支持', '手机版国际服暂不支持' if set_sc else ''))
+        elif not want_sc and not set_sc and fs in ('orig', 'unknown'):
+            items.append(ck(label, 'off', '未打', ''))
+        elif fs == 'patched' and want_sc and have_sc == want_sc and set_sc == want_sc:
+            items.append(ck(label, 'ok', '正常', f'生效场景：{sc_txt}'))
+        elif fs == 'partial':
+            items.append(ck(label, 'bad', '已损坏', '只打上了一部分。点「一键替换」重新打；还不行就导出体检报告发给作者'))
+        elif fs == 'unknown':
+            items.append(ck(label, 'bad', '已损坏',
+                            f'认不出这一版游戏代码（{(act.get("foil_why") if act else "") or "原因不明"}）'))
+        elif set_sc != want_sc:
+            items.append(ck(label, 'warn', '已过期', '设置改了，点「一键替换」后生效'))
+        else:
+            items.append(ck(label, 'warn', '已过期',
+                            f'游戏更新换掉了代码文件，{sc_txt}里的普卡不再显示成闪卡。点「一键替换」重新打上'))
         # 诊断补丁（设置里「诊断：记录开局被踢的原因」，只有国服有）
         label = '诊断补丁（记录开局被踢的原因）'
         want = bool(self.cfg.get('diag_battle'))
@@ -928,8 +951,6 @@ class Backend:
             items.append(ck('别的 Mod', 'info', '演示模式下不检查'))
         elif not sw:
             items.append(ck('别的 Mod', 'off', '没有选游戏目录'))
-        elif sw.is_intl():
-            items.append(ck('别的 Mod', 'off', '国际服不检查（核对不了国际服的原版文件）'))
         elif self.foreign_checked is None:
             items.append(ck('别的 Mod', 'info', '还在核对', '打开工具后要十几秒（第一次更久），稍后点「重新检查」'))
         else:
@@ -939,8 +960,10 @@ class Backend:
                 items.append(ck('别的 Mod', 'ok', '没有发现', f'{checkupmod.fmt_time(self.foreign_checked)} 核对的'))
             if fo.get('n'):
                 who = list(fo.get('skins') or []) + (['游戏主数据'] if fo.get('master') else [])
-                items.append(ck('别的 Mod', 'warn', f'{fo["n"]} 个文件被改过、工具里没有记录（可能是别的 Mod）',
-                                '涉及下面这些主战者。想换回原版点顶部的「一键还原原版」；想留着可以先「导出成 Mod」', who))
+                hint = ('涉及下面这些主战者。可以「导出成 Mod」保存，或如果以前用本工具换过，先「导入之前的替换记录」；'
+                        '国际服暂不支持无备份时自动下载原版' if sw.is_intl()
+                        else '涉及下面这些主战者。想换回原版点顶部的「一键还原原版」；想留着可以先「导出成 Mod」')
+                items.append(ck('别的 Mod', 'warn', f'{fo["n"]} 个文件被改过、工具里没有记录（可能是别的 Mod）', hint, who))
             if ew:
                 who = list(ew.get('skins') or []) + (['游戏主数据'] if ew.get('master') else [])
                 items.append(ck('之前替换的文件', 'warn', f'{ew.get("n", 0)} 个文件是本工具之前替换的',
@@ -1175,6 +1198,9 @@ class Backend:
                          # 2026-12-11 canWait：游戏开着时可以「等游戏关闭后自动替换」；pending：记下的待办
                          # canClose：能「现在关闭游戏」（电脑版；手机版要外壳的文件服务有 forceStop）；phone：界面按手机说法提示
                          'canWait': self.can_wait, 'canClose': self.can_close(), 'phone': self.is_phone(),
+                         'intl': bool(self.sw and not self.demo and self.sw.is_intl()),
+                         'goldOk': bool(not self.sw or self.demo or self.sw._can_gold()),
+                         'foilOk': bool(not self.sw or self.demo or self.sw._can_foil()),
                          'pending': self._pending_info()},
                 'options': {'autoRescan': bool(self.cfg.get('auto_rescan', True)),
                             'diagBattle': bool(self.cfg.get('diag_battle', False))},
@@ -1387,10 +1413,12 @@ class Backend:
                      + '。点顶部的「导入之前的替换记录」后就能照常还原和替换。', 'warn')
         if info and other:
             who = '、'.join(info['skins'][:12]) + ('…' if len(info['skins']) > 12 else '')
+            tail = ('可以「导出成 Mod」保存；国际服暂不支持无备份时自动下载官方原版。' if sw.is_intl()
+                    else '想换回原版可以点顶部的「一键还原原版」，从官方资源服务器下载原版覆盖这些文件。')
             self.log(f'有 {len(other)} 个游戏文件被改过、但工具里没有替换记录（可能是别的 Mod）'
                      + (f'，涉及主战者：{who}' if who else '')
                      + ('，游戏主数据也被改过' if master else '') + '。列表和替换按改过的版本来（卡片上标了「Mod」）；'
-                     '想换回原版可以点顶部的「一键还原原版」，从官方资源服务器下载原版覆盖这些文件。', 'warn')
+                     + tail, 'warn')
 
     def import_elsewhere(self):
         """把本工具在别的数据目录里做的替换记录和备份导入当前数据目录（横幅上的「导入之前的替换记录」）。"""
@@ -1469,8 +1497,6 @@ class Backend:
         self._require_game()
         from . import modexport
         sw = self.sw
-        if sw.is_intl():
-            raise ApiError('国际服暂时不支持（核对不了国际服的原版文件）')
         fo = getattr(self, 'foreign_other', None)
         if fo and fo[0] is sw:
             other = fo[1]
@@ -1634,6 +1660,10 @@ class Backend:
         info = dict(c, hasImage=os.path.isfile(f), imgVer=int(os.path.getmtime(f)) if os.path.isfile(f) else 0,
                     carrier=titlescreen.CARRIER, defaultId=titlescreen.DEFAULT_ID, ok=False)
         if not self.sw:
+            return info
+        if self.is_phone():
+            # 手机上标题画面在游戏安装包里改不了，左侧也不显示这一页；不去查文件（每次刷新状态都是一次 Shizuku 调用）
+            info.update(why='手机版改不了登录界面（标题画面在游戏安装包里）', customWhy='手机版暂不支持')
             return info
         try:
             cat = self._title_catalog()
@@ -1944,7 +1974,23 @@ class Backend:
         elif act == 'export':
             if idx is None:
                 raise ApiError('没有这份配置')
-            return {'file': {'app': APP_ID, 'kind': 'profile', 'version': VERSION, **items[idx]}}
+            payload = {'app': APP_ID, 'kind': 'profile', 'version': VERSION, **items[idx]}
+            if self.is_phone():
+                safe = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', '_', name).strip(' .') or '配置'
+                fname = f'影之诗工具箱配置-{safe}.json'
+                d = '/storage/emulated/0/Download'
+                path = f'{d}/{fname}'
+                raw = json.dumps(payload, ensure_ascii=False, indent=1).encode('utf-8')
+                saved = ''
+                try:
+                    gamefs.FS.makedirs(d)
+                    gamefs.FS.write_atomic(path, raw)
+                    saved = path
+                    self.log(f'已导出配置「{name}」：{path}', 'ok')
+                except Exception as ex:
+                    self.log(f'配置没能存到下载文件夹：{ex}', 'warn')
+                return {'file': payload, 'path': saved, 'name': fname, 'text': raw.decode('utf-8')}
+            return {'file': payload}
         elif act == 'import':
             f = body.get('file') or {}
             data = f.get('data') if isinstance(f, dict) else None
@@ -2001,9 +2047,6 @@ class Backend:
             self.loading = True
 
         def run():
-            if sw is self.sw:
-                self._fix_phone_stale_code(sw)       # 先于 120 帧和自动重新替换：它们都要在新代码上打补丁
-                self.keep_fps(allow=auto_check)      # 先于自动重新替换，免得两边同时写 View.bytes
             try:
                 skins = sw.catalogue()
                 skins.sort(key=lambda s: (CLS_RANK.get(s['cls'], 10), s['order'], int(s['id'])))
@@ -2014,7 +2057,7 @@ class Backend:
                     self.skins_ver += 1
                 n_ok = sum(1 for s in skins if s['downloaded'])
                 self.log(f'共 {len(skins)} 个主战者皮肤，其中 {n_ok} 个已下载到本地', 'info')
-                if not getattr(self, 'demo', False) and hasattr(sw, 'foreign_scan') and not sw.is_intl():
+                if not getattr(self, 'demo', False) and hasattr(sw, 'foreign_scan'):
                     try:
                         found = sw.foreign_scan()
                     except Exception as ex:
@@ -2044,6 +2087,11 @@ class Backend:
                 with self.lock:
                     self.loading = False
             self.refresh_meta()
+            # 2026-12-16 挪到皮肤列表之后：手机上换旧版游戏代码要经 Shizuku 复制几十 MB，以前排在列表前面，
+            # 这段时间主页一直是灰色占位块（用户截图「手机版主页不显示主战头像」）
+            if sw is self.sw:
+                self._fix_phone_stale_code(sw)       # 先于 120 帧和自动重新替换：它们都要在新代码上打补丁
+                self.keep_fps(allow=auto_check)      # 先于自动重新替换，免得两边同时写 View.bytes
             if sw is self.sw and not self.demo and not self.running:
                 # v2.3.4：先打卡面异画补丁、后开 120 帧，再还原/改方案时，判断高级异画的函数入口会被弄坏，
                 # 游戏一打开牌组或手牌就卡死。打开工具时查一遍，坏了直接修（只把入口指回原版函数）
@@ -5927,9 +5975,12 @@ class Server(ThreadingHTTPServer):
 
 # ======================================================================= window
 def game_kind(path):
-    """游戏目录是国服（网易 MuMu模拟器x影之诗高清版）还是国际服（Steam/Epic 的 ShadowverseWB）；认不出返回 None。"""
+    """游戏目录是国服（网易 MuMu模拟器x影之诗高清版）还是国际服（Steam/Epic/手机版 ShadowverseWB）；认不出返回 None。"""
     import glob as _glob
     try:
+        m = re.search(r'/Android/data/([^/\\]+)', str(path).replace('\\', '/'))
+        if m:
+            return 'intl' if 'yzs' not in m.group(1).lower() else 'cn'
         base = os.path.abspath(path)
         datas = [os.path.basename(x).lower() for x in _glob.glob(os.path.join(base, '*_Data'))]
         if base.lower().endswith('_data'):

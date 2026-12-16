@@ -38,8 +38,11 @@ import rikka.shizuku.Shizuku;
 public class MainActivity extends Activity {
     private static final int REQ_SHIZUKU = 1;
     private static final String GAME_PKG = "com.netease.yzs";
-    /** 官服和 B 站服：装了任意一个就能用（2026-12-15：以前只认官服，只装 B 站服的手机卡在这一页进不去）。 */
-    private static final String[] GAME_PKGS = {GAME_PKG, GAME_PKG + ".bili", GAME_PKG + ".bilibili"};
+    /** 官服、B 站服与国际服：装了任意一个就能用（桌面图标查询兜底其它渠道/版本包名）。 */
+    private static final String[] GAME_PKGS = {
+            GAME_PKG, GAME_PKG + ".bili", GAME_PKG + ".bilibili",
+            "jp.co.cygames.ShadowverseWorldsBeyond", "com.cygames.ShadowverseWorldsBeyond", "com.cygames.ShadowverseWB"
+    };
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView status;
@@ -195,7 +198,7 @@ public class MainActivity extends Activity {
     private void refresh() {
         if (web != null || starting || status == null) return;
         if (!gameInstalled()) {
-            status.setText("没有找到影之诗（官服或 B 站服等渠道服都可以）。\n请先安装游戏并登录，进游戏把资源下载完。");
+            status.setText("没有找到影之诗（官服、B 站服或国际服都可以）。\n请先安装游戏并登录，进游戏把资源下载完。");
             setAction("重新检查", this::refresh);
             return;
         }

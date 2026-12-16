@@ -8,7 +8,10 @@
         <package android:name="com.netease.yzs" />
         <package android:name="com.netease.yzs.bili" />
         <package android:name="com.netease.yzs.bilibili" />
-        <!-- 带桌面图标的应用都能查到：B 站服等渠道服的包名没法一一写全，按包名关键字认 -->
+        <package android:name="jp.co.cygames.ShadowverseWorldsBeyond" />
+        <package android:name="com.cygames.ShadowverseWorldsBeyond" />
+        <package android:name="com.cygames.ShadowverseWB" />
+        <!-- 带桌面图标的应用都能查到：B 站服等渠道服或国际服包名不固定，按包名关键字认 -->
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
