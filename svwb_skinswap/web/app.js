@@ -820,6 +820,17 @@ function rpFeatures(st) {
     const t = [a ? `战场背景 ${a} 个场地` : '', b ? `场景互换 ${b} 个场地` : ''].filter(Boolean).join(' · ') || '战场背景';
     push(other, 'stage', 'i-image', t, a + b, '#dotStage');
   }
+  {
+    // 2026-12-15 登录界面：用了自己的图，或者还原成原版但游戏里还是改过的，都列一行
+    const t = st.titleScreen || {};
+    const mode = t.mode || 'off', wait = titleDirty(st);
+    if (t.ok && t.customOk && (mode !== 'off' || wait)) {
+      const title = mode === 'off' ? '登录界面 · 还原成原版' : '登录界面 · 自己的图';
+      const f = { tab: 'title', icon: 'i-image', title, ok: !wait, cnt: mode !== 'off' ? 1 : 0 };
+      if (mode === 'custom' && !t.hasImage) { f.warn = '还没选图片'; f.warnTip = '点这里到登录界面页选一张图片'; }
+      other.push(f);
+    }
+  }
   const av = st.avatar || [], avd = st.avatarApplied || [];
   const avWait = JSON.stringify(av) !== JSON.stringify(avd);
   if (av.length || avWait) other.push({ tab: 'avatar', icon: 'i-user', title: av.length ? `乐园小人 ${av.length} 个` : '乐园小人 · 已全部取消', ok: !avWait, cnt: av.length });
@@ -1222,10 +1233,12 @@ function planCounts(st) {
   const n = (x) => (Array.isArray(x) ? x.length : Object.keys(x || {}).length);
   const plan = st.plan.length + n(st.cardArt) + n(st.cardStyle) + n(st.homeSwaps) + n(st.sleeves) + (n(st.foilScenes) ? 1 : 0)
     + n(st.cardFaces) + n(st.customCards) + n(st.modPlan) + classicPlan(st).length
-    + n(st.stages) + n(st.stageSwaps) + n(st.avatar) + n(st.names) + n(st.frameGoldCards);
+    + n(st.stages) + n(st.stageSwaps) + n(st.avatar) + n(st.names) + n(st.frameGoldCards)
+    + (st.titleScreen && st.titleScreen.ok && st.titleScreen.mode === 'custom' ? 1 : 0);
   const applied = st.applied.length + n(st.cardArtApplied) + n(st.cardStyleApplied) + n(st.homeApplied) + n(st.sleevesApplied)
     + (n(st.foilScenesApplied) ? 1 : 0) + n(st.cardFacesApplied) + n(st.customCardsApplied) + n(st.modApplied) + classicApplied(st).length
-    + n(st.stagesApplied) + n(st.stageSwapsApplied) + n(st.avatarApplied) + n(st.namesApplied) + n(st.frameGoldApplied);
+    + n(st.stagesApplied) + n(st.stageSwapsApplied) + n(st.avatarApplied) + n(st.namesApplied) + n(st.frameGoldApplied)
+    + (st.titleScreen && (st.titleScreen.applied || st.titleScreen.appliedCustom) ? 1 : 0);
   return { plan, applied };
 }
 
@@ -1303,6 +1316,7 @@ function renderMbar(st) {
     [(st.sleeves || []).length, '个卡背'], [Object.keys(st.names || {}).length, '张卡牌改名'],
   ].filter(([n]) => n).map(([n, t]) => `${n} ${t}`);
   if ((st.foilScenes || []).length) extra.push(`普卡闪卡(${foilFmt(st.foilScenes)})`);
+  if (st.titleScreen && st.titleScreen.ok && st.titleScreen.mode === 'custom') extra.push('登录界面');
   const parts = names.concat(extra);
   $('#mbarPlan').textContent = parts.length ? parts.join('，') : '还没有替换方案，先在下面选皮肤';
   const btn = $('#btnApply');
@@ -2171,7 +2185,7 @@ async function saveStyles() {
 }
 
 /* ------------------------------------------------------------------ 选项卡 */
-const TAB_PANES = { stage: '#stageOverlay', art: '#cardOverlay', style: '#styleOverlay', name: '#nameOverlay', face: '#faceOverlay', customcard: '#customCardOverlay', home: '#homeOverlay', sleeve: '#sleeveOverlay', mods: '#modsOverlay', classic: '#classicOverlay', avatar: '#avatarOverlay', morph: '#morphOverlay' };
+const TAB_PANES = { stage: '#stageOverlay', title: '#titleOverlay', art: '#cardOverlay', style: '#styleOverlay', name: '#nameOverlay', face: '#faceOverlay', customcard: '#customCardOverlay', home: '#homeOverlay', sleeve: '#sleeveOverlay', mods: '#modsOverlay', classic: '#classicOverlay', avatar: '#avatarOverlay', morph: '#morphOverlay' };
 function mountPanes() {
   // 卡面异画 / 卡牌风格 / 主页插画原来是弹窗：把内容搬进主区域左栏，作为选项卡页面
   for (const [k, sel] of Object.entries(TAB_PANES)) {
@@ -2309,7 +2323,7 @@ window.svBack = function () {
 };
 
 function setTab(t) {
-  if (!['skin', 'art', 'style', 'name', 'avatar', 'morph', 'face', 'customcard', 'home', 'sleeve', 'mods', 'classic', 'stage', 'settings', 'plan', 'checkup'].includes(t)) t = 'skin';
+  if (!['skin', 'art', 'style', 'name', 'avatar', 'morph', 'face', 'customcard', 'home', 'sleeve', 'mods', 'classic', 'stage', 'title', 'settings', 'plan', 'checkup'].includes(t)) t = 'skin';
   if ((t === 'plan' || t === 'checkup') && S.tab && S.tab !== t && S.tab !== 'plan' && S.tab !== 'checkup') S.prevTab = S.tab;      // 「返回」回到点开前的那一页
   const enterCk = t === 'checkup' && S.tab !== 'checkup';
   S.tab = t;
@@ -2337,6 +2351,7 @@ function setTab(t) {
     else if (t === 'face') openFaces();
     else if (t === 'customcard') openCustomCards();
     else if (t === 'stage') openStages();
+    else if (t === 'title') renderTitle();
     else if (t === 'mods') openMods();
     else if (t === 'classic') openClassic();
   }
@@ -3411,11 +3426,80 @@ const ST_ASPECT = 740 / 416;
 function stKey(map) {
   return JSON.stringify(Object.keys(map || {}).sort().map((k) => { const v = map[k] || {}; return [k, v.sha1, v.zoom, v.x, v.y, v.white, v.mode || '', v.size, v.px, v.py, v.feather, v.opacity]; }));
 }
+// ---------- 登录界面（2026-12-15，后台 titlescreen.py + parkpatch 的登录界面补丁） ----------
+function ttCfg() { return (S.state && S.state.titleScreen) || {}; }
+function titleDirty(st) {
+  const t = (st && st.titleScreen) || {};
+  return !!(st && st.game && st.game.ok && t.ok && t.customOk && t.pending);
+}
+function renderTitleDot(st) {
+  $('#dotTitle').hidden = !titleDirty(st);
+  // 手机版改不了标题画面（在游戏安装包里），左侧不显示这一页
+  const tb = document.querySelector('#tabs .tab[data-tab="title"]');
+  if (tb) tb.hidden = !!(st && st.game && st.game.phone);
+}
+function renderTitle() {
+  const t = ttCfg();
+  const game = S.state && S.state.game && S.state.game.ok;
+  const on = t.mode === 'custom';
+  const note = !game ? '先选好游戏目录' : !t.ok ? (t.why || '这个游戏改不了登录界面') : !t.customOk ? (t.customWhy || '只有电脑版能用') : '';
+  $('#ttNote').hidden = !note; $('#ttNote').textContent = note;
+  $('#ttCustom').hidden = !!note;
+  if (note) return;
+  const img = $('#ttImg');
+  const src = t.hasImage ? `/title/custom.png?v=${t.imgVer}` : '';
+  if (img.dataset.src !== src) { img.dataset.src = src; if (src) img.src = src; }
+  img.hidden = !t.hasImage; $('#ttImgHint').hidden = !!t.hasImage;
+  $('#ttPick').textContent = t.hasImage ? '换一张图片…' : '选择图片…';
+  $('#ttReset').hidden = !on && !t.hasImage;
+  $('#ttOpts').hidden = !on;
+  if (document.activeElement !== $('#ttLogo')) $('#ttLogo').checked = t.logo !== false;
+  if (document.activeElement !== $('#ttFx')) $('#ttFx').checked = !!t.fx;
+  const sel = $('#ttSound');
+  const opts = (t.sounds || []).map((id) => `<option value="${id}">${id}${id === t.defaultId ? '（默认）' : ''}</option>`).join('');
+  if (sel.dataset.k !== opts) { sel.innerHTML = opts; sel.dataset.k = opts; }
+  if (document.activeElement !== sel) sel.value = String(t.sound);
+}
+async function ttSave(body) {
+  try { onState(await api('/api/title', body)); renderTitle(); } catch (err) { fail(err); renderTitle(); }
+}
+function bindTitle() {
+  $('#ttSound').addEventListener('change', (e) => ttSave({ sound: Number(e.target.value) }));
+  $('#ttLogo').addEventListener('change', (e) => ttSave({ logo: e.target.checked }));
+  $('#ttFx').addEventListener('change', (e) => ttSave({ fx: e.target.checked }));
+  $('#ttPick').addEventListener('click', () => $('#ttFile').click());
+  $('#ttFile').addEventListener('change', async (e) => {
+    const f = e.target.files && e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    if (f.size > 30 * 1024 * 1024) { toast('warn', '图片太大了', '请换一张 30 MB 以内的图片。'); return; }
+    const data = await new Promise((ok, bad) => {
+      const r = new FileReader();
+      r.onload = () => ok(r.result);
+      r.onerror = () => bad(new Error('读取图片失败'));
+      r.readAsDataURL(f);
+    }).catch((err) => { fail(err); return null; });
+    if (!data) return;
+    try {
+      onState(await api('/api/title/image', { data }));
+      renderTitle();
+      toast('ok', '已选好登录界面图片', '点「一键替换」写进游戏。');
+    } catch (err) { fail(err); }
+  });
+  $('#ttReset').addEventListener('click', async () => {
+    try {
+      onState(await api('/api/title/image', { clear: true }));
+      renderTitle();
+      toast('ok', '登录界面改回原版', '点「一键替换」写进游戏。');
+    } catch (err) { fail(err); }
+  });
+}
 function renderStageBar(st) {
   const gk = (st.game && st.game.dir) || '';
   if (S.stGame !== gk) { S.stGame = gk; S.stageList = null; S.stSwapList = null; S.stSid = null; if (S.tab === 'stage' && st.game && st.game.ok) openStages(); }
   $('#dotStage').hidden = stKey(st.stages) === stKey(st.stagesApplied) && ssKey(st.stageSwaps) === ssKey(st.stageSwapsApplied);
   if (S.tab === 'stage' && S.stageList) { renderStageGrid(); renderStageEditor(); }
+  renderTitleDot(st);
+  if (S.tab === 'title') renderTitle();
 }
 function ssKey(map) {
   return JSON.stringify(Object.keys(map || {}).sort().map((k) => { const v = map[k] || {}; return [k, v.scene, v.bgm || '']; }));
@@ -5291,6 +5375,7 @@ function bind() {
     }
   });
   bindStages();
+  bindTitle();
   $('#ccPickNorm').addEventListener('click', () => $('#ccFileNorm').click());
   $('#ccPickEvo').addEventListener('click', () => $('#ccFileEvo').click());
   $('#ccFileNorm').addEventListener('change', async (e) => {

@@ -127,6 +127,7 @@
       <div class="side-sec">其他</div>
       <button class="tab" type="button" data-tab="home" title="主页的看板插画换成别的插画"><svg class="ico"><use href="#i-home"/></svg><span class="tab-label">主页插画</span><i class="tab-dot" id="dotHome" hidden></i><b class="tab-n" data-n="home" hidden></b></button>
       <button class="tab" type="button" data-tab="stage" title="对战场地换成别的场景，或用自己的图片"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">战场背景</span><i class="tab-dot" id="dotStage" hidden></i><b class="tab-n" data-n="stage" hidden></b></button>
+      <button class="tab" type="button" data-tab="title" title="游戏打开时的登录界面：固定成某一套，或换成自己的图"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">登录界面</span><i class="tab-dot" id="dotTitle" hidden></i></button>
       <button class="tab" type="button" data-tab="mods" title="导入别人做的主战者 Mod，套到你装备的皮肤上"><svg class="ico"><use href="#i-puzzle"/></svg><span class="tab-label">第三方 Mod</span><i class="tab-dot" id="dotMods" hidden></i><b class="tab-n" data-n="mods" hidden></b></button>
       <button class="tab tab-settings" type="button" data-tab="settings" title="120 帧、配置方案、更新、外观、导出日志"><svg class="ico"><use href="#i-sliders"/></svg><span class="tab-label">设置</span></button>
     </nav>
@@ -1009,6 +1010,34 @@
       <div class="home-grid face-grid" id="ccGrid"><div class="detected-loading"><div class="spinner"></div>正在读取卡牌…</div></div>
       <div class="dialog-actions">
         <button class="btn btn-ghost" id="ccClearAll" type="button">全部清空</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 登录界面（2026-12-15，见 titlescreen.py） ================= -->
+  <div class="overlay" id="titleOverlay" hidden>
+    <div class="dialog dialog-cards dialog-home dialog-title" role="dialog" aria-modal="true" aria-labelledby="ttTitle">
+      <h2 id="ttTitle">登录界面</h2>
+      <p class="dialog-sub" data-intro="title" data-short="选一张自己的图当游戏的登录界面；点「还原成原版」恢复。都要点「一键替换」生效。">选一张自己的图（JPG / PNG / WebP / BMP）当游戏打开时的登录界面（标题画面），可以选保不保留游戏标志、水波特效，以及标题音乐。点「还原成原版」恢复游戏原来的画面（服务器轮换）。改动自动保存，点「一键替换」生效。只有电脑版能用：手机上标题画面在游戏安装包里，改不了。</p>
+      <p class="tt-note" id="ttNote" hidden></p>
+      <div class="tt-custom" id="ttCustom" hidden>
+        <div class="st-box tt-img"><span id="ttImgTag">你的图片</span><img id="ttImg" alt="" hidden><em id="ttImgHint">还没选图片（现在是原版画面）</em></div>
+        <div class="tt-custom-acts">
+          <div class="tt-btns">
+            <button type="button" class="btn btn-sm btn-violet" id="ttPick">选择图片…</button>
+            <input type="file" id="ttFile" accept="image/png,image/jpeg,image/webp,image/bmp" hidden>
+            <button type="button" class="btn btn-sm btn-danger-ghost" id="ttReset" hidden>还原成原版</button>
+          </div>
+          <div class="tt-opts" id="ttOpts" hidden>
+            <label class="tt-check"><input type="checkbox" id="ttLogo"><span>保留游戏标志（影之诗 超凡世界）</span></label>
+            <label class="tt-check"><input type="checkbox" id="ttFx"><span>保留水波特效</span></label>
+            <div class="tt-sound">
+              <span class="st-swap-lab">标题音乐</span>
+              <select id="ttSound" class="face-class" aria-label="标题音乐"></select>
+            </div>
+          </div>
+          <small class="tt-tip">图片按 16:9 铺满画面中间；窗口比 16:9 宽时上下会裁掉一点，比 16:9 高时上下用图片放大、模糊后的样子补齐。建议用 1920×1080 或更大的横图。</small>
+        </div>
       </div>
     </div>
   </div>

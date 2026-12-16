@@ -16,12 +16,17 @@ AvatarDataMpo / 衣柜编辑数据 / NPC 都走它）。补丁在它结尾 Recal
 
 补丁块和一代进化补丁（hotfix.EVO_*）同一个写法：新方法体追加在最后一个节末尾，MethodDef 的 RVA 指过去，
 尾部带魔数记录（原 RVA、原节长度、规则），去掉时按记录还原。国际服没有 Hotfix，不支持。
+
+同一个文件里还有「登录界面（标题画面）」补丁（2026-12-15）：TitlePresenter.SelectNextTitleData 原本按服务器下发的
+列表轮换标题画面，补丁把它换成直接返回 new TitleData { image_id = 画面, sound_id = 音乐 }（画面 Prefab/UI/Title_编号、
+音乐 mx_title_编号，都在游戏本体里）。两种补丁都把新方法体追加在最后一个节末尾，后追加的压在先追加的后面，
+所以每次改动都先按「后追加的先拆」全部拆掉，再按 乐园 → 标题 的顺序装回去，谁也不会把谁截断。
 """
 import struct
 
 from . import gamefs
 from .hotfix import (HotfixError, _Asm, _plain, _encode_like, _align, _parse_method_blob, _pack_method_blob,
-                     _decode_il, _body_ok, _copy_ver, _active_copy, copies as _hf_copies)
+                     _decode_il, _body_ok, _copy_ver, _active_copy, _tok_name, copies as _hf_copies)
 
 FILE = 'Presentation.bytes'
 NS, TN = 'Wizard2.Presentation', 'AvatarModelSettings'
@@ -219,19 +224,88 @@ def _find_footer(a):
     return None
 
 
+TITLE_NS, TITLE_TN, TITLE_FN = 'Wizard2.Presentation', 'TitlePresenter', 'SelectNextTitleData'
+TITLE_MODEL = ('Wizard2.Presentation', 'TitleModel', 'GetSimpleTitleData')
+TITLE_BEG = b'SVWBTITL1'
+TITLE_END = b'1LTITBWVS'
+
+
+def norm_title(title):
+    """(画面编号, 音乐编号) 或 None。编号是 5 位数（Title_10000 这种），不合法返回 None。"""
+    try:
+        img, snd = (int(x) for x in title[:2])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if not (10000 <= img <= 99999 and 10000 <= snd <= 99999):
+        return None
+    return img, snd
+
+
+def _title_site(a):
+    """SelectNextTitleData 的行号，和 GetSimpleTitleData 里抄来的 TitleData 构造函数 / 两个字段的令牌。"""
+    rows = [r for r, (nm, rva) in a.methods_of(TITLE_NS, TITLE_TN).items() if nm == TITLE_FN and rva]
+    if len(rows) != 1:
+        raise HotfixError(f'找不到唯一的 TitlePresenter.SelectNextTitleData（找到 {len(rows)} 个，游戏代码可能更新了）')
+    src = [rva for _r, (nm, rva) in a.methods_of(*TITLE_MODEL[:2]).items() if nm == TITLE_MODEL[2] and rva]
+    if len(src) != 1:
+        raise HotfixError('找不到 TitleModel.GetSimpleTitleData（游戏代码可能更新了）')
+    code = _parse_method_blob(a, src[0])['code']
+    # newobj ctor; dup; ldc.i4 X; stfld image_id; dup; ldc.i4 X; stfld sound_id; ret
+    if len(code) != 28 or code[0] != 0x73 or code[5:7] != b'\x25\x20' or code[11] != 0x7D or \
+            code[16:18] != b'\x25\x20' or code[22] != 0x7D or code[27] != 0x2A:
+        raise HotfixError('TitleModel.GetSimpleTitleData 的写法和预期不一样（游戏代码可能更新了）')
+    ctor, f_img, f_snd = (struct.unpack_from('<I', code, k)[0] for k in (1, 12, 23))
+    if _tok_name(a, f_img) != 'image_id' or _tok_name(a, f_snd) != 'sound_id':
+        raise HotfixError('TitleData 的字段名和预期不一样（游戏代码可能更新了）')
+    return {'row': rows[0], 'rva': a.method(rows[0])[1], 'ctor': ctor, 'img': f_img, 'snd': f_snd}
+
+
+def _title_body(a, title):
+    s = _title_site(a)
+    img, snd = title
+    code = (b'\x73' + struct.pack('<I', s['ctor'])
+            + b'\x25\x20' + struct.pack('<i', img) + b'\x7D' + struct.pack('<I', s['img'])
+            + b'\x25\x20' + struct.pack('<i', snd) + b'\x7D' + struct.pack('<I', s['snd'])
+            + b'\x2A')
+    _decode_il(code)
+    return s['row'], s['rva'], _pack_method_blob(3, 0, code)
+
+
+def _find_title_footer(a):
+    """{'blob_off','blob_len','orig_vsz','row','orig_rva','new_rva','title','at_sec_end'}；没有返回 None。"""
+    if not a.sec_hdrs:
+        return None
+    _nm, _hoff, vsz, _va, rsz, rptr = a.sec_hdrs[-1]
+    seg_end = rptr + min(len(a.raw) - rptr, max(vsz, rsz))
+    seg = bytes(a.raw[rptr:seg_end])
+    pos = seg.find(TITLE_BEG)
+    while pos >= 0:
+        meta = rptr + pos + len(TITLE_BEG)
+        end_tag = meta + 28
+        if end_tag + len(TITLE_END) + 4 <= seg_end and \
+                bytes(a.raw[end_tag:end_tag + len(TITLE_END)]) == TITLE_END:
+            total_len, orig_vsz, row, orig_rva, new_rva, img, snd = struct.unpack_from('<IIIIIII', a.raw, meta)
+            if struct.unpack_from('<I', a.raw, end_tag + len(TITLE_END))[0] == total_len:
+                fend = end_tag + len(TITLE_END) + 4
+                blob_off = fend - total_len
+                if blob_off >= rptr:
+                    return {'blob_off': blob_off, 'blob_len': total_len, 'orig_vsz': orig_vsz, 'row': row,
+                            'orig_rva': orig_rva, 'new_rva': new_rva, 'title': (img, snd),
+                            'at_sec_end': fend == rptr + vsz}
+        pos = seg.find(TITLE_BEG, pos + 1)
+    return None
+
+
 def _entry_ok(a, info):
     return 1 <= info['row'] <= a.n_methods and \
         struct.unpack_from('<I', a.raw, a.m_start + (info['row'] - 1) * a.m_size)[0] == info['new_rva'] and \
         _body_ok(a, info['new_rva'])
 
 
-def _unpatch_raw(raw):
-    """去掉补丁：RVA 指回原函数、清零补丁块，补丁块在节末尾就把节缩回去。返回 (bytes, 是否改了)。"""
+def _undo(raw, info):
+    """按一条记录还原：RVA 指回原函数、清零补丁块，补丁块在节末尾就把节缩回去。"""
     raw = bytearray(raw)
     a = _Asm(raw)
-    info = _find_footer(a)
-    if not info:
-        return bytes(raw), False
     row = info['row']
     if 1 <= row <= a.n_methods:
         q = a.m_start + (row - 1) * a.m_size
@@ -252,24 +326,27 @@ def _unpatch_raw(raw):
         struct.pack_into('<I', out, hoff + 8, new_vsz)
         struct.pack_into('<I', out, hoff + 16, new_rsz)
         struct.pack_into('<I', out, a.opt + 56, _align(va + new_vsz, a.sect_align))
-        return bytes(out), True
-    return bytes(raw), True
+        return bytes(out)
+    return bytes(raw)
 
 
-def _apply_raw(raw, rules):
-    """把补丁（规则 rules）写进明文 PE，返回 (新字节, 是否改了)。rules 为空就是去掉补丁。"""
-    norm = norm_rules(rules)
-    a = _Asm(bytearray(raw))
-    cur = _find_footer(a)
-    if cur and cur['rules'] == norm and norm and _entry_ok(a, cur):
-        return bytes(raw), False
+def _unpatch_raw(raw):
+    """去掉这个文件里的全部补丁（乐园小人 + 登录界面），后追加的先拆。返回 (bytes, 是否改了)。"""
     changed = False
-    if cur:
-        raw, changed = _unpatch_raw(raw)
+    for _ in range(8):
         a = _Asm(bytearray(raw))
-    if not norm:
-        return bytes(raw), changed
-    row, orig_rva, body = _body(a, norm)
+        found = [x for x in (_find_footer(a), _find_title_footer(a)) if x]
+        if not found:
+            break
+        raw = _undo(raw, max(found, key=lambda x: x['blob_off']))
+        changed = True
+    return bytes(raw), changed
+
+
+def _append(raw, row, orig_rva, body, beg, extra, end):
+    """新方法体 + 记录追加到最后一个节末尾，MethodDef 第 row 行的 RVA 指过去。
+    记录：beg + <总长, 原节长, 行号, 原 RVA, 新 RVA> + extra + end + <总长>（乐园小人的格式一直是这样）。"""
+    a = _Asm(bytearray(raw))
     raw = bytearray(raw)
     _nm, hoff, vsz, va, rsz, rptr = a.sec_hdrs[-1]
     pe_end = rptr + rsz
@@ -282,12 +359,10 @@ def _apply_raw(raw, rules):
     buf = bytearray(body)
     new_rva = va + start
     buf += b'\x00' * (_align(len(buf), 4) - len(buf))
-    footer_len = len(MAGIC_BEG) + 24 + 16 * len(norm) + len(MAGIC_END) + 4
+    footer_len = len(beg) + 20 + len(extra) + len(end) + 4
     total_len = (start - vsz) + len(buf) + footer_len
-    buf += MAGIC_BEG + struct.pack('<IIIIII', total_len, vsz, row, orig_rva, new_rva, len(norm))
-    for r in norm:
-        buf += struct.pack('<IIII', *r)
-    buf += MAGIC_END + struct.pack('<I', total_len)
+    buf += beg + struct.pack('<IIIII', total_len, vsz, row, orig_rva, new_rva) + extra
+    buf += end + struct.pack('<I', total_len)
     new_vsz = start + len(buf)
     new_rsz = _align(new_vsz, a.file_align)
     out = bytearray(raw[:rptr + start]) + buf
@@ -298,23 +373,51 @@ def _apply_raw(raw, rules):
     struct.pack_into('<I', out, a.opt + 56, _align(va + new_vsz, a.sect_align))
     a2 = _Asm(out)
     struct.pack_into('<I', out, a2.m_start + (row - 1) * a2.m_size, new_rva)
-    chk = _find_footer(_Asm(out))
-    if not chk or chk['rules'] != norm or not _entry_ok(_Asm(out), chk):
-        raise HotfixError('乐园小人补丁写完校验没通过')
-    return bytes(out), True
+    return bytes(out)
+
+
+def _current(a):
+    """(乐园规则, 登录界面 (画面, 音乐) 或 None, 都完好)。"""
+    pk, tt = _find_footer(a), _find_title_footer(a)
+    ok = all(_entry_ok(a, x) for x in (pk, tt) if x)
+    return (pk['rules'] if pk else ()), (tt['title'] if tt else None), ok
+
+
+def _apply_raw(raw, rules, title=None):
+    """把补丁写进明文 PE，返回 (新字节, 是否改了)。rules 空且 title 为 None 就是全部去掉。"""
+    norm, title = norm_rules(rules), norm_title(title) if title else None
+    cur_rules, cur_title, ok = _current(_Asm(bytearray(raw)))
+    if ok and tuple(cur_rules) == norm and cur_title == title:
+        return bytes(raw), False
+    raw, changed = _unpatch_raw(raw)
+    if norm:
+        row, orig_rva, body = _body(_Asm(bytearray(raw)), norm)
+        extra = struct.pack('<I', len(norm)) + b''.join(struct.pack('<IIII', *r) for r in norm)
+        raw = _append(raw, row, orig_rva, body, MAGIC_BEG, extra, MAGIC_END)
+        changed = True
+    if title:
+        row, orig_rva, body = _title_body(_Asm(bytearray(raw)), title)
+        raw = _append(raw, row, orig_rva, body, TITLE_BEG, struct.pack('<II', *title), TITLE_END)
+        changed = True
+    chk_rules, chk_title, chk_ok = _current(_Asm(bytearray(raw)))
+    if not chk_ok or tuple(chk_rules) != norm or chk_title != title:
+        raise HotfixError('乐园小人 / 登录界面补丁写完校验没通过')
+    return bytes(raw), changed
 
 
 def state_of(raw):
-    """{'state': 'orig'|'patched'|'partial'|'unknown', 'rules': [...], 'why': ''}"""
+    """{'state': 'orig'|'patched'|'partial'|'unknown', 'rules': [...], 'title': [画面, 音乐] 或 None, 'why': ''}"""
     try:
         a = _Asm(_plain(raw))
-        info = _find_footer(a)
-        if not info:
+        pk, tt = _find_footer(a), _find_title_footer(a)
+        if not pk and not tt:
             _site(a)
-            return {'state': 'orig', 'rules': []}
-        return {'state': 'patched' if _entry_ok(a, info) else 'partial', 'rules': [list(r) for r in info['rules']]}
+            return {'state': 'orig', 'rules': [], 'title': None}
+        ok = all(_entry_ok(a, x) for x in (pk, tt) if x)
+        return {'state': 'patched' if ok else 'partial', 'rules': [list(r) for r in (pk['rules'] if pk else ())],
+                'title': list(tt['title']) if tt else None}
     except HotfixError as ex:
-        return {'state': 'unknown', 'rules': [], 'why': str(ex)}
+        return {'state': 'unknown', 'rules': [], 'title': None, 'why': str(ex)}
 
 
 def status(data_dir):
@@ -323,38 +426,63 @@ def status(data_dir):
         try:
             info = state_of(gamefs.FS.read(p))
         except Exception as ex:
-            info = {'state': 'unknown', 'rules': [], 'why': str(ex)}
+            info = {'state': 'unknown', 'rules': [], 'title': None, 'why': str(ex)}
         out.append({'path': p, **info})
     return out
 
 
-def applied_rules(data_dir):
-    """游戏会加载的那份副本里现在打着的规则（没打 / 认不出返回 []）。"""
+def _active_state(data_dir):
     sts = status(data_dir)
     act = _active_copy([s['path'] for s in sts])
     for s in sts:
         if s['path'] == act and s['state'] == 'patched':
-            return [tuple(r) for r in s['rules']]
-    return []
+            return s
+    return None
 
 
-def apply(data_dir, rules):
-    """给所有副本按规则打补丁（rules 为空 = 去掉）。返回 (改了的副本数, 失败 [(路径, 原因)], 跳过的旧副本 [(路径, 原因)])。"""
-    norm = norm_rules(rules)
+def applied_rules(data_dir):
+    """游戏会加载的那份副本里现在打着的规则（没打 / 认不出返回 []）。"""
+    s = _active_state(data_dir)
+    return [tuple(r) for r in s['rules']] if s else []
+
+
+def applied_title(data_dir):
+    """游戏会加载的那份副本里现在固定的登录界面 (画面, 音乐)；没打返回 None。"""
+    s = _active_state(data_dir)
+    return tuple(s['title']) if s and s.get('title') else None
+
+
+def title_supported(data_dir):
+    """游戏代码里认得出登录界面补丁要改的地方吗：(能, 原因)。"""
+    act = _active_copy(copies(data_dir))
+    if not act:
+        return False, '找不到游戏代码 Presentation.bytes'
+    try:
+        _title_site(_Asm(_plain(gamefs.FS.read(act))))
+        return True, ''
+    except HotfixError as ex:
+        return False, str(ex)
+    except Exception as ex:
+        return False, f'读不了游戏代码（{ex}）'
+
+
+def apply(data_dir, rules, title=None):
+    """给所有副本按规则打补丁（rules 空、title 为 None = 去掉）。返回 (改了的副本数, 失败 [(路径, 原因)], 跳过的旧副本 [(路径, 原因)])。"""
+    norm, title = norm_rules(rules), norm_title(title) if title else None
     n, bad, skipped = 0, [], []
     sts = status(data_dir)
     active = _active_copy([s['path'] for s in sts])
     for st in sts:
         p = st['path']
         stale = active is not None and p != active
-        if st['state'] == 'unknown' and norm:
+        if st['state'] == 'unknown' and (norm or title):
             (skipped if stale else bad).append((p, st.get('why', '')))
             continue
-        if st['state'] == 'orig' and not norm:
+        if st['state'] == 'orig' and not norm and not title:
             continue
         try:
             cur = gamefs.FS.read(p)
-            new_plain, changed = _apply_raw(bytes(_plain(cur)), norm)
+            new_plain, changed = _apply_raw(bytes(_plain(cur)), norm, title)
             if changed:
                 gamefs.FS.write_atomic(p, _encode_like(cur, new_plain))
                 n += 1
@@ -364,7 +492,7 @@ def apply(data_dir, rules):
 
 
 def revert(data_dir):
-    """所有副本去掉补丁，返回去掉的份数。"""
+    """所有副本去掉补丁（乐园小人 + 登录界面），返回去掉的份数。"""
     n = 0
     for p in copies(data_dir):
         try:
@@ -378,5 +506,5 @@ def revert(data_dir):
     return n
 
 
-__all__ = ['norm_rules', 'copies', 'status', 'applied_rules', 'apply', 'revert', 'state_of', 'HotfixError',
-           '_copy_ver']
+__all__ = ['norm_rules', 'norm_title', 'copies', 'status', 'applied_rules', 'applied_title', 'title_supported',
+           'apply', 'revert', 'state_of', 'HotfixError', '_copy_ver']

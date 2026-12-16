@@ -29,6 +29,7 @@ from . import gamefs
 from . import hotpatch
 from . import xstyle
 from . import checkup as checkupmod
+from . import titlescreen
 
 
 def _exe_stamp():
@@ -1177,6 +1178,7 @@ class Backend:
                          'pending': self._pending_info()},
                 'options': {'autoRescan': bool(self.cfg.get('auto_rescan', True)),
                             'diagBattle': bool(self.cfg.get('diag_battle', False))},
+                'titleScreen': self._title_info(),
                 'ui': dict(self.cfg.get('ui') or {}, bg=self._bg_ver()),
                 'server': self.server_info(),
                 'plan': [self._plan_item(x) for x in swap_list(plan)],
@@ -1207,7 +1209,8 @@ class Backend:
                                   and self.sw.applied_adjust() != self.sw.classic_adjust_effective(self._classic_plan()))
                           or bool(self.sw and not self.demo
                                   and (self.sw.applied_evo1() or []) != self.sw.evo1_ids(eng, self._classic_plan()))
-                          or bool(self.sw and not self.demo and self.sw.logic_stale())),
+                          or bool(self.sw and not self.demo and self.sw.logic_stale())
+                          or bool(self.sw and not self.demo and self.sw.title_pending())),
                 'classic': self._classic_state(),
                 'cardArt': self._card_art(),
                 'cardArtApplied': self._card_art_applied(),
@@ -1582,6 +1585,8 @@ class Backend:
         sw.set_allow_grow(True)        # 2026-12-06 用户实测游戏不核对文件大小：放不下时一律直接写入更大的文件，不再提供开关
         sw.foil_scenes = norm_foil_scenes(self.cfg.get('foil_scenes'))
         sw.diag_battle = bool(self.cfg.get('diag_battle', False))
+        sw.title_screen = titlescreen.norm_cfg(self.cfg.get('title_screen'))
+        sw.title_image = self.title_image_path() if os.path.isfile(self.title_image_path()) else ''
         sw.names = {str(k): str(v) for k, v in (self.cfg.get('names') or {}).items()}
         sw.avatar = [tuple(x) for x in (self.cfg.get('avatar') or []) if len(x) == 3]
         sw.card_faces = norm_faces(self.cfg.get('card_faces'))
@@ -1603,6 +1608,124 @@ class Backend:
             if os.path.isfile(f):
                 return f, ctype
         return None, None
+
+    # ---------- 登录界面（见 titlescreen） ----------
+    TITLE_IMG = 'title_custom.png'
+    TITLE_IMG_SIDE = 4096
+
+    def title_image_path(self):
+        return os.path.join(self.data_dir, self.TITLE_IMG)
+
+    def _title_catalog(self):
+        key = (self.sw.data_dir, self.cfg.get('game_dir', ''))
+        cache = getattr(self, '_title_cat', None)
+        if not cache or cache[0] != key:
+            try:
+                cat = titlescreen.catalog(self.sw.data_dir, self.cfg.get('game_dir', ''))
+            except Exception:
+                cat = {'images': list(titlescreen.FALLBACK_IDS), 'sounds': list(titlescreen.FALLBACK_SOUNDS),
+                       'source': 'builtin'}
+            cache = self._title_cat = (key, cat)
+        return cache[1]
+
+    def _title_info(self):
+        c = titlescreen.norm_cfg(self.cfg.get('title_screen'))
+        f = self.title_image_path()
+        info = dict(c, hasImage=os.path.isfile(f), imgVer=int(os.path.getmtime(f)) if os.path.isfile(f) else 0,
+                    carrier=titlescreen.CARRIER, defaultId=titlescreen.DEFAULT_ID, ok=False)
+        if not self.sw:
+            return info
+        try:
+            cat = self._title_catalog()
+            ok, why = titlescreen.custom_supported(self.sw.data_dir)
+            intl = self.sw.is_intl()
+            info.update(ok=not intl, why='国际服没有热更新代码，改不了登录界面' if intl else '',
+                        images=cat['images'], sounds=cat['sounds'], customOk=ok and not intl, customWhy=why,
+                        applied=self.sw.state.get('title'), appliedCustom=bool(self.sw.state.get('title_custom')),
+                        pending=self.sw.title_pending())
+        except Exception as ex:
+            info.update(why=f'读不到游戏里的标题画面（{ex}）')
+        return info
+
+    def set_title(self, body):
+        """保存登录界面设置（下次一键替换时生效）。"""
+        with self.lock:
+            cur = dict(self.cfg.get('title_screen') or {})
+            for k in ('mode', 'sound', 'logo', 'fx'):
+                if k in body:
+                    cur[k] = body[k]
+            c = titlescreen.norm_cfg(cur)
+            if c['mode'] == 'custom' and self.sw:
+                ok, why = titlescreen.custom_supported(self.sw.data_dir)
+                if not ok:
+                    raise ApiError(why)
+            c['img'] = cur.get('img', '')
+            self.cfg['title_screen'] = c
+            self._save_cfg()
+            if self.sw:
+                self._sync_sw(self.sw)
+        return self.state()
+
+    def set_title_image(self, body):
+        """登录界面用的自己的图片：收下、转成 PNG 存在工具数据目录（太大的缩到 4096 以内）。clear=True 删掉。"""
+        import base64
+        import hashlib
+        from PIL import Image
+        f = self.title_image_path()
+        if self.sw and not body.get('clear'):
+            ok, why = titlescreen.custom_supported(self.sw.data_dir)
+            if not ok:
+                raise ApiError(why)
+        if body.get('clear'):
+            if os.path.isfile(f):
+                os.remove(f)
+            with self.lock:
+                cur = dict(self.cfg.get('title_screen') or {})
+                cur['img'] = ''
+                cur['mode'] = 'off'                  # 「还原成原版」：去掉图片就是用回原版画面
+                self.cfg['title_screen'] = cur
+                self._save_cfg()
+                if self.sw:
+                    self._sync_sw(self.sw)
+            return self.state()
+        data = str(body.get('data') or '')
+        if ',' in data[:100]:
+            data = data.split(',', 1)[1]
+        try:
+            raw = base64.b64decode(data, validate=False)
+        except Exception:
+            raise ApiError('图片数据不对，请重新选择')
+        if not raw:
+            raise ApiError('没有收到图片')
+        if len(raw) > self.BG_MAX:
+            raise ApiError('图片太大了（超过 30 MB），请换一张小一点的')
+        try:
+            import io
+            im = Image.open(io.BytesIO(raw))
+            im.load()
+            im = im.convert('RGB')
+        except Exception:
+            raise ApiError('打不开这张图片，请换 JPG 或 PNG')
+        if min(im.size) < 64:
+            raise ApiError('图片太小了')
+        if max(im.size) > self.TITLE_IMG_SIDE:
+            im.thumbnail((self.TITLE_IMG_SIDE, self.TITLE_IMG_SIDE), Image.LANCZOS)
+        os.makedirs(self.data_dir, exist_ok=True)
+        tmp = f + '.tmp'
+        im.save(tmp, 'PNG')
+        os.replace(tmp, f)
+        with open(f, 'rb') as fp:
+            sha = hashlib.sha1(fp.read()).hexdigest()[:16]
+        with self.lock:
+            cur = dict(self.cfg.get('title_screen') or {})
+            cur['img'] = sha                 # 记进配置：换了图（文件名不变）整体替换的指纹也会变
+            cur['mode'] = 'custom'           # 选了图就是用自己的图
+            self.cfg['title_screen'] = cur
+            self._save_cfg()
+            if self.sw:
+                self._sync_sw(self.sw)
+        self.log(f'已选好登录界面图片（{im.width}×{im.height}），一键替换后生效', 'info')
+        return self.state()
 
     def _bg_ver(self):
         f, _ = self.bg_file()
@@ -5576,6 +5699,12 @@ class Handler(BaseHTTPRequestHandler):
                 if data is None:
                     return self._send(404, b'', 'image/webp')
                 return self._send(200, data, 'image/webp', {'Cache-Control': 'max-age=86400'})
+            if path == '/title/custom.png':
+                f = b.title_image_path()
+                if not os.path.isfile(f):
+                    return self._send(404, b'', 'image/png')
+                with open(f, 'rb') as fp:
+                    return self._send(200, fp.read(), 'image/png', {'Cache-Control': 'no-cache'})
             if path == '/bg':
                 f, ctype = b.bg_file()
                 if not f:
@@ -5676,6 +5805,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.set_options(body))
             if path == '/api/bg':
                 return self._json(b.set_background(body))
+            if path == '/api/title':
+                return self._json(b.set_title(body))
+            if path == '/api/title/image':
+                return self._json(b.set_title_image(body))
             if path == '/api/server':
                 return self._json(b.switch_server(body.get('kind')))
             if path == '/api/profiles':

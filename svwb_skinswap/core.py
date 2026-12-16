@@ -49,6 +49,7 @@ from . import xxforge  # noqa: E402  语音包要让整个文件的 xxHash64 和
 from . import darkframe  # noqa: E402  暗金卡框：把默认卡框资源换成暗金框的
 from . import thirdmod  # noqa: E402   第三方主战者 Mod 自动扫描与读取
 from . import stage as stagemod  # noqa: E402   战场背景替换
+from . import titlescreen  # noqa: E402   登录界面：固定成某一套 / 换成自己的图
 
 UnityPy.config.FALLBACK_UNITY_VERSION = "2022.3.0f1"
 
@@ -1293,6 +1294,8 @@ class SkinSwapper:
         self._gold_rows = 0
         self.foil_scenes = []                   # 普卡显示为闪卡的生效场景（'battle'|'deck'|'collection'）
         self.diag_battle = False                # 诊断：开局被踢回标题时把被吞掉的异常写进游戏日志（国服，hotfix._diag_bodies）
+        self.title_screen = titlescreen.norm_cfg({})   # 登录界面设置（见 titlescreen）；自定义图片的本地路径见 title_image
+        self.title_image = ''
         self.names = {}                         # 卡牌改名：{基础卡 ID: 新名字}，见 _rewrite_master
         # 乐园小人：[(槽位, 原来的模型名, 显示成的模型名)]，只改 master 表里对应行的模型名，
         # 让同一个装扮部件直接加载另一个已有模型；见 _rewrite_master / AVATAR_SLOTS
@@ -2582,6 +2585,11 @@ class SkinSwapper:
                 pass
             self._phone_sync()
         try:
+            if titlescreen.revert_custom(self.data_dir, self.title_backup_dir()):
+                reverted += 1
+        except Exception as ex:
+            self.log(f'登录界面：放回原版画面失败（{ex}）', 'warn')
+        try:
             # 旧版（v2.3.4）先打异画补丁、后开 120 帧时，还原会把判断高级异画的入口弄坏（游戏打开牌组/手牌卡死），
             # 没有记录也查一遍所有代码副本，坏了就指回原版
             for p in hotfix.repair(self.data_dir):
@@ -2759,7 +2767,8 @@ class SkinSwapper:
         """主数据、游戏代码补丁（所有组共用，每次按全部设置重算）的签名：全部组 + 不分组的全局设置。"""
         return _sig_of([sorted(sigs.items()), sorted((str(k), str(v)) for k, v in (self.names or {}).items()),
                         sorted(int(c) for c in self.frame_gold_cards), bool(self.frame_gold), bool(self.diag_battle),
-                        sorted(map(str, self.swap_evo1)), sorted(map(str, self.classic_evo1))])
+                        sorted(map(str, self.swap_evo1)), sorted(map(str, self.classic_evo1)),
+                        self.title_sig()])
 
     def _file_sig(self, groups, sigs, glob):
         """一个文件的指纹：它的贡献组按 sigs 的签名（主数据用全局签名）。"""
@@ -3503,7 +3512,7 @@ class SkinSwapper:
             vsown = [] if self.is_intl() or not has_master else list(getattr(self, '_vsown_ids', None) or [])
             want_code = (((card_code or home_voice or gold_code) and has_master) or foil_scenes or evo_ids or diag or zevo
                          or vsown)
-            if want_code or (not self.is_intl() and self.park_rules()):
+            if want_code or (not self.is_intl() and (self.park_rules() or self.title_code())):
                 self._phone_seed(report)
             # 上次打过「进化后立绘」补丁、这次不要了（那位一代主战者换下来了）：也要走一遍把它摘掉
             zevo_off = not zevo and not self.is_intl() and bool(self.state.get('classic_zevo'))
@@ -3563,7 +3572,8 @@ class SkinSwapper:
                 report.append('乐园小人：国际服没有热更新代码，「无变身套装替换」这次没有生效')
             if not self.is_intl():
                 try:
-                    n_pk, pk_bad, pk_skip = filememo.call('park.apply', parkpatch.apply, self.data_dir, park_rules)
+                    title = self.title_code()
+                    n_pk, pk_bad, pk_skip = filememo.call('park.apply', parkpatch.apply, self.data_dir, park_rules, title)
                     for p0, why in pk_bad:
                         report.append(f'乐园小人：认不出游戏代码 {p0}（{why}），「无变身套装替换」没生效')
                     for p0, why in pk_skip:
@@ -3575,13 +3585,24 @@ class SkinSwapper:
                         report.append(f'乐园小人：{n_m} 件上衣穿上后显示成变身套装（只有自己的屏幕上看得到）')
                     if n_f:
                         report.append(f'乐园小人：{n_f} 套套装换成了配色更少的套装，穿着对方没有的配色时自动改用默认配色（不会白模）')
+                    title_done = parkpatch.applied_title(self.data_dir) if title else None
+                    if title and title_done:
+                        report.append(self._title_report(title_done))
+                    elif title:
+                        report.append('登录界面：游戏代码没改成（' + ('；'.join(w for _p, w in pk_bad) or '认不出游戏代码') + '）')
                 except Exception as ex:
-                    park_done = []
+                    park_done, title_done = [], None
                     if park_rules:
                         report.append(f'乐园小人：「无变身套装替换」写入游戏代码失败（{ex}）')
+                    if self.title_code():
+                        report.append(f'登录界面：写入游戏代码失败（{ex}）')
             else:
-                park_done = []
+                park_done, title_done = [], None
+                if titlescreen.norm_cfg(self.title_screen)['mode'] != 'off':
+                    report.append('登录界面：国际服没有热更新代码，这次没有生效')
             self._park_done = park_done
+            self._title_done = title_done
+            self._apply_title_image(report, title_done)
             self._phone_sync()
             intact = getattr(self, '_intact', None) or set()
             old_files = self.state.get('files', {})
@@ -3657,6 +3678,10 @@ class SkinSwapper:
                           if MASTER_NAME in {v['name'] for v in written.values()}
                           or getattr(self, '_park_done', None) else [],
                           'park': [list(x) for x in (getattr(self, '_park_done', None) or [])],
+                          'title': list(getattr(self, '_title_done', None) or []) or None,
+                          'title_custom': bool(getattr(self, '_title_custom_done', False)),
+                          # 写进游戏时的登录界面设置指纹（界面据此显示「已生效 / 未应用」）；没写成记 'failed'
+                          'title_sig': self.title_sig() if self._title_ok() else 'failed',
                           'classic': [list(x) for x in classic_done],
                           'classic_frames': bool(self.classic_frames),
                           'classic_noframe': self.classic_noframe_effective(classic_done),
@@ -4419,6 +4444,90 @@ class SkinSwapper:
             return None if st is None or st.get('evo') == 'unknown' else bool(st.get('zevo'))
         except Exception:
             return None
+
+    # ---------- 登录界面（titlescreen + parkpatch 的登录界面补丁） ----------
+
+    def title_backup_dir(self):
+        return os.path.join(self.state_dir, 'title_backup', os.path.basename(self.backup_dir))
+
+    def title_custom_ok(self):
+        """能用自己的图：电脑版、游戏里有载体画面、选了图片。"""
+        return titlescreen.custom_supported(self.data_dir)[0] and bool(self.title_image) and os.path.isfile(self.title_image)
+
+    def title_code(self):
+        """要打进游戏代码的 (画面, 音乐)；不改返回 None。国际服没有热更新代码。"""
+        if self.is_intl():
+            return None
+        c = titlescreen.norm_cfg(self.title_screen)
+        if c['mode'] == 'custom' and not self.title_custom_ok():
+            return None
+        return titlescreen.code_title(c)
+
+    def title_sig(self):
+        c = titlescreen.norm_cfg(self.title_screen)
+        if c['mode'] == 'off':
+            return None
+        img = ''
+        if c['mode'] == 'custom' and self.title_custom_ok():
+            st = os.stat(self.title_image)
+            img = f'{st.st_size}:{int(st.st_mtime)}'
+        return [c['mode'], c['image'], c['sound'], c['logo'], c['fx'], img, titlescreen.BUILD_VER]
+
+    def _title_ok(self):
+        """这次替换里登录界面按设置写成了吗（不用改也算成）。"""
+        want = self.title_code()
+        if want is None:
+            return True
+        if tuple(getattr(self, '_title_done', None) or ()) != tuple(want):
+            return False
+        return titlescreen.norm_cfg(self.title_screen)['mode'] != 'custom' or bool(getattr(self, '_title_custom_done', False))
+
+    def title_pending(self):
+        """登录界面的设置和上次写进游戏的不一样（要点一键替换）。"""
+        return self.title_sig() != (self.state or {}).get('title_sig')
+
+    def _title_report(self, title):
+        img, snd = title
+        c = titlescreen.norm_cfg(self.title_screen)
+        if c['mode'] == 'custom':
+            return f'登录界面：换成自己的图（音乐用 {snd}）'
+        return f'登录界面：固定显示画面 {img}' + ('' if snd == img else f'，音乐用 {snd}')
+
+    def _apply_title_image(self, report, title_done):
+        """自己的图写进游戏（电脑版 title_10000）；不用了就放回原版。"""
+        self._title_custom_done = False
+        c = titlescreen.norm_cfg(self.title_screen)
+        bk = self.title_backup_dir()
+        want = c['mode'] == 'custom' and title_done is not None
+        if c['mode'] == 'custom' and not want:
+            ok, why = titlescreen.custom_supported(self.data_dir)
+            report.append('登录界面：' + (why if not ok else '还没选图片') + '，这次没换成自己的图')
+        try:
+            if want:
+                titlescreen.apply_custom(self.data_dir, bk, self.title_image, c['logo'], c['fx'])
+                self._title_custom_done = True
+            elif titlescreen.revert_custom(self.data_dir, bk):
+                self.log('登录界面：已放回原版画面')
+        except Exception as ex:
+            report.append(f'登录界面：自己的图没写进去（{ex}）')
+
+    def _title_reasons(self):
+        """登录界面设置和游戏里的不一样 → 需要重新替换的原因。"""
+        want = self.title_code()
+        have = parkpatch.applied_title(self.data_dir)
+        if want and not have and self.state.get('title'):
+            yield '游戏更新了代码文件，登录界面需要重新替换一次'
+        elif tuple(want or ()) != tuple(have or ()):
+            yield '登录界面的设置改了，需要重新替换一次'
+        c = titlescreen.norm_cfg(self.title_screen)
+        st = titlescreen.custom_status(self.data_dir, self.title_backup_dir())
+        if c['mode'] == 'custom' and want:
+            if st == 'replaced':
+                yield '游戏更新覆盖了登录界面的自定义图片，需要重新替换一次'
+            elif st == 'none':
+                yield '登录界面换成自己的图，需要重新替换一次'
+        elif st == 'applied':
+            yield '登录界面不再用自己的图，需要重新替换一次把原版画面放回去'
 
     def diag_applied(self):
         """游戏当前加载的那份代码里有没有诊断补丁：True/False；读不到返回 None。"""
@@ -7134,6 +7243,11 @@ class SkinSwapper:
             try:
                 if [list(x) for x in parkpatch.applied_rules(self.data_dir)] != [list(x) for x in self.state['park']]:
                     yield '游戏更新了代码文件，乐园小人「无变身套装替换」需要重新替换一次'
+            except Exception:
+                pass
+        if not self.is_intl() and (self.state.get('applied') is not None or self.state.get('title')):
+            try:
+                yield from self._title_reasons()
             except Exception:
                 pass
         if self.state.get('classic') and self.state.get('classic_algo') != classic.ALGO_VER:
