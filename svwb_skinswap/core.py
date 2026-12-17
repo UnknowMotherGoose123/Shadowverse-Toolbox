@@ -304,7 +304,18 @@ APPLY_LOGIC = 16          # 2026-12-10 名字/字幕改从原版标签取没有�
 # 修好后国际服替换过的要重新替换一次（替换总是从原版备份重新生成，重做就对了）；国服不受影响，不用重做。
 LSM_COLS_FIX = 1
 # 低画质对战开场 2D 立绘（LeaderSkinVsLow）以前不跟着一代「位置调整」走；修好后只提示调过入场立绘位置的人重新替换（2026-12-13）
-CLASSIC_VSIMG_ADJ = 1
+# 2：低画质时对战里的主战者静态图（LeaderSkinLow）也跟着「战斗头像框」的调整走，只提示调过战斗头像框的人（2026-12-17）
+CLASSIC_VSIMG_ADJ = 2
+
+
+def classic_lowimg_stale(marker, adjust):
+    """已替换进游戏的低画质 2D 图是旧算法做的、又调过对应位置（要重新替换一次）：
+    marker 是状态里的 classic_vsimg_adj，adjust 是已替换的位置调整 {一代 ID: {'class'/'vs': ...}}。"""
+    vals = list((adjust or {}).values())
+    return ((marker < 1 and any('vs' in v for v in vals))
+            or (marker < 2 and any('class' in v for v in vals)))
+
+
 MERGE_LOGIC = 4
 IMAGE_LOGIC = 5
 
@@ -928,8 +939,8 @@ class _GroupLog(dict):
 UPGRADE_INFO = (
     ('对战开场 VS 画面', '对战开场 VS 画面显示原版立绘（暂停菜单里却是替换后的）',
      '换了皮肤（选了进化演出/战斗边框）或放了一代主战者', '开场 VS 画面仍然显示原版立绘'),
-    ('低画质时对战开场立绘', '低画质时对战开场立绘不跟着「位置调整」走', '调过入场立绘位置的一代主战者',
-     '低画质时开场立绘还在原来的位置'),
+    ('低画质时一代主战者', '低画质时一代主战者（对战开场立绘、对战里的主战者）不跟着「位置调整」走',
+     '调过位置的一代主战者', '低画质时开场立绘、对战里的主战者还在原来的位置'),
     ('一代卡背的生成方式', '动态一代卡背有黑斑、点卡背时游戏可能崩溃', '一代卡背', '一代卡背还是旧的做法'),
     ('国际服读错主战者皮肤数据', '国际服读错主战者皮肤数据', '国际服的换皮和一代主战者',
      '专属边框、豪华进化、一代边框可能出错'),
@@ -1103,6 +1114,8 @@ def _classic_mk(recipe, na, L, pk):
         return classic.frame_image_for(na, recipe[1])
     if recipe[0] == 'vsimg':
         return classic.image_for(na, L, pk, recipe[1])
+    if recipe[0] == 'lowimg':
+        return classic.image_for(na, L, pk, class_adjust=recipe[1])
     if recipe[0] in ('medal', 'icon'):
         mk_new = (classic.medal_maker(L, pk, recipe[1] or None, recipe[2]) if recipe[0] == 'medal'
                   else classic.class_icon_maker(L, pk, recipe[2]))
@@ -2933,7 +2946,7 @@ class SkinSwapper:
         if st.get('classic') and self.classic_pack and st.get('classic_ident') != self.classic_pack.ident:
             out.append('一代主战者数据包已更新')
         if st.get('classic') and st.get('classic_vsimg_adj', 0) < CLASSIC_VSIMG_ADJ:
-            out.append('工具修复了低画质时对战开场立绘不跟着「位置调整」走的问题')
+            out.append('工具修复了低画质时一代主战者不跟着「位置调整」走的问题')
         if st.get('opp_evo') and not self.is_intl():
             out.append('对手进化动画改回游戏原版')
         if self.is_intl() and has and (st.get('lsm_cols') or 0) < LSM_COLS_FIX:
@@ -3764,8 +3777,9 @@ class SkinSwapper:
                                                 if c in {str(x[1]) for x in kept}},
                                              **self.classic_adjust_effective([x for x in classic_done if x not in kept])},
                           # 低画质开场 2D 立绘跟着位置调整走（2026-12-13）；部分替换时没重做、又调过入场立绘的沿用旧标记
+                          # 2026-12-17 起也管低画质对战里的静态图（战斗头像框的调整）
                           'classic_vsimg_adj': (prev.get('classic_vsimg_adj', 0)
-                                                if any('vs' in v for c, v in (prev.get('classic_adjust') or {}).items()
+                                                if any(v for c, v in (prev.get('classic_adjust') or {}).items()
                                                        if c in {str(x[1]) for x in kept})
                                                 else CLASSIC_VSIMG_ADJ),
                           'custom_cards': norm_custom_cards(
@@ -4852,10 +4866,15 @@ class SkinSwapper:
                 elif na.startswith(IMAGE_PREFIXES) and classic.image_for(na, L, pk):
                     kind = 'image'
                     vs_adj = self.classic_adjust_for(cid, 'vs') if '/LeaderSkinVs' in na else None
+                    low_adj = self.classic_adjust_for(cid, 'class') if '/LeaderSkinLow/' in na else None
                     if vs_adj:
                         # 低画质对战开场的 2D 立绘也跟着「位置调整」走（2026-12-13）；没调过的照旧（recipe=None）
                         mk_override = classic.image_for(na, L, pk, vs_adj)
                         recipe = ('vsimg', vs_adj)
+                    elif low_adj:
+                        # 低画质时对战里的主战者静态图跟着「战斗头像框」的调整走（2026-12-17）；没调过的照旧
+                        mk_override = classic.image_for(na, L, pk, class_adjust=low_adj)
+                        recipe = ('lowimg', low_adj)
                 if not kind:
                     continue
                 if categorize(na) in (getattr(self, '_classic_yield', None) or {}).get(a, ()):
@@ -4879,6 +4898,8 @@ class SkinSwapper:
                                                 else [])
                                              + ([f'vsadj:{json.dumps(recipe[1], sort_keys=True)}']
                                                 if recipe and recipe[0] == 'vsimg' else [])
+                                             + ([f'lowadj:{json.dumps(recipe[1], sort_keys=True)}']
+                                                if recipe and recipe[0] == 'lowimg' else [])
                                              # 双形态语音（2026-12-08）：语音包不由一代生成时进化后动作不改事件名，结果不同
                                              + (['evovoice-off'] if kind == 'class' and not evo_vo else [])
                                              # 选择界面圆章/方形头像的边框（2026-12-08）：画法版本 + 用一代边框还是二代默认框
@@ -7296,9 +7317,9 @@ class SkinSwapper:
             yield '一代主战者「带不带边框」的选择有变化'
         if self.state.get('classic') and self.applied_adjust() != self.classic_adjust_effective(self.state.get('classic')):
             yield '一代主战者的位置调整有变化'
-        if (self.state.get('classic') and self.state.get('classic_vsimg_adj', 0) < CLASSIC_VSIMG_ADJ
-                and any('vs' in v for v in self.applied_adjust().values())):
-            yield '工具修复了低画质时对战开场立绘不跟着「位置调整」走的问题，需要重新替换一次'
+        if (self.state.get('classic')
+                and classic_lowimg_stale(self.state.get('classic_vsimg_adj', 0), self.applied_adjust())):
+            yield '工具修复了低画质时一代主战者（对战开场立绘、对战里的主战者）不跟着「位置调整」走的问题，需要重新替换一次'
         if (self.is_intl() and (self.state.get('classic') or self.state.get('applied'))
                 and (self.state.get('lsm_cols') or 0) < LSM_COLS_FIX):
             yield '工具修复了国际服读错主战者皮肤数据的问题（专属边框、豪华进化、一代边框会出错），需要重新替换一次'

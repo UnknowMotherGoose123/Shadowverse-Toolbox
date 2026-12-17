@@ -3009,7 +3009,7 @@ async function saveClassic() {
    主战者头像在框内位置，并且要提供预览图」）。每位一代主战者、战斗头像框 / 入场立绘各一套：左右、上下（单位 = 头高，
    上为正）、大小（倍数，以头为中心）。后端 classic.place_params 按同样的数值摆骨骼，预览图 /api/classic/preview 现画。 */
 const ADJ_KINDS = [
-  { k: 'class', name: '战斗头像框', sub: '对战里的主战者头像（黄圈内能看到）' },
+  { k: 'class', name: '战斗头像框', sub: '对战里的主战者头像（黄圈内能看到；低画质时的静态头像也按这里的值调）' },
   { k: 'vs', name: '入场立绘', sub: '匹配 / 对战开场的大立绘（黄线右边和上边看不到）' },
 ];
 const ADJ_ROWS = [

@@ -6094,10 +6094,10 @@ def _crop(img, box, out_wh, fill=(0, 0, 0, 0)):
     return canvas.resize(out_wh, Image.LANCZOS)
 
 
-def portrait_crop(base, out_wh, head_ratio, top_pad=0.06, cx_bias=0.0, adjust=None):
+def portrait_crop(base, out_wh, head_ratio, top_pad=0.06, cx_bias=0.0, adjust=None, layout='vs'):
     """从一代全身立绘（透明背景）裁人物上半身：头顶留 top_pad，画面高度 = 人物高 × head_ratio。
     Q 版、小动物（乌萨奇等）人物矮、头占比大，裁上半身只剩耳朵或半张脸：整只放进画面（上下各留一点边）。
-    adjust：「位置调整」的值；没有脸框可用，按画面中心、一个头高 = 正常主战者在这张图里的头高（FACE_LAYOUT['vs']）算。"""
+    adjust：「位置调整」的值；没有脸框可用，按画面中心、一个头高 = 正常主战者在这张图里的头高（FACE_LAYOUT[layout]）算。"""
     x0, y0, x1, y1 = _alpha_box(base)
     bh = y1 - y0
     ow, oh = out_wh
@@ -6117,7 +6117,7 @@ def portrait_crop(base, out_wh, head_ratio, top_pad=0.06, cx_bias=0.0, adjust=No
         box = (cx - w / 2, top, cx + w / 2, top + h)
     if adjust:
         box = adjust_box(box, ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2),
-                         (box[3] - box[1]) * FACE_LAYOUT['vs'][2] * FACE_HEAD[2], adjust)
+                         (box[3] - box[1]) * FACE_LAYOUT[layout][2] * FACE_HEAD[2], adjust)
     return _crop(base, box, out_wh)
 
 
@@ -6142,9 +6142,10 @@ def contain(img, out_wh):
     return c
 
 
-def image_for(asset_name, leader, pack, vs_adjust=None):
+def image_for(asset_name, leader, pack, vs_adjust=None, class_adjust=None):
     """二代某个图片资源该画什么：返回 make_image 函数（给 paint_bundle 用），不认识的资源返回 None。
-    vs_adjust：「位置调整」里入场立绘那套值，只用于 LeaderSkinVs / LeaderSkinVsLow（低画质对战开场、卡组详情的立绘图）。"""
+    vs_adjust：「位置调整」里入场立绘那套值，只用于 LeaderSkinVs / LeaderSkinVsLow（低画质对战开场、卡组详情的立绘图）。
+    class_adjust：「位置调整」里战斗头像框那套值，只用于 LeaderSkinLow（低画质时对战里的主战者静态图，2026-12-17）。"""
     f = leader['files']
     get = lambda k: pack.image(f[k]) if k in f else None  # noqa: E731
     n = asset_name
@@ -6162,13 +6163,16 @@ def image_for(asset_name, leader, pack, vs_adjust=None):
             base = get('base')
             face = None if is_chibi(leader, pack) else leader_face(leader, pack)
             if not face:
-                return portrait_crop(base, (w, h), head_ratio, top_pad, adjust=adjust)
+                return portrait_crop(base, (w, h), head_ratio, top_pad, adjust=adjust,
+                                     layout=kind if kind in ('vs', 'low') else 'vs')
             if kind == 'deck':
                 return deck_char(base, face, (w, h))
             return face_crop(base, face, (w, h), FACE_LAYOUT[kind], adjust=adjust)
         return fn
     if '/LeaderSkinLow/' in n:                         # 战斗低配模式的静态立绘（胸像）
-        return maker(by_face('low', 0.55))
+        # 低画质时对战里显示这张图而不是骨骼：跟着「位置调整」的战斗头像框那套值走（2026-12-17 用户：「游戏内实际情况
+        # 跟功能里面调整完的位置不一样」——以前只调了骨骼，低画质下调了等于没调）。没调过的输出逐像素和以前一样
+        return maker(by_face('low', 0.55, adjust=norm_adjust(class_adjust)))
     if '/LeaderSkinVs' in n:                           # 低画质对战开场（VsLow）、卡组详情的立绘图（近景）
         return maker(by_face('vs', 0.56, adjust=norm_adjust(vs_adjust)))
     if '/utx_pict_leader_' in n:                       # 职业/主战者选择的大立绘
