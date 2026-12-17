@@ -110,6 +110,96 @@ def apply_to_master(mm, want=None):
     return len(add)
 
 
+# ---------------------------------------------------------------- 兑换券专属入场特效（2026-12-17）
+# 兑换券换来的卡牌风格在 CardStyleResource[5] StyleEffectId 里带一个专属的落场特效编号（只有兑换券风格有，
+# 28 张卡；六法则没有）。出牌时游戏按 (卡ID, 卡主人装备的风格) 查这一行（View.bytes PutCardFromHandVfx /
+# SetCardToPlayOppoVfx / TransformVfx 的构造函数），编号不为 0 就加载 Battle/Effect/Prefab/cmn_card_set_{编号}_2，
+# 高画质再加 _3（SetCardToPlayAllyVfx.PlayStyleFrameEffect 等）。没装风格时查的是 CardStyleId.None 哨兵，
+# 和暗金框同一个办法：给选中的卡补（或在暗金框补过的）哨兵行填上这个编号，不用改游戏代码。
+# 哨兵行 FrameId 保持 0（不开暗金框时），战场/手牌卡框按 FrameId 0 走默认框，和查不到一样。
+
+def _starter_map(mm):
+    try:
+        return {r[0]: r[1] for r in mm.table('StarterCardIdMapper')}
+    except Exception:
+        return {}
+
+
+def setfx_cards(mm, exists=None):
+    """有兑换券专属入场特效的卡：{普通卡 ID: 特效编号}。exists(编号) 判断 cmn_card_set_{编号}_2 在不在资源索引里：
+    官方数据个别行填了不存在的编号（拉拉安瑟姆的欢迎卡 10804000），同一张卡取存在且出现最多的那个。"""
+    csr = mm.table('CardStyleResource')
+    cm = {r[0]: r for r in mm.table('CardMaster')}
+    tokens = _token_ids(mm)
+    starter = _starter_map(mm)
+    cnt = {}
+    for r in csr:
+        fx, cid = r[5], r[1]
+        if not fx or r[0] in SENTINELS:
+            continue
+        if is_main_card(cid) and cid not in tokens:
+            base = cm[cid][6] if cid in cm else cid
+        elif cid in starter and starter[cid] in cm:
+            base = cm[starter[cid]][6]
+        else:
+            continue
+        c = cnt.setdefault(base, {})
+        c[fx] = c.get(fx, 0) + 1
+    out = {}
+    for base, c in cnt.items():
+        ok = [f for f in c if exists is None or exists(f)]
+        if ok:
+            out[base] = max(ok, key=lambda f: (c[f], -f))
+    return out
+
+
+def apply_setfx(mm, want, exists=None):
+    """给 want（普通卡 ID）里有兑换券特效的卡补哨兵行的 StyleEffectId，返回改/加的行数。
+    要在 apply_to_master（暗金框）之后调用：暗金框补过的哨兵行直接填编号，没有的新加一行（FrameId 0）。
+    覆盖这张卡的普通/闪卡/欢迎卡（按 CardMaster[6]）和初始卡组副本（StarterCardIdMapper 指向它的卡），
+    不碰纹章/激奏和其它衍生物。"""
+    fxmap = setfx_cards(mm, exists)
+    want = {int(c) for c in want or []} & set(fxmap)
+    if not want:
+        return 0
+    rows = [list(r) for r in mm.table('CardStyleResource')]
+    cm = {r[0]: r for r in mm.table('CardMaster')}
+    tokens = _token_ids(mm)
+    starter = _starter_map(mm)
+    targets = {}
+    for cid, c in cm.items():
+        if is_main_card(cid) and cid not in tokens and c[6] in want:
+            targets[cid] = fxmap[c[6]]
+        elif cid in starter and starter[cid] in cm and cm[starter[cid]][6] in want:
+            targets[cid] = fxmap[cm[starter[cid]][6]]
+    # 只给官方风格里带特效的那些卡号补（欢迎卡等官方本来就在风格里），别的同名卡不动
+    styled = {r[1] for r in rows if r[5] and r[0] not in SENTINELS}
+    targets = {c: f for c, f in targets.items() if c in styled}
+    have = {(r[0], r[1]): r for r in rows}
+    n, add = 0, []
+    for cid in sorted(targets):
+        fx = targets[cid]
+        for sid in SENTINELS:
+            r = have.get((sid, cid))
+            if r is not None:
+                if r[5] != fx:
+                    r[5] = fx
+                    n += 1
+                continue
+            c = cm[cid]
+            tmpl = next(x for x in rows if x[1] == cid)
+            nr = list(tmpl)
+            nr[0], nr[2], nr[3], nr[4], nr[5] = sid, c[2], c[4], 0, fx
+            add.append(nr)
+            have[(sid, cid)] = nr
+    if not n and not add:
+        return 0
+    rows = add + rows
+    rows.sort(key=lambda r: r[0])
+    mm.set_table('CardStyleResource', rows, high=True)
+    return n + len(add)
+
+
 def sync_sentinels(mm):
     """哨兵行（StyleId 0/-1）的卡面资源跟上 CardMaster 最终的资源：卡牌风格替换只改 CardMaster[2]，
     暗金卡没装风格时游戏查到的是哨兵行，不跟上的话风格替换对暗金卡不生效。返回改了的行数。"""

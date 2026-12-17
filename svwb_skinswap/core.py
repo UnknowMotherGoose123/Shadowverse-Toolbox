@@ -851,6 +851,9 @@ def _dir_stat(root):
     return out
 
 
+_META_LOCAL_LOCK = threading.RLock()      # 手机版 local_path 的副本是固定文件名，见 _meta_local
+
+
 def _code_fp():
     """工具代码的指纹：版本号 + 热更新标识；直接跑源码时加上源码文件的大小和修改时间（开发时改了代码版本号不变）。"""
     import sys as _sys
@@ -1348,6 +1351,8 @@ class SkinSwapper:
         self.allow_grow = True                  # 放不进原文件时直接写入更大的文件（不降画质），见 fit_size；2026-12-06 用户实测游戏不核对大小
         self.frame_gold_cards = []              # 暗金卡框：要显示官方暗金框的普通卡 ID（逐张选），见 darkframe
         self._gold_rows = 0
+        self.card_setfx = []                    # 兑换券专属入场特效：要加上的普通卡 ID（逐张选），见 darkframe.apply_setfx
+        self._setfx_rows = 0
         self.foil_scenes = []                   # 普卡显示为闪卡的生效场景（'battle'|'deck'|'collection'）
         self.diag_battle = False                # 诊断：开局被踢回标题时把被吞掉的异常写进游戏日志（国服，hotfix._diag_bodies）
         self.title_screen = titlescreen.norm_cfg({})   # 登录界面设置（见 titlescreen）；自定义图片的本地路径见 title_image
@@ -1405,9 +1410,26 @@ class SkinSwapper:
             except Exception:
                 pass
 
+    def _fill_mirror(self, names):
+        """已有备份却没有「卸载保留」副本的（保留功能加上之前建的备份）补一份，免得卸载重装工具后原版丢了
+        （2026-12-18 手机体检包：43 个改过的文件只接回 39 份，主数据原版就在丢的里面）。"""
+        have = set(names or ())
+        n = 0
+        for h in list((self.state.get('files') or {})):
+            bp = self._backup_path(h)
+            if h in have or not os.path.exists(bp):
+                continue
+            with open(bp, 'rb') as fp:
+                self._mirror_put(h, fp.read())
+            n += 1
+        if n:
+            self.log(f'补存了 {n} 份原版备份的保留副本（卸载重装工具也不会丢）', 'debug')
+        return n
+
     def _adopt_mirror(self):
         """启动时：本地没有记录、但保留的备份还在的改动，接回来（本地补上备份和记录）。返回接回了几个文件。"""
         names = gamefs.FS.listdir(self.mirror_dir)
+        self._fill_mirror(names)
         if not names:
             return 0
         if not self.state.get('files') and MIRROR_STATE in names:
@@ -1427,23 +1449,35 @@ class SkinSwapper:
             mp, p, bp = f'{self.mirror_dir}/{h}', self._path(h), self._backup_path(h)
             if h in files and os.path.exists(bp):
                 continue
+            if by_h is None:
+                try:
+                    by_h = {r['h']: (name, r) for name, r in self._rows().items()}
+                except Exception:
+                    break
+            hit = by_h.get(h)
+            if not hit:
+                continue                              # 索引里已经没有这个资源（游戏更新换掉了），用不上
+            name, row = hit
             try:
                 cur = gamefs.FS.read(p) if gamefs.FS.getsize(p) >= 0 else None
             except OSError:
                 cur = None
-            if cur is None or content_name(cur) == h:
+            # 原版核对用 _verify：主数据、语音、视频不按内容命名，只能比校验值。以前一律比 content_name，
+            # 主数据的保留副本永远被当成「不完整」跳过（2026-12-18 手机体检包：43 个只接回 39 个，主数据原版没接回来）
+            if cur is None or self._verify(row, cur):
                 if h not in files:
                     self._mirror_drop(h)              # 游戏文件已经是原版（游戏重新下载过）或没了：保留的备份没用了
                 continue
-            orig = gamefs.FS.read(mp)
-            if content_name(orig) != h:
+            try:
+                orig = gamefs.FS.read(mp)
+            except OSError:
+                continue
+            if not self._verify(row, orig):
                 continue                              # 备份本身不完整，不能用
             with open(bp, 'wb') as fp:
                 fp.write(orig)
             if h not in files:
-                if by_h is None:
-                    by_h = {r['h']: name for name, r in self._rows().items()}
-                files[h] = {'name': by_h.get(h, h), 'new': sha1(cur)}
+                files[h] = {'name': name, 'new': sha1(cur)}
             n += 1
         if n:
             self._save_state()
@@ -2006,10 +2040,12 @@ class SkinSwapper:
                 return data
         p = self._path(h)
         game = None
+        ours = False
         if gamefs.FS.getsize(p) >= 0:
             game = gamefs.FS.read(p)
             if rec and sha1(game) == rec.get('new'):
                 game = None                            # 游戏里是本工具写的版本
+                ours = True
             else:
                 if len(game) == row['l']:
                     return xor_file(game, row['e'])
@@ -2017,8 +2053,10 @@ class SkinSwapper:
                 if data is not None:
                     self._foreign_note(row)
                     return data
-        if game is None and braw is None:
+        if game is None and braw is None and not ours:
             return None                                # 没下载过、也没有备份：和以前一样当作缺失
+        # 游戏里是本工具写的、备份却丢了（2026-12-18 手机体检包：卸载重装工具后早期建的备份没有保留副本，主数据原版没了，
+        # 以前这里返回 None，皮肤列表、主页插画全都加载不出来）：和文件坏了一样，去缓存/自带主数据/官方服务器取原版
         raw = self._fetch_original(row)
         return xor_file(raw, row['e']) if raw is not None else None
 
@@ -2034,12 +2072,20 @@ class SkinSwapper:
             return data
         h, need = row['h'], row['l']
         p, bp = self._path(h), self._backup_path(h)
+        gsz = gamefs.FS.getsize(p)
         if h in self.state.get('files', {}) and os.path.exists(bp) and os.path.getsize(bp) != need:
             why = f'主数据的备份已损坏（备份 {os.path.getsize(bp)} 字节，应为 {need} 字节），游戏里那份是本工具改过的'
-        elif gamefs.FS.getsize(p) < 0:
+        elif h in self.state.get('files', {}) and not os.path.exists(bp):
+            why = ('游戏里的主数据是本工具改过的，原版备份却不在了（多半是卸载重装过工具），'
+                   '从官方资源服务器取原版也没成功')
+            tips = '请连上网络后重新打开本工具（先别点「一键替换」或「全部还原」）。'
+        elif gsz < 0:
             why = f'游戏主数据文件还没下载（{p}）'
+        elif gsz == need:
+            why = (f'游戏主数据的内容校验没通过（文件大小和索引记录一样，都是 {need} 字节，内容却对不上），'
+                   '可能被别的工具改过或文件损坏，从官方资源服务器取原版也没成功')
         else:
-            why = (f'游戏主数据文件和资源索引对不上（文件 {gamefs.FS.getsize(p)} 字节，索引记录 {need} 字节），'
+            why = (f'游戏主数据文件和资源索引对不上（文件 {gsz} 字节，索引记录 {need} 字节），'
                    '通常是游戏刚更新、新数据还没下载完')
         try:
             if self.meta_status().get('broken'):
@@ -2503,7 +2549,10 @@ class SkinSwapper:
     def _meta_local(self):
         """当前 meta 的本地可读路径（电脑版就是游戏里那份；手机版是拷到本地的副本；
         国际服的 meta 是加密的，换成解密后的普通 SQLite 副本——只读，游戏里的 meta 不动）。"""
-        p = gamefs.FS.local_path(self.meta, self.cache_dir)
+        with _META_LOCAL_LOCK:
+            # 2026-12-18 手机体检包：读皮肤列表、启动检查、索引状态检查在不同线程同时把 meta 拷到同一个临时文件名，
+            # 先拷完的把 game_meta.local.tmp 改名拿走，后面的报 No such file，皮肤列表加载不出来
+            p = gamefs.FS.local_path(self.meta, self.cache_dir)
         try:
             return intl.plain_meta(p, self.state_dir, self.cache_dir, src=self.meta)
         except intl.IntlError as ex:
@@ -2517,7 +2566,7 @@ class SkinSwapper:
                 return False
             os.makedirs(self.backup_dir, exist_ok=True)
             dst = os.path.join(self.backup_dir, 'meta.good')
-            tmp = dst + '.tmp'
+            tmp = dst + f'.{threading.get_ident()}.tmp'
             gamefs.FS.copy_out(self.meta, tmp)
             os.replace(tmp, dst)
             return True
@@ -2624,10 +2673,13 @@ class SkinSwapper:
                 cur = gamefs.FS.read(p) if gamefs.FS.getsize(p) >= 0 else None
             except OSError:
                 cur = None
-            if cur is not None and sha1(cur) == rec['new'] and os.path.exists(bp):
+            if (cur is not None and sha1(cur) == rec['new']
+                    and (os.path.exists(bp) or self._recover_backup(h, rec))):   # 备份丢了先从官方取回原版
                 self._restore_file(h, rec, p, bp)
                 reverted += 1
             else:
+                if cur is not None and sha1(cur) == rec['new']:
+                    self.log(f'{rec.get("name") or h} 的原版备份丢了，也没能从官方取回，这个文件没还原', 'warn')
                 skipped += 1
             if os.path.exists(bp):
                 os.remove(bp)
@@ -2850,6 +2902,7 @@ class SkinSwapper:
         """主数据、游戏代码补丁（所有组共用，每次按全部设置重算）的签名：全部组 + 不分组的全局设置。"""
         return _sig_of([sorted(sigs.items()), sorted((str(k), str(v)) for k, v in (self.names or {}).items()),
                         sorted(int(c) for c in self.frame_gold_cards), bool(self.frame_gold), bool(self.diag_battle),
+                        sorted(int(c) for c in self.card_setfx),
                         sorted(map(str, self.swap_evo1)), sorted(map(str, self.classic_evo1)),
                         self.title_sig()])
 
@@ -3151,6 +3204,15 @@ class SkinSwapper:
         for h, rec in list(files.items()):
             p, bp = self._path(h), self._backup_path(h)
             ok = False
+            if not os.path.exists(bp):
+                try:
+                    if gamefs.FS.getsize(p) >= 0 and sha1(gamefs.FS.read(p)) == rec.get('new'):
+                        if not self._recover_backup(h, rec):
+                            # 取不回原版：不能删记录（删了下次会把改过的文件当原版存成备份），这次替换先停下
+                            raise RuntimeError(f'{rec.get("name") or h} 是本工具改过的，原版备份丢了（多半是卸载重装过工具），'
+                                               '从官方资源服务器也没取回原版。请连上网络后再替换。')
+                except OSError:
+                    pass
             if os.path.exists(bp):
                 try:
                     st = rec.get('stat')
@@ -3207,6 +3269,30 @@ class SkinSwapper:
             except Exception:
                 pass
         return sorted(ps)
+
+    def _recover_backup(self, h, rec):
+        """游戏里还是本工具写的那份、备份却丢了：从官方取回原版补成备份（也补「卸载保留」的副本）。成功返回 True。
+        2026-12-18 手机体检包：卸载重装工具后，早期建的备份没有保留副本，主数据等 4 个文件的原版丢了。以前整体替换前的
+        整理和「全部还原」都直接删掉记录：游戏里留着改过的文件，下次替换还会把它当原版存成备份，原版就再也找不回。"""
+        try:
+            row = self._row_by_h(h, rec.get('name'))
+            if row is None:
+                return False
+            raw = self._fetch_original(row)
+            if raw is None or not self._verify(row, raw):
+                return False
+            bp = self._backup_path(h)
+            os.makedirs(os.path.dirname(bp), exist_ok=True)
+            tmp = bp + f'.{threading.get_ident()}.tmp'
+            with open(tmp, 'wb') as fp:
+                fp.write(raw)
+            os.replace(tmp, bp)
+            self._mirror_put(h, raw)
+            self.log(f'{rec.get("name") or h} 的原版备份丢了，已从官方资源服务器取回')
+            return True
+        except Exception as ex:
+            self.log(f'取回 {rec.get("name") or h} 的原版失败：{ex}', 'debug')
+            return False
 
     def _restore_file(self, h, rec, p, bp):
         """把本工具改过的文件还原成替换前的样子（备份原样拷回；替换前是别的 Mod 改过的，就回到 Mod 版）。"""
@@ -3760,6 +3846,8 @@ class SkinSwapper:
                                            if isinstance(it, dict) for x in (it.get('vsown') or [])}),
                           'frame_gold': bool(self.frame_gold),
                           'frame_gold_cards': sorted(int(c) for c in self.frame_gold_cards),
+                          'card_setfx': self.setfx_effective() if MASTER_NAME in
+                          {v['name'] for v in written.values()} else [],
                           'names': {str(k): str(v) for k, v in (self.names or {}).items()},
                           'avatar': [list(x) for x in (self.avatar or [])]
                           if MASTER_NAME in {v['name'] for v in written.values()}
@@ -5616,6 +5704,10 @@ class SkinSwapper:
         n_gold = darkframe.apply_to_master(mm, self.frame_gold_cards) if self.frame_gold and can_gold else 0
         if self.frame_gold and not can_gold:
             self.log('暗金卡框：手机版国际服暂不支持（改不了安装包里的游戏代码），这次没有生效')
+        # 兑换券专属入场特效：和暗金框一样补「没装风格」的哨兵行，只填 StyleEffectId，不改游戏代码（全平台）
+        n_fx = darkframe.apply_setfx(mm, self.card_setfx, self._setfx_ok(rows_idx)) if self.card_setfx else 0
+        if n_fx:
+            self.log(f'兑换券专属入场特效：{len(self.setfx_effective())} 张卡')
         # 乐园小人：把装扮部件的模型名换成另一个已有模型（骨架/动作共用 p1，换名即可）
         n_av = 0
         if self.avatar:
@@ -5643,6 +5735,7 @@ class SkinSwapper:
                     n_av += hit
         self._avatar_rows = n_av
         self._gold_rows = n_gold
+        self._setfx_rows = n_fx
 
         # LeaderSkinMaster：[0]=ID [6]=SkinType [9]=BaseSkinId（进化特效/音效/战斗边框/进化点框按它加载）
         lsm = mm.table('LeaderSkinMaster')
@@ -5721,17 +5814,17 @@ class SkinSwapper:
         n_face = self._rewrite_card_faces(mm)
         n_style = self._rewrite_card_styles(mm)     # 先换风格，同一张卡也选了动态异画时以异画为准
         n_card = self._rewrite_cards(mm)
-        if n_gold:
-            n_style += darkframe.sync_sentinels(mm)   # 暗金框补的哨兵行跟上风格替换后的卡面资源
+        if n_gold or n_fx:
+            n_style += darkframe.sync_sentinels(mm)   # 暗金框/入场特效补的哨兵行跟上风格替换后的卡面资源
         n_hv = self._rewrite_home_voice(mm, swaps)
         n_sw, self._stage_swap_skipped = stagemod.apply_swaps(mm, self.stage_swaps, self.scenes_downloaded(rows_idx))
         n_hv += n_sw
         self._stage_swap_rows = n_sw
         # 2026-12-05：只换了乐园小人（没有别的替换）时 n_av 没算进来，主数据不会写回，乐园小人替换不生效
         if not n and not n_evo and not n_tf and not n_card and not n_style and not n_face and not n_hv and not n_gold \
-                and not n_av:
+                and not n_av and not n_fx:
             return mdata, 0, 0
-        return mm.build(), n, n_evo + n_tf + n_card + n_style + n_face + n_hv + n_gold + n_av
+        return mm.build(), n, n_evo + n_tf + n_card + n_style + n_face + n_hv + n_gold + n_av + n_fx
 
     # ------------------------------------------------------------ 主页插画语音
     # 游戏按“装备的插画 ID”加载语音包 dx_home_{ID}，台词名则来自插画 Spine 里的事件。
@@ -5799,6 +5892,47 @@ class SkinSwapper:
         for n in list(need):
             need |= {d for d in deps.get(n, ()) if d in rows}
         return all(self._file_ok(rows[n]) for n in need)
+
+    def _setfx_ok(self, rows=None):
+        """特效编号 → cmn_card_set_{编号}_2 在资源索引里且已下载（没下载的不补，免得出牌时去找不存在的资源）。"""
+        rows = rows or self._rows()
+
+        def ok(fx):
+            r = rows.get(f'Battle/Effect/Prefab/cmn_card_set_{fx}_2')
+            return bool(r) and self._file_ok(r)
+        return ok
+
+    def setfx_effective(self):
+        """实际会生效的兑换券入场特效名单（选了、且这张卡有特效）。没载入主数据时原样返回。"""
+        want = sorted({int(c) for c in self.card_setfx or []})
+        if not want:
+            return []
+        try:
+            rows = self._rows()
+            mm = self._master(rows)
+            have = darkframe.setfx_cards(mm, self._setfx_ok(rows)) if mm else None
+        except Exception:
+            have = None
+        return [c for c in want if have is None or c in have]
+
+    def setfx_list(self):
+        """兑换券专属入场特效可选的卡：[{id, name, fx, tex, downloaded}]，按卡号排。"""
+        rows = self._rows()
+        mm = self._master(rows)
+        if not mm:
+            return []
+        lab, _ = self._labels(rows)
+        cm = {r[0]: r for r in mm.table('CardMaster')}
+        crm = {r[0]: r for r in mm.table('CardResourceMaster')}
+        ok = self._setfx_ok(rows)
+        out = []
+        for cid, fx in sorted(darkframe.setfx_cards(mm, lambda f: f'Battle/Effect/Prefab/cmn_card_set_{f}_2' in rows).items()):
+            c = cm.get(cid)
+            res = crm.get(c[2]) if c else None
+            out.append({'id': cid, 'name': lab.get(f'CN_{cid}') or str(cid), 'fx': fx,
+                        'tex': (res[2] if res and res[2] else (c[2] if c else None)),
+                        'downloaded': ok(fx)})
+        return out
 
     def card_art_list(self):
         """可以换成动态异画的卡：[{id: 普通卡 ID, hp: 高级异画卡 ID, name, downloaded, tex}]。
@@ -7287,6 +7421,8 @@ class SkinSwapper:
                 or sorted(int(c) for c in self.frame_gold_cards)
                 != sorted(int(c) for c in self.state.get('frame_gold_cards') or [])):
             yield '暗金卡框设置有变化'
+        if self.setfx_effective() != sorted(map(int, self.state.get('card_setfx') or [])):
+            yield '兑换券专属入场特效设置有变化'
         foil_sc = norm_foil_scenes(self.foil_scenes)
         if foil_sc != norm_foil_scenes(self.state.get('foil_scenes')):
             yield '普卡显示为闪卡设置有变化'

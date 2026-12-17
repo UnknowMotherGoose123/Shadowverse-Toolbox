@@ -555,7 +555,7 @@ def _link_tree(src, dst):
 
 
 STATE_KEYS = ('applied', 'card_art', 'card_style', 'xstyles', 'card_style_keepvoice', 'card_quiet', 'card_faces',
-              'foil_scenes', 'classic_evo1', 'classic_zevo', 'vsown', 'frame_gold', 'frame_gold_cards', 'names',
+              'foil_scenes', 'classic_evo1', 'classic_zevo', 'vsown', 'frame_gold', 'frame_gold_cards', 'card_setfx', 'names',
               'avatar', 'park', 'classic', 'classic_noframe', 'classic_adjust', 'classic_vsimg_adj', 'custom_cards',
               'stages', 'stage_swaps', 'classic_algo', 'classic_ident', 'hotfix', 'grow', 'logic')
 

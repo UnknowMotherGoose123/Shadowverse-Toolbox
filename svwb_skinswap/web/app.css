@@ -624,6 +624,9 @@ img { user-select: none; -webkit-user-drag: none; }
 .card-list > .plan-empty, .card-list > .detected-loading { grid-column: 1 / -1; }
 .art-hint { display: flex; align-items: baseline; gap: 6px; margin-bottom: 10px; font-size: 12px; line-height: 1.5; color: var(--text3); }
 .art-dyn { flex: none; padding: 0 6px; border-radius: 5px; font-size: 11px; font-style: normal; font-weight: 700; color: #2a1a00; background: linear-gradient(180deg, var(--gold-hi), var(--gold)); }
+/* 兑换券专属入场特效那一段的小标题，占满一行（2026-12-17） */
+.art-sec { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 3px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line2); font-size: 12px; line-height: 1.5; color: var(--text3); }
+.art-sec b { font-size: 13.5px; color: var(--text); }
 .art-tile { position: relative; display: flex; flex-direction: column; gap: 5px; padding: 5px 5px 6px; border-radius: 10px; border: 2px solid transparent; background: rgba(var(--fg-rgb), .04); cursor: pointer; min-width: 0; }
 .art-tile:hover { border-color: var(--line3); }
 .art-tile.on { border-color: var(--gold-text2); background: rgba(233, 185, 73, .1); }
@@ -646,6 +649,11 @@ img { user-select: none; -webkit-user-drag: none; }
 /* 入场立绘按钮在名字下面：没选中时只隐藏不拿掉，勾选/取消时格子高度不跳 */
 .art-tile .quiet-btn { display: block; width: 100%; margin-top: auto; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; visibility: hidden; }
 .art-tile.on .quiet-btn { visibility: visible; }
+/* 兑换券入场特效的开关常驻显示（不像「入场立绘」那样只在勾选后出现），开/关一眼看得出 */
+.art-tile .fx-btn { visibility: visible; }
+.art-tile .fx-btn:disabled { opacity: .5; cursor: not-allowed; }
+.style-card .setfx-btn { display: inline-block; margin-left: 4px; }
+.style-card .setfx-btn:disabled { opacity: .5; cursor: not-allowed; }
 .dialog-styles { width: min(900px, 100%); }
 .style-only { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text2); white-space: nowrap; cursor: pointer; }
 .style-only input { accent-color: var(--gold-text2); }

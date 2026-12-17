@@ -682,6 +682,7 @@ class Backend:
         add(len(self._card_art_applied()), '卡面异画 {n} 张')
         add(len(self._card_style_applied()), '卡牌风格 {n} 张')
         add(len(self._frame_gold_applied()), '暗金卡框 {n} 张')
+        add(len(self._card_setfx_applied()), '兑换券入场特效 {n} 张')
         add(len(self._card_faces_applied()), '卡面互换 {n} 张')
         add(len(self._custom_cards_applied()), '自定义卡面 {n} 张')
         add(len(self._names_applied()), '卡牌改名 {n} 张')
@@ -1230,6 +1231,7 @@ class Backend:
                           or sorted(self._card_art()) != sorted(self._card_art_applied())
                           or self._card_style() != self._card_style_applied()
                           or self._frame_gold() != self._frame_gold_applied()
+                          or self._card_setfx_eff() != self._card_setfx_applied()
                           or self._foil_scenes() != self._foil_scenes_applied()
                           or self._names() != self._names_applied()
                           or self._avatar() != self._avatar_applied()
@@ -1255,6 +1257,9 @@ class Backend:
                 'cardArtApplied': self._card_art_applied(),
                 'cardQuiet': [int(c) for c in self.cfg.get('card_quiet') or []],
                 'cardQuietApplied': self._card_quiet_applied(),
+                'cardSetfx': self._card_setfx(),
+                'cardSetfxEff': self._card_setfx_eff(),
+                'cardSetfxApplied': self._card_setfx_applied(),
                 'cardStyle': {str(k): v for k, v in self._card_style().items()},
                 'cardStyleApplied': {str(k): v for k, v in self._card_style_applied().items()},
                 'xstylePack': self.xstyle_pack_state(),
@@ -1646,6 +1651,7 @@ class Backend:
         sw.card_style_keepvoice = [int(c) for c in self.cfg.get('card_style_keepvoice') or []]
         sw.card_style_voice = self.cfg.get('card_style_voice', True) is not False
         sw.frame_gold_cards = self._frame_gold()
+        sw.card_setfx = self._card_setfx()
         sw.set_allow_grow(True)        # 2026-12-06 用户实测游戏不核对文件大小：放不下时一律直接写入更大的文件，不再提供开关
         sw.foil_scenes = norm_foil_scenes(self.cfg.get('foil_scenes'))
         sw.diag_battle = bool(self.cfg.get('diag_battle', False))
@@ -1885,10 +1891,10 @@ class Backend:
     # ------------------------------------------------------------ 配置方案（保存/载入替换方案和设置）
     PROFILE_KEYS = ('swaps', 'home_swaps', 'sleeves', 'card_art', 'card_quiet', 'card_style', 'card_style_keepvoice',
                     'card_style_voice', 'card_faces', 'classic', 'fps120', 'auto_rescan', 'ui',
-                    'frame_gold_cards', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_evo1', 'swap_evo1',
+                    'frame_gold_cards', 'card_setfx', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_evo1', 'swap_evo1',
                     'classic_adjust', 'stage_swaps', 'avatar', 'custom_cards', 'stages', 'mods')
     # 2026-12-14 才加进配置的几项：以前存的配置里没有，载入旧配置时这几项保持现状（不清空），比较「当前是不是这份」时也跳过
-    PROFILE_LATE_KEYS = ('avatar', 'custom_cards', 'stages', 'mods')
+    PROFILE_LATE_KEYS = ('avatar', 'custom_cards', 'stages', 'mods', 'card_setfx')
 
     def _profiles_path(self):
         return os.path.join(self.data_dir, 'profiles.json')
@@ -2282,9 +2288,21 @@ class Backend:
         if not self.sw or self.demo:
             return {'cards': []}
         try:
-            return {'cards': self.sw.card_art_list()}
+            return {'cards': self.sw.card_art_list(), 'setfx': self.sw.setfx_list()}
         except Exception as ex:
             raise ApiError(f'读取卡牌数据失败：{ex}')
+
+    def set_card_setfx(self, ids):
+        """兑换券专属入场特效：要加上的普通卡 ID（卡面异画页里逐张选）。"""
+        if not isinstance(ids, list):
+            raise ApiError('ids 必须是列表')
+        ids = sorted({int(x) for x in ids if str(x).isdigit()})
+        with self.lock:
+            self.cfg['card_setfx'] = ids
+            self._save_cfg()
+            if self.sw:
+                self.sw.card_setfx = ids
+        return self.state()
 
     def set_card_art(self, ids, quiet=None):
         """ids：显示成动态异画的卡；quiet：其中关掉入场立绘演出的卡（不传就保持原设置）。"""
@@ -2389,6 +2407,22 @@ class Backend:
 
     def _card_quiet_applied(self):
         return sorted(int(c) for c in (self.sw.state.get('card_quiet') or [])) if self.sw and not self.demo else []
+
+    def _card_setfx(self):
+        """选了专属入场特效的兑换券卡（普通卡 ID）。"""
+        return sorted({int(c) for c in self.cfg.get('card_setfx') or [] if str(c).isdigit()})
+
+    def _card_setfx_eff(self):
+        """其中实际会生效的（有特效、资源已下载）：和替换记录比较用这个，免得没下载的卡一直提示要重新替换。"""
+        if not self.sw or self.demo:
+            return self._card_setfx()
+        try:
+            return self.sw.setfx_effective()
+        except Exception:
+            return self._card_setfx()
+
+    def _card_setfx_applied(self):
+        return sorted(int(c) for c in (self.sw.state.get('card_setfx') or [])) if self.sw and not self.demo else []
 
     def _frame_gold(self):
         """要显示暗金框的普通卡 ID（卡牌风格列表里逐张选）。"""
@@ -3183,7 +3217,7 @@ class Backend:
 
     def _has_cards(self):
         return bool(self.cfg.get('card_art') or self.cfg.get('card_style') or self.cfg.get('card_faces')
-                    or self.cfg.get('frame_gold_cards') or self.cfg.get('foil_scenes')
+                    or self.cfg.get('frame_gold_cards') or self.cfg.get('card_setfx') or self.cfg.get('foil_scenes')
                     or self.cfg.get('names') or self.cfg.get('custom_cards') or self.cfg.get('stage_swaps'))
 
     # ------------------------------------------------------------ 一代（怀旧服）主战者
@@ -4351,11 +4385,11 @@ class Backend:
         keep_now = self.sw.keepvoice_effective() if self.sw else []
         keep_done = sorted(map(int, self.sw.state.get('card_style_keepvoice') or [])) if self.sw else []
         cw = (sorted(self._card_art()), self._card_style(), sorted(self._card_quiet()), self._card_faces(),
-              keep_now, self._foil_scenes())
+              keep_now, self._foil_scenes(), self._card_setfx_eff())
         ch = (sorted(self._card_art_applied()), self._card_style_applied(), sorted(self._card_quiet_applied()),
-              self._card_faces_applied(), keep_done, self._foil_scenes_applied())
-        n_w = len(cw[0]) + len(cw[1]) + len(cw[3]) + len(cw[5])
-        n_h = len(ch[0]) + len(ch[1]) + len(ch[3]) + len(ch[5])
+              self._card_faces_applied(), keep_done, self._foil_scenes_applied(), self._card_setfx_applied())
+        n_w = len(cw[0]) + len(cw[1]) + len(cw[3]) + len(cw[5]) + len(cw[6])
+        n_h = len(ch[0]) + len(ch[1]) + len(ch[3]) + len(ch[5]) + len(ch[6])
         if n_w or n_h:
             def desc(x):
                 parts = [f'异画 {len(x[0])} 张'] if x[0] else []
@@ -4363,6 +4397,7 @@ class Backend:
                 parts += [f'卡面互换 {len(x[3])} 张'] if x[3] else []
                 if x[5]:
                     parts.append('普卡闪卡（' + '/'.join(FOIL_SCENE_LABELS.get(s, s) for s in x[5]) + '）')
+                parts += [f'兑换券入场特效 {len(x[6])} 张'] if x[6] else []
                 return '卡面：' + ('、'.join(parts) or '全部取消')
             st = 'done' if cw == ch else 'new' if not n_h else 'changed' if n_w else 'remove'
             out.append({'key': 'cards', 'kind': 'cards', 'status': st, 'label': desc(cw),
@@ -4436,6 +4471,7 @@ class Backend:
                                           for a, b, parts in swap_list(swaps)] + ([f'卡面异画 {len(art)} 张'] if art else [])
                                          + ([f'卡牌风格 {len(sty)} 张'] if sty else [])
                                          + ([f'暗金卡框 {len(self._frame_gold())} 张'] if self._frame_gold() else [])
+                                         + ([f'兑换券入场特效 {len(self._card_setfx())} 张'] if self._card_setfx() else [])
                                          + ([f'普卡闪卡（{"/".join(FOIL_SCENE_LABELS.get(s, s) for s in self._foil_scenes())}）']
                                             if self._foil_scenes() else [])
                                          + ([f'卡牌改名 {len(self._names())} 张'] if self._names() else [])
@@ -4482,6 +4518,7 @@ class Backend:
                 self.cfg['card_style_keepvoice'] = []
                 self.cfg['card_faces'] = []
                 self.cfg['frame_gold_cards'] = []
+                self.cfg['card_setfx'] = []
                 self.cfg['foil_scenes'] = []
                 self.cfg['names'] = {}
                 self.cfg['custom_cards'] = {}
@@ -4491,6 +4528,7 @@ class Backend:
                 if self.sw:
                     self.sw.card_art = []
                     self.sw.frame_gold_cards = []
+                    self.sw.card_setfx = []
                     self.sw.foil_scenes = []
                     self.sw.names = {}
                     self.sw.card_style = {}
@@ -5992,6 +6030,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.set_avatar(body.get('list')))
             if path == '/api/card_art':
                 return self._json(b.set_card_art(body.get('ids'), body.get('quiet')))
+            if path == '/api/card_setfx':
+                return self._json(b.set_card_setfx(body.get('ids')))
             if path == '/api/foil_scenes':
                 return self._json(b.set_foil_scenes(body.get('scenes')))
             if path == '/api/apply':

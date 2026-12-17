@@ -802,7 +802,8 @@ function rpFeatures(st) {
     arr.push({ tab, icon, title: cnt ? title : title.replace(/\s*\d+.*$/, '') + ' · 已全部取消', ok: !wait, cnt });
   };
   const sl = st.sleeves || [];
-  push(card, 'art', 'i-cardplus', `卡面异画 ${n(st.cardArt)} 张${n(st.foilScenes) ? ` · 普卡闪卡（${foilFmt(st.foilScenes)}）` : ''}`, n(st.cardArt) + n(st.foilScenes), '#dotArt');
+  push(card, 'art', 'i-cardplus', `卡面异画 ${n(st.cardArt)} 张${n(st.foilScenes) ? ` · 普卡闪卡（${foilFmt(st.foilScenes)}）` : ''}${n(st.cardSetfx) ? ` · 入场特效 ${n(st.cardSetfx)} 张` : ''}`,
+    n(st.cardArt) + n(st.foilScenes) + n(st.cardSetfx), '#dotArt');
   push(card, 'face', 'i-swap', `卡面互换 ${n(st.cardFaces)} 张`, n(st.cardFaces), '#dotFace');
   push(card, 'customcard', 'i-image', `自定义卡面 ${n(st.customCards)} 张`, n(st.customCards), '#dotCustomCard');
   const nSty = n(st.cardStyle), nGold = n(st.frameGoldCards);
@@ -1240,11 +1241,11 @@ function planCounts(st) {
   const n = (x) => (Array.isArray(x) ? x.length : Object.keys(x || {}).length);
   const plan = st.plan.length + n(st.cardArt) + n(st.cardStyle) + n(st.homeSwaps) + n(st.sleeves) + (n(st.foilScenes) ? 1 : 0)
     + n(st.cardFaces) + n(st.customCards) + n(st.modPlan) + classicPlan(st).length
-    + n(st.stages) + n(st.stageSwaps) + n(st.avatar) + n(st.names) + n(st.frameGoldCards)
+    + n(st.stages) + n(st.stageSwaps) + n(st.avatar) + n(st.names) + n(st.frameGoldCards) + n(st.cardSetfx)
     + (st.titleScreen && st.titleScreen.ok && st.titleScreen.mode === 'custom' ? 1 : 0);
   const applied = st.applied.length + n(st.cardArtApplied) + n(st.cardStyleApplied) + n(st.homeApplied) + n(st.sleevesApplied)
     + (n(st.foilScenesApplied) ? 1 : 0) + n(st.cardFacesApplied) + n(st.customCardsApplied) + n(st.modApplied) + classicApplied(st).length
-    + n(st.stagesApplied) + n(st.stageSwapsApplied) + n(st.avatarApplied) + n(st.namesApplied) + n(st.frameGoldApplied)
+    + n(st.stagesApplied) + n(st.stageSwapsApplied) + n(st.avatarApplied) + n(st.namesApplied) + n(st.frameGoldApplied) + n(st.cardSetfxApplied)
     + (st.titleScreen && (st.titleScreen.applied || st.titleScreen.appliedCustom) ? 1 : 0);
   return { plan, applied };
 }
@@ -1793,15 +1794,19 @@ function renderCardArt(st) {
   const fSame = JSON.stringify(fSel) === JSON.stringify(fDone);
   const sum = $('#cardArtSum');
   const qSame = JSON.stringify((st.cardQuiet || []).filter((x) => sel.includes(x)).sort()) === JSON.stringify([...(st.cardQuietApplied || [])].sort());
-  const artSame = JSON.stringify(sel) === JSON.stringify(done) && qSame;
+  // 兑换券专属入场特效（2026-12-17）：和生效记录比较用「实际会生效的」名单（没下载特效的卡不算）
+  const xSel = [...(st.cardSetfx || [])], xEff = [...(st.cardSetfxEff || [])].sort(), xDone = [...(st.cardSetfxApplied || [])].sort();
+  const xSame = JSON.stringify(xEff) === JSON.stringify(xDone);
+  const artSame = JSON.stringify(sel) === JSON.stringify(done) && qSame && xSame;
   const fTxt = fSel.length ? `普卡闪卡(${foilFmt(fSel)})` : '';
-  if (!sel.length && !done.length && !fSel.length && !fDone.length) sum.textContent = '把普通卡显示成带动画的高级异画或官方闪卡';
+  const xTxt = xSel.length ? `兑换券入场特效 ${xSel.length} 张` : '';
+  if (!sel.length && !done.length && !fSel.length && !fDone.length && !xSel.length && !xDone.length) sum.textContent = '把普通卡显示成带动画的高级异画或官方闪卡';
   else if (artSame && fSame) {
-    const segs = (sel.length ? [`${sel.length} 张异画`] : []).concat(fTxt ? [fTxt] : []);
+    const segs = (sel.length ? [`${sel.length} 张异画`] : []).concat(fTxt ? [fTxt] : []).concat(xTxt ? [xTxt] : []);
     sum.innerHTML = `<span class="on">${segs.join(' + ')} 已生效</span>`;
-  } else if (!sel.length && !fSel.length) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原卡面';
+  } else if (!sel.length && !fSel.length && !xSel.length) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原卡面';
   else {
-    const segs = (sel.length ? [`已选 ${sel.length} 张异画`] : []).concat(fTxt ? [fTxt] : []);
+    const segs = (sel.length ? [`已选 ${sel.length} 张异画`] : []).concat(fTxt ? [fTxt] : []).concat(xTxt ? [xTxt] : []);
     sum.innerHTML = `<span class="on">${segs.join(' + ')}</span> · 点「一键替换」生效`;
   }
   $('#btnCardArt').disabled = !st.game.ok || !!st.task;
@@ -1811,9 +1816,10 @@ function renderCardArt(st) {
 async function openCards() {
   S.cardSel = new Set((S.state && S.state.cardArt) || []);
   S.cardQuiet = new Set((S.state && S.state.cardQuiet) || []);
+  S.setfxSel = new Set((S.state && S.state.cardSetfx) || []);
   $('#cardSearch').value = '';
   if (!S.cards) {
-    try { S.cards = (await api('/api/cards')).cards; } catch (e) { fail(e); return; }
+    try { const r = await api('/api/cards'); S.cards = r.cards; S.setfx = r.setfx || []; } catch (e) { fail(e); return; }
   }
   renderCards();
   softFocus($('#cardSearch'));
@@ -1826,6 +1832,8 @@ function renderCards() {
   const q = $('#cardSearch').value.trim();
   const all = S.cards || [];
   const list = all.filter((c) => !q || c.name.includes(q) || String(c.id).includes(q));
+  // 兑换券专属入场特效（2026-12-17 用户：「给这些卡加上专属入场特效，也作为一个可选项，在异画替换里面」）
+  const fx = (S.setfx || []).filter((c) => !q || c.name.includes(q) || String(c.id).includes(q));
   // 2026-12-11：原来一行一张、缩略图是卡组列表的横条图（很窄，认不出是哪张卡），改成和卡面互换页一样的网格：
   // 竖版卡面小图（同一个 /img/cardtex 接口），名字在下面，选中的描金边 + 右上角打勾；「入场立绘」按钮放在名字下面，
   // 没选中时只隐藏不拿掉（visibility），勾选/取消时格子高度不跳。整个格子是 label，点哪里都能勾选。
@@ -1840,8 +1848,28 @@ function renderCards() {
       <span class="art-nm">${esc(c.name)}</span>
       <button type="button" class="quiet-btn${quiet ? ' off' : ''}" data-quiet="${c.id}" title="${esc(QUIET_TIP)}">入场立绘：${quiet ? '关' : '开'}</button>
     </label>`;
-  }).join('') : '<div class="plan-empty">没有找到这张卡</div>';
-  $('#cardCount').textContent = `已选 ${S.cardSel.size} / ${all.length}`;
+  }).join('') : (fx.length ? '' : '<div class="plan-empty">没有找到这张卡</div>');
+  if (fx.length) {
+    $('#cardList').insertAdjacentHTML('beforeend', `<div class="art-sec"><b>兑换券异画 · 专属入场特效</b>`
+      + `<span>${esc(SETFX_TIP)}</span></div>` + fx.map((c) => {
+      const on = S.setfxSel.has(c.id);
+      const tip = c.downloaded ? `${c.name}（#${c.id}）：打出时放兑换券卡牌风格专属的落场特效` : '这张卡的入场特效资源还没下载：等游戏下载完整资源（或在对战里见过一次）后再来勾选';
+      return `<label class="art-tile${on ? ' on' : ''}${c.downloaded ? '' : ' off'}" title="${esc(tip)}">
+        <input type="checkbox" data-fx="${c.id}"${on ? ' checked' : ''}${c.downloaded ? '' : ' disabled'}>
+        <span class="art-img">${c.tex ? `<img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ''}<i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}</span>
+        <span class="art-nm">${esc(c.name)}</span>
+        <button type="button" class="quiet-btn fx-btn${on ? '' : ' off'}" data-fxbtn="${c.id}"${c.downloaded ? '' : ' disabled'} title="${esc(SETFX_TIP)}">入场特效：${on ? '开' : '关'}</button>
+      </label>`;
+    }).join(''));
+  }
+  $('#cardCount').textContent = `已选 ${S.cardSel.size} / ${all.length}` + ((S.setfx || []).length ? ` · 入场特效 ${S.setfxSel.size} / ${S.setfx.length}` : '');
+}
+
+const SETFX_TIP = '用兑换券换来的卡牌风格，打出时有一段专属的落场特效（雷电、火焰等）。打开后不用装备风格也会播放，卡面不变（想换风格卡面到「卡牌风格」里选）。'
+  + '只改你电脑上的显示，对手看不到；对手打出这几张卡时你这边也会看到特效。低画质时只放前半段。';
+
+async function saveSetfx() {
+  try { onState(await api('/api/card_setfx', { ids: [...S.setfxSel] })); } catch (e) { fail(e); }
 }
 
 /* 「看异画」：普通版卡面和换成动态异画后的样子并排看（2026-12-14）。异画本身是骨骼动画，这里用商店里的成品卡图 */
@@ -1956,8 +1984,12 @@ async function openStyles() {
   $('#styleHasVoice').checked = false;
   $('#styleHasGold').checked = false;
   $('#styleCompact').checked = styleCompactOn();
+  S.setfxSel = new Set((S.state && S.state.cardSetfx) || []);
   if (!S.styleCards) {
     try { S.styleCards = (await api('/api/card_styles')).cards; } catch (e) { fail(e); return; }
+  }
+  if (!S.setfx) {      // 哪些卡有兑换券入场特效（和卡面异画页同一份列表）
+    try { const r = await api('/api/cards'); S.cards = S.cards || r.cards; S.setfx = r.setfx || []; } catch (e) { S.setfx = []; }
   }
   renderStyles();
   softFocus($('#styleSearch'));
@@ -2167,8 +2199,12 @@ function renderStyles() {
     const gbtn = c.gold
       ? `<button type="button" class="quiet-btn gold-btn${gOn ? '' : ' off'}" data-gold="${c.id}"${goldNo ? ' disabled' : ''} title="${esc(goldNo ? GOLD_TIP_INTL : GOLD_TIP)}">暗金框：${gOn ? '开' : '关'}</button>` : '';
     const fold = compact ? `<button type="button" class="quiet-btn off fold-btn" data-fold="${c.id}">收起</button>` : '';
+    const fx = (S.setfx || []).find((x) => x.id === Number(c.id));
+    const fxOn = !!(fx && S.setfxSel && S.setfxSel.has(fx.id));
+    const xbtn = fx
+      ? `<button type="button" class="quiet-btn setfx-btn${fxOn ? '' : ' off'}" data-setfx="${fx.id}"${fx.downloaded ? '' : ' disabled'} title="${esc(fx.downloaded ? SETFX_TIP : '这张卡的入场特效资源还没下载')}">入场特效：${fxOn ? '开' : '关'}</button>` : '';
     return `<div class="style-card${cur || gOn ? ' on' : ''}${compact ? ' open' : ''}" data-card-id="${c.id}">
-      <div class="nm">${esc(c.name)}<small>#${c.id}</small>${also}${vbtn}${gbtn}${fold}</div>
+      <div class="nm">${esc(c.name)}<small>#${c.id}</small>${also}${vbtn}${gbtn}${xbtn}${fold}</div>
       <div class="style-opts">${opt(null)}${c.styles.map(opt).join('')}</div>
     </div>`;
   }).join('') : `<div class="plan-empty">${!all.length ? '没有找到这张卡' : selF === 'sel' && !$('#styleSearch').value.trim() && S.styleCls === 'all'
@@ -5646,6 +5682,17 @@ function bind() {
       if (el) el.scrollIntoView({ block: 'nearest' });
       return;
     }
+    const xb = e.target.closest('.setfx-btn');
+    if (xb) {
+      if (xb.disabled) return;
+      const id = Number(xb.dataset.setfx);
+      if (S.setfxSel.has(id)) S.setfxSel.delete(id); else S.setfxSel.add(id);
+      const top = $('#styleList').scrollTop;
+      renderStyles();
+      $('#styleList').scrollTop = top;
+      saveSetfx();
+      return;
+    }
     const g = e.target.closest('.gold-btn');
     if (g) {
       if (g.disabled) return;
@@ -5676,7 +5723,10 @@ function bind() {
     $('#styleList').scrollTop = top;
     saveStyles();
   });
-  $('#cardClear').addEventListener('click', () => { S.cardSel = new Set(); renderCards(); saveCards(); });
+  $('#cardClear').addEventListener('click', () => {
+    S.cardSel = new Set(); renderCards(); saveCards();
+    if (S.setfxSel && S.setfxSel.size) { S.setfxSel = new Set(); renderCards(); saveSetfx(); }
+  });
   $('#foilEnable').addEventListener('change', (e) => {
     if (e.target.checked) {
       const sc = S.foilLast && S.foilLast.length ? S.foilLast : ['battle'];
@@ -5694,6 +5744,14 @@ function bind() {
   });
   $('#cardSearch').addEventListener('input', renderCards);
   $('#cardList').addEventListener('click', (e) => {
+    // 兑换券入场特效的开关按钮（2026-12-17 用户：「直接在有入场特效的卡面下面加一个开关」）：和点整张卡一样
+    const fb = e.target.closest('.fx-btn');
+    if (fb) {
+      e.preventDefault();
+      const box = fb.closest('.art-tile').querySelector('input[data-fx]');
+      if (box && !box.disabled) { box.checked = !box.checked; box.dispatchEvent(new Event('change', { bubbles: true })); }
+      return;
+    }
     const pk = e.target.closest('.art-peek');
     if (pk) { e.preventDefault(); e.stopPropagation(); openArtPeek(Number(pk.dataset.peek)); return; }
     const b = e.target.closest('.quiet-btn');
@@ -5709,6 +5767,16 @@ function bind() {
   $('#artPeekClose').addEventListener('click', () => { $('#artPeekOverlay').hidden = true; });
   $('#artPeekOverlay').addEventListener('click', (e) => { if (e.target.id === 'artPeekOverlay') e.target.hidden = true; });
   $('#cardList').addEventListener('change', (e) => {
+    const fxId = Number(e.target.dataset.fx);
+    if (fxId) {
+      if (e.target.checked) S.setfxSel.add(fxId); else S.setfxSel.delete(fxId);
+      e.target.closest('.art-tile').classList.toggle('on', e.target.checked);
+      const fb = e.target.closest('.art-tile').querySelector('.fx-btn');
+      if (fb) { fb.classList.toggle('off', !e.target.checked); fb.textContent = `入场特效：${e.target.checked ? '开' : '关'}`; }
+      $('#cardCount').textContent = `已选 ${S.cardSel.size} / ${(S.cards || []).length} · 入场特效 ${S.setfxSel.size} / ${(S.setfx || []).length}`;
+      saveSetfx();
+      return;
+    }
     const id = Number(e.target.dataset.id);
     if (!id) return;
     if (e.target.checked) S.cardSel.add(id); else S.cardSel.delete(id);
