@@ -157,6 +157,11 @@
     <span id="waitText">等游戏关闭后自动替换…</span>
     <button class="btn btn-sm btn-ghost" id="btnWaitCancel" type="button">取消</button>
   </div>
+  <div class="banner banner-danger" id="bannerPlayed" hidden>
+    <svg class="ico"><use href="#i-warn"/></svg>
+    <span>游戏最近一次实际运行的是 <b id="playedDir"></b>，不是工具选的这一份：替换都写在没在用的那份游戏里，所以看不到效果。</span>
+    <button class="btn btn-sm btn-gold" id="btnUsePlayed" type="button">换成它</button>
+  </div>
   <div class="banner banner-warn" id="bannerExe" hidden>
     <svg class="ico"><use href="#i-warn"/></svg>
     <span>工具文件已经换成了新版本，这个窗口还是旧版，替换等操作做不了。点右边重新打开就是新版。</span>
@@ -1212,6 +1217,8 @@
             <div class="classic-adj-head">
               <img alt="" class="cav" id="classicAdjAv" hidden>
               <div><b id="classicAdjName">先在下面选一位一代主战者</b><small id="classicAdjState"></small></div>
+              <!-- 2026-12-16 用户：「这里加一个可以选择需要更改的一代主战者」——下面的网格在面板下方要往下滚很远 -->
+              <select id="classicAdjPick" class="face-class classic-adj-pick" aria-label="要调整的一代主战者" title="切换要调整位置的一代主战者"></select>
             </div>
             <div class="classic-adj-cards" id="classicAdjCards"></div>
             <div class="pp-note">预览用一代全身立绘按脸的位置换算，姿势和手里的道具可能和游戏里的待机动作略有不同，头的位置和大小以预览为准。黄线：头像框可见范围 / 入场立绘的画面上沿和右侧裁切线（右边不显示），虚线：屏幕中线，红框：二代皮肤头部的标准位置。改动自动保存，点「一键替换」生效。</div>

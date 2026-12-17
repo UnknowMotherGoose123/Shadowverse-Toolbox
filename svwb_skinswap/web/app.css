@@ -207,9 +207,9 @@ img { user-select: none; -webkit-user-drag: none; }
 .top-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
 .count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--danger); color: #fff; font-size: 11px; line-height: 18px; text-align: center; font-family: var(--num); }
 
-.switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; padding: 0 10px; height: 36px; border-radius: var(--r-sm); color: var(--text2); user-select: none; }
+.switch { position: relative; display: inline-flex; align-items: center; gap: 10px; cursor: pointer; padding: 0 10px; height: 36px; border-radius: var(--r-sm); color: var(--text2); user-select: none; }
 .switch:hover { color: var(--text); background: rgba(var(--fg-rgb), .04); }
-.switch input { position: absolute; opacity: 0; pointer-events: none; }
+.switch input { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; }
 .switch-track { width: 36px; height: 20px; border-radius: 10px; background: rgba(var(--fg-rgb), .12); position: relative; transition: background .2s var(--ease); flex: none; }
 .switch-thumb { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #d9d6ea; transition: transform .22s var(--ease), background .2s; }
 .switch input:checked + .switch-track { background: linear-gradient(90deg, var(--violet-lo), var(--violet)); }
@@ -1378,9 +1378,9 @@ img { user-select: none; -webkit-user-drag: none; }
 .desk-only { display: none; }
 
 /* 开关（一代页「带边框」、右栏小开关） */
-.frame-switch, .mini-switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; color: var(--text2); white-space: nowrap; }
+.frame-switch, .mini-switch { position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; color: var(--text2); white-space: nowrap; }
 .frame-switch { font-size: 13px; font-weight: 600; flex: none; }
-.frame-switch input, .mini-switch input { position: absolute; opacity: 0; pointer-events: none; }
+.frame-switch input, .mini-switch input { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; }
 .frame-switch input:checked + .switch-track, .mini-switch input:checked + .switch-track { background: var(--violet); }
 .frame-switch input:checked + .switch-track .switch-thumb { transform: translateX(16px); background: #fff; }
 .frame-switch input:checked ~ span:last-child { color: var(--acc-text); }
@@ -1443,6 +1443,8 @@ img { user-select: none; -webkit-user-drag: none; }
 .classic-adj-head .cav { width: 40px; height: 40px; border-radius: 8px; object-fit: cover; background: rgba(0, 0, 0, .25); flex: none; }
 .classic-adj-head b { display: block; font-size: 15px; }
 .classic-adj-head small { display: block; color: var(--text2); font-size: 12.5px; margin-top: 2px; }
+.classic-adj-head .classic-adj-pick { margin-left: auto; max-width: 46%; min-width: 180px; }
+@media (max-width: 720px) { .classic-adj-head { flex-wrap: wrap; } .classic-adj-head .classic-adj-pick { margin-left: 0; max-width: none; flex: 1 1 100%; } }
 .classic-adj-cards { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 12px; }   /* 入场立绘那张有高/低画质两张图，宽一点 */
 .adj-card { border: 1px solid var(--line2); border-radius: 10px; padding: 10px; background: rgba(var(--fg-rgb), .02); min-width: 0; }
 .adj-card .adj-title { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; font-weight: 600; font-size: 13.5px; }
@@ -1598,7 +1600,8 @@ img { user-select: none; -webkit-user-drag: none; }
   .banner-x { width: 26px; height: 26px; flex: none; }
   .main > .browser, .main > .pane { grid-column: 1; grid-row: 2; padding: 22px 28px 16px; min-height: 0; }
   .main > #pane-settings, .main > #pane-checkup { grid-column: 1 / -1; }
-  .main > .stage { grid-column: 2; grid-row: 1 / span 2; border: 0; border-left: 1px solid var(--line); border-radius: 0; background: var(--topbar-bg); box-shadow: none; }
+  /* overflow: clip 不创建滚动容器，防止隐藏控件或焦点意外把右栏整体往上滚走 */
+  .main > .stage { grid-column: 2; grid-row: 1 / span 2; border: 0; border-left: 1px solid var(--line); border-radius: 0; background: var(--topbar-bg); box-shadow: none; overflow: clip; }
   .stage-scroll, #pickingHint, .plan-summary, .ver-row, .mreview-head, .mmore { display: none !important; }
   .task-mini { right: auto; left: calc(188px + (100vw - 488px) / 2); transform: translateX(-50%); }
 

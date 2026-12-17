@@ -276,6 +276,8 @@ function renderBanners(st) {
           : `等游戏关闭后自动${pend.label}…`);
   }
   $('#bannerExe').hidden = !st.exeReplaced;
+  $('#bannerPlayed').hidden = !st.playedDir;
+  if (st.playedDir) $('#playedDir').textContent = st.playedDir;
   const env = st.envProblem;
   $('#bannerEnv').hidden = !env;
   if (env) {
@@ -3086,7 +3088,29 @@ function classicAdjStateText(cid) {
   return '已保存 · 点「一键替换」生效';
 }
 
+// 位置调整页顶部的下拉框：已替换的、方案里的一代主战者（「二代皮肤 → 一代 名字」），当前这位选中；「其他…」跳到下面的网格
+function renderClassicAdjPick() {
+  const sel = $('#classicAdjPick');
+  if (!sel) return;
+  const cur = S.classicAdjId || '';
+  const rows = [], seen = new Set();
+  const add = (p, tag) => {
+    const id = String(p.source);
+    if (seen.has(id) || !(S.classicById || {})[id]) return;
+    seen.add(id);
+    rows.push([id, `${wbName(p.target)} → 一代 ${classicName(id)}${tag}`]);
+  };
+  for (const p of (((S.state || {}).classic || {}).applied || [])) add(p, '');
+  for (const p of (S.classicSel || [])) add(p, '（未替换）');
+  if (cur && !seen.has(cur) && (S.classicById || {})[cur]) rows.push([cur, `一代 ${classicName(cur)}（不在方案里）`]);
+  const html = (cur ? '' : '<option value="" selected>选择要调整的一代主战者…</option>')
+    + rows.map(([id, t]) => `<option value="${esc(id)}"${id === cur ? ' selected' : ''}>${esc(t)}</option>`).join('')
+    + '<option value="__more">其他一代主战者…（在下面的列表里选）</option>';
+  if (sel.dataset.k !== html) { sel.innerHTML = html; sel.dataset.k = html; }
+  if (document.activeElement !== sel) sel.value = cur || '';
+}
 function renderClassicAdjPanel(rebuild) {
+  renderClassicAdjPick();
   const cid = S.classicAdjId;
   const L = cid && (S.classicById || {})[cid];
   const av = $('#classicAdjAv');
@@ -5265,6 +5289,18 @@ function bind() {
     if (b.dataset.cpage !== 'adj') classicAdjFlush();
     setClassicPage(b.dataset.cpage);
   });
+  $('#classicAdjPick').addEventListener('change', (e) => {
+    const v = e.target.value;
+    e.target.blur();
+    if (v === '__more') {
+      e.target.value = S.classicAdjId || '';
+      const g = $('#classicAdjSearch');
+      if (g && g.scrollIntoView) g.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (g) g.focus({ preventScroll: true });
+      return;
+    }
+    if (v && v !== S.classicAdjId) { classicAdjSelect(v); renderClassicAdjGrid(); }
+  });
   $('#classicAdjSearch').addEventListener('input', renderClassicAdjGrid);
   $('#classicAdjUsed').addEventListener('change', renderClassicAdjGrid);
   $('#classicAdjGrid').addEventListener('click', (e) => {
@@ -5395,6 +5431,14 @@ function bind() {
   });
   bindStages();
   bindTitle();
+  $('#btnUsePlayed').addEventListener('click', async () => {
+    const p = S.state && S.state.playedDir;
+    if (!p) return;
+    try {
+      onState(await api('/api/dir', { path: p }));
+      toast('ok', '已换成游戏实际在用的目录', '点「一键替换」把方案写进这一份游戏。');
+    } catch (err) { fail(err); }
+  });
   $('#ccPickNorm').addEventListener('click', () => $('#ccFileNorm').click());
   $('#ccPickEvo').addEventListener('click', () => $('#ccFileEvo').click());
   $('#ccFileNorm').addEventListener('change', async (e) => {

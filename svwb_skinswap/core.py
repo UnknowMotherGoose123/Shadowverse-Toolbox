@@ -446,6 +446,45 @@ def game_running():
     return None
 
 
+_LOADING_RE = re.compile(r'Loading player data from (.+?)[\\/][^\\/]+_Data[\\/]data\.unity3d')
+
+
+def played_game_dirs():
+    """游戏最近实际运行的安装目录 [(时间, 目录, 'cn'|'intl')]，新的在前。
+    读 LocalLow 里游戏自己的 Player.log / Player-prev.log 开头那句「Loading player data from …/xxx_Data/data.unity3d」。
+    2026-12-16 用户朋友：装了两份国服（D:\\影之诗 和 D:\\szb\\Shadowverse），启动器打开的是后一份，工具扫不到它、
+    一直改的是前一份，替换全部没效果。只读，手机版返回 []。"""
+    if os.name != 'nt':
+        return []
+    import glob
+    low = os.path.join(os.path.expanduser('~'), 'AppData', 'LocalLow')
+    logs = [(p, 'cn') for p in glob.glob(os.path.join(glob.escape(low), 'netease', '*', 'Player*.log'))
+            if '影之诗' in p or 'shadowverse' in p.lower()]
+    logs += [(p, 'intl') for p in glob.glob(os.path.join(glob.escape(low), 'Cygames', 'ShadowverseWB', 'Player*.log'))]
+    out = []
+    for p, kind in logs:
+        try:
+            mt = os.path.getmtime(p)
+            with open(p, encoding='utf-8', errors='replace') as fp:
+                head = fp.read(8192)
+        except OSError:
+            continue
+        m = _LOADING_RE.search(head)
+        if m:
+            d = os.path.normpath(m.group(1))
+            if os.path.isdir(d):
+                out.append((mt, d, kind))
+    out.sort(reverse=True)
+    return out
+
+
+def same_dir(a, b):
+    try:
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    except (TypeError, ValueError):
+        return False
+
+
 def detect_game_dirs():
     """在各个盘的前两层目录里找影之诗（含 *_Data/Persistent/meta 的目录）。"""
     import string
@@ -475,6 +514,10 @@ def detect_game_dirs():
     # 国际服：Epic 的已装游戏清单里记着安装位置（默认在 C:\Program Files\Epic Games 下，上面的扫描找不到）；Steam 库同理
     for p in _launcher_game_dirs():
         if p not in found and find_persistent(p):
+            found.append(p)
+    # 游戏日志里记着实际运行过的目录（装在扫不到的深层文件夹里也能认出来，2026-12-16）
+    for _t, p, _k in played_game_dirs():
+        if not any(same_dir(p, f) for f in found) and find_persistent(p):
             found.append(p)
     return found
 

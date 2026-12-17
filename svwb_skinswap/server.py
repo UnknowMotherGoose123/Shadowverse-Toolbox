@@ -51,7 +51,7 @@ def exe_replaced():
 from . import hotfix
 from . import hotfix_intl
 from .core import (
-    SkinSwapper, detect_game_dirs, find_persistent, game_running, is_game_proc_name,
+    SkinSwapper, detect_game_dirs, find_persistent, game_running, is_game_proc_name, played_game_dirs, same_dir,
     norm_faces, norm_styles, norm_parts, norm_custom_cards, custom_cards_sig, norm_foil_scenes, xstyles_missing_pack,
     FOIL_SCENE_LABELS, swap_list, swap_record, PART_KEYS, SLEEVE_PARTS, MASTER_NAME,
     NeedFull, reason_kind, upgrade_info,
@@ -510,6 +510,10 @@ class Backend:
                                 if self.can_wait else '替换/还原前请先退出游戏'), 'warn')
                     elif self.sw:
                         self.log('游戏已退出', 'info')
+                        try:
+                            self._check_played_dir()        # 游戏刚写了新日志：看它这次跑的是不是工具选的那一份
+                        except Exception:
+                            pass
                 if name:
                     self.gone_rounds, self.gone_since = 0, None
                 else:
@@ -835,6 +839,13 @@ class Backend:
                 if phone:
                     kind = '手机版（' + ('国际服' if sw.is_intl() else '国服') + '）'
                 items.append(ck('版本', 'info', kind))
+                pd = self._check_played_dir()
+                if pd:
+                    items.append(ck('游戏实际运行的目录', 'bad', pd,
+                                    '和工具选的不是同一份：替换写在没在用的那一份上，游戏里看不到效果。'
+                                    '在顶部点「更换」选这个目录，再「一键替换」'))
+                elif not phone:
+                    items.append(ck('游戏实际运行的目录', 'ok', '和工具选的一致'))
             items.append(ck('游戏进程', 'warn' if name else 'ok', f'正在运行（{name}）' if name else '没在运行',
                             '替换、还原要等游戏关闭后进行' if name else ''))
             if not sw:
@@ -1282,6 +1293,8 @@ class Backend:
                 'meta': dict(self.meta_info) if self.meta_info else None,
                 'envProblem': dict(self.env_problem) if self.env_problem else None,
                 'exeReplaced': exe_replaced(),
+                # 游戏实际运行的是另一份安装（选错了目录，替换没效果）：界面顶部提示「换成它」
+                'playedDir': getattr(self, 'played_dir', None),
                 'foreign': dict(self.foreign_info) if self.foreign_info else None,
                 'appUpdate': dict(self.app_update or {}, checking=self.app_update_checking, current=VERSION,
                                   canInstall=self.can_install()[0], installWhy=self.can_install()[1],
@@ -1597,8 +1610,31 @@ class Backend:
         if not quiet:
             self.log(f'已载入游戏目录：{path}', 'ok')
         self._note_dir(sw)                 # 2026-12-11 记下用过的数据目录，见 note_known_dir
+        self._check_played_dir()
         self._start_catalogue(auto_check)
         return self.state()
+
+    def _check_played_dir(self):
+        """游戏最近实际运行的不是工具选的这一份（装了两份游戏）：记下来给界面提示，并写一条警告（同一对目录只写一次）。"""
+        sw = self.sw
+        self.played_dir = None
+        if not sw or getattr(self, 'demo', False) or self.is_phone():
+            return None
+        try:
+            kind = 'intl' if sw.is_intl() else 'cn'
+            root = os.path.dirname(sw.data_dir)
+            runs = [d for _t, d, k in played_game_dirs() if k == kind]
+        except Exception:
+            return None
+        if not runs or same_dir(runs[0], root) or not find_persistent(runs[0]):
+            return None
+        self.played_dir = runs[0]
+        key = (os.path.normcase(root), os.path.normcase(runs[0]))
+        if getattr(self, '_played_warned', None) != key:
+            self._played_warned = key
+            self.log(f'游戏最近一次实际运行的是 {runs[0]}，工具现在选的是 {root}：替换写在没在用的那一份上，'
+                     '游戏里看不到效果。点顶部提示里的「换成它」，再「一键替换」', 'warn')
+        return runs[0]
 
     def _sync_sw(self, sw):
         """把配置里的卡面类设置同步给替换引擎。"""
@@ -6569,7 +6605,13 @@ def main(argv=None):
                 backend.log('自动检测到游戏目录：' + dirs[0], 'ok')
                 backend.set_game_dir(dirs[0], auto_check=True, quiet=True)
             elif dirs:
-                backend.log('检测到多个影之诗目录，请在界面里选择要用的那个', 'info')
+                # 多个目录时先看游戏最近一次实际运行的是哪一份（游戏日志里记着），是其中之一就直接用它
+                played = next((d for _t, d, _k in played_game_dirs() if any(same_dir(d, x) for x in dirs)), None)
+                if played:
+                    backend.log(f'检测到多个影之诗目录，按游戏最近一次实际运行的那份选了：{played}', 'ok')
+                    backend.set_game_dir(played, auto_check=True, quiet=True)
+                else:
+                    backend.log('检测到多个影之诗目录，请在界面里选择要用的那个', 'info')
             else:
                 backend.log('请先选择影之诗的安装目录', 'info')
     except Exception as ex:
