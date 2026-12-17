@@ -18,6 +18,7 @@ IsActiveUltraResolution 写死返回 true，所以 100% 档在 2K 屏旗舰机�
 手机版开 120 帧时把它改成返回 false（1 个字节 17 2A → 16 2A）：100% 档封顶 894（和 80% 档一样），
 帧率仍是全程 120。关掉 120 帧时一起改回。电脑版不改（电脑版不走这套手机分辨率逻辑）。
 """
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -462,17 +463,115 @@ def _android_pkg(game_dir):
 APK_HOTFIX = 'assets/Hotfix/Release/'
 
 
+# 手机版由 svapp 设置：查不到游戏安装包时改走 Shizuku（shell 身份）。
+# SHELL_PKG_INFO(pkg) → 文件服务的只读诊断文本（含 dumpsys package 的 codePath=）；SHELL_OPEN(path) → 可 seek 的二进制文件。
+SHELL_PKG_INFO = None
+SHELL_OPEN = None
+_shell_code_path = {}          # 包名 → 上次从 dumpsys 查到的安装目录
+_shell_miss = {}               # 包名 → 上次查不到的时间
+SHELL_MISS_TTL = 60.0
+
+
+def _pm():
+    from java import jclass
+    return jclass('com.chaquo.python.Python').getPlatform().getApplication().getPackageManager()
+
+
+def _apk_path_shell(pkg):
+    """读不到别的应用信息时（旧版工具 App 的清单里没声明 B 站服包名，安卓 11 起查不到）：
+    经 Shizuku 文件服务的 dumpsys package 拿安装目录（2026-12-17）。找不到返回 None。"""
+    hit = _shell_code_path.get(pkg)
+    if hit and _exists(hit):
+        return hit
+    if not SHELL_PKG_INFO or time.monotonic() - _shell_miss.get(pkg, -1e9) < SHELL_MISS_TTL:
+        return None
+    try:
+        text = str(SHELL_PKG_INFO(pkg) or '')
+    except Exception:
+        text = ''
+    _shell_miss[pkg] = time.monotonic()          # 查不到的 1 分钟内不再查（诊断要跑 dumpsys 和 logcat，好几秒）
+    for line in text.splitlines():
+        t = line.strip()
+        if t.startswith('codePath='):
+            code = t[len('codePath='):].strip().rstrip('/')
+            # 只认这个包自己的目录（/data/app/~~xx/<包名>-yy 或老系统的 /data/app/<包名>-1）
+            if re.search(r'/' + re.escape(pkg) + r'-[^/]*$', code):
+                apk = code + '/base.apk'
+                if _exists(apk):
+                    _shell_code_path[pkg] = apk
+                    _shell_miss.pop(pkg, None)
+                    return apk
+    return None
+
+
+def _exists(path):
+    try:
+        if os.path.isfile(path):
+            return True
+    except OSError:
+        pass
+    try:
+        return bool(gamefs.FS.isfile(path))
+    except Exception:
+        return False
+
+
 def _apk_path(game_dir):
     """手机版：游戏安装包（base.apk）的路径，读不到返回 None。"""
     pkg = _android_pkg(game_dir)
     if not pkg:
         return None
     try:
-        from java import jclass
-        app = jclass('com.chaquo.python.Python').getPlatform().getApplication()
-        return str(app.getPackageManager().getApplicationInfo(pkg, 0).sourceDir)
+        return str(_pm().getApplicationInfo(pkg, 0).sourceDir)
     except Exception:
-        return None
+        pass
+    return _apk_path_shell(pkg)
+
+
+def _open_apk(src):
+    """打开游戏安装包（只读、可 seek）：App 自己读不了时走 Shizuku。"""
+    try:
+        return open(src, 'rb')
+    except OSError:
+        if not SHELL_OPEN:
+            raise
+        return SHELL_OPEN(src)
+
+
+@contextlib.contextmanager
+def _apk_zip(src):
+    import zipfile
+    fp = _open_apk(src)
+    try:
+        with zipfile.ZipFile(fp) as z:
+            yield z
+    finally:
+        fp.close()
+
+
+def apk_installed_ms(game_dir):
+    """手机版：游戏安装包最近一次安装 / 更新的时间（毫秒），读不到返回 0。"""
+    pkg = _android_pkg(game_dir)
+    if not pkg:
+        return 0
+    try:
+        t = int(_pm().getPackageInfo(pkg, 0).lastUpdateTime)
+        if t > 0:
+            return t
+    except Exception:
+        pass
+    src = _apk_path(game_dir)
+    if not src:
+        return 0
+    try:
+        return int(os.stat(src).st_mtime * 1000)
+    except OSError:
+        pass
+    try:
+        k = gamefs.FS.stat_key(src)
+        return int(k[0] // 1000000) if k else 0
+    except Exception:
+        return 0
 
 
 def apk_hotfix_version(game_dir):
@@ -481,8 +580,7 @@ def apk_hotfix_version(game_dir):
     if not src:
         return None
     try:
-        import zipfile
-        with zipfile.ZipFile(src) as z:
+        with _apk_zip(src) as z:
             txt = z.read(APK_HOTFIX + ANDROID_VER).decode('utf-8-sig').strip()
         return tuple(int(x) for x in txt.split('.'))
     except Exception:
@@ -506,11 +604,10 @@ def android_seed(game_dir, log=print):
     src = _apk_path(game_dir)
     if not src:
         raise PatchError('读不到游戏安装包，没法准备热更新代码')
-    import zipfile
     dst = os.path.join(game_dir, ANDROID_REL)
     ver_path = os.path.join(dst, ANDROID_VER)
     old_ver = _version(dst, ANDROID_VER) if stale else ()
-    with zipfile.ZipFile(src) as z:
+    with _apk_zip(src) as z:
         names = [n for n in z.namelist() if n.startswith(APK_HOTFIX) and not n.endswith('/')]
         if APK_HOTFIX + 'Application.bytes' not in names or APK_HOTFIX + ANDROID_VER not in names:
             raise PatchError('游戏安装包里没找到热更新代码（assets/Hotfix/Release）')
@@ -525,9 +622,7 @@ def android_seed(game_dir, log=print):
             _write(out, z.read(n))
     if stale:
         # 旧代码「改过版本号」的记录作废：新安装包的版本号可能刚好等于记录里改成的那个，留着会被当成工具改的、又被改回旧版本号
-        man = _load_manifest()
-        if man.pop(os.path.join(os.path.normpath(dst), ANDROID_VER), None) is not None:
-            _save_manifest(man)
+        _drop_bump_rec(os.path.join(os.path.normpath(dst), ANDROID_VER))
         log(f'手机上的游戏代码（{ver_str(old_ver)}）是游戏更新安装包之前留下的旧版，'
             f'已换成新安装包自带的（{ver_str(_version(dst, ANDROID_VER))}，{len(names)} 个文件），免得游戏加载旧代码闪退')
     else:
@@ -535,28 +630,145 @@ def android_seed(game_dir, log=print):
     return True
 
 
+# ------------------------------------------------------------------ 手机热更新版本号「工具改过」的记录
+# 主记录在工具自己的数据目录（manifest.json），重装工具 App 会被清空；另存一份到游戏数据目录旁边
+# （Android/data/<游戏包名>/svtoolbox_backup/，和 core.MIRROR 的卡面备份同一处）：卸载工具不会删，卸载游戏才跟着删。
+BUMP_MIRROR_NAME = 'fps120_version_android.json'
+
+
+def _bump_mirror(ver_path):
+    m = re.match(r'^(.*/Android/data/[^/]+)/', str(ver_path).replace('\\', '/'))
+    return f'{m.group(1)}/svtoolbox_backup/{BUMP_MIRROR_NAME}' if m else None
+
+
+def _load_bump_rec(ver_path):
+    """版本号改动记录 {'orig_text', 'new_text', ...}，没有返回 None。工具数据目录里的优先，没有再看游戏旁边的那份。"""
+    rec = _load_manifest().get(ver_path)
+    if isinstance(rec, dict) and 'orig_text' in rec:
+        return rec
+    mp = _bump_mirror(ver_path)
+    if not mp:
+        return None
+    try:
+        if not gamefs.FS.isfile(mp):
+            return None
+        rec = json.loads(gamefs.FS.read(mp).decode('utf-8'))
+    except Exception:
+        return None
+    if isinstance(rec, dict) and 'orig_text' in rec and \
+            os.path.normpath(str(rec.get('path', ''))) == os.path.normpath(ver_path):
+        return rec
+    return None
+
+
+def _save_bump_rec(ver_path, rec):
+    man = _load_manifest()
+    man[ver_path] = rec
+    _save_manifest(man)
+    mp = _bump_mirror(ver_path)
+    if mp:
+        try:
+            gamefs.FS.makedirs(os.path.dirname(mp))
+            gamefs.FS.write_atomic(mp, json.dumps({**rec, 'path': ver_path}, ensure_ascii=False).encode('utf-8'))
+        except Exception:
+            pass                                       # 只是多一重保险，写不了不影响开 120 帧
+
+
+def _drop_bump_rec(ver_path):
+    man = _load_manifest()
+    if man.pop(ver_path, None) is not None:
+        _save_manifest(man)
+    mp = _bump_mirror(ver_path)
+    if mp:
+        try:
+            if gamefs.FS.isfile(mp):
+                gamefs.FS.remove(mp)
+        except Exception:
+            pass
+
+
+def _rec_applies(c):
+    """记录里改成的版本号和现在文件里的一样（游戏没再更新过这份代码），返回记录；否则 None。"""
+    path = os.path.join(c['path'], ANDROID_VER)
+    rec = _load_bump_rec(path)
+    if not rec:
+        return None
+    try:
+        cur = gamefs.FS.read(path).decode('utf-8', 'replace')
+    except OSError:
+        return None
+    return rec if cur == rec.get('new_text') else None
+
+
 def _android_orig_version(c):
     """手机副本本来的版本号：版本号是工具抬过的（现在的内容和记录里改成的一样）就取抬之前的。"""
-    path = os.path.join(c['path'], ANDROID_VER)
-    rec = _load_manifest().get(path)
-    if isinstance(rec, dict) and 'orig_text' in rec:
+    rec = _rec_applies(c)
+    if rec:
         try:
-            cur = gamefs.FS.read(path).decode('utf-8', 'replace')
-        except OSError:
-            cur = None
-        if cur is not None and cur == rec.get('new_text'):
-            try:
-                return tuple(int(x) for x in rec['orig_text'].strip().split('.'))
-            except ValueError:
-                return ()
+            return tuple(int(x) for x in rec['orig_text'].strip().split('.'))
+        except ValueError:
+            return ()
     return c['version']
+
+
+def _looks_bumped(v, apk):
+    """版本号像是工具在安装包版本上抬出来的：最后一位加一（11.10.15.1 → 11.10.15.2），或在后面加了一段。"""
+    return bool(v and apk) and (v == _bumped(apk) or (len(v) > len(apk) and v[:len(apk)] == apk))
+
+
+OLD_SLACK_MS = 5000
+_old_code_cache = {}
+
+
+def _old_code_left(game_dir, c):
+    """没有改版本号的记录（重装过工具 App、或是旧版工具改的）时的兜底（2026-12-17）：
+    版本号正好是「安装包 +1」这种工具改出来的样子，而目录里有代码文件比游戏这次装安装包的时间还早、内容又和安装包里的不一样，
+    就是旧版游戏留下的代码被旧版工具抬了版本号（游戏会去加载它，一进游戏就闪退）。
+    安装包之后游戏自己下载的、工具从安装包复制的文件，时间都比安装包晚，不会被误判。"""
+    apk, v = c.get('apk_version'), c.get('version')
+    if not (apk and v and v > apk and _looks_bumped(v, apk)):
+        return False
+    t = apk_installed_ms(game_dir)
+    src = _apk_path(game_dir)
+    if not t or not src:
+        return False
+    base = c['path']
+    try:
+        vkey = gamefs.FS.stat_key(os.path.join(base, ANDROID_VER))
+    except Exception:
+        vkey = None
+    key = (os.path.normpath(base), src, t, vkey)
+    if key in _old_code_cache:
+        return _old_code_cache[key]
+    found = False
+    try:
+        with _apk_zip(src) as z:
+            for n in z.namelist():
+                if not (n.startswith(APK_HOTFIX) and n.endswith('.bytes')):
+                    continue
+                p = os.path.join(base, *n[len(APK_HOTFIX):].split('/'))
+                k = gamefs.FS.stat_key(p)
+                if not k or not isinstance(k[0], int) or k[0] // 1000000 >= t - OLD_SLACK_MS:
+                    continue
+                try:
+                    if gamefs.FS.read(p) != z.read(n):
+                        found = True
+                        break
+                except OSError:
+                    continue
+    except Exception:
+        return False
+    _old_code_cache.clear()
+    _old_code_cache[key] = found
+    return found
 
 
 def android_stale(game_dir):
     """手机版：files/Hotfix/Android/Release 里的代码比游戏安装包自带的旧（2026-12-15）。
     游戏更新安装包后，旧版游戏下载的热更新代码还留在这里；游戏本来按版本号改用安装包里的新代码，
     但旧版工具替换时会把这份旧代码的版本号抬成「安装包 +1」，游戏就去加载旧代码，和新安装包对不上，一进游戏就闪退。
-    版本号读不出来的也算（没法判断，换成安装包的最稳）。读不到安装包版本时返回 False。"""
+    版本号读不出来的也算（没法判断，换成安装包的最稳）。读不到安装包版本时返回 False。
+    改版本号的记录丢了时（重装过工具 App），按文件时间和内容兜底判断（_old_code_left）。"""
     if not is_android(game_dir):
         return False
     c = hotfix_copies(game_dir)[0]
@@ -564,7 +776,9 @@ def android_stale(game_dir):
     if not apk:
         return False
     ov = _android_orig_version(c)
-    return not ov or ov < apk
+    if not ov or ov < apk:
+        return True
+    return not _rec_applies(c) and _old_code_left(game_dir, c)
 
 
 def android_differs(game_dir):
@@ -572,9 +786,8 @@ def android_differs(game_dir):
     src = _apk_path(game_dir)
     if not src or not is_android(game_dir):
         return False
-    import zipfile
     base = os.path.join(game_dir, ANDROID_REL)
-    with zipfile.ZipFile(src) as z:
+    with _apk_zip(src) as z:
         for n in z.namelist():
             if not (n.startswith(APK_HOTFIX) and n.endswith('.bytes')):
                 continue
@@ -786,11 +999,11 @@ def status(game_dir):
 
 
 def _android_bump_record(copies):
-    """手机版：工具改过的热更新版本号记录（{'path', 'orig', 'new'}），没有返回 None。"""
+    """手机版：工具改过的热更新版本号记录（{'orig_text', 'new_text', ...}），没有返回 None。"""
     for c in copies:
         if 'apk_version' in c:
-            rec = _load_manifest().get(os.path.join(c['path'], ANDROID_VER))
-            if isinstance(rec, dict) and 'orig_text' in rec:
+            rec = _load_bump_rec(os.path.join(c['path'], ANDROID_VER))
+            if rec:
                 return rec
     return None
 
@@ -814,9 +1027,8 @@ def _android_bump(c, log):
     if old.endswith(b'\n'):
         new += b'\n'
     _write(path, new)
-    man = _load_manifest()
-    man[path] = {'orig_text': old.decode('utf-8', 'replace'), 'new_text': new.decode(), 'time': time.strftime('%Y-%m-%d %H:%M:%S')}
-    _save_manifest(man)
+    _save_bump_rec(path, {'orig_text': old.decode('utf-8', 'replace'), 'new_text': new.decode(),
+                          'time': time.strftime('%Y-%m-%d %H:%M:%S')})
     log(f'[热更新 {ver_str(v)}] 版本号改成 {ver_str(new_v)}（安装包自带 {ver_str(apk) if apk else "读不到"}），'
         f'游戏才会加载打过补丁的这份代码')
     return True
@@ -829,13 +1041,11 @@ def _android_unbump(copies, log):
         return False
     c = next(c for c in copies if 'apk_version' in c)
     path = os.path.join(c['path'], ANDROID_VER)
-    man = _load_manifest()
     cur = gamefs.FS.read(path).decode('utf-8', 'replace')
     if cur == rec.get('new_text'):
         _write(path, rec['orig_text'].encode())
         log(f'[热更新] 版本号改回 {rec["orig_text"].strip()}')
-    man.pop(path, None)                                # 游戏已经更新过版本号就不动它，只清掉记录
-    _save_manifest(man)
+    _drop_bump_rec(path)                               # 游戏已经更新过版本号就不动它，只清掉记录
     return True
 
 

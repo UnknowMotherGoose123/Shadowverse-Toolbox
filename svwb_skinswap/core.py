@@ -2677,6 +2677,20 @@ class SkinSwapper:
         except Exception as ex:
             report.append(f'游戏代码：没法准备手机上的热更新代码（{ex}），卡面异画等效果可能不生效')
 
+    def _phone_fix_stale(self, report):
+        """手机版：files/Hotfix/Android/Release 是游戏更新安装包之前留下的旧代码时，换成安装包自带的（fps.android_seed）。
+        没有这个目录、或代码不旧时什么都不做（不会为了纯换皮去新建热更新目录）。"""
+        d = self._phone_dir()
+        if not d:
+            return False
+        from . import fps
+        try:
+            if fps.android_stale(d):
+                return fps.android_seed(d, self.log)
+        except Exception as ex:
+            report.append(f'游戏代码：检查手机上的旧版游戏代码时出错（{ex}），如果进游戏闪退，请点右上角「⋮」→「诊断」把报告发给作者')
+        return False
+
     def _phone_sync(self):
         """手机版打完 / 还原代码补丁后：代码和安装包不一样就让版本号比安装包新（游戏才加载这份），一样了就改回去。"""
         d = self._phone_dir()
@@ -3570,6 +3584,10 @@ class SkinSwapper:
                          or vsown)
             if want_code or (not self.is_intl() and (self.park_rules() or self.title_code())):
                 self._phone_seed(report)
+            else:
+                # 只换皮、不改游戏代码时也查一遍：游戏更新了安装包、旧代码被旧版工具抬过版本号的话一进游戏就闪退，
+                # 和这次换了什么无关。打开工具时游戏正开着会跳过那次检查（server._fix_phone_stale_code），这里补上（2026-12-17）
+                self._phone_fix_stale(report)
             # 上次打过「进化后立绘」补丁、这次不要了（那位一代主战者换下来了）：也要走一遍把它摘掉
             zevo_off = not zevo and not self.is_intl() and bool(self.state.get('classic_zevo'))
             vsown_off = not vsown and not self.is_intl() and bool(self.state.get('vsown'))   # 名单清空了：把补丁摘掉

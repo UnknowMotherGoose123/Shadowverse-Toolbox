@@ -60,6 +60,8 @@ from .core import (
 APP_ID = 'svwb-skinswap'
 APP_NAME = '影之诗工具箱'
 from .version import VERSION  # noqa: E402  版本号只在 version.py 里改
+
+_SEED_LOCK = threading.Lock()   # 手机上换旧版游戏代码（经 Shizuku 复制几十 MB）同一时间只做一份：游戏退出后的检查和一键替换可能撞上
 # 一代主战者（怀旧服）功能：发版默认隐藏入口；用户自用版需要打开（当前安装的 exe 里是 True）
 CLASSIC_ENABLED = True
 PREFERRED_PORT = 47321
@@ -4001,6 +4003,15 @@ class Backend:
                 self.result_seq += 1
                 self.result = {'seq': self.result_seq, 'kind': kind, 'ok': ok, 'summary': summary,
                                'time': time.time(), **(extra or {})}
+            if getattr(self, '_fps_after_task', False):
+                self._fps_after_task = False
+                try:
+                    self.keep_fps()
+                except BaseException as ex:
+                    try:
+                        self.log(f'换代码后重新开启 120 帧失败：{ex!r}', 'debug')
+                    except BaseException:
+                        pass
 
         threading.Thread(target=run, daemon=True).start()
         return self.state()
@@ -4182,6 +4193,11 @@ class Backend:
     def _do_apply(self, swaps, only=None, full=False):
         if self.demo:
             return self._demo_apply(swaps)
+        if self._fix_phone_stale_code(self.sw, force=True) and only is not None:
+            # 先于「没变就跳过」：旧代码换掉后游戏代码变了，快速检查自然不通过。
+            # 只替换选中的几项时，别的项打在旧代码上的补丁也没了：改走一键替换，整套代码补丁一起重打
+            self.log('游戏代码换成了新安装包自带的，这次按「一键替换」把所有代码补丁一起重打', 'info')
+            only = None
         fp = None
         if only is None:
             # 2026-12-11 提速：方案、配置、游戏资源、工具版本都没变，上次写的文件和游戏代码也都原样在 → 不用重做
@@ -4283,6 +4299,8 @@ class Backend:
             summary = f'已全部还原（演示模式，{n} 组方案）'
         else:
             reverted, skipped = self.sw.revert_all()
+            # 全部还原后游戏照样加载 files/Hotfix 里的代码：是更新安装包前留下、被旧版工具抬过版本号的旧代码的话仍会闪退，一起换掉
+            self._fix_phone_stale_code(self.sw, force=True)
             self._note_dir()
             summary = f'已全部还原：{reverted} 个条目' + (f'（{skipped} 个已被游戏更新，无需还原）' if skipped else '')
         self.log(summary, 'ok')
@@ -4801,6 +4819,8 @@ class Backend:
         """游戏退出后完整查一次替换还在不在（游戏这次可能下载了更新）。开了「启动时自动重新扫描」就直接重新替换。"""
         if not self.sw or self.demo or self.task or self.pending:
             return
+        if self.is_phone() and self._fix_phone_stale_code(self.sw):
+            self.keep_fps()                  # 换成新代码后 120 帧补丁没了：开关开着就重新打上（和打开工具时的顺序一样）
         swaps = self._engine_swaps()
         try:
             need, why = self._needs_update(swaps)
@@ -4959,22 +4979,49 @@ class Backend:
                 self._save_cfg()
         return info
 
-    def _fix_phone_stale_code(self, sw):
+    def _fix_phone_stale_code(self, sw, force=False):
         """手机版：游戏更新了安装包，旧版游戏代码还留在 files/Hotfix/Android/Release，且可能被旧版工具抬过版本号
         （游戏会去加载这份旧代码，一进游戏就闪退）。打开工具时换成新安装包自带的；补丁随之没了，
-        状态检查会提示重新替换（开着自动重新替换就自动补上）。游戏开着不动。（2026-12-15）"""
-        if getattr(self, 'demo', False) or self.running or not hasattr(sw, '_phone_dir'):
-            return
+        状态检查会提示重新替换（开着自动重新替换就自动补上）。游戏开着不动。（2026-12-15）
+        2026-12-17：打开工具时游戏正开着（在后台）就跳过了，之后只换皮又不会再查，旧代码一直留着。
+        现在游戏退出后（_check_after_exit）和每次一键替换前（force=True，替换本来就在游戏没开时才做）都再查一遍。
+        返回 True 表示换过了。"""
+        if getattr(self, 'demo', False) or not hasattr(sw, '_phone_dir'):
+            return False
+        if not force and self.running:
+            return False
         try:
             d = sw._phone_dir()
-            if not d or not fps.android_stale(d) or game_running():
-                return
-            lines = []
-            if fps.android_seed(d, log=lines.append):
-                for x in lines:
-                    self.log(x, 'ok')
+            if not d:
+                return False
+            if not fps.android_stale(d):
+                if fps.is_android(d) and fps.apk_hotfix_version(d) is None and not getattr(self, '_apk_warned', False):
+                    self._apk_warned = True
+                    self.log('读不到游戏安装包里的代码版本，没法检查手机上是不是游戏更新前留下的旧代码。'
+                             '如果替换后进游戏闪退，请先装最新的完整版工具 App（不是只打更新包），'
+                             '再点右上角「⋮」→「诊断」把报告发给作者', 'warn')
+                return False
+            if not force and game_running():
+                # 游戏开着：等它退出后再换（_check_after_exit）
+                self.log('手机上的游戏代码是游戏更新安装包之前留下的旧版，游戏正开着先不动，退出游戏后自动换成新版', 'warn')
+                return False
+            if not _SEED_LOCK.acquire(blocking=force):
+                return False                               # 别处正在换（替换任务里会再查一遍）
+            try:
+                if not fps.android_stale(d):               # 等锁期间别处已经换好了
+                    return False
+                lines = []
+                done = fps.android_seed(d, log=lines.append)
+            finally:
+                _SEED_LOCK.release()
+            for x in lines:
+                self.log(x, 'ok')
+            if done and force:
+                self._fps_after_task = True                # 120 帧补丁随旧代码一起没了：任务结束后 keep_fps 补上
+            return bool(done)
         except Exception as ex:
             self.log(f'检查手机上的游戏代码时出错：{ex}', 'warn')
+            return False
 
     def keep_fps(self, allow=True):
         """开关开着，但游戏下载新的热更新代码时把补丁盖掉了：自动重新开启（游戏下次启动才加载新代码）。"""

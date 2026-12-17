@@ -11,7 +11,7 @@ import os
 import re
 import threading
 
-from svmobile import GAME_DIR, GameFs, glist
+from svmobile import GAME_DIR, GameFs, glist, gopen
 
 PKG = 'com.netease.yzs'
 PREFERRED_PORT = 47321
@@ -117,6 +117,10 @@ def _patch(server, core, fps, data_dir):
     # 120 帧开关查的是实际在用的那个游戏（B 站服、日服等），以前固定查官服，玩 B 站服时拦不住（2026-12-15）
     fps.game_running = _fps_running
     fps.DATA_DIR = os.path.join(data_dir, 'fps120')
+    # 查不到游戏安装包时（旧版 App 的清单里没写 B 站服包名，安卓 11 起看不到）改走 Shizuku：
+    # dumpsys package 拿安装目录、以 shell 身份打开 base.apk，旧代码检查才不会失效（2026-12-17）
+    fps.SHELL_PKG_INFO = lambda pkg: GameFs.diag(pkg)
+    fps.SHELL_OPEN = gopen
     server.detect_game_dirs = lambda: scan_game_dirs() or [GAME_DIR]
 
     B = server.Backend
