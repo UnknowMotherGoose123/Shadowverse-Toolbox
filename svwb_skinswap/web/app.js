@@ -1444,9 +1444,11 @@ function renderFps(st) {
   box.hidden = !f;                 // 演示模式 / 还没选游戏目录
   $('#fpsRow').hidden = !f;
   if (f && f.phone) {
-    $('#fpsNote').textContent = '开启后游戏设置里的「帧率」选项变成 120 / 60（原版是 60 / 30）。为了降低发热，最高渲染分辨率会限制在 894'
-      + '（游戏设置里「相机分辨率」100% 档原来是手机原生分辨率），帧率仍是 120；还是发烫的话，可以在游戏设置里把画质调低一档。'
-      + '游戏提示有版本更新时，请先关闭本开关，更新完成后再开启。';
+    $('#fpsNote').textContent = f.intl
+      ? '手机版国际服暂不支持 120 帧：国际服的帧率代码直接编译在游戏安装包内（libil2cpp.so），免 Root 下 Shizuku 无法修改安装包签名与原生代码。'
+      : '开启后游戏设置里的「帧率」选项变成 120 / 60（原版是 60 / 30）。为了降低发热，最高渲染分辨率会限制在 894'
+        + '（游戏设置里「相机分辨率」100% 档原来是手机原生分辨率），帧率仍是 120；还是发烫的话，可以在游戏设置里把画质调低一档。'
+        + '游戏提示有版本更新时，请先关闭本开关，更新完成后再开启。';
   }
   if (!f || S.fpsBusy) return;
   const on = f.state === '120';
@@ -1456,9 +1458,11 @@ function renderFps(st) {
   box.classList.toggle('is-disabled', inp.disabled);
   const tip = [];
   const intl = !!f.intl;
-  if (f.state === 'unknown') tip.push(intl
-    ? `这一版国际服的 GameAssembly.dll 认不出来，暂时开不了 120 帧（${f.error || '游戏可能更新了'}）`
-    : `这一版游戏代码认不出来，暂时开不了 120 帧（${f.error || '游戏可能更新了'}）`);
+  if (f.state === 'unknown') tip.push(intl && f.phone
+    ? (f.error || '手机版国际服暂不支持 120 帧')
+    : intl
+      ? `这一版国际服的 GameAssembly.dll 认不出来，暂时开不了 120 帧（${f.error || '游戏可能更新了'}）`
+      : `这一版游戏代码认不出来，暂时开不了 120 帧（${f.error || '游戏可能更新了'}）`);
   else if (on) tip.push(intl
     ? '已开启 120 帧：游戏设置里选「60」那一档实际跑 120 帧（国际服的档位文字改不了，界面仍显示 60 / 30）'
     : '已开启 120 帧：在游戏设置里把「帧率」选成 120 即可',

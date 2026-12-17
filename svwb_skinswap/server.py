@@ -4941,16 +4941,12 @@ class Backend:
 
     # ------------------------------------------------------------ 120 帧
     def _intl_game(self):
-        """现在选中的是不是国际服：国际服的 meta 是 SQLite3MC 加密的，国服/手机版是明文 SQLite。"""
+        """现在选中的是不是国际服（手机版按包名判断，避免 os.path.isfile 访问受限的 Android/data 误判为国服）。"""
         sw = self.sw
-        meta = getattr(sw, 'meta', None) if sw else None
-        if not meta or not os.path.isfile(meta):
-            return False
-        try:
-            from . import intl
-            return intl.is_encrypted(meta)
-        except Exception:
-            return False
+        if sw:
+            return bool(sw.is_intl())
+        g = self.cfg.get('game_dir') or ''
+        return bool(g and game_kind(g) == 'intl')
 
     def refresh_fps(self):
         """重新读热更新代码的帧率状态（几份副本 × 2 个文件，零点几秒；载入目录、切换、游戏退出时调用）。"""
@@ -4960,16 +4956,16 @@ class Backend:
         if g and not self.demo:
             try:
                 if intl_game:
-                    # 国际服没有 Hotfix 程序集，帧率函数编译在 GameAssembly.dll 里，走原生补丁
+                    # 国际服没有 Hotfix 程序集，帧率函数编译在电脑版 GameAssembly.dll / 安卓版安装包 libil2cpp.so 里
                     st = fps_intl.status(g)
                 else:
                     st = fps.status(g)
                 info = {'state': st['state'], 'version': st['version'], 'error': st['error'],
                         'canOn': st['can_on'], 'canOff': st['can_off'], 'intl': intl_game,
-                        'phone': bool(st.get('phone')), 'needCap': bool(st.get('need_cap'))}
+                        'phone': bool(st.get('phone')) or self.is_phone(), 'needCap': bool(st.get('need_cap'))}
             except Exception as ex:
                 info = {'state': 'unknown', 'version': '', 'error': str(ex), 'canOn': False, 'canOff': False,
-                        'intl': intl_game}
+                        'intl': intl_game, 'phone': self.is_phone()}
             info['hz'] = fps.refresh_rate()
         with self.lock:
             self.fps = info
@@ -5046,7 +5042,8 @@ class Backend:
         if not info or not self.cfg.get('fps120') or info['state'] == '120':
             return
         if not info['canOn']:
-            self.log(f'120 帧补丁被游戏更新覆盖了，但这一版游戏代码认不出来，暂时开不了（{info["error"] or "格式变了"}）', 'warn')
+            if not (self.is_phone() and info.get('intl')):
+                self.log(f'120 帧补丁被游戏更新覆盖了，但这一版游戏代码认不出来，暂时开不了（{info["error"] or "格式变了"}）', 'warn')
             return
         if not allow or not self.cfg.get('auto_rescan', True):
             self.log('游戏更新覆盖了 120 帧补丁，到「设置」里打开「120 帧」开关即可重新开启', 'warn')
@@ -5090,6 +5087,8 @@ class Backend:
             raise ApiError('演示模式不能切换帧率')
         if not g:
             raise ApiError('请先选择影之诗的安装目录')
+        if self.is_phone() and self._intl_game():
+            raise ApiError('手机版国际服暂不支持 120 帧（帧率代码编译在游戏安装包内，免 Root 无法修改）')
         if self._game_busy() or fps.game_running(g):
             raise ApiError('游戏正在运行，请先完全退出游戏再切换帧率', 409)
         self._fps_switch(bool(on))
@@ -5144,18 +5143,21 @@ class Backend:
         if not sw or self.demo:
             return info
         meta = getattr(sw, 'meta', None)
-        if not meta or not os.path.isfile(meta):
-            return info
-        try:
-            info['encrypted'] = intl.is_encrypted(meta)
-        except Exception:
-            return info
+        if self.is_phone():
+            info['encrypted'] = bool(sw.is_intl())
+        else:
+            if not meta or not os.path.isfile(meta):
+                return info
+            try:
+                info['encrypted'] = intl.is_encrypted(meta)
+            except Exception:
+                return info
         if not info['encrypted']:
             return info
         try:
             info['keyFile'] = os.path.isfile(os.path.join(self.data_dir, intl.KEY_FILE))
             info['builtin'] = intl.read_key(self.data_dir) == intl.BUILTIN_KEY
-            info['canAuto'] = bool(intl.libnative_path(meta)) and os.name == 'nt'
+            info['canAuto'] = (not self.is_phone()) and bool(meta and intl.libnative_path(meta)) and os.name == 'nt'
         except Exception:
             info['canAuto'] = False
         return info

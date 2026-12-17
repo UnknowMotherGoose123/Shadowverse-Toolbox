@@ -141,8 +141,16 @@ def _sha1_head(path, limit=8 * 1024 * 1024):
     return h.hexdigest()[:16]
 
 
+def _is_android_path(game_dir):
+    return '/Android/data/' in str(game_dir or '').replace('\\', '/')
+
+
 def status(game_dir):
     """和 fps.status 返回同名字段，前端「120 帧」开关直接复用。"""
+    if _is_android_path(game_dir):
+        return {'state': 'unknown', 'version': '',
+                'error': '手机版国际服暂不支持 120 帧（帧率代码编译在游戏安装包内，免 Root 无法修改）',
+                'can_on': False, 'can_off': False, 'phone': True}
     p = dll_path(game_dir)
     if not os.path.isfile(p):
         return {'state': 'unknown', 'version': '', 'error': f'找不到 {DLL}（这不是电脑版的游戏目录？）',
@@ -183,6 +191,8 @@ def _write_imm(path, off, state):
 
 
 def enable_120(game_dir, log=print):
+    if _is_android_path(game_dir):
+        raise PatchError('手机版国际服暂不支持 120 帧（帧率代码编译在游戏安装包内，免 Root 无法修改）')
     p = dll_path(game_dir)
     if not os.path.isfile(p):
         raise PatchError(f'找不到 {DLL}，这个目录不是国际服电脑版的安装目录')
@@ -206,6 +216,8 @@ def enable_120(game_dir, log=print):
 
 
 def restore_60(game_dir, log=print):
+    if _is_android_path(game_dir):
+        raise PatchError('手机版国际服暂不支持 120 帧（帧率代码编译在游戏安装包内，免 Root 无法修改）')
     p = dll_path(game_dir)
     if not os.path.isfile(p):
         raise PatchError(f'找不到 {DLL}')

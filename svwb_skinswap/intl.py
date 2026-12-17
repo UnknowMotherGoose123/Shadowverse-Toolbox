@@ -12,11 +12,17 @@ import hashlib
 import os
 import re
 import shutil
+import sqlite3
+import struct
+import threading
 import time
 import zipfile
 
 PLAIN_HEAD = b'SQLite format 3\x00'
 CIPHER_ID = 3                      # sqlite3mc_config(db, "cipher", 3)：游戏用的加密方案
+_KEY_MASK = b'\xf1\x70\xce\xa4\xdf\xce\xa3\xe1\xa5\xd8\xc7\x0b\xd1'  # libnative sqlite3_key_v2 的 13 字节密钥掩码
+_CIPHER_ITER = 64007
+_PLAIN_LOCK = threading.Lock()
 KEY_FILE = 'intl_meta_key.txt'     # 游戏更新后口令变了，把新口令放到工具数据目录的这个文件里即可
 BUILTIN_KEY = b'ftPhutWcfHX4W68QdAoMe6a0T9iAbgjlJNhSTQqDItU='
 CACHE_NAME = 'intl_meta_plain.db'
@@ -199,13 +205,132 @@ def capture_key(dat_dir, state_dir, timeout=90.0, restart=False, stop_game=True,
     return key
 
 
+def _poly1305(key32, msg):
+    """纯 Python Poly1305（只对第 1 页校验口令用，毫秒级，不依赖第三方库）。"""
+    r = int.from_bytes(key32[:16], 'little') & 0x0ffffffc0ffffffc0ffffffc0fffffff
+    s = int.from_bytes(key32[16:32], 'little')
+    p = (1 << 130) - 5
+    acc = 0
+    for i in range(0, len(msg), 16):
+        acc = ((acc + int.from_bytes(msg[i:i + 16] + b'\x01', 'little')) * r) % p
+    return ((acc + s) & ((1 << 128) - 1)).to_bytes(16, 'little')
+
+
+def _chacha20_block_py(key32, ctr32, nonce12):
+    rotl = lambda v, c: ((v << c) & 0xffffffff) | (v >> (32 - c))
+    st = list(struct.unpack('<4I8I', b'expand 32-byte k' + key32)) + [ctr32 & 0xffffffff] + list(struct.unpack('<3I', nonce12))
+    x = list(st)
+    for _ in range(10):
+        for a, b, c, d in ((0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15),
+                           (0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)):
+            x[a] = (x[a] + x[b]) & 0xffffffff; x[d] = rotl(x[d] ^ x[a], 16)
+            x[c] = (x[c] + x[d]) & 0xffffffff; x[b] = rotl(x[b] ^ x[c], 12)
+            x[a] = (x[a] + x[b]) & 0xffffffff; x[d] = rotl(x[d] ^ x[a], 8)
+            x[c] = (x[c] + x[d]) & 0xffffffff; x[b] = rotl(x[b] ^ x[c], 7)
+    return struct.pack('<16I', *((x[i] + st[i]) & 0xffffffff for i in range(16)))
+
+
+def _chacha20_blocks_np(np, keys_u32, ctrs_u32, nonces3_u32):
+    n = len(ctrs_u32)
+    s = np.empty((n, 16), dtype=np.uint32)
+    s[:, 0:4] = np.frombuffer(b'expand 32-byte k', dtype='<u4')
+    s[:, 4:12] = keys_u32
+    s[:, 12] = ctrs_u32
+    s[:, 13:16] = nonces3_u32
+    x = s.copy()
+    for _ in range(10):
+        for a, b, c, d in ((0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15),
+                           (0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)):
+            x[:, a] += x[:, b]; x[:, d] ^= x[:, a]; x[:, d] = (x[:, d] << 16) | (x[:, d] >> 16)
+            x[:, c] += x[:, d]; x[:, b] ^= x[:, c]; x[:, b] = (x[:, b] << 12) | (x[:, b] >> 20)
+            x[:, a] += x[:, b]; x[:, d] ^= x[:, a]; x[:, d] = (x[:, d] << 8) | (x[:, d] >> 24)
+            x[:, c] += x[:, d]; x[:, b] ^= x[:, c]; x[:, b] = (x[:, b] << 7) | (x[:, b] >> 25)
+    return x + s
+
+
+def _decrypt_copy_py(src, dst, key):
+    """不依赖 libnative.so/.dll 的纯 Python(+NumPy) 解密：绕过安卓 targetSdk>=29 禁止 dlopen 缓存 .so 的限制。
+    算法等价于游戏版 SQLite3MC 3 号方案：13 字节密钥掩码 + PBKDF2-HMAC-SHA256(64007) + ChaCha20-Poly1305。"""
+    with open(src, 'rb') as fp:
+        enc = fp.read()
+    if len(enc) < 4096:
+        raise IntlError('meta 文件太小，可能还没下载完')
+    ps = struct.unpack_from('>H', enc, 16)[0]
+    if ps == 1:
+        ps = 65536
+    if ps < 512 or (ps & (ps - 1)) or len(enc) % ps != 0 or enc[20] < 32:
+        raise IntlError(f'国际服 meta 页格式不支持（page_size={ps}, reserved={enc[20]}）')
+    n_pages = len(enc) // ps
+    masked = bytes(key[i] ^ _KEY_MASK[i % len(_KEY_MASK)] for i in range(len(key)))
+    mk = hashlib.pbkdf2_hmac('sha256', masked, enc[:16], _CIPHER_ITER, 32)
+    off_nonce = ps - 32
+    off_tag = ps - 16
+    # 先用第 1 页 Poly1305 秒验口令（口令不对立刻报错，不用白解整库）
+    nonce0 = enc[off_nonce:off_tag]
+    ctr0 = struct.unpack_from('<I', nonce0, 12)[0] ^ 1
+    otk0 = _chacha20_block_py(mk, ctr0, nonce0[:12])
+    if _poly1305(otk0[:32], enc[:off_tag]) != enc[off_tag:ps]:
+        raise IntlError('meta 口令不对（游戏更新后口令可能变了）')
+    try:
+        import numpy as np
+    except Exception:
+        np = None
+    if np is not None:
+        arr = np.frombuffer(enc, dtype=np.uint8).reshape(n_pages, ps)
+        nonces = np.ascontiguousarray(arr[:, off_nonce:off_tag])
+        n_u32 = np.frombuffer(nonces, dtype='<u4').reshape(n_pages, 4)
+        pnos = np.arange(1, n_pages + 1, dtype='<u4')
+        ctrs = n_u32[:, 3] ^ pnos
+        mk_u32 = np.broadcast_to(np.frombuffer(mk, dtype='<u4'), (n_pages, 8))
+        otk = _chacha20_blocks_np(np, mk_u32, ctrs, n_u32[:, :3])
+        pkeys = otk[:, 8:16]
+        n_blk = ps // 64
+        all_keys = np.repeat(pkeys, n_blk, axis=0)
+        all_nonces = np.repeat(n_u32[:, :3], n_blk, axis=0)
+        all_ctrs = np.repeat(ctrs + 1, n_blk) + np.tile(np.arange(n_blk, dtype=np.uint32), n_pages)
+        ks = _chacha20_blocks_np(np, all_keys, all_ctrs, all_nonces).view(np.uint8).reshape(n_pages, ps)
+        dec = (arr ^ ks).copy()
+        dec[0, :16] = np.frombuffer(PLAIN_HEAD, dtype=np.uint8)
+        dec[0, 16:24] = arr[0, 16:24]
+        dec[0, 24:off_nonce] = arr[0, 24:off_nonce] ^ ks[0, :off_nonce - 24]
+        dec[:, off_nonce:ps] = 0
+        plain_bytes = dec.tobytes()
+    else:
+        out = bytearray(len(enc))
+        for pno in range(1, n_pages + 1):
+            pg = enc[(pno - 1) * ps:pno * ps]
+            nonce = pg[off_nonce:off_tag]
+            ctr = struct.unpack_from('<I', nonce, 12)[0] ^ pno
+            otk = otk0 if pno == 1 else _chacha20_block_py(mk, ctr, nonce[:12])
+            pkey = otk[32:64]
+            off = 24 if pno == 1 else 0
+            ks = b''.join(_chacha20_block_py(pkey, ctr + 1 + b, nonce[:12]) for b in range(ps // 64))
+            dst_pg = bytearray(ps)
+            if pno == 1:
+                dst_pg[:16] = PLAIN_HEAD
+                dst_pg[16:24] = pg[16:24]
+            dst_pg[off:off_nonce] = bytes(a ^ b for a, b in zip(pg[off:off_nonce], ks[:off_nonce - off]))
+            out[(pno - 1) * ps:pno * ps] = dst_pg
+        plain_bytes = bytes(out)
+    with open(dst, 'wb') as fp:
+        fp.write(plain_bytes)
+    try:
+        con = sqlite3.connect(dst)
+        con.execute('select count(*) from a').fetchone()
+        con.close()
+    except sqlite3.Error as ex:
+        raise IntlError(f'解密后的 meta 打不开（{ex}）')
+
+
 def _decrypt_copy(dll, src, dst, key):
     """src（加密 meta 的副本）→ dst（普通 SQLite）。失败抛 IntlError。"""
+    if not dll:
+        return _decrypt_copy_py(src, dst, key)
     C = ctypes
     try:
         lib = C.CDLL(dll)
-    except OSError as ex:
-        raise IntlError(f'加载游戏的解密库失败（{ex}）')
+    except OSError:
+        return _decrypt_copy_py(src, dst, key)
     lib.sqlite3_open_v2.argtypes = [C.c_char_p, C.POINTER(C.c_void_p), C.c_int, C.c_char_p]
     lib.sqlite3_key_v2.argtypes = [C.c_void_p, C.c_char_p, C.c_char_p, C.c_int]
     lib.sqlite3_rekey_v2.argtypes = [C.c_void_p, C.c_char_p, C.c_char_p, C.c_int]
@@ -242,16 +367,11 @@ def plain_meta(meta_path, state_dir, cache_dir, src=None):
     """返回一份普通 SQLite 的 meta 副本路径（meta 没变就复用上次解出来的）。
 
     meta_path 不是加密的就原样返回。游戏正在运行时 meta 可能被锁，所以先复制再处理。
-    src：游戏里 meta 的原始路径（手机版 meta_path 是拷到本地的副本，按 src 找国际服游戏的安装包取解密库）。"""
+    src：游戏里 meta 的原始路径（电脑版优先用自带 libnative.dll；手机版直接纯 Python+NumPy 解密，不复制/dlopen 外部 .so）。"""
     if not is_encrypted(meta_path):
         return meta_path
-    dll = libnative_path(meta_path)
-    if not dll and src and '/Android/data/' in str(src).replace('\\', '/'):
-        dll = android_libnative(src, cache_dir)
-        if not dll:
-            raise IntlError('没能从国际服游戏的安装包里取出它的解密库（libnative.so）')
-    if not dll:
-        raise IntlError('找不到游戏自带的 libnative.dll（应在 …_Data\\Plugins\\x86_64 下），无法读取国际服的资源索引')
+    is_android = bool(src and '/Android/data/' in str(src).replace('\\', '/'))
+    dll = None if is_android else libnative_path(meta_path)
     key = read_key(state_dir)
     st = os.stat(meta_path)
     sig = hashlib.sha1(f'{st.st_mtime_ns}|{st.st_size}|'.encode() + key).hexdigest()
@@ -261,28 +381,29 @@ def plain_meta(meta_path, state_dir, cache_dir, src=None):
     tag = hashlib.md5(os.path.normcase(os.path.abspath(meta_path)).encode('utf-8')).hexdigest()[:10]
     out = os.path.join(cache_dir, f'{CACHE_NAME}.{tag}')
     sig_file = out + '.sig'
-    try:
-        with open(sig_file, encoding='ascii') as fp:
-            if fp.read().strip() == sig and os.path.getsize(out) > 0:
-                return out
-    except OSError:
-        pass
-    tmp_in = out + '.enc.tmp'
-    tmp_out = out + '.new'
-    for f in (tmp_in, tmp_out):
-        if os.path.exists(f):
-            os.remove(f)
-    try:
-        shutil.copyfile(meta_path, tmp_in)
-        _decrypt_copy(dll, tmp_in, tmp_out, key)
-        os.replace(tmp_out, out)
-        with open(sig_file, 'w', encoding='ascii') as fp:
-            fp.write(sig)
-    finally:
+    with _PLAIN_LOCK:
+        try:
+            with open(sig_file, encoding='ascii') as fp:
+                if fp.read().strip() == sig and os.path.getsize(out) > 0:
+                    return out
+        except OSError:
+            pass
+        tmp_in = out + '.enc.tmp'
+        tmp_out = out + '.new'
         for f in (tmp_in, tmp_out):
             if os.path.exists(f):
-                try:
-                    os.remove(f)
-                except OSError:
-                    pass
-    return out
+                os.remove(f)
+        try:
+            shutil.copyfile(meta_path, tmp_in)
+            _decrypt_copy(dll, tmp_in, tmp_out, key)
+            os.replace(tmp_out, out)
+            with open(sig_file, 'w', encoding='ascii') as fp:
+                fp.write(sig)
+        finally:
+            for f in (tmp_in, tmp_out):
+                if os.path.exists(f):
+                    try:
+                        os.remove(f)
+                    except OSError:
+                        pass
+        return out
