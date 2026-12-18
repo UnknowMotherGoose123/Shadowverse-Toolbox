@@ -843,6 +843,28 @@ def _fstat(p):
         return [os.path.basename(p), None]
 
 
+_CONTENT_SIGS = {}
+
+
+def _content_sig(p):
+    """[文件名, 大小, 内容哈希]；不存在给 [名, None]。随工具自带的数据包用它比，不比修改时间：单文件 exe 每次启动都把它们
+    重新解压一遍，修改时间每次都变，重开工具后增量替换一律变成整套重做（2026-12-18 日志「数据包有变化」）。"""
+    base = _fstat(p)
+    if base[1] is None:
+        return base
+    k = (os.path.abspath(p), base[1], base[2])
+    if k not in _CONTENT_SIGS:
+        h = hashlib.sha1()
+        try:
+            with open(p, 'rb') as fp:
+                for block in iter(lambda: fp.read(1 << 20), b''):
+                    h.update(block)
+        except OSError:
+            return [base[0], None]
+        _CONTENT_SIGS[k] = h.hexdigest()
+    return [base[0], base[1], _CONTENT_SIGS[k]]
+
+
 def _dir_stat(root):
     """目录里所有文件的 [相对路径, 大小, 修改时间]（排好序）。"""
     out = []
@@ -1007,6 +1029,14 @@ def _free_mem_gb():
     return None
 
 
+CLASSIC_BG_WORKERS = 4          # 后台提前生成一代主战者时最多同时几项（用户在用电脑，别占满）
+CLASSIC_BG_FREE_GB = 4          # 空闲内存少于这么多就不在后台生成
+
+
+def _classic_bg_workers(n):
+    return max(1, min(CLASSIC_BG_WORKERS, (os.cpu_count() or 2) // 4, _classic_workers(n)))
+
+
 def _classic_workers(n):
     if os.name != 'nt' or n <= 1:
         return 1
@@ -1141,6 +1171,38 @@ def _classic_mk(recipe, na, L, pk):
             return im if im is not None or mk_old is None else mk_old(tex, w, h)
         return mk
     return classic.image_for(na, L, pk)
+
+
+class _AnySet:
+    """几个取消标记合成一个：有一个按下就算取消。"""
+    def __init__(self, *evs):
+        self.evs = evs
+
+    def is_set(self):
+        return any(e.is_set() for e in self.evs)
+
+
+def _classic_bg_child():
+    """后台提前生成用的子进程：低优先级（它开的编码子进程也跟着低），工具没了就自己退出，不留孤儿进程。"""
+    try:
+        import ctypes
+        k = ctypes.WinDLL('kernel32')
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        k.SetPriorityClass(k.GetCurrentProcess(), 0x4000)          # BELOW_NORMAL_PRIORITY_CLASS
+    except Exception:
+        pass
+    import multiprocessing
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return
+
+    def watch():
+        parent.join()
+        if _texfit._pool is not None:
+            procwatch.kill(_texfit._pool)
+        os._exit(1)
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def _classic_warm(paths, enc_dir):
@@ -1822,6 +1884,7 @@ class SkinSwapper:
         本工具自己改过的文件不在这里处理（那些由「全部还原」负责）。"""
         if self.is_intl():
             return 0, []                       # 国际服下载不到原版
+        self.stop_classic_bg()
         with self._io_lock:
             rows = self._rows()
             items = self.foreign_scan(rows) if items is None else items
@@ -1935,6 +1998,7 @@ class SkinSwapper:
         if os.path.normcase(os.path.abspath(os.path.dirname(src_state))) == \
                 os.path.normcase(os.path.abspath(self.state_dir)):
             raise RuntimeError('那份替换记录就在当前数据目录里，不用导入')
+        self.stop_classic_bg()
         with self._io_lock:
             src, items = self.elsewhere_plan(src_state, src_key)
             # 给界面写总结用：already = 那边的记录里当前已经有的文件数；hotfix_* = 游戏代码补丁记录合并了几条、跳过几条
@@ -2851,7 +2915,7 @@ class SkinSwapper:
                 'grow': bool(self.allow_grow), 'intl': bool(self.is_intl()), 'plat': self._platform(),
                 'classic': getattr(pk, 'ident', '') if pk else '', 'sleeve1': getattr(s1, 'ident', '') if s1 else '',
                 'frames': bool(self.classic_frames),
-                'zips': [_fstat(xstyle._zip_path()), _fstat(idle), _fstat(classic._classic_frames_zip())],
+                'zips': [_content_sig(p) for p in (xstyle._zip_path(), idle, classic._classic_frames_zip())],
                 # 一代主战者共用的普通战损背景图下没下载（_classic_files 的 bg100k）
                 'bg': bool(bg is not None and self._file_ok(bg))}
 
@@ -3510,6 +3574,19 @@ class SkinSwapper:
         self._save_state()
         return res
 
+    @staticmethod
+    def _classic_yields(swaps):
+        """一代主战者让给普通换皮的部分：{目标: {部分}}。"""
+        out = {}
+        for a, _, parts in swaps:
+            if parts and parts not in (('home',), SLEEVE_PARTS) and not wants(parts, 'model'):
+                out.setdefault(str(a), set()).update(p for p in parts if p != 'subtitle')
+        return out
+
+    def _classic_donor_models(self, plan, results, donors):
+        return {a: (b, results.get(k, (None,))[0]) for k, (a, b, nb, na) in enumerate(plan)
+                if (a, b, self.CLASSIC_DONOR_PARTS) in donors and na == f'Prefabs/LeaderSkin/class_{a}'}
+
     def _apply_inner(self, swaps, sel, progress, only, keep, prev):
         """swaps：完整生效的方案（主数据、代码补丁按它算）；sel：这次要重新生成文件的部分。"""
         self._stage_swap_skipped, self._stage_swap_rows = [], 0
@@ -3523,10 +3600,7 @@ class SkinSwapper:
         # 普通换皮包含主战者模型的目标，一代主战者整个让出来；只换了一部分（比如只换「对战立绘」用二代原生的开战立绘，
         # 2026-12-01 用户：「让一代的巴巴洛丝兼容二代的巴巴洛丝的开战立绘」）时一代照常做，只跳过那几部分
         user_targets = {a for a, _, parts in swaps if parts not in (('home',), SLEEVE_PARTS) and wants(parts, 'model')}
-        self._classic_yield = {}
-        for a, _, parts in swaps:
-            if parts and parts not in (('home',), SLEEVE_PARTS) and not wants(parts, 'model'):
-                self._classic_yield.setdefault(str(a), set()).update(p for p in parts if p != 'subtitle')
+        self._classic_yield = self._classic_yields(swaps)
         donors = self._classic_donor_swaps(user_targets)
         sel_donors = donors if only is None else [d for d in donors if f'skin:{d[0]}' in only]
         self._plan_groups = []
@@ -3536,10 +3610,7 @@ class SkinSwapper:
         groups = _GroupLog()            # 哈希 → 组（写进状态记录，下次可以只替换某一组）；contrib 记下所有写过它的组
 
         # 借来的模型包（一代骨骼写在它上面）：{A: (底子 ID, 明文 或 None)}
-        donor_models = {}
-        for k, (a, b, nb, na) in enumerate(plan):
-            if (a, b, self.CLASSIC_DONOR_PARTS) in donors and na == f'Prefabs/LeaderSkin/class_{a}':
-                donor_models[a] = (b, results.get(k, (None,))[0])
+        donor_models = self._classic_donor_models(plan, results, donors)
         files = {}
         for k in sorted(results):
             a, b, nb, na = plan[k]
@@ -4209,23 +4280,28 @@ class SkinSwapper:
         self.allow_grow = on
         with self._pre_lock:
             if self._pre:
-                self._pre['cancel'].set()
+                self._pre['cancel'].set()           # 一代那一步也看这个标记
                 self._pre = None
 
-    def precompute(self, swaps, on_done=None):
+    def precompute(self, swaps, on_done=None, classic_too=False):
+        """后台预先算好这套方案，结果进缓存。classic_too：算完普通换皮接着生成一代主战者（_precompute_classic）。"""
         try:
             swaps = self._norm_swaps(swaps)
         except ValueError:
             return
-        if not swaps:
-            return
         with self._pre_lock:
             cur = self._pre
-            if cur and cur['swaps'] == swaps and cur['thread'].is_alive():
+            alive = cur is not None and not cur['done'].is_set() and not cur['cancel'].is_set()
+            if alive and cur['classic'] and not cur['classic_cancel'].is_set():
+                classic_too = True              # 一代还没生成完时改了换皮方案：新任务接着做
+            if not swaps and not classic_too:
+                return
+            if alive and cur['swaps'] == swaps and (cur['classic'] or not classic_too):
                 return
             if cur:
                 cur['cancel'].set()
-            job = {'swaps': swaps, 'cancel': threading.Event(), 'done': threading.Event(), 'progress': None}
+            job = {'swaps': swaps, 'cancel': threading.Event(), 'done': threading.Event(), 'progress': None,
+                   'classic': classic_too, 'classic_cancel': threading.Event()}
             job['thread'] = threading.Thread(target=self._precompute_run, args=(job, cur, on_done), daemon=True)
             self._pre = job
         job['thread'].start()
@@ -4245,9 +4321,12 @@ class SkinSwapper:
                     return
                 t0 = time.time()
                 rows = self._rows()
-                self._compute(job['swaps'], rows, {}, lambda k, n, t: job.update(progress=(k, n, t)), job['cancel'])
-                if on_done:
-                    on_done(time.time() - t0, job['swaps'])
+                if job['swaps']:
+                    self._compute(job['swaps'], rows, {}, lambda k, n, t: job.update(progress=(k, n, t)), job['cancel'])
+                    if on_done:
+                        on_done(time.time() - t0, job['swaps'])
+                if job['classic']:
+                    self._precompute_classic(job['swaps'], rows, _AnySet(job['cancel'], job['classic_cancel']))
             finally:
                 self._io_lock.release()
         except Cancelled:
@@ -4257,8 +4336,56 @@ class SkinSwapper:
         finally:
             job['done'].set()
 
+    def _classic_bg_key(self):
+        pk = self.classic_pack
+        return json.dumps([classic.ALGO_VER, pk.ident if pk else '', sorted([str(a), str(c)] for a, c in self.classic or []),
+                           self.classic_adjust, bool(self.allow_grow)], sort_keys=True, default=str)
+
+    def classic_bg_wanted(self):
+        """要不要在后台提前生成一代主战者：生成方式、数据包或名单和游戏里的不一样，而且这台电脑有余力。"""
+        if os.name != 'nt' or not CLASSIC_PROCS or not self._classic_stale() \
+                or getattr(self, '_classic_bg_ready', None) == self._classic_bg_key():
+            return False
+        free = _free_mem_gb()
+        return free is None or free >= CLASSIC_BG_FREE_GB
+
+    def stop_classic_bg(self, wait=0):
+        """让后台的一代生成停下（已经做完的几项留在缓存里）。wait：最多等几秒。"""
+        with self._pre_lock:
+            job = self._pre
+        if job:
+            job['classic_cancel'].set()
+            if wait:
+                job['done'].wait(wait)
+
+    def _precompute_classic(self, swaps, rows, cancel):
+        """后台提前生成一代主战者，只往结果缓存里放，不碰游戏文件和状态记录（2026-12-18：工具更新生成方式后第一次替换
+        要现场生成二十多秒）。输入和 _apply_inner 里一样准备，缓存键才对得上。低优先级、少量子进程，随时可以停。"""
+        t0 = time.time()
+        key = self._classic_bg_key()
+        try:
+            _check(cancel)
+            user_targets = {a for a, _, parts in swaps if parts not in (('home',), SLEEVE_PARTS) and wants(parts, 'model')}
+            self._classic_yield = self._classic_yields(swaps)
+            donors = self._classic_donor_swaps(user_targets)
+            stats = {'changed': 0, 'skipped': 0, 'failed': 0, 'too_big': 0, 'labels': 0, 'no_target': 0, 'native': 0}
+            plan, results, total = self._compute(swaps + donors, rows, stats, None, cancel)
+            n = self._classic_files(rows, user_targets, {}, stats, [], None, total,
+                                    self._classic_donor_models(plan, results, donors),
+                                    self._classic_frame_slots(rows, user_targets, swaps), {}, bg=cancel)
+            _check(cancel)
+            self._classic_bg_ready = key
+            if n:
+                self.log(f'已在后台提前生成好一代主战者（{n} 项，用时 {time.time() - t0:.0f} 秒），点“一键替换”会很快完成', 'ok')
+        except Cancelled:
+            self.log('后台提前生成一代主战者已停下，剩下的在替换时再做', 'debug')
+        except Exception as ex:
+            self.log(f'后台提前生成一代主战者没做完（不影响替换）：{ex}', 'debug')
+
     def _wait_precompute(self, swaps, progress=None):
-        """替换/还原前：后台正在算同一套方案就等它算完（之后全部命中缓存）；方案不同就让它停下。"""
+        """替换/还原前：后台正在算同一套方案就等它算完（之后全部命中缓存）；方案不同就让它停下。
+        后台的一代生成一律停下：它是低优先级、少量子进程在跑，等它不如替换时全速做剩下的。"""
+        self.stop_classic_bg()
         with self._pre_lock:
             job = self._pre
         if not job or not job['thread'].is_alive():
@@ -4874,19 +5001,26 @@ class SkinSwapper:
                 out.add(sid)
         return out
 
+    def _classic_stale(self):
+        """一代主战者的生成方式、名单或数据包和上次替换时不一样（这次多半要重新生成）。"""
+        pk = self.classic_pack
+        if not pk or not self.classic:
+            return False
+        st = self.state or {}
+        want = sorted([str(a), str(c)] for a, c in self.classic)
+        have = sorted([str(a), str(c)] for a, c in (st.get('classic') or []))
+        return not (st.get('classic_algo') == classic.ALGO_VER and st.get('classic_ident') == pk.ident and want == have)
+
     def _classic_prewarm(self, only=None):
         """预计这次要重新生成一代主战者（生成方式、名单或数据包和上次不一样）时，替换一开始就在后台开好子进程、
         打开数据包，和前面的计算重叠（2026-12-11 提速：9 个子进程同时启动、导入、开包要 1.5～2 秒）。
         缓存都会命中的普通替换不预开。返回进程池或 None。"""
         pk = self.classic_pack
-        if not (CLASSIC_PROCS and pk and self.classic) or only is not None:
+        if not CLASSIC_PROCS or only is not None or not self._classic_stale():
             return None
-        st = self.state or {}
-        want = sorted([str(a), str(c)] for a, c in self.classic)
-        have = sorted([str(a), str(c)] for a, c in (st.get('classic') or []))
-        if st.get('classic_algo') == classic.ALGO_VER and st.get('classic_ident') == pk.ident and want == have:
-            return None
-        w = _classic_workers(12 * len(want))
+        if getattr(self, '_classic_bg_ready', None) == self._classic_bg_key():
+            return None                         # 后台已经提前生成好了
+        w = _classic_workers(12 * len(self.classic))
         if w <= 1:
             return None
         try:
@@ -4901,10 +5035,12 @@ class SkinSwapper:
             return None
 
     def _classic_files(self, rows, skip_targets, files, stats, report, progress=None, total=1,
-                       donor_models=None, frame_slots=None, frame_groups=None):
+                       donor_models=None, frame_slots=None, frame_groups=None, bg=None):
         """生成一代主战者要写进各目标皮肤的文件，放进 files（{哈希: (资源名, 加密后的内容)}）。返回实际做了的 [(A, 一代 ID)]。
+        bg：取消标记 = 后台提前生成（_precompute_classic）：只把没缓存的算好放进缓存，返回算了几项；随时可以停。
         donor_models：特殊皮肤借来的模型包 {A: (底子 ID, 明文)}，战斗模型写在它上面（见 _classic_donor_swaps）。"""
         pk = self.classic_pack
+        grow = bool(self.allow_grow)       # 设置在算缓存键时就定下来：后台生成期间用户可能正在改，键和内容要对得上
         donor_models = donor_models or {}
         frame_slots = frame_slots or {}
         evo_voice_ok = self._classic_evo_vo = {}   # {A: 语音包由一代生成}（双形态语音，只记有进化形态语音的主战者，见下面）
@@ -4987,6 +5123,8 @@ class SkinSwapper:
                              and self._file_ok(rows[na]) for na in names)
                 evo_voice_ok[a] = evo_vo
             for na in names:
+                if bg is not None:
+                    _check(bg)
                 dst = rows[na]
                 kind = None
                 mk_override = None
@@ -5049,13 +5187,13 @@ class SkinSwapper:
                     if base is None:
                         seq.append(('msg', f'一代 {nm}：借普通皮肤 {self._skin_label(donor)} 的模型失败，改用原模型（进化时可能还有原皮肤的专属演出）', None))
                         donor = ''
+                adj = self.classic_adjust_for(cid, kind) if kind in ('class', 'vs') else None
+                adj = json.loads(json.dumps(adj)) if adj else adj
                 key = hashlib.sha1('\0'.join([FIT_CACHE_VER, 'classic', classic.ALGO_VER, pk.ident, cid, a, na,
                                               dst['h'], str(dst['l']), donor, sha1(base) if base else '']
-                                             + (['grow-hq2'] if self.allow_grow else [])
+                                             + (['grow-hq2'] if grow else [])
                                              # 位置调整（2026-12-08）：调过才进键，没调过的键和以前一样、旧缓存照用
-                                             + ([f'adj:{json.dumps(self.classic_adjust_for(cid, kind), sort_keys=True)}']
-                                                if kind in ('class', 'vs') and self.classic_adjust_for(cid, kind)
-                                                else [])
+                                             + ([f'adj:{json.dumps(adj, sort_keys=True)}'] if adj else [])
                                              + ([f'vsadj:{json.dumps(recipe[1], sort_keys=True)}']
                                                 if recipe and recipe[0] == 'vsimg' else [])
                                              + ([f'lowadj:{json.dumps(recipe[1], sort_keys=True)}']
@@ -5071,24 +5209,24 @@ class SkinSwapper:
                                              + ([classic.frame_sig(cid)] if recipe and recipe[0] in ('frame', 'medal')
                                                 and classic.frame_sig(cid) else [])).encode()).hexdigest()
                 idx = len(jobs)
-                jobs.append((cid, nm, a, na, dst, kind, mk_override, base, head, key, recipe))
+                jobs.append((cid, nm, a, na, dst, kind, mk_override, base, head, key, recipe, adj))
                 seq.append(('item', idx, None))
                 hit = self._cache_get(key)
                 if hit is not None:
                     hits[idx] = hit
             seq.append(('end', a, cid, nm))
 
+        pack = pk               # 下面几个函数在别的线程里跑：用开始时的数据包，期间换了包也不混用
         bc7_each = [1]          # 每个子进程的 BC7 编码进程数（下面开子进程时按核数分）
 
         def task(job, child, pk):
             """这一项的生成参数（_classic_job 用）；child=True 时只放能传进子进程的数据。"""
-            cid, nm, a, na, dst, kind, mk_override, base, head, key, recipe = job
+            cid, nm, a, na, dst, kind, mk_override, base, head, key, recipe, adj = job
             data_a = base if base else self._read_orig(dst)
             if data_a is None:
                 raise RuntimeError('读不到原文件')
             t = {'kind': kind, 'cid': cid, 'na': na, 'a': a, 'dst': dict(dst), 'data_a': data_a, 'head': head,
-                 'grow': bool(self.allow_grow), 'evo_voice': evo_voice_ok.get(a, True),
-                 'adjust': self.classic_adjust_for(cid, kind) if kind in ('class', 'vs') else None}
+                 'grow': grow, 'evo_voice': evo_voice_ok.get(a, True), 'adjust': adj}
             if child:
                 if recipe and recipe[0] == 'medal':          # 模板图在主进程里算好（要读游戏里十几个皮肤，有缓存）
                     recipe = ('medal', recipe[1], self._ui_frame_template(rows, 'medal'))
@@ -5112,7 +5250,7 @@ class SkinSwapper:
 
         def gen(job):
             na = job[3]
-            pk = self.classic_pack
+            pk = pack
             hit = None
             for attempt in (0, 1):
                 try:
@@ -5135,9 +5273,16 @@ class SkinSwapper:
 
         def gen_child(job):
             """交给子进程生成（真正多核同时算）；子进程出任何问题都退回本进程线程里按原来的方式做。"""
+            if bg is not None:
+                _check(bg)
             try:
-                return finish(job, procwatch.result(proc, proc.submit(_classic_job, task(job, True, self.classic_pack))), True)
+                return finish(job, procwatch.result(proc, proc.submit(_classic_job, task(job, True, pack))), True)
             except Exception as ex:
+                if bg is not None:              # 后台的不在本进程里补做（会拖慢界面），留给替换时做；失败的结果不进缓存
+                    _check(bg)
+                    if isinstance(ex, (procwatch.PoolStuck, BrokenExecutor)) or getattr(proc, '_svwb_dead', False):
+                        raise
+                    return None, [f'失败：{job[3]}：{ex}'], {'failed': 1}
                 dead = isinstance(ex, (procwatch.PoolStuck, BrokenExecutor)) or getattr(proc, '_svwb_dead', False)
                 print(f'[一代主战者] {job[3]} 子进程{"不动了" if dead else "生成失败"}，改在本进程里做：{ex!r}', flush=True)
                 if not dead:
@@ -5149,9 +5294,17 @@ class SkinSwapper:
                         self.log('生成用的子进程没有反应（多半是内存不够），改成一项一项做，会慢一些；关掉占内存的程序会快很多')
                     return gen(job)
 
+        def pool_ref(p):
+            nonlocal proc
+            proc = p
+
         # 第二遍：没命中缓存的并行生成。原来一项一项串行做，三位一代主战者首次生成要两三分钟（2026-12-05 用户：替换太慢）。
         # 数据包读取有锁；手机版内存小，仍然一项一项做
         todo = [i for i in range(len(jobs)) if i not in hits]
+        if bg is not None:
+            if todo:
+                self._classic_bg_run(jobs, todo, gen_child, bc7_each, bg, pool_ref)
+            return len(todo)
         workers = _classic_workers(len(todo))
         if not (workers > 1 and len(todo) > 1) and getattr(self, '_classic_pool', None) is not None:
             self._classic_pool.shutdown(wait=False, cancel_futures=True)       # 预开了但这次用不上
@@ -5182,8 +5335,7 @@ class SkinSwapper:
             try:
                 # 最重的先交（战斗模型 > 对战立绘 > 语音 > 图片）：按位提交时最后一位的战斗模型很晚才开始，
                 # 别的都做完了还要单独等它十几秒（2026-12-11 测时）
-                heavy = {'class': 0, 'vs': 1, 'voice': 2}
-                order = sorted(todo, key=lambda i: (heavy.get(jobs[i][5], 3), i))
+                order = sorted(todo, key=lambda i: (self.CLASSIC_HEAVY.get(jobs[i][5], 3), i))
                 # 子进程里的 BC7 大图编码分到的核数（2026-12-13）：以前子进程里不开编码进程池，战斗模型/对战立绘的大贴图
                 # 单进程编码，并行时反而比逐项跑慢 3 倍。按「核数 - 2」平分给同时在跑的子进程，最多 8
                 if proc is not None:
@@ -5253,6 +5405,32 @@ class SkinSwapper:
                 frame_groups[dst['h']] = f'skin:{a}'
             wrote += 1
         return done
+
+    CLASSIC_HEAVY = {'class': 0, 'vs': 1, 'voice': 2}
+
+    def _classic_bg_run(self, jobs, todo, gen_child, bc7_each, cancel, set_pool):
+        """后台提前生成：少量低优先级子进程做 todo 里的项，做完一项存一项。取消时 1 秒左右停下，抛 Cancelled。"""
+        from concurrent.futures import ProcessPoolExecutor
+        w = min(_classic_bg_workers(len(todo)), len(todo))
+        bc7_each[0] = min(2, _encode_workers(w))
+        pool = ProcessPoolExecutor(max_workers=w, initializer=_classic_bg_child)
+        set_pool(pool)
+        order = sorted(todo, key=lambda i: (self.CLASSIC_HEAVY.get(jobs[i][5], 3), i))
+        ex = ThreadPoolExecutor(max_workers=w)
+        try:
+            futs = {ex.submit(gen_child, jobs[i]): i for i in order}
+            left = set(futs)
+            while left:
+                ok, left = wait_futures(left, timeout=0.2, return_when=FIRST_COMPLETED)
+                for fut in ok:
+                    self._cache_put(jobs[futs[fut]][9], fut.result())
+                _check(cancel)
+            procwatch.close(pool)
+        except BaseException:
+            procwatch.kill(pool)
+            raise
+        finally:
+            ex.shutdown(wait=True, cancel_futures=True)
 
     def _skin_label(self, sid):
         # 优先用皮肤列表里的中文名：主数据 LeaderSkinMaster 的名字列国服是日文（歪原火織），国际服是序号（3）

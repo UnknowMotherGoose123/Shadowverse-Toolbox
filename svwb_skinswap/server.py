@@ -548,6 +548,8 @@ class Backend:
             # 现在游戏开着时一律用缓存，退出后再完整检查（_check_after_exit）。
             if self.sw:
                 self.sw.hold_meta = bool(name)
+                if name:
+                    self.sw.stop_classic_bg()       # 打开游戏了：后台的一代生成让出来
             if exited and self.sw and str(self.game_error or '').startswith('读取皮肤列表失败'):
                 # 游戏运行中打开工具、皮肤列表没读出来（比如游戏正好在写资源索引）：游戏退出后自动重读，不用重开工具
                 try:
@@ -564,6 +566,7 @@ class Backend:
                 # 和待办一样等游戏确实关了（躲开更新后游戏自己重启的空档）；有待办时由待办去替换，这里不重复
                 self._exit_check_due = False
                 self._check_after_exit()
+                self._kick_classic_bg(self.sw)
             if (not name and self.pending and self.gone_rounds >= 2
                     and time.time() - (self.gone_since or time.time()) >= 8):
                 # 放在退出后的收尾（资源索引、120 帧、备份日志）之后：先让这些做完，替换再开始，免得互相占着任务。
@@ -2176,6 +2179,7 @@ class Backend:
             else:
                 self._refresh_checkup_alert()      # 游戏开着没备份：按已有的备份看上次游戏有没有出错
             self._prewarm(sw)
+            self._kick_classic_bg(sw)
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -4051,6 +4055,21 @@ class Backend:
             self.sw.precompute([tuple(s) for s in swaps], on_done=done)
         except Exception as ex:
             self.log(f'后台预处理没能启动：{ex}', 'debug')
+
+    def _kick_classic_bg(self, sw):
+        """一代主战者要重新生成时（工具更新了生成方式、换了数据包），在后台低优先级提前做好，点「一键替换」就不用等
+        （2026-12-18）。打开工具后、游戏退出后各看一次；游戏开着、正在替换、有排队的替换时不做。"""
+        if self.demo or not sw or sw is not self.sw or self.is_phone() or self.quit_event.is_set():
+            return
+        try:
+            if self.task or self.pending or self.running or game_running():
+                return
+            swaps = self._engine_swaps()
+            self._sync_classic(sw)
+            if sw.classic_bg_wanted():
+                sw.precompute([tuple(s) for s in swaps], classic_too=True)
+        except Exception as ex:
+            self.log(f'后台提前生成一代主战者没能启动：{ex}', 'debug')
 
     def set_options(self, opts):
         with self.lock:
@@ -6914,6 +6933,8 @@ def main(argv=None):
                             + ('（默认浏览器模式）' if proc is None else ''), 'info')
                 break
     backend.quit_event.set()
+    if backend.sw and not backend.demo:
+        backend.sw.stop_classic_bg(wait=5)          # 后台生成的子进程一起收掉，别拖着不退出
     # 退出前把自己开的窗口关掉，别让窗口留下来一直弹“连接中断”
     close_window(getattr(backend, 'win_proc', None))
     trackerwin.close()
