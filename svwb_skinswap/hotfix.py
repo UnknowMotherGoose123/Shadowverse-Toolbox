@@ -1756,6 +1756,291 @@ def _diag_in(a, info):
     return hit[0] in rows and (not s2 or s2[0] in rows)
 
 
+# ------------------------------------------------------------------ 记牌器（测试，2026-12-18）
+# 用户：「加一个记牌器，记录我自己打出的所有的牌，要能导出卡组和实时识别我打出了什么牌」「能不能做到开局读我的全卡组」。
+# 只记自己这边的，不碰对手的信息。游戏日志里原本没有这些，所以在 View.bytes 里写两种日志（工具读 Player.log，见 cardtracker.py）：
+# ① 卡组：进对战以后服务器只给牌库剩余张数，卡组内容要在选好卡组的界面上读。这些界面的方法第一个参数就是完整的 DeckInfo，
+#    方法开头加 try { if (deck != null) Debug.LogError(PortalDeckUrlUtility.GetUrlFromDeck(deck)); } catch {}，
+#    日志里就是一行官网卡组链接（…/deck/detail/?hash=赛制.职业.每张卡的 HashId）。出错吞掉，不影响匹配。
+# ② 打出的牌：BattleLogPagePlayCardContents.Apply(清单, isAlly) 是对战里「已打出的牌」页面的数据，服务器每次回应后都会刷新
+#    （BattleView.ImmediateUpdate）。我方且张数变了才写：PlayCard, CardId = 10124110, CardId = …（整份清单，按打出顺序）。
+# ③ 算牌库剩余用的状态：BattleViewServerData.Update(战斗状态) 每次更新都会走到，开头写一行我方的
+#    Hand <牌库张数> <回合> <先手 1/0> <换牌结束 1/0> <编号>/<卡号> … Field <编号>/<卡号> …（手牌在 Field 前，场上在后）。
+#    服务器只告诉牌库还剩几张；每张牌有自己的编号，靠它分清新出现的牌是抽上来的还是效果生成的（cardtracker.Live）。
+# 加不了新字符串和新的局部变量表，用的都是游戏代码里现成的。和诊断补丁放在同一块尾部记录里，还原走同一套。国际服不支持。
+TRK_MARK, TRK_SEP = 'PlayCard', ', CardId = '
+TRK_HAND, TRK_FIELD, TRK_SP, TRK_SL = 'Hand', 'Field', ' ', '/'
+TRK_STATE = ('Wizard2.View', 'BattleViewServerData', 'Update')
+TRK_APPLY = ('Wizard2.View', 'BattleLogPagePlayCardContents', 'Apply')
+TRK_URL = ('PortalDeckUrlUtility', 'GetUrlFromDeck')
+TRK_DECKS = (('RandomMatchView', 'UpdateViewOnDeckData', True),          # 匹配界面：打开、换模式、换卡组
+             ('NtShadowbrawlView', 'UpdateViewOnDeckData', False),
+             ('BattleResultLastPage', 'OnClickMatchingButton', False),   # 结算页直接再匹配
+             ('PracticeBattle', 'SetDeckForUser', False),                # 练习
+             ('TwoPickCardSelectView', 'UpdateDeckInfo', False))         # 2Pick 选牌
+
+
+def _heap_table(a, tb):
+    """0x0B～0x1B 号元数据表：(起点, 行数)。_Asm 只算到 MemberRef，后面这些补丁很少用到，用的时候再算。"""
+    r = a.raw
+    t = a.md + a.streams['#~']
+    valid = struct.unpack_from('<Q', r, t + 8)[0]
+    rows, q = [0] * 64, t + 24
+    for i in range(64):
+        if valid >> i & 1:
+            rows[i] = struct.unpack_from('<I', r, q)[0]
+            q += 4
+    b, s = a.bidx, a.sidx
+
+    def simple(x):
+        return 2 if rows[x] < 0x10000 else 4
+
+    def coded(bits, tbs):
+        return 2 if max(rows[x] for x in tbs) < (1 << (16 - bits)) else 4
+    mdor = coded(1, (0x06, 0x0A))
+    sizes = {0x0B: 2 + coded(2, (0x04, 0x08, 0x17)) + b,
+             0x0C: coded(5, (0x06, 0x04, 0x01, 0x02, 0x08, 0x09, 0x0A, 0x00, 0x0E, 0x17, 0x14, 0x11, 0x1A, 0x1B, 0x20,
+                             0x23, 0x26, 0x27, 0x28, 0x2A, 0x2C, 0x2B)) + coded(3, (0x06, 0x0A)) + b,
+             0x0D: coded(1, (0x04, 0x08)) + b, 0x0E: 2 + coded(2, (0x02, 0x06, 0x20)) + b,
+             0x0F: 6 + simple(0x02), 0x10: 4 + simple(0x04), 0x11: b, 0x12: simple(0x02) + simple(0x14), 0x13: simple(0x14),
+             0x14: 2 + s + coded(2, (0x02, 0x01, 0x1B)), 0x15: simple(0x02) + simple(0x17), 0x16: simple(0x17), 0x17: 2 + s + b,
+             0x18: 2 + simple(0x06) + coded(1, (0x14, 0x17)), 0x19: simple(0x02) + 2 * mdor, 0x1A: s}
+    at = a.mr[0] + a.mr[1] * a.mr[2]
+    for x in range(0x0B, tb):
+        at += rows[x] * sizes[x]
+    return at, rows[tb]
+
+
+def _sig_blob(a, tb, i):
+    """StandAloneSig（0x11）/ TypeSpec（0x1B）第 i 行（从 1 起）的签名。"""
+    at, n = _heap_table(a, tb)
+    if not 1 <= i <= n:
+        return b''
+    b = a.bidx
+    return a.blob(struct.unpack_from('<H' if b == 2 else '<I', a.raw, at + (i - 1) * b)[0])
+
+
+def _local_sig_tok(a, blobs):
+    """StandAloneSig（0x11）里内容等于 blobs 之一的局部变量表：(令牌, blob)；没有返回 None。"""
+    at, n = _heap_table(a, 0x11)
+    b = a.bidx
+    for i in range(n):
+        blob = a.blob(struct.unpack_from('<H' if b == 2 else '<I', a.raw, at + i * b)[0])
+        if blob in blobs:
+            return 0x11000001 + i, blob
+    return None
+
+
+def _generic_tok(a, generic, arg, name):
+    """泛型实例 generic<arg> 上名为 name 的成员引用令牌（如 IReadOnlyList`1<BattleHandCardMpo>.get_Item）；没有返回 None。"""
+    def enc(tn):
+        out = []
+        for row in range(1, a.tr[2] + 1):
+            if a.typeref(row)[1] == tn:
+                v = row << 2 | 1
+                out.append(bytes([v]) if v < 0x80 else struct.pack('>H', v | 0x8000) if v < 0x4000 else struct.pack('>I', v | 0xC0000000))
+        return out
+    want = {b'\x15\x12' + g + b'\x01\x12' + x for g in enc(generic) for x in enc(arg)}
+    at, n = _heap_table(a, 0x1B)
+    b = a.bidx
+    specs = {i + 1 for i in range(n) if a.blob(struct.unpack_from('<H' if b == 2 else '<I', a.raw, at + i * b)[0]) in want}
+    st, sz, cnt, csz = a.mr
+    for i in range(cnt):
+        q = st + i * sz
+        cls = struct.unpack_from('<H' if csz == 2 else '<I', a.raw, q)[0]
+        if cls & 7 == 4 and cls >> 3 in specs \
+                and a.string(struct.unpack_from('<H' if a.sidx == 2 else '<I', a.raw, q + csz)[0]) == name:
+            return 0x0A000001 + i
+    return None
+
+
+def _method_sig(a, row):
+    q = a.m_start + (row - 1) * a.m_size + 8 + a.sidx
+    return a.blob(struct.unpack_from('<H' if a.bidx == 2 else '<I', a.raw, q)[0])
+
+
+def _tracker_decks(a):
+    """要插「写卡组链接」的方法 [(MethodDef 行, RVA)] 和 GetUrlFromDeck 的令牌。第一个参数必须就是 DeckInfo。"""
+    url = [r for r, (nm, rva) in a.methods_of('Wizard2.View', TRK_URL[0]).items() if nm == TRK_URL[1] and rva]
+    if len(url) != 1:
+        raise HotfixError('找不到卡组转链接的代码 GetUrlFromDeck（游戏代码可能更新了）')
+    us = _method_sig(a, url[0])                   # 00 01 0e <DeckInfo>：静态、1 个参数、返回 string
+    if us[:3] != b'\x00\x01\x0e' or us[3:4] != b'\x12':
+        raise HotfixError('GetUrlFromDeck 的参数和预期不一样（游戏代码可能更新了）')
+    out = []
+    for tn, mn, must in TRK_DECKS:
+        hit = [(r, rva) for r, (nm, rva) in a.methods_of('Wizard2.View', tn).items()
+               if nm == mn and rva and _method_sig(a, r)[:1] == b'\x20' and _method_sig(a, r)[3:].startswith(us[3:])]
+        if len(hit) == 1:
+            out.append(hit[0])
+        elif must:
+            raise HotfixError(f'找不到匹配界面显示卡组的代码 {tn}.{mn}（游戏代码可能更新了）')
+    return out, 0x06000000 | url[0]
+
+
+def _tracker_apply_row(a):
+    hit = [(r, rva) for r, (nm, rva) in a.methods_of(*TRK_APPLY[:2]).items() if nm == TRK_APPLY[2] and rva]
+    return hit[0] if len(hit) == 1 else None
+
+
+def _guarded(a, rva, body, exc, extra_lsig=0, stack=4):
+    """在方法最前面加一段 try { body } catch (Exception) { }，原方法体整段跟在后面（分支都是相对的，不用改）。
+    body 里跳到自己末尾就是结束。"""
+    m = _parse_method_blob(a, rva)
+    if extra_lsig and m['lsig']:
+        # 只能换成前面几项和原来完全一样、后面多出几个的表（原代码用的序号不变）
+        old, new = _sig_blob(a, 0x11, m['lsig'] & 0xFFFFFF), _sig_blob(a, 0x11, extra_lsig & 0xFFFFFF)
+        if not (len(old) > 2 and old[0] == new[0] == 7 and new[2:].startswith(old[2:])):
+            raise HotfixError('方法原来的局部变量和要换的表对不上')
+    t = len(body) + 2                              # try：body; leave.s 原代码
+    pre = body + b'\xde\x03' + b'\x26\xde\x00'     # catch：pop; leave.s 原代码
+    eh = [(0, 0, t, t, 3, exc)] + [(fl, to + len(pre), tl, ho + len(pre), hl, ft) for fl, to, tl, ho, hl, ft in m['eh']]
+    return _pack_method_blob(max(m['maxs'], stack), extra_lsig or m['lsig'], pre + m['code'], eh, m.get('init_locals', True))
+
+
+def _tracker_state_row(a):
+    hit = [(r, rva) for r, (nm, rva) in a.methods_of(*TRK_STATE[:2]).items()
+           if nm == TRK_STATE[2] and rva and _method_sig(a, r)[:4] == b'\x20\x01\x01\x12']
+    return hit[0] if len(hit) == 1 else None
+
+
+def _tracker_state_body(a, exc, i4, log, concat, tostr):
+    """③ 那一行状态的新方法体 (行, RVA, 方法体)。"""
+    T = lambda t: struct.pack('<I', t)                                       # noqa: E731
+    hit = _tracker_state_row(a)
+    strs = _us_tokens(a, (TRK_HAND, TRK_FIELD, TRK_SP, TRK_SL))
+    P, H, F = 'BattleStatePlayerMpo', 'BattleHandCardMpo', 'BattleFieldCardMpo'
+    tok = {k: _any_method_tok(a, t, k) for t, ks in ((P, ('get_DeckCount', 'get_Turn', 'get_IsFirstSide', 'get_IsEndMulligan',
+                                                          'get_HandCards', 'get_FieldCards')), ('BattleRootMpo', ('Players',)))
+           for k in ks}
+    lists = []
+    for getter, t in (('get_HandCards', H), ('get_FieldCards', F)):
+        lists.append((tok[getter], _generic_tok(a, 'IReadOnlyCollection`1', t, 'get_Count'), _generic_tok(a, 'IReadOnlyList`1', t, 'get_Item'),
+                      _any_method_tok(a, t, 'get_UniqueId'), _any_method_tok(a, t, 'get_CardId')))
+    box = {}
+    for row in range(1, a.tr[2] + 1):
+        if a.typeref(row)[1] in ('CardId', 'BattleCardUniqueId'):
+            box.setdefault(a.typeref(row)[1], 0x01000000 | row)
+    loc = _local_sig_tok(a, (b'\x07\x02\x08\x0e',))                          # 0 = int，1 = string
+    if not (hit and loc and len(strs) == 4 and len(box) == 2 and all(tok.values()) and all(all(x) for x in lists)):
+        raise HotfixError('找不到对战状态的代码或它用到的类型（游戏代码可能更新了）')
+    row, rva = hit
+    code, fix, lab = bytearray(), [], {}
+
+    def br(op, label):                                                        # 一律用长跳转
+        code.extend(bytes([op]) + b'\0\0\0\0')
+        fix.append((len(code), label))
+    me = b'\x03\x7b' + T(tok['Players']) + b'\x16\x9a'                         # root.Players[0]：自己
+    cat = b'\x6f' + T(tostr) + b'\x28' + T(concat) + b'\x0b'                     # .ToString(); Concat(3); stloc.1
+
+    def add(sep, value, boxtok):                                              # s = s + sep + value
+        code.extend(b'\x07\x72' + T(strs[sep]) + value + b'\x8c' + T(boxtok) + cat)
+    code += b'\x03'; br(0x39, 'end')
+    code += b'\x03\x7b' + T(tok['Players']); br(0x39, 'end')
+    code += b'\x72' + T(strs[TRK_HAND]) + b'\x0b'
+    for g in ('get_DeckCount', 'get_Turn', 'get_IsFirstSide', 'get_IsEndMulligan'):
+        add(TRK_SP, me + b'\x6f' + T(tok[g]), i4)
+    for k, (lst, cnt, item, uid, cid) in enumerate(lists):
+        if k:
+            code += b'\x07\x72' + T(strs[TRK_SP]) + b'\x72' + T(strs[TRK_FIELD]) + b'\x28' + T(concat) + b'\x0b'
+        code += me + b'\x6f' + T(lst); br(0x39, f'done{k}')                   # 没有这个清单就跳过
+        code += b'\x16\x0a'; br(0x38, f'cond{k}')
+        lab[f'loop{k}'] = len(code)
+        one = me + b'\x6f' + T(lst) + b'\x06\x6f' + T(item)
+        add(TRK_SP, one + b'\x6f' + T(uid), box['BattleCardUniqueId'])
+        add(TRK_SL, one + b'\x6f' + T(cid), box['CardId'])
+        code += b'\x06\x17\x58\x0a'
+        lab[f'cond{k}'] = len(code)
+        code += b'\x06' + me + b'\x6f' + T(lst) + b'\x6f' + T(cnt); br(0x3F, f'loop{k}')
+        lab[f'done{k}'] = len(code)
+    code += b'\x07\x28' + T(log)
+    lab['end'] = len(code)
+    for at, label in fix:
+        struct.pack_into('<i', code, at - 4, lab[label] - at)
+    return row, rva, _guarded(a, rva, bytes(code), exc, extra_lsig=loc[0], stack=6)
+
+
+def _tracker_bodies(a):
+    """记牌器的新方法体：[(MethodDef 行, 原 RVA, 新方法体)]。认不出代码抛 HotfixError。"""
+    T = lambda t: struct.pack('<I', t)                                       # noqa: E731
+    exc = a.typeref_tok('System', 'Exception')
+    i4 = a.typeref_tok('System', 'Int32')
+    logs = a.memberref_toks('UnityEngine', 'Debug', 'LogError', DIAG_LOGERROR_SIG)
+    concat = a.memberref_toks('System', 'String', 'Concat', b'\x00\x03\x0e\x0e\x0e\x0e')
+    tostr = a.memberref_toks('System', 'Object', 'ToString', b'\x20\x00\x0e')
+    strs = _us_tokens(a, (TRK_MARK, TRK_SEP))
+    if not (exc and i4 and logs and concat and tostr) or len(strs) != 2:
+        raise HotfixError('游戏代码里缺少记牌器要用的方法或字符串（游戏代码可能更新了）')
+    out = []
+    decks, url = _tracker_decks(a)
+    for row, rva in decks:
+        # ldarg.1; brfalse.s 末尾; ldarg.1; call GetUrlFromDeck; call LogError
+        out.append((row, rva, _guarded(a, rva, b'\x03\x2c\x0b\x03\x28' + T(url) + b'\x28' + T(logs[0]), exc)))
+    ap = _tracker_apply_row(a)
+    if not ap:
+        raise HotfixError('找不到「已打出的牌」的代码（游戏代码可能更新了）')
+    row, rva = ap
+    m = _parse_method_blob(a, rva)
+    ins = _decode_il(m['code'])
+    # 原代码：if (isAlly) this.Ally = list; else this.Oppo = list;
+    if ([x[1][:1] for x in ins] != [b'\x04', b'\x2c', b'\x02', b'\x03', b'\x7d', b'\x2a', b'\x02', b'\x03', b'\x7d', b'\x2a']
+            or a.field(struct.unpack_from('<I', ins[4][1], 1)[0] & 0xFFFFFF)[0] != 'CardIdAndStyleIdsAlly'):
+        raise HotfixError('「已打出的牌」的代码和预期不一样（游戏代码可能更新了，或已经打过补丁）')
+    fld = ins[4][1][1:]
+    # 清单元素类型 ValueTuple<int,int> 和它的 Item1：从按费用排列表的 UpdateCards 里取
+    elem = item1 = None
+    for r, (nm, rv) in a.methods_of('Wizard2.View', 'BattleLogHistoryItemListByCost').items():
+        if nm != 'UpdateCards' or not rv:
+            continue
+        ui = _decode_il(_parse_method_blob(a, rv)['code'])
+        for k, x in enumerate(ui):
+            if x[1][:1] == b'\xa3' and elem is None:
+                elem = x[1][1:]
+                item1 = next((y[1][1:] for y in ui[k:k + 14] if y[1][:1] == b'\x7b' and y[1][4] == 0x0A), None)
+    loc = _local_sig_tok(a, (b'\x07\x02\x0e\x08', b'\x07\x02\x08\x0e'))
+    if not (elem and item1 and loc):
+        raise HotfixError('认不出「已打出的牌」清单的格式（游戏代码可能更新了）')
+    sv, iv = (0, 1) if loc[1][2] == 0x0E else (1, 0)
+    ld, st = lambda i: bytes([0x06 + i]), lambda i: bytes([0x0A + i])        # noqa: E731
+    code, fix = bytearray(), []
+
+    def br(op, label):
+        code.extend(bytes([op]) + b'\0')
+        fix.append((len(code), label))
+    lab = {}
+    n_list = b'\x03\x8e\x69'                                                # ldarg.1; ldlen; conv.i4
+    code += b'\x04'; br(0x2C, 'end')                                         # 对手的不写
+    code += b'\x03'; br(0x2C, 'end')
+    code += b'\x02\x7b' + fld; br(0x2C, 'log')                               # 第一次（新的一局）
+    code += b'\x02\x7b' + fld + b'\x8e\x69' + n_list; br(0x2E, 'end')        # 张数没变
+    lab['log'] = len(code)
+    code += b'\x72' + T(strs[TRK_MARK]) + st(sv) + b'\x16' + st(iv); br(0x2B, 'cond')
+    lab['loop'] = len(code)
+    code += (ld(sv) + b'\x72' + T(strs[TRK_SEP]) + b'\x03' + ld(iv) + b'\xa3' + elem + b'\x7b' + item1 + b'\x8c' + T(i4)
+             + b'\x6f' + T(tostr[0]) + b'\x28' + T(concat[0]) + st(sv) + ld(iv) + b'\x17\x58' + st(iv))
+    lab['cond'] = len(code)
+    code += ld(iv) + n_list; br(0x32, 'loop')
+    code += ld(sv) + b'\x28' + T(logs[0])
+    lab['end'] = len(code)
+    for at, label in fix:
+        struct.pack_into('<b', code, at - 1, lab[label] - at)
+    out.append((row, rva, _guarded(a, rva, bytes(code), exc, extra_lsig=loc[0], stack=6)))
+    out.append(_tracker_state_body(a, exc, i4, logs[0], concat[0], tostr[0]))
+    return out
+
+
+def _tracker_in(a, info):
+    """尾部记录里记牌器的几条是不是都在。"""
+    ap, sr = _tracker_apply_row(a), _tracker_state_row(a)
+    if not (info and ap and sr):
+        return False
+    rows = {row for row, _o, _n in info['entries']}
+    try:
+        return ap[0] in rows and sr[0] in rows and all(r in rows for r, _v in _tracker_decks(a)[0])
+    except HotfixError:
+        return False
+
+
 # ------------------------------------------------------------------ 一代主战者「进化后立绘」
 # 2026-12-08 用户：「圣辉女剑士在一代里有两套立绘，进化后头盔面罩是抬起来的；现在换进二代后，进化后还是进化前的样子」。
 # 二代游戏没有进化后换动作/换皮肤的机制：LeaderSkinSpineObject 写死播 00_idle 等名字，只在加载时按语言 SetSkin；
@@ -2130,7 +2415,7 @@ def _vsown_bodies(a, ids):
     return out
 
 
-def _evo_apply_raw(raw, ids, diag=False, zevo=False, vsown=()):
+def _evo_apply_raw(raw, ids, diag=False, zevo=False, vsown=(), tracker=False):
     """把一代进化补丁（名单 ids）、诊断补丁（diag）、一代「进化后立绘」补丁（zevo）、开场立绘按自己编号（名单 vsown）
     写进明文 PE，返回 (新字节, 是否改了)。都不要就是去掉补丁。"""
     norm = norm_evo_ids(ids)
@@ -2138,18 +2423,20 @@ def _evo_apply_raw(raw, ids, diag=False, zevo=False, vsown=()):
     a = _Asm(bytearray(raw))
     cur = _evo_find_footer(a)
     if (cur and cur['ver'] == EVO_VER and cur['ids'] == norm and cur.get('vsids', ()) == vsn
-            and (norm or diag or zevo or vsn)
+            and (norm or diag or zevo or vsn or tracker)
             and _diag_in(a, cur) == bool(diag) and _zevo_in(a, cur) == bool(zevo)
+            and _tracker_in(a, cur) == bool(tracker)
             and _evo_entries_ok(a, cur)):
         return bytes(raw), False
     changed = False
     if cur:
         raw, changed = _evo_unpatch_raw(raw)
         a = _Asm(bytearray(raw))
-    if not norm and not diag and not zevo and not vsn:
+    if not norm and not diag and not zevo and not vsn and not tracker:
         return bytes(raw), changed
     bodies = ((_evo_bodies(a, norm) if norm else []) + (_diag_bodies(a) if diag else [])
-              + (_zevo_bodies(a) if zevo else []) + (_vsown_bodies(a, vsn) if vsn else []))
+              + (_zevo_bodies(a) if zevo else []) + (_vsown_bodies(a, vsn) if vsn else [])
+              + (_tracker_bodies(a) if tracker else []))
     raw = bytearray(raw)
     _nm, hoff, vsz, va, rsz, rptr = a.sec_hdrs[-1]
     pe_end = rptr + rsz
@@ -2200,7 +2487,7 @@ def _evo_state(a):
             return {'evo': 'orig', 'evo_ids': []}
         return {'evo': 'patched' if _evo_entries_ok(a, info) else 'partial', 'evo_ids': list(info['ids']),
                 'evo_ver': info.get('ver', EVO_VER), 'diag': _diag_in(a, info), 'zevo': _zevo_in(a, info),
-                'vsown': list(info.get('vsids') or ())}
+                'vsown': list(info.get('vsids') or ()), 'tracker': _tracker_in(a, info)}
     except HotfixError as ex:
         return {'evo': 'unknown', 'evo_ids': [], 'evo_why': str(ex)}
 
@@ -2447,7 +2734,7 @@ def status(data_dir):
 
 
 def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo_ids=(), opp_evo=False, diag=False,
-          zevo=False, vsown_ids=()):
+          zevo=False, vsown_ids=(), tracker=False):
     """给所有副本打补丁（已打过的点跳过）。card：卡面异画；home：主页插画语音包；frame_gold：战场暗金框校验；
     foil_scenes：普卡显示为闪卡的生效场景（'battle'|'deck'|'collection' 的子集）；
     evo_ids：进化时卡牌放左上角（借豪华皮肤那组卡牌位置）的主战者皮肤编号（一代主战者用）。
@@ -2455,6 +2742,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
     diag：诊断补丁，开局被踢回标题时把被吞掉的异常写进游戏日志，见 _diag_bodies。
     zevo：一代主战者「进化后立绘」，进化后改播骨骼里登记的进化后动作，见 _zevo_bodies（2026-12-08）。
     vsown_ids：开场 VS 立绘按皮肤自己的编号加载的皮肤（工具改过底子编号的目标），见 _vsown_bodies（2026-12-13）。
+    tracker：记牌器（测试），把自己的卡组和打出的牌写进游戏日志，见 _tracker_bodies（2026-12-18）。
     返回 (记录 {路径: [{'off', 'orig', 'new'} | {'foil': [...]}]}, 认不出的副本 [(路径, 原因)])。"""
     rec, bad, skipped = {}, [], []
     norm_foil = tuple(sc for sc in FOIL_SCENES if sc in set(foil_scenes or ()))
@@ -2510,7 +2798,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
             _write_at(p, [(off, new) for off, _, new in todo])
             items += [{'off': off, 'orig': orig.hex(), 'new': new.hex()} for off, orig, new in todo]
         # 一代进化补丁写在最后一个节的最外层：先摘掉，等闪卡处理完再按新名单打回去
-        need_evo_op = bool(norm_evo) or diag or zevo or bool(norm_vs) or st.get('evo') in ('patched', 'partial')
+        need_evo_op = bool(norm_evo) or diag or zevo or bool(norm_vs) or tracker or st.get('evo') in ('patched', 'partial')
         if need_evo_op and st.get('evo') in ('patched', 'partial'):
             try:
                 stripped = _evo_strip(gamefs.FS.read(p))
@@ -2536,7 +2824,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                         items.append({'foil': list(norm_foil)})
                 except HotfixError as ex:
                     bad.append((p, str(ex)))
-        if norm_evo or diag or zevo or norm_vs:
+        if norm_evo or diag or zevo or norm_vs or tracker:
             ids_now = norm_evo
             if norm_evo and st.get('evo') == 'unknown':
                 if stale:
@@ -2544,12 +2832,21 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                 else:
                     bad.append((p, st.get('evo_why') or '找不到进化卡牌位置的代码（游戏代码可能更新了）'))
                 ids_now = ()
-            if ids_now or diag or zevo or norm_vs:
+            if ids_now or diag or zevo or norm_vs or tracker:
                 cur_raw = gamefs.FS.read(p)
                 plain = bytes(_plain(cur_raw))
                 diag_now = bool(diag)
                 zevo_now = bool(zevo)
                 vs_now = norm_vs
+                trk_now = bool(tracker)
+                if trk_now:
+                    # 记牌器认不出代码不能拖累别的补丁：先单独试一下（2026-12-18）
+                    try:
+                        _tracker_bodies(_Asm(bytearray(plain)))
+                    except HotfixError as ex:
+                        why = f'记牌器没打上：{ex}'
+                        (skipped.append((p, _copy_ver(os.path.dirname(p)), why)) if stale else bad.append((p, why)))
+                        trk_now = False
                 if vs_now:
                     # 开场立绘补丁认不出代码也不能拖累别的补丁：先单独试一下（2026-12-13）
                     try:
@@ -2567,7 +2864,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                         (skipped.append((p, _copy_ver(os.path.dirname(p)), why)) if stale else bad.append((p, why)))
                         zevo_now = False
                 try:
-                    new_plain, changed = _evo_apply_raw(plain, ids_now, diag_now, zevo_now, vs_now)
+                    new_plain, changed = _evo_apply_raw(plain, ids_now, diag_now, zevo_now, vs_now, trk_now)
                 except HotfixError as ex:
                     new_plain, changed = plain, False
                     if diag_now:
@@ -2575,19 +2872,20 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                         why = f'诊断补丁没打上：{ex}'
                         (skipped.append((p, _copy_ver(os.path.dirname(p)), why)) if stale else bad.append((p, why)))
                         diag_now = False
-                        if ids_now or zevo_now or vs_now:
+                        if ids_now or zevo_now or vs_now or trk_now:
                             try:
-                                new_plain, changed = _evo_apply_raw(plain, ids_now, False, zevo_now, vs_now)
+                                new_plain, changed = _evo_apply_raw(plain, ids_now, False, zevo_now, vs_now, trk_now)
                             except HotfixError as ex2:
                                 bad.append((p, str(ex2)))
-                                ids_now, zevo_now, vs_now = (), False, ()
+                                ids_now, zevo_now, vs_now, trk_now = (), False, (), False
                     else:
                         bad.append((p, str(ex)))
-                        ids_now, zevo_now, vs_now = (), False, ()
+                        ids_now, zevo_now, vs_now, trk_now = (), False, (), False
                 if changed:
                     gamefs.FS.write_atomic(p, _encode_like(cur_raw, new_plain))
-                if ids_now or diag_now or zevo_now or vs_now:
-                    items.append({'evo': list(ids_now), 'diag': diag_now, 'zevo': zevo_now, 'vsown': list(vs_now)})
+                if ids_now or diag_now or zevo_now or vs_now or trk_now:
+                    items.append({'evo': list(ids_now), 'diag': diag_now, 'zevo': zevo_now, 'vsown': list(vs_now),
+                                  'tracker': trk_now})
         if items:
             rec[p] = items
     return rec, bad, skipped

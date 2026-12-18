@@ -41,6 +41,8 @@
   --mix-text: #fff;             /* 职业色等和它混合出文字颜色 */
   --gold-text: var(--gold-hi);  /* 金色、主题色当文字用时（日间模式要换成深色） */
   --gold-text2: var(--gold);
+  --fx: #5cb8ff;
+  --fx-text: #8cd1ff;
   --acc-text: var(--violet-hi);
   --topbar-bg: linear-gradient(180deg, rgba(var(--bg-rgb), .92), rgba(var(--bg-rgb), .78));
   --body-bg:
@@ -71,6 +73,8 @@
   --gold-lo: #b9842a;
   --gold-text: #8a5800;
   --gold-text2: #9a6508;
+  --fx: #2d87d8;
+  --fx-text: #10589c;
   --acc-text: #5a48d0;
   --ok: #1f9e5c;
   --warn: #c27710;
@@ -622,14 +626,16 @@ img { user-select: none; -webkit-user-drag: none; }
 /* 2026-12-11：异画卡从「一行一张 + 横条小图」改成和卡面互换页一样的网格（竖版卡面小图 + 名字在下），一眼认得出是哪张卡 */
 .card-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); grid-auto-rows: max-content; align-content: start; gap: 10px; max-height: 52vh; overflow: auto; padding-right: 4px; }
 .card-list > .plan-empty, .card-list > .detected-loading { grid-column: 1 / -1; }
-.art-hint { display: flex; align-items: baseline; gap: 6px; margin-bottom: 10px; font-size: 12px; line-height: 1.5; color: var(--text3); }
+.art-hint { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-bottom: 10px; font-size: 12px; line-height: 1.5; color: var(--text3); }
 .art-dyn { flex: none; padding: 0 6px; border-radius: 5px; font-size: 11px; font-style: normal; font-weight: 700; color: #2a1a00; background: linear-gradient(180deg, var(--gold-hi), var(--gold)); }
+.art-dyn-fx { color: #e8f5ff; background: linear-gradient(180deg, #4ca8f5, #2575c4); }
 /* 兑换券专属入场特效那一段的小标题，占满一行（2026-12-17） */
 .art-sec { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 3px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line2); font-size: 12px; line-height: 1.5; color: var(--text3); }
 .art-sec b { font-size: 13.5px; color: var(--text); }
 .art-tile { position: relative; display: flex; flex-direction: column; gap: 5px; padding: 5px 5px 6px; border-radius: 10px; border: 2px solid transparent; background: rgba(var(--fg-rgb), .04); cursor: pointer; min-width: 0; }
 .art-tile:hover { border-color: var(--line3); }
 .art-tile.on { border-color: var(--gold-text2); background: rgba(233, 185, 73, .1); }
+.art-tile.fx-tile.on { border-color: var(--fx); background: rgba(72, 164, 248, .10); }
 /* 勾选框本身藏起来（还在，键盘 Tab 和读屏能用），选中状态看金边和右上角的勾 */
 .art-tile input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
 .art-tile:has(input:focus-visible) { outline: 2px solid var(--gold-text2); outline-offset: 1px; }
@@ -637,7 +643,11 @@ img { user-select: none; -webkit-user-drag: none; }
    改成 1:1，和卡面互换页（.face-grid .home-tile img）一致 */
 .art-img { position: relative; display: block; aspect-ratio: 1 / 1; border-radius: 7px; overflow: hidden; background: var(--bg3); }
 .art-img img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; }
+.art-kind { position: absolute; top: 5px; left: 5px; padding: 1px 6px; border-radius: 5px; font-size: 10.5px; font-style: normal; font-weight: 700; line-height: 1.45; box-shadow: 0 1px 4px rgba(0, 0, 0, .4); pointer-events: none; }
+.art-kind.hp { background: linear-gradient(180deg, rgba(255, 220, 140, .95), rgba(233, 185, 73, .95)); color: #2a1a00; }
+.art-kind.fx { background: rgba(18, 48, 82, .88); color: #cdeaff; border: 1px solid rgba(116, 198, 255, .55); }
 .art-check { display: none; position: absolute; top: 5px; right: 5px; width: 20px; height: 20px; border-radius: 50%; background: var(--gold); color: #1a1406; font-size: 12px; font-style: normal; font-weight: 800; place-items: center; box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
+.art-tile.fx-tile .art-check { background: var(--fx); color: #fff; }
 .art-tile.on .art-check { display: grid; }
 .art-miss { position: absolute; left: 5px; bottom: 5px; padding: 1px 6px; border-radius: 6px; font-size: 11px; font-style: normal; background: rgba(0, 0, 0, .7); color: var(--text2); }
 .art-nm { font-size: 12.5px; font-weight: 700; line-height: 1.3; text-align: center; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all; }
@@ -650,7 +660,9 @@ img { user-select: none; -webkit-user-drag: none; }
 .art-tile .quiet-btn { display: block; width: 100%; margin-top: auto; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; visibility: hidden; }
 .art-tile.on .quiet-btn { visibility: visible; }
 /* 兑换券入场特效的开关常驻显示（不像「入场立绘」那样只在勾选后出现），开/关一眼看得出 */
-.art-tile .fx-btn { visibility: visible; }
+.art-tile .fx-btn { visibility: visible; border-color: rgba(72, 164, 248, .55); background: rgba(72, 164, 248, .12); color: var(--fx-text); }
+.art-tile .fx-btn:hover { background: rgba(72, 164, 248, .22); }
+.art-tile .fx-btn.off { border-color: var(--line2); background: rgba(var(--fg-rgb), .04); color: var(--text3); }
 .art-tile .fx-btn:disabled { opacity: .5; cursor: not-allowed; }
 .style-card .setfx-btn { display: inline-block; margin-left: 4px; }
 .style-card .setfx-btn:disabled { opacity: .5; cursor: not-allowed; }

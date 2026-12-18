@@ -56,6 +56,7 @@
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="15" rx="2"/><circle cx="9" cy="9.5" r="1.6"/><path d="M4.5 17l4.5-4.5 3.5 3.5 2.5-2.5 4.5 4.5"/></symbol>
     <symbol id="i-frame" viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="15" height="15" rx="2"/><rect x="8.5" y="8.5" width="7" height="7" rx="1"/></symbol>
     <symbol id="i-pen" viewBox="0 0 24 24"><path d="M15.5 4.5l4 4L9 19H5v-4z"/><path d="M13 7l4 4"/></symbol>
+    <symbol id="i-deck" viewBox="0 0 24 24"><path d="M8 3.5h9.5A1.5 1.5 0 0 1 19 5v12M5 7.5A1.5 1.5 0 0 1 6.5 6h7A1.5 1.5 0 0 1 15 7.5v11a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 5 18.5zM8 10.5h4M8 13.5h4"/></symbol>
     <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 4l8.5 4.5L12 13 3.5 8.5z"/><path d="M3.5 12.5L12 17l8.5-4.5"/><path d="M3.5 16.5L12 21l8.5-4.5"/></symbol>
     <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M9 4.5h3.5v2a1.8 1.8 0 1 0 3.5 0v-2h3.5V9h-2a1.8 1.8 0 1 0 0 3.5h2v7H9v-2a1.8 1.8 0 1 0-3.5 0v2h-1V9h2a1.8 1.8 0 1 0 0-3.5H5v-1z"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
@@ -129,6 +130,7 @@
       <button class="tab" type="button" data-tab="stage" title="对战场地换成别的场景，或用自己的图片"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">战场背景</span><i class="tab-dot" id="dotStage" hidden></i><b class="tab-n" data-n="stage" hidden></b></button>
       <button class="tab" type="button" data-tab="title" title="游戏打开时的登录界面：固定成某一套，或换成自己的图"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">登录界面</span><i class="tab-dot" id="dotTitle" hidden></i></button>
       <button class="tab" type="button" data-tab="mods" title="导入别人做的主战者 Mod，套到你装备的皮肤上"><svg class="ico"><use href="#i-puzzle"/></svg><span class="tab-label">第三方 Mod</span><i class="tab-dot" id="dotMods" hidden></i><b class="tab-n" data-n="mods" hidden></b></button>
+      <button class="tab" type="button" data-tab="tracker" id="tabTracker" title="打开记牌器小窗：看牌库还剩哪些牌、打出过哪些牌（电脑国服）"><svg class="ico"><use href="#i-deck"/></svg><span class="tab-label">记牌器</span></button>
       <button class="tab tab-settings" type="button" data-tab="settings" title="120 帧、配置方案、更新、外观、导出日志"><svg class="ico"><use href="#i-sliders"/></svg><span class="tab-label">设置</span></button>
     </nav>
     <button class="side-ver" id="sideVer" type="button" title="检查 GitHub 上有没有新版本"><span class="ver-dot"></span><span id="sideVerText">v—</span></button>
@@ -299,14 +301,6 @@
         <span class="switch-label">启动时自动重新扫描</span>
       </label>
           </div>
-          <div class="set-row">
-            <div class="set-text"><b>诊断：记录开局被踢的原因</b><small>仅国服。开局时弹出「未能正常跳转至已开始的对战」并被踢回标题时，把游戏吞掉的错误写进游戏日志，方便查原因；不影响正常游戏。打开或关闭后需要点「一键替换」</small></div>
-              <label class="switch" title="开局被踢回标题时，把游戏吞掉的错误写进游戏日志">
-        <input type="checkbox" id="diagBattle">
-        <span class="switch-track"><span class="switch-thumb"></span></span>
-        <span class="switch-label">诊断：记录开局被踢的原因</span>
-      </label>
-          </div>
         </div>
 
         <div class="set-card set-profiles">
@@ -422,7 +416,7 @@
         <div class="ck-acts">
           <button class="btn btn-sm" id="ckRerun" type="button"><svg class="ico"><use href="#i-refresh"/></svg>重新检查</button>
           <button class="btn btn-sm btn-gold" id="ckExport" type="button" title="体检结果、工具最近日志和最近几份游戏日志打成一个压缩包，发给作者"><svg class="ico"><use href="#i-save"/></svg>导出体检报告</button>
-          <button class="btn btn-sm btn-ghost" id="ckDiagOff" type="button" hidden title="和设置里「诊断：记录开局被踢的原因」是同一个开关">关掉诊断补丁</button>
+          <button class="btn btn-sm btn-ghost" id="ckDiagOff" type="button" hidden>关掉诊断补丁</button>
           <button class="btn btn-sm btn-danger-ghost" id="ckRevert" type="button"><svg class="ico"><use href="#i-undo"/></svg>全部还原</button>
         </div>
         <div class="ck-body" id="ckBody"></div>
@@ -741,7 +735,7 @@
   <div class="overlay" id="cardOverlay" hidden>
     <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="cardTitle">
       <h2 id="cardTitle">卡面换成动态异画</h2>
-      <p class="dialog-sub" data-intro="art" data-short="换成官方的动态异画（会动的卡面）：勾选的卡普通版、闪卡版都换，改好点「一键替换」生效。">勾选的卡，普通版和闪卡版都会显示成它的高级异画（带动画和专属登场特效）。只改你电脑上的显示，卡牌本身和对手看到的都不变。为了让人物动画显示出来，会改一处游戏代码，「全部还原」时一起恢复。勾选后可以用卡片下面的「入场立绘」按钮单独关掉这张卡打出时的异画专属登场演出。往下拉还有「兑换券异画 · 专属入场特效」，可以给兑换券卡逐张加上专属落场特效。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="art" data-short="换成官方的动态异画（会动的卡面）：勾选的卡普通版、闪卡版都换，改好点「一键替换」生效。">勾选的卡，普通版和闪卡版都会显示成它的高级异画（带动画和专属登场特效）。只改你电脑上的显示，卡牌本身和对手看到的都不变。为了让人物动画显示出来，会改一处游戏代码，「全部还原」时一起恢复。勾选后可以用卡片下面的「入场立绘」按钮单独关掉这张卡打出时的异画专属登场演出；带有兑换券专属落场特效的卡也合并在下面列表里，可直接点「入场特效：开/关」设置。改动自动保存，点右边的「一键替换」生效。</p>
       <div class="foil-panel" id="foilPanel">
         <label class="foil-main">
           <input type="checkbox" id="foilEnable">
@@ -761,7 +755,7 @@
         <span class="card-count" id="cardCount"></span>
       </div>
       <!-- 2026-12-11：这页的卡全都是动态异画，在网格上方说一次，不在每张卡上重复标 -->
-      <div class="art-hint"><i class="art-dyn">动态</i>下面这些卡都有会动的异画卡面；小图是普通版卡面，勾选后换成异画。</div>
+      <div class="art-hint"><i class="art-dyn">动态异画</i>可替换动态卡面并开关入场立绘（金框）<i class="art-dyn art-dyn-fx">入场特效</i>兑换券风格专属落场光效，卡面不变（蓝框 · 换风格卡面到「卡牌风格」选）</div>
       <div class="card-list art-grid" id="cardList"><div class="detected-loading"><div class="spinner"></div>正在读取卡牌…</div></div>
       <div class="dialog-actions">
         <button class="btn btn-ghost" id="cardClear" type="button">全部取消</button>

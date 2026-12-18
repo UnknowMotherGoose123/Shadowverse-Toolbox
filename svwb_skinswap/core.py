@@ -28,10 +28,12 @@ import math  # noqa: E402
 
 from .crypto import xor_file, checksum  # noqa: E402
 from .texfit import repaint_bundle, repaint_bundle_image, shrink_bundle, merge_cabs, has_textures, can_resize, has_bg_texture, shutdown_pool  # noqa: E402
-from concurrent.futures import ThreadPoolExecutor, as_completed  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait as wait_futures, FIRST_COMPLETED  # noqa: E402
+from concurrent.futures import BrokenExecutor  # noqa: E402  （手机版没有多进程模块，别在开头导入 futures.process）
 import threading  # noqa: E402
 from .texfit import estimate_lzma_size  # noqa: E402
 from . import texfit as _texfit  # noqa: E402
+from . import procwatch  # noqa: E402  进程池看门狗
 from . import filememo  # noqa: E402  游戏代码补丁按内容缓存
 from .master import MasterMemory  # noqa: E402
 from . import wwise  # noqa: E402
@@ -1015,6 +1017,16 @@ def _classic_workers(n):
     return w
 
 
+def _encode_workers(outer):
+    """每个生成子进程里还能开几个编码大贴图的子进程：核数和可用内存都按同时在跑的份数平分（每个约 0.15 GB）。
+    以前只看核数：12 个子进程各开 2～8 个，内存小的电脑一下被占满，子进程起不来、替换停在 95%（2026-12-18）。"""
+    n = max(1, min(8, ((os.cpu_count() or 2) - 2) // max(1, outer)))
+    free = _free_mem_gb()
+    if free:
+        n = min(n, max(1, int((free - outer * CLASSIC_WORKER_GB * 0.75) / 0.15 / max(1, outer))))
+    return n
+
+
 def fit_bundle(out, size, name, report, allow_grow, progress=None, k=0, total=1, cancel=None):
     """改写后的包放进 size 字节：先试 LZ4，再试 LZMA，最后按比例缩小纹理。"""
     if len(out) <= size:
@@ -1191,7 +1203,9 @@ def _classic_job(t):
     if room is None and not grow:
         notes.append('语音：这个皮肤的语音包长度没法让游戏的校验通过，保留了二代原语音')
     prow = dst
-    if grow and out and (room is None or len(out) > room):
+    if grow and out and room is not None and len(out) <= room and pck_slow(dst['l']):
+        prow = dict(dst, l=pck_grow_len(dst['l']))
+    elif grow and out and (room is None or len(out) > room):
         prow = dict(dst, l=pck_grow_len(len(out)))
         notes.append(f'语音：比原文件大（{prow["l"] >> 10} KB，原 {dst["l"] >> 10} KB），直接写入更大的文件，音质不降')
     fitted = fit_size('pck', out, prow['l']) if out else None
@@ -1257,6 +1271,12 @@ def pck_room(size):
     # 尾部有完整 8 字节段时直接解；没有（长度除以 32 余数不到 8，180 个对战语音包里 40 个）时改最后一个整块、
     # 用 xxclaw.dll 搜索（几秒到几十秒），内容要在那一块之前结束
     return xxforge.room(size)
+
+
+def pck_slow(size):
+    """这个长度的语音包凑校验值只能靠随机搜索（尾部没有能直接解的 8 字节段）：32 核电脑上一个就要 10～30 多秒，核数少的要几分钟，
+    期间界面不动，看着像卡死。游戏不核对文件大小，允许加长时改成加长几个字节、直接算出来（2026-12-18）。"""
+    return not xxforge.lanes(size)
 
 
 def pck_grow_len(n):
@@ -1354,6 +1374,7 @@ class SkinSwapper:
         self.card_setfx = []                    # 兑换券专属入场特效：要加上的普通卡 ID（逐张选），见 darkframe.apply_setfx
         self._setfx_rows = 0
         self.foil_scenes = []                   # 普卡显示为闪卡的生效场景（'battle'|'deck'|'collection'）
+        self.card_tracker = False               # 记牌器：自己的卡组和牌写进游戏日志（电脑国服，hotfix._tracker_bodies）
         self.diag_battle = False                # 诊断：开局被踢回标题时把被吞掉的异常写进游戏日志（国服，hotfix._diag_bodies）
         self.title_screen = titlescreen.norm_cfg({})   # 登录界面设置（见 titlescreen）；自定义图片的本地路径见 title_image
         self.title_image = ''
@@ -2901,7 +2922,7 @@ class SkinSwapper:
     def _global_sig(self, sigs):
         """主数据、游戏代码补丁（所有组共用，每次按全部设置重算）的签名：全部组 + 不分组的全局设置。"""
         return _sig_of([sorted(sigs.items()), sorted((str(k), str(v)) for k, v in (self.names or {}).items()),
-                        sorted(int(c) for c in self.frame_gold_cards), bool(self.frame_gold), bool(self.diag_battle),
+                        sorted(int(c) for c in self.frame_gold_cards), bool(self.frame_gold), bool(self.diag_battle), bool(self.tracker_wanted()),
                         sorted(int(c) for c in self.card_setfx),
                         sorted(map(str, self.swap_evo1)), sorted(map(str, self.classic_evo1)),
                         self.title_sig()])
@@ -3574,6 +3595,8 @@ class SkinSwapper:
                     groups.touch(h, g)       # 一代写在了别的项生成的包上（借来的底子模型等）
         self._custom_card_files(rows, files, groups, stats, report, progress, total)
         before_x = dict(files)
+        if progress and self.card_style:
+            progress(max(0, total - 1), total, '卡牌风格：准备要写的文件…')
         self._xstyle_files(rows, files, groups, stats, report)
         for h in files:
             if before_x.get(h) is not files[h]:
@@ -3586,6 +3609,8 @@ class SkinSwapper:
         # 主数据：字幕/名字 + 让原皮肤按来源的豪华进化方式演出（BaseSkinId/SkinType），保持文件大小不变
         mrow = rows.get(MASTER_NAME)
         self._vsown_ids = []
+        if progress:
+            progress(max(0, total - 1), total, '改写主数据（名字、字幕、演出设置）…')
         if mrow:
             mdata = self._read_orig(mrow)
             if mdata:
@@ -3678,9 +3703,11 @@ class SkinSwapper:
             zevo = self.classic_zevo_wanted(classic_done)
             diag = bool(self.diag_battle) and not self.is_intl()
             diag_off = not diag and not self.is_intl() and self.diag_applied()     # 关掉后要把打过的诊断补丁摘掉
+            tracker = self.tracker_wanted()
+            trk_off = not tracker and not self.is_intl() and self.tracker_applied()
             vsown = [] if self.is_intl() or not has_master else list(getattr(self, '_vsown_ids', None) or [])
             want_code = (((card_code or home_voice or gold_code) and has_master) or foil_scenes or evo_ids or diag or zevo
-                         or vsown)
+                         or vsown or tracker)
             if want_code or (not self.is_intl() and (self.park_rules() or self.title_code())):
                 self._phone_seed(report)
             else:
@@ -3690,7 +3717,7 @@ class SkinSwapper:
             # 上次打过「进化后立绘」补丁、这次不要了（那位一代主战者换下来了）：也要走一遍把它摘掉
             zevo_off = not zevo and not self.is_intl() and bool(self.state.get('classic_zevo'))
             vsown_off = not vsown and not self.is_intl() and bool(self.state.get('vsown'))   # 名单清空了：把补丁摘掉
-            if want_code or diag_off or zevo_off or vsown_off:
+            if want_code or diag_off or zevo_off or vsown_off or trk_off:
                 # 卡面异画的人物动画按卡 ID 加载：改游戏代码让普通卡按主数据里的映射去找异画的动画；
                 # 主页插画的语音包按插画 ID 加载：同一张映射表，让没有语音的插画去加载来源插画的语音包；
                 # 暗金卡框：战场上只按 StyleId 查表改成带 CardId 校验，阻止未装备风格的普通卡变暗金框；
@@ -3704,7 +3731,8 @@ class SkinSwapper:
                     foil_scenes=foil_scenes,
                     # 进化卡牌位置、诊断、进化后立绘只有国服的补丁有；国际服的 apply 不认这几个参数
                     # （2026-12-09 用户转来的国际服日志：从 12-06 起每次一键替换都报 unexpected keyword argument 'evo_ids'）
-                    **({'evo_ids': evo_ids, 'diag': diag, 'zevo': zevo, 'vsown_ids': vsown} if not self.is_intl() else {}),
+                    **({'evo_ids': evo_ids, 'diag': diag, 'zevo': zevo, 'vsown_ids': vsown,
+                        'tracker': tracker} if not self.is_intl() else {}),
                 )
                 for p, why in bad:
                     report.append(f'游戏代码：认不出 {p}（{why}），这份没改，卡面效果或主页语音可能不完整')
@@ -3735,6 +3763,8 @@ class SkinSwapper:
                         parts_desc.append(f'{len(vsown)} 个主战者的对战开场立绘改成替换后的')
                     if diag and wrote_evo:
                         parts_desc.append('诊断：开局被踢回标题时把原因写进游戏日志')
+                    if tracker and any(isinstance(it, dict) and it.get('tracker') for it in all_items):
+                        parts_desc.append('记牌器：自己的卡组和牌写进游戏日志')
                     if parts_desc:
                         report.append(f'游戏代码：已修改 {len(code_rec)} 份（{"；".join(parts_desc)}）')
                 if home_voice and has_master:
@@ -4334,6 +4364,9 @@ class SkinSwapper:
                     fitted, why = forge_pck(out + b'\x00' * (L - len(out)), len(out), dict(dst, l=L))
                     if fitted is not None:
                         msg += f'；比原文件大（{L >> 10} KB，原 {dst["l"] >> 10} KB），直接写入更大的文件，音质不降'
+                elif self.allow_grow and pck_slow(dst['l']):
+                    L = pck_grow_len(dst['l'])
+                    fitted, why = forge_pck(out + b'\x00' * (L - len(out)), len(out), dict(dst, l=L))
                 elif room is None:
                     fitted, why = None, '这个语音包的长度没法让游戏的校验通过'
                 elif len(out) > room:
@@ -4705,6 +4738,45 @@ class SkinSwapper:
         elif st == 'applied':
             yield '登录界面不再用自己的图，需要重新替换一次把原版画面放回去'
 
+    def tracker_wanted(self):
+        """记牌器要不要打：开了开关，且是电脑国服（国际服没有热更新代码；手机读不到游戏日志）。"""
+        return bool(self.card_tracker) and os.name == 'nt' and not self.is_intl()
+
+    def tracker_applied(self):
+        """游戏当前加载的那份代码里有没有记牌器补丁：True/False；读不到返回 None。"""
+        try:
+            sts = hotfix.status(self.data_dir)
+            act = hotfix._active_copy([st['path'] for st in sts])
+            st = next((x for x in sts if x['path'] == act), None)
+            return None if st is None or st.get('evo') == 'unknown' else bool(st.get('tracker'))
+        except Exception:
+            return None
+
+    def tracker_cards(self):
+        """记牌器要的卡牌资料：({HashId: 普通卡号}, 归到普通卡号的函数, {普通卡号: {name, cost, type, rarity}})。"""
+        mm = self._master()
+        lab, _ = self._labels()
+        cm = {r[0]: r for r in mm.table('CardMaster')}
+        bcm = {r[0]: r for r in mm.table('BaseCardMaster')}
+        try:
+            starter = {r[0]: r[1] for r in mm.original_table('StarterCardIdMapper')}      # 初始卡组副本 → 正式卡
+        except Exception:
+            starter = {}
+
+        def base(c):
+            c = starter.get(c, c)
+            r = cm.get(c)
+            return (r[6] or c) if r else c // 10 * 10
+        by_hash, info = {}, {}
+        for c, r in cm.items():
+            if r[5] == 0 and r[6] in (0, c):
+                if str(c)[0] == '1':
+                    by_hash[r[12]] = c
+                b = bcm.get(c) or bcm.get(r[1])
+                info[c] = {'name': lab.get(f'CN_{c}') or f'#{c}', 'cost': b[4] if b else 0, 'type': b[1] if b else 0,
+                           'rarity': b[8] if b else 0}
+        return by_hash, base, info
+
     def diag_applied(self):
         """游戏当前加载的那份代码里有没有诊断补丁：True/False；读不到返回 None。"""
         try:
@@ -5058,14 +5130,24 @@ class SkinSwapper:
             return hit
 
         proc = None
+        stuck_lock = threading.Lock()      # 子进程卡死后改在本进程里做：一次一项，别又把内存占满
+        running = {}                       # 正在生成的项：序号 → 开始时间（界面上显示在做哪一项、做了多久）
 
         def gen_child(job):
             """交给子进程生成（真正多核同时算）；子进程出任何问题都退回本进程线程里按原来的方式做。"""
             try:
-                return finish(job, proc.submit(_classic_job, task(job, True, self.classic_pack)).result(), True)
+                return finish(job, procwatch.result(proc, proc.submit(_classic_job, task(job, True, self.classic_pack))), True)
             except Exception as ex:
-                print(f'[一代主战者] {job[3]} 子进程生成失败，改在本进程里做：{ex!r}', flush=True)
-                return gen(job)
+                dead = isinstance(ex, (procwatch.PoolStuck, BrokenExecutor)) or getattr(proc, '_svwb_dead', False)
+                print(f'[一代主战者] {job[3]} 子进程{"不动了" if dead else "生成失败"}，改在本进程里做：{ex!r}', flush=True)
+                if not dead:
+                    return gen(job)
+                # 池子没了，排队的都会回到这里：一次只做一项，别一起涌进本进程又把内存占满
+                with stuck_lock:
+                    if not stats.get('pool_stuck'):
+                        stats['pool_stuck'] = 1
+                        self.log('生成用的子进程没有反应（多半是内存不够），改成一项一项做，会慢一些；关掉占内存的程序会快很多')
+                    return gen(job)
 
         # 第二遍：没命中缓存的并行生成。原来一项一项串行做，三位一代主战者首次生成要两三分钟（2026-12-05 用户：替换太慢）。
         # 数据包读取有锁；手机版内存小，仍然一项一项做
@@ -5105,19 +5187,34 @@ class SkinSwapper:
                 # 子进程里的 BC7 大图编码分到的核数（2026-12-13）：以前子进程里不开编码进程池，战斗模型/对战立绘的大贴图
                 # 单进程编码，并行时反而比逐项跑慢 3 倍。按「核数 - 2」平分给同时在跑的子进程，最多 8
                 if proc is not None:
-                    bc7_each[0] = max(1, min(8, ((os.cpu_count() or 2) - 2) // max(1, min(workers, len(child)))))
+                    bc7_each[0] = _encode_workers(min(workers, len(child)))
+                def timed(i):
+                    running[i] = time.time()
+                    try:
+                        return (gen_child if proc is not None and i in child else gen)(jobs[i])
+                    finally:
+                        running.pop(i, None)
+
                 with ThreadPoolExecutor(max_workers=workers) as ex:
-                    futs = {ex.submit(gen_child if proc is not None and i in child else gen, jobs[i]): i
-                            for i in order}
-                    for fut in as_completed(futs):
-                        i = futs[fut]
-                        hits[i] = fut.result()
-                        self._cache_put(jobs[i][9], hits[i])
-                        if progress:
-                            progress(total - 1, total, label[i])
+                    futs = {ex.submit(timed, i): i for i in order}
+                    left = set(futs)
+                    while left:
+                        ok, left = wait_futures(left, timeout=1, return_when=FIRST_COMPLETED)
+                        for fut in ok:
+                            i = futs[fut]
+                            hits[i] = fut.result()
+                            self._cache_put(jobs[i][9], hits[i])
+                        if progress and left:
+                            # 显示还在做的里面最久的那项，不再停在「最后做完的那项」上（看着像卡死，2026-12-18）
+                            now = sorted(running.items(), key=lambda x: x[1])
+                            if now:
+                                i, t0 = now[0]
+                                sec = int(time.time() - t0)
+                                progress(total - 1, total, label[i] + f'（还剩 {len(left)} 项' + (f'，这项已用 {sec} 秒' if sec >= 5 else '') + '）')
             finally:
                 if proc is not None:
-                    proc.shutdown(wait=True, cancel_futures=True)
+                    stats.pop('pool_stuck', 0)
+                    procwatch.close(proc)
         else:
             for i in todo:
                 if progress:
@@ -6684,10 +6781,10 @@ class SkinSwapper:
                         fitted = None
                     if fitted is None:
                         room = pck_room(dst['l'])
-                        if room is not None and len(data) <= room:
+                        if room is not None and len(data) <= room and not pck_slow(dst['l']):
                             fitted, why = forge_pck(data + b'\x00' * (dst['l'] - len(data)), len(data), dst)
                         else:
-                            L = pck_grow_len(len(data))
+                            L = pck_grow_len(max(len(data), dst['l']) if pck_slow(dst['l']) else len(data))
                             fitted, why = forge_pck(data + b'\x00' * (L - len(data)), len(data), dict(dst, l=L))
                         if fitted is None:
                             skipped.append(f'{short(na)}（{why}）')
@@ -7487,6 +7584,10 @@ class SkinSwapper:
             if have_diag is not None and have_diag != bool(self.diag_battle):
                 yield ('打开了「诊断：记录开局被踢的原因」，需要重新替换一次' if self.diag_battle
                               else '关掉了「诊断：记录开局被踢的原因」，需要重新替换一次把诊断补丁去掉')
+            have_trk = self.tracker_applied()
+            if have_trk is not None and have_trk != self.tracker_wanted():
+                yield ('记牌器要装进游戏（或游戏更新把它盖掉了），需要重新替换一次' if self.tracker_wanted()
+                       else '卸下了记牌器，需要重新替换一次把它从游戏代码里去掉')
             # 一代「进化后立绘」（2026-12-08）：装着圣辉女剑士这类一代主战者，游戏当前那份代码里却没有补丁
             # （刚加的功能，或游戏更新把代码文件换掉了）→ 进化后还是进化前的样子
             if self.state.get('classic') and self.classic_zevo_wanted(self.state.get('classic')) \

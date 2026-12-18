@@ -152,8 +152,7 @@ function onState(st) {
   renderBanners(st);
   const auto = $('#autoRescan');
   if (document.activeElement !== auto) auto.checked = !!st.options.autoRescan;
-  const diagSw = $('#diagBattle');
-  if (diagSw && document.activeElement !== diagSw) diagSw.checked = !!st.options.diagBattle;
+  $('#tabTracker').hidden = !!st.game.phone || !!st.game.intl;
   renderFps(st);
   renderIntl(st);
   renderWhatsNew(st);
@@ -1828,41 +1827,56 @@ async function openCards() {
 const QUIET_TIP = '打出这张卡时，异画专属的人物立绘登场演出。关掉后卡面异画照样显示，只是登场时放普通版的演出。'
   + '注意：如果你本来就拥有这张卡的真异画版，它的入场立绘也会一起关掉。';
 
+function updateCardCount() {
+  const nArt = (S.cards || []).length;
+  const nFx = (S.setfx || []).length;
+  $('#cardCount').textContent = `已选 ${S.cardSel.size} / ${nArt}` + (nFx ? ` · 入场特效 ${S.setfxSel.size} / ${nFx}` : '');
+}
+
 function renderCards() {
   const q = $('#cardSearch').value.trim();
   const all = S.cards || [];
   const list = all.filter((c) => !q || c.name.includes(q) || String(c.id).includes(q));
-  // 兑换券专属入场特效（2026-12-17 用户：「给这些卡加上专属入场特效，也作为一个可选项，在异画替换里面」）
+  const fxMap = new Map((S.setfx || []).map((c) => [c.id, c]));
+  const shown = new Set();
   const fx = (S.setfx || []).filter((c) => !q || c.name.includes(q) || String(c.id).includes(q));
   // 2026-12-11：原来一行一张、缩略图是卡组列表的横条图（很窄，认不出是哪张卡），改成和卡面互换页一样的网格：
   // 竖版卡面小图（同一个 /img/cardtex 接口），名字在下面，选中的描金边 + 右上角打勾；「入场立绘」按钮放在名字下面，
   // 没选中时只隐藏不拿掉（visibility），勾选/取消时格子高度不跳。整个格子是 label，点哪里都能勾选。
-  $('#cardList').innerHTML = list.length ? list.map((c) => {
+  // 2026-12-18：兑换券专属入场特效直接合并到同一张网格里，并通过左上角角标（动态异画 / 入场特效）与蓝/金配色一眼区分。
+  const tiles = list.map((c) => {
     const on = S.cardSel.has(c.id);
-    const tip = c.downloaded ? `${c.name}（#${c.id}）` : '这张卡的异画资源还没下载：先在游戏里打开一次这张卡的异画（商店/收藏），再回来勾选';
+    const tip = c.downloaded ? `${c.name}（#${c.id}）：动态异画，勾选后可替换动态卡面并控制入场立绘` : '这张卡的异画资源还没下载：先在游戏里打开一次这张卡的异画（商店/收藏），再回来勾选';
     const quiet = S.cardQuiet.has(c.id);
+    const fxc = fxMap.get(c.id);
+    let fxBtn = '';
+    if (fxc) {
+      shown.add(c.id);
+      const fxOn = S.setfxSel.has(fxc.id);
+      fxBtn = `<button type="button" class="quiet-btn fx-btn${fxOn ? '' : ' off'}" data-fxbtn="${fxc.id}"${fxc.downloaded ? '' : ' disabled'} title="${esc(SETFX_TIP)}">入场特效：${fxOn ? '开' : '关'}</button>`;
+    }
+    const kindTag = `<i class="art-kind hp">${fxc ? '动态+特效' : '动态异画'}</i>`;
     return `<label class="art-tile${on ? ' on' : ''}${c.downloaded ? '' : ' off'}" title="${esc(tip)}">
       <input type="checkbox" data-id="${c.id}"${on ? ' checked' : ''}${c.downloaded ? '' : ' disabled'}>
       <span class="art-img">${c.tex ? `<img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`
-        : c.shop ? `<img class="art-img-hp" src="/img/hpcard/${c.shop}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ''}<i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}${c.shop ? `<button type="button" class="art-peek" data-peek="${c.id}" title="看看换成动态异画后是什么样">看异画</button>` : ''}</span>
+        : c.shop ? `<img class="art-img-hp" src="/img/hpcard/${c.shop}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ''}${kindTag}<i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}${c.shop ? `<button type="button" class="art-peek" data-peek="${c.id}" title="看看换成动态异画后是什么样">看异画</button>` : ''}</span>
       <span class="art-nm">${esc(c.name)}</span>
-      <button type="button" class="quiet-btn${quiet ? ' off' : ''}" data-quiet="${c.id}" title="${esc(QUIET_TIP)}">入场立绘：${quiet ? '关' : '开'}</button>
+      <button type="button" class="quiet-btn${quiet ? ' off' : ''}" data-quiet="${c.id}" title="${esc(QUIET_TIP)}">入场立绘：${quiet ? '关' : '开'}</button>${fxBtn}
     </label>`;
-  }).join('') : (fx.length ? '' : '<div class="plan-empty">没有找到这张卡</div>');
-  if (fx.length) {
-    $('#cardList').insertAdjacentHTML('beforeend', `<div class="art-sec"><b>兑换券异画 · 专属入场特效</b>`
-      + `<span>${esc(SETFX_TIP)}</span></div>` + fx.map((c) => {
-      const on = S.setfxSel.has(c.id);
-      const tip = c.downloaded ? `${c.name}（#${c.id}）：打出时放兑换券卡牌风格专属的落场特效` : '这张卡的入场特效资源还没下载：等游戏下载完整资源（或在对战里见过一次）后再来勾选';
-      return `<label class="art-tile${on ? ' on' : ''}${c.downloaded ? '' : ' off'}" title="${esc(tip)}">
-        <input type="checkbox" data-fx="${c.id}"${on ? ' checked' : ''}${c.downloaded ? '' : ' disabled'}>
-        <span class="art-img">${c.tex ? `<img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ''}<i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}</span>
-        <span class="art-nm">${esc(c.name)}</span>
-        <button type="button" class="quiet-btn fx-btn${on ? '' : ' off'}" data-fxbtn="${c.id}"${c.downloaded ? '' : ' disabled'} title="${esc(SETFX_TIP)}">入场特效：${on ? '开' : '关'}</button>
-      </label>`;
-    }).join(''));
+  });
+  for (const c of fx) {
+    if (shown.has(c.id)) continue;
+    const on = S.setfxSel.has(c.id);
+    const tip = c.downloaded ? `${c.name}（#${c.id}）：兑换券风格专属入场特效（只加落场光效，卡面不变）` : '这张卡的入场特效资源还没下载：等游戏下载完整资源（或在对战里见过一次）后再来勾选';
+    tiles.push(`<label class="art-tile fx-tile${on ? ' on' : ''}${c.downloaded ? '' : ' off'}" title="${esc(tip)}">
+      <input type="checkbox" data-fx="${c.id}"${on ? ' checked' : ''}${c.downloaded ? '' : ' disabled'}>
+      <span class="art-img">${c.tex ? `<img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ''}<i class="art-kind fx">入场特效</i><i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}</span>
+      <span class="art-nm">${esc(c.name)}</span>
+      <button type="button" class="quiet-btn fx-btn${on ? '' : ' off'}" data-fxbtn="${c.id}"${c.downloaded ? '' : ' disabled'} title="${esc(SETFX_TIP)}">入场特效：${on ? '开' : '关'}</button>
+    </label>`);
   }
-  $('#cardCount').textContent = `已选 ${S.cardSel.size} / ${all.length}` + ((S.setfx || []).length ? ` · 入场特效 ${S.setfxSel.size} / ${S.setfx.length}` : '');
+  $('#cardList').innerHTML = tiles.length ? tiles.join('') : '<div class="plan-empty">没有找到这张卡</div>';
+  updateCardCount();
 }
 
 const SETFX_TIP = '用兑换券换来的卡牌风格，打出时有一段专属的落场特效（雷电、火焰等）。打开后不用装备风格也会播放，卡面不变（想换风格卡面到「卡牌风格」里选）。'
@@ -2369,6 +2383,10 @@ window.svBack = function () {
   if (S.tab && S.tab !== 'skin') { setTab('skin'); window.scrollTo(0, 0); return true; }
   return false;
 };
+
+async function openTracker() {
+  try { await api('/api/tracker/open', {}); } catch (e) { fail(e); }
+}
 
 function setTab(t) {
   if (!['skin', 'art', 'style', 'name', 'avatar', 'morph', 'face', 'customcard', 'home', 'sleeve', 'mods', 'classic', 'stage', 'title', 'settings', 'plan', 'checkup'].includes(t)) t = 'skin';
@@ -5143,6 +5161,7 @@ function bind() {
     const b = e.target.closest('.tab');
     if (!b) return;
     const was = S.tab;
+    if (b.dataset.tab === 'tracker') { openTracker(); return; }      // 记牌器不是页面：点一下直接弹出小窗
     setTab(b.dataset.tab);
     if (isPhone()) { setMSheet(false); if (was !== S.tab) window.scrollTo(0, 0); }
   });
@@ -5744,12 +5763,23 @@ function bind() {
   });
   $('#cardSearch').addEventListener('input', renderCards);
   $('#cardList').addEventListener('click', (e) => {
-    // 兑换券入场特效的开关按钮（2026-12-17 用户：「直接在有入场特效的卡面下面加一个开关」）：和点整张卡一样
+    // 兑换券入场特效的开关按钮（2026-12-17/18）：合并在异画网格卡片下面
     const fb = e.target.closest('.fx-btn');
     if (fb) {
       e.preventDefault();
       const box = fb.closest('.art-tile').querySelector('input[data-fx]');
-      if (box && !box.disabled) { box.checked = !box.checked; box.dispatchEvent(new Event('change', { bubbles: true })); }
+      if (box) {
+        if (!box.disabled) { box.checked = !box.checked; box.dispatchEvent(new Event('change', { bubbles: true })); }
+        return;
+      }
+      const fid = Number(fb.dataset.fxbtn);
+      if (!fid || fb.disabled) return;
+      if (S.setfxSel.has(fid)) S.setfxSel.delete(fid); else S.setfxSel.add(fid);
+      const on = S.setfxSel.has(fid);
+      fb.classList.toggle('off', !on);
+      fb.textContent = `入场特效：${on ? '开' : '关'}`;
+      updateCardCount();
+      saveSetfx();
       return;
     }
     const pk = e.target.closest('.art-peek');
@@ -5773,7 +5803,7 @@ function bind() {
       e.target.closest('.art-tile').classList.toggle('on', e.target.checked);
       const fb = e.target.closest('.art-tile').querySelector('.fx-btn');
       if (fb) { fb.classList.toggle('off', !e.target.checked); fb.textContent = `入场特效：${e.target.checked ? '开' : '关'}`; }
-      $('#cardCount').textContent = `已选 ${S.cardSel.size} / ${(S.cards || []).length} · 入场特效 ${S.setfxSel.size} / ${(S.setfx || []).length}`;
+      updateCardCount();
       saveSetfx();
       return;
     }
@@ -5781,7 +5811,7 @@ function bind() {
     if (!id) return;
     if (e.target.checked) S.cardSel.add(id); else S.cardSel.delete(id);
     e.target.closest('.art-tile').classList.toggle('on', e.target.checked);
-    $('#cardCount').textContent = `已选 ${S.cardSel.size} / ${(S.cards || []).length}`;
+    updateCardCount();
     saveCards();
   });
   $('#btnCheck').addEventListener('click', doCheck);
@@ -5802,14 +5832,6 @@ function bind() {
     try {
       onState(await api('/api/options', { autoRescan: on }));
       toast('ok', on ? '已开启：启动时自动重新扫描' : '已关闭自动重新扫描', on ? '以后每次打开工具，发现游戏更新覆盖了替换或有新资源时会自动重新替换。' : '');
-    } catch (err) { e.target.checked = !on; fail(err); }
-  });
-  $('#diagBattle').addEventListener('change', async (e) => {
-    const on = e.target.checked;
-    try {
-      onState(await api('/api/options', { diagBattle: on }));
-      toast('ok', on ? '已开启诊断：记录开局被踢的原因' : '已关闭诊断',
-        on ? '点「一键替换」后生效。之后再遇到开局被踢回标题，关掉游戏后把日志发给开发者即可。' : '点「一键替换」后会把诊断补丁从游戏代码里去掉。');
     } catch (err) { e.target.checked = !on; fail(err); }
   });
   $('#btnLog').addEventListener('click', () => toggleLog());

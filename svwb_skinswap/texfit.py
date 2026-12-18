@@ -133,6 +133,8 @@ def _install_fast_lzma():
 _install_fast_lzma()
 
 # ---------------------------------------------------------------- 多进程 BC7 编码
+from . import procwatch  # noqa: E402
+
 # etcpak 编码时不释放 GIL，多线程没用；大纹理切成横条交给子进程并行编码（结果与单进程逐字节一致）
 BC7 = 25
 _pool = None
@@ -158,6 +160,8 @@ def _get_pool():
         if _pool is None:
             from concurrent.futures import ProcessPoolExecutor
             n = _POOL_MAX or max(1, min(8, (os.cpu_count() or 2) - 1))
+            # 子进程用不到 OpenBLAS 的多线程，它却按核数预留内存，内存紧张时进程都起不来（2026-12-18）
+            os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
             _pool = ProcessPoolExecutor(max_workers=n)
         return _pool
 
@@ -180,7 +184,7 @@ def _bc7_parallel(img: Image.Image) -> bytes:
     step = max(4, (h // parts + 3) // 4 * 4)
     jobs = [pool.submit(_bc7worker.encode, raw[y * w * 4:min(h, y + step) * w * 4], w, min(step, h - y))
             for y in range(0, h, step)]
-    return b''.join(j.result() for j in jobs)
+    return b''.join(procwatch.result(pool, j, procwatch.IDLE_ENCODE) for j in jobs)
 
 
 # 贴图编码结果缓存（2026-12-10 用户：「再给我的工具优化100倍速度」）。一代主战者生成方式（classic.ALGO_VER）一改，
@@ -283,11 +287,15 @@ def encode_image(img: Image.Image, fmt) -> bytes:
 
 
 def _encode_image(img: Image.Image, fmt) -> bytes:
+    global POOL_OK
     if (POOL_OK and int(fmt) == BC7 and img.width % 4 == 0 and img.height % 4 == 0
             and img.width * img.height >= 2048 * 2048):
         try:
             return _bc7_parallel(img.convert('RGBA'))
-        except Exception:
+        except Exception as ex:
+            if isinstance(ex, procwatch.PoolStuck):
+                POOL_OK = False             # 这台电脑现在开不动子进程：后面的都在本进程里编码，别每张图都等一遍
+                print(f'[贴图编码] {ex}，改在本进程里编码', flush=True)
             shutdown_pool()
     data, _ = image_to_texture2d(img, fmt)
     return data

@@ -30,6 +30,8 @@ from . import hotpatch
 from . import xstyle
 from . import checkup as checkupmod
 from . import titlescreen
+from . import cardtracker
+from . import trackerwin
 
 
 def _exe_stamp():
@@ -336,6 +338,10 @@ class Backend:
         self.env_problem = None     # 运行环境的问题（组件没解压全、磁盘快满）：{'level','text'}，界面顶部提示
         self.last_seen = time.time()
         self.bye_at = None
+        self._trk = None                        # 记牌器：(游戏目录+主数据, cardtracker.Live, 卡牌资料)
+        self._trk_in = None                     # 记牌器补丁在不在游戏里：(代码文件时间, 结果)
+        self._trk_lock = threading.Lock()
+        self._trk_rect, self._trk_rect_at = None, 0     # 小窗上次看到的大小和位置
         self.quit_event = threading.Event()
         self.app_update = None      # 工具新版本检查结果
         self.app_update_checking = False
@@ -1662,6 +1668,7 @@ class Backend:
         sw.set_allow_grow(True)        # 2026-12-06 用户实测游戏不核对文件大小：放不下时一律直接写入更大的文件，不再提供开关
         sw.foil_scenes = norm_foil_scenes(self.cfg.get('foil_scenes'))
         sw.diag_battle = bool(self.cfg.get('diag_battle', False))
+        sw.card_tracker = bool(self.cfg.get('card_tracker', False))
         sw.title_screen = titlescreen.norm_cfg(self.cfg.get('title_screen'))
         sw.title_image = self.title_image_path() if os.path.isfile(self.title_image_path()) else ''
         sw.names = {str(k): str(v) for k, v in (self.cfg.get('names') or {}).items()}
@@ -2289,6 +2296,148 @@ class Backend:
 
     def _card_art_applied(self):
         return [int(c) for c in (self.sw.state.get('card_art') or [])] if self.sw and not self.demo else []
+
+    # ------------------------------------------------------------ 记牌器小窗（2026-12-18）
+    def _tracker_cfg(self):
+        c = self.cfg.get('tracker') or {}
+        return {'top': c.get('top', True) is not False, 'alpha': max(40, min(100, int(c.get('alpha') or 100)))}
+
+    def _tracker_live(self):
+        """跟着游戏日志读的记牌器；换了游戏目录或主数据更新了就重建。"""
+        sw = self.sw
+        mrow = sw._rows().get(MASTER_NAME) or {}
+        key = (sw.data_dir, mrow.get('h'))
+        if not self._trk or self._trk[0] != key:
+            by_hash, base, info = sw.tracker_cards()
+            self._trk = (key, cardtracker.Live(by_hash.get, base), info)
+        return self._trk[1], self._trk[2]
+
+    def _tracker_installed(self):
+        """记牌器补丁在不在游戏里。看一遍代码要读几个大文件，结果按文件时间记着。"""
+        sw = self.sw
+        key = (sw.data_dir, tuple((p, os.stat(p).st_mtime_ns, os.path.getsize(p)) for p in hotfix.copies(sw.data_dir)))
+        if not self._trk_in or self._trk_in[0] != key:
+            self._trk_in = (key, bool(sw.tracker_applied()))
+        return self._trk_in[1]
+
+    def _tracker_rect(self):
+        """每隔几秒看一眼小窗的大小和位置，变了就记下来，下次开在原处。"""
+        now = time.time()
+        if now - self._trk_rect_at < 2:
+            return
+        self._trk_rect_at = now
+        try:
+            h = trackerwin.find()
+            r = trackerwin.rect(h) if h else None
+        except Exception:
+            return
+        # 连着两次一样才记：刚开出来还没摆好、正在拖的时候不记
+        if r and r == self._trk_rect and r != (self.cfg.get('tracker') or {}).get('rect'):
+            with self.lock:
+                self.cfg['tracker'] = dict(self.cfg.get('tracker') or {}, rect=r)
+                self._save_cfg()
+        self._trk_rect = r
+
+    def tracker(self):
+        """小窗轮询的内容。stage：unsupported 用不了 / nogame 没选游戏 / install 还没装进游戏 / ready。"""
+        self._tracker_rect()
+        t, p = self.task, self.pending
+        res = {'win': self._tracker_cfg(), 'running': bool(self.running), 'version': VERSION,
+               'task': {'label': t['label'], 'done': t['done'], 'total': t['total'], 'text': t['text']} if t else None,
+               'waiting': bool(p and p['kind'] == 'apply'), 'wanted': bool(self.cfg.get('card_tracker'))}
+        if not self.sw or self.demo:
+            return dict(res, stage='nogame')
+        if os.name != 'nt' or self.sw.is_intl():
+            return dict(res, stage='unsupported')
+        if not t and not self._tracker_installed():
+            return dict(res, stage='install')
+        with self._trk_lock:
+            live, info = self._tracker_live()
+            path = self.sw.game_log_path()
+            if path:
+                live.poll(path)
+            card = lambda c: {'id': c, **(info.get(c) or {'name': f'#{c}', 'cost': 0, 'type': 0, 'rarity': 0})}   # noqa: E731
+            b, d = live.battle, live.deck
+            if live.new_deck or not b:
+                total = d['cards'] if d else {}
+                out = {'battle': None, 'left': dict(total), 'count': sum(total.values()), 'exact': True, 'unseen': 0, 'plays': []}
+            else:
+                total = b.deck
+                left = b.remaining()
+                out = {'battle': {'turn': b.turn, 'first': b.first, 'mulligan': not b.ended}, 'left': left,
+                       'count': b.count if b.count is not None else sum(left.values()), 'exact': b.exact(), 'unseen': b.unseen,
+                       'plays': [dict(card(c), token=bool(total) and c not in total) for c in b.plays]}
+            left = out.pop('left')
+            out['cards'] = sorted((dict(card(c), n=n, left=left.get(c, 0)) for c, n in total.items()),
+                                  key=lambda x: (x['cost'], x['id']))
+            out['total'] = sum(total.values())
+            out['deck'] = {'code': d['code'], 'url': d['url'], 'cls': cardtracker.CLASS_NAMES.get(d['cls'], ''),
+                           'unknown': d['unknown']} if d else None
+        return dict(res, stage='ready', **out)
+
+    def tracker_open(self):
+        """点侧栏「记牌器」：开着就叫到前面，没开就开一个。"""
+        if os.name != 'nt':
+            raise ApiError('记牌器只支持电脑版')
+        h = trackerwin.find()
+        if h:
+            trackerwin.show(h)
+            return {'ok': True}
+        url = f'http://127.0.0.1:{self.port}/tracker.html'
+        exe = find_browser()
+        if not exe:
+            import webbrowser
+            webbrowser.open(url)
+            return {'ok': True}
+        start_browser(exe, url, self.data_dir, trackerwin.SIZE)
+
+        def settle():
+            for _ in range(150):
+                time.sleep(0.1)
+                w = trackerwin.find()
+                if w:
+                    trackerwin.place(w, (self.cfg.get('tracker') or {}).get('rect'))
+                    # 刚开出来浏览器还在自己摆窗口，会把置顶冲掉：过一会儿再设两次（2026-12-18 实测）
+                    for wait in (0, 0.6, 1.4):
+                        time.sleep(wait)
+                        c = self._tracker_cfg()
+                        trackerwin.apply(w, c['top'], c['alpha'])
+                    return
+        threading.Thread(target=settle, daemon=True).start()
+        return {'ok': True}
+
+    def tracker_win(self, body):
+        """小窗自己的设置：置顶、透明度。"""
+        with self.lock:
+            c = self._tracker_cfg()
+            if 'top' in body:
+                c['top'] = bool(body['top'])
+            if 'alpha' in body:
+                try:
+                    c['alpha'] = max(40, min(100, int(body['alpha'])))
+                except (TypeError, ValueError):
+                    raise ApiError('透明度要是数字')
+            self.cfg['tracker'] = dict(self.cfg.get('tracker') or {}, **c)
+            self._save_cfg()
+        h = trackerwin.find()
+        if h:
+            trackerwin.apply(h, c['top'], c['alpha'])
+        return c
+
+    def tracker_install(self, on):
+        """把记牌器装进游戏 / 从游戏里卸下：改设置，再走一遍一键替换；游戏开着就等它关掉后自动开始。"""
+        self._require_game()
+        if on and (os.name != 'nt' or self.sw.is_intl()):
+            raise ApiError('记牌器只支持电脑版国服')
+        with self.lock:
+            self.cfg['card_tracker'] = bool(on)
+            self._save_cfg()
+            self.sw.card_tracker = bool(on)
+        if self._game_busy():
+            self.when_closed('wait', 'apply')
+        else:
+            self.apply()
+        return self.tracker()
 
     def cards_payload(self):
         """可以换成动态异画的卡（主数据改了才重新读）。"""
@@ -4467,7 +4616,7 @@ class Backend:
         # 2026-12-14 复核：以配置为准把全部设置同步给替换引擎（上次替换期间界面改的自定义卡面、战场背景等都带上）
         self._sync_sw(self.sw)
         if (not swaps and not self._has_cards() and not self._classic_plan() and not self._avatar()
-                and not self._stages()):
+                and not self._stages() and not self.sw.tracker_wanted()):
             return self._start_task('revert', '还原', self._do_revert, user=not from_pending)
         art = self._card_art()
         sty = self._card_style()
@@ -4526,6 +4675,7 @@ class Backend:
                 self.cfg['card_faces'] = []
                 self.cfg['frame_gold_cards'] = []
                 self.cfg['card_setfx'] = []
+                self.cfg['card_tracker'] = False
                 self.cfg['foil_scenes'] = []
                 self.cfg['names'] = {}
                 self.cfg['custom_cards'] = {}
@@ -4536,6 +4686,7 @@ class Backend:
                     self.sw.card_art = []
                     self.sw.frame_gold_cards = []
                     self.sw.card_setfx = []
+                    self.sw.card_tracker = False
                     self.sw.foil_scenes = []
                     self.sw.names = {}
                     self.sw.card_style = {}
@@ -4823,7 +4974,7 @@ class Backend:
             need = sorted(map(list, swaps)) != sorted(self.demo_applied)
             return need, ('替换方案有变化' if need else '没有变化')
         if (not swaps and not self._has_cards() and not self._applied_all() and not self._foil_scenes_applied()
-                and not self._avatar() and not self._avatar_applied()):
+                and not self._avatar() and not self._avatar_applied() and not self.sw.tracker_wanted()):
             return False, '没有设置替换'
         return self.sw.needs_update(swaps)
 
@@ -5805,6 +5956,8 @@ class Handler(BaseHTTPRequestHandler):
 
                 if path == '/api/card_faces':
                     return self._json(b.card_faces_payload())
+                if path == '/api/tracker':
+                    return self._json(b.tracker())
                 if path == '/api/cards':
                     return self._json(b.cards_payload())
                 if path == '/api/log':
@@ -5979,6 +6132,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.capture_intl_key())
             if path == '/api/launch':
                 return self._json(b.launch_game())
+            if path == '/api/tracker/open':
+                return self._json(b.tracker_open())
+            if path == '/api/tracker/win':
+                return self._json(b.tracker_win(body))
+            if path == '/api/tracker/install':
+                return self._json(b.tracker_install(bool(body.get('on'))))
             if path == '/api/options':
                 return self._json(b.set_options(body))
             if path == '/api/bg':
@@ -6146,16 +6305,23 @@ def find_browser():
     return None
 
 
+def start_browser(exe, url, data_dir, size):
+    """用应用模式开一个窗口。
+    msImplicitSignin：电脑登录了微软账号时，Edge 会把新的浏览器配置也自动登录、同步，并弹「我们现在正在你的所有设备上同步你的
+    浏览数据」盖住界面（2026-12-18 用户：「这个能不能彻底移除」；逐项试过，关掉这一项就不登录也不弹）。
+    --disable-sync：以前已经被自动登录过的配置也不再同步书签、密码。都只对工具自己的窗口生效。"""
+    args = [exe, f'--app={url}', f'--user-data-dir={os.path.join(data_dir, "window")}', '--no-first-run', '--no-default-browser-check',
+            '--disable-features=Translate,msEdgeSidebarV2,msHubApps,msImplicitSignin', '--disable-sync', '--disable-background-mode',
+            f'--window-size={size[0]},{size[1]}']
+    return subprocess.Popen(args, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+
 def open_window(url, data_dir):
     """用 Edge/Chrome 的应用模式打开（像独立程序一样的窗口）；没有就用默认浏览器。返回进程或 None。"""
     exe = find_browser()
     if exe:
-        profile = os.path.join(data_dir, 'window')
-        args = [exe, f'--app={url}', f'--user-data-dir={profile}', '--no-first-run', '--no-default-browser-check',
-                '--disable-features=Translate,msEdgeSidebarV2,msHubApps', '--disable-background-mode',
-                '--window-size=1400,900']
         try:
-            return subprocess.Popen(args, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            return start_browser(exe, url, data_dir, (1400, 900))
         except OSError:
             pass
     import webbrowser
@@ -6750,6 +6916,7 @@ def main(argv=None):
     backend.quit_event.set()
     # 退出前把自己开的窗口关掉，别让窗口留下来一直弹“连接中断”
     close_window(getattr(backend, 'win_proc', None))
+    trackerwin.close()
     httpd.shutdown()
 
 

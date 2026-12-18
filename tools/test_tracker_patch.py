@@ -1,0 +1,172 @@
+"""记牌器补丁（hotfix._tracker_bodies）离线自测：内存里打补丁 → 小模拟器执行新代码 → 和别的补丁叠加 → 还原逐字节一致。
+用法：python tools/test_tracker_patch.py <View.bytes>（只读，不写游戏目录）"""
+import os
+import struct
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from svwb_skinswap import hotfix as h  # noqa: E402
+
+bad = 0
+
+
+def ck(ok, msg):
+    global bad
+    bad += not ok
+    print('  ✓' if ok else '  ✗', msg)
+
+
+def run(a, rva, args, fields, boom=False):
+    """执行一个方法开头加进去的那段（try 块 + 落到原代码为止）。返回写出的日志；原代码从哪里开始也返回。"""
+    m = h._parse_method_blob(a, rva)
+    ins = {o: (b, k, t) for o, b, k, t in h._decode_il(m['code'])}
+    order = sorted(ins)
+    _f, to, tl, ho, hl, _t = m['eh'][0]
+    st, loc, log, pc, peak, steps = [], {}, [], 0, 0, 0
+    while pc < ho + hl:
+        steps += 1
+        assert steps < 9000, '死循环'
+        b, k, t = ins[pc]
+        nx = order[order.index(pc) + 1]
+        op = b[0]
+        try:
+            if op in (2, 3, 4):
+                st.append(args[op - 2])
+            elif 6 <= op <= 9:
+                st.append(loc[op - 6])
+            elif 10 <= op <= 13:
+                loc[op - 10] = st.pop()
+            elif op in (0x16, 0x17):
+                st.append(op - 0x16)
+            elif op in (0x2C, 0x39):
+                v = st.pop()
+                nx = t if v is None or v is False or (isinstance(v, int) and v == 0) else nx
+            elif op in (0x2B, 0x38):
+                nx = t
+            elif op in (0x2E, 0x32, 0x3F):
+                y, x = st.pop(), st.pop()
+                nx = t if (x == y if op == 0x2E else x < y) else nx
+            elif op == 0x9A:
+                i, arr = st.pop(), st.pop()
+                st.append(arr[i])
+            elif op == 0x58:
+                st.append(st.pop() + st.pop())
+            elif op == 0x8E:
+                st.append(len(st.pop()['arr']))
+            elif op == 0x69 or op == 0x8C:
+                pass
+            elif op == 0xA3:
+                i, arr = st.pop(), st.pop()
+                st.append(arr['arr'][i])
+            elif op == 0x72:
+                st.append(a.user_string(struct.unpack_from('<I', b, 1)[0] & 0xFFFFFF))
+            elif op == 0x7B:
+                tok = struct.unpack_from('<I', b, 1)[0]
+                o = st.pop()
+                st.append(o['Players'] if isinstance(o, dict) and 'Players' in o else o[0] if tok >> 24 == 0x0A else fields.get(a.field(tok & 0xFFFFFF)[0]))
+            elif op in (0x28, 0x6F):
+                tok = struct.unpack_from('<I', b, 1)[0]
+                nm = a.method(tok & 0xFFFFFF)[0] if tok >> 24 == 6 else mr_name(a, tok)
+                if nm == 'LogError':
+                    log.append(st.pop())
+                elif nm == 'Concat':
+                    z, y, x = st.pop(), st.pop(), st.pop()
+                    st.append(x + y + z)
+                elif nm == 'ToString':
+                    st.append(str(st.pop()))
+                elif nm == 'get_Item':
+                    i, lst = st.pop(), st.pop()
+                    st.append(lst[i])
+                elif nm == 'get_Count':
+                    st.append(len(st.pop()))
+                elif nm.startswith('get_'):
+                    if boom:
+                        raise RuntimeError('读状态出错')
+                    st.append(st.pop()[nm[4:]])
+                elif nm == 'GetUrlFromDeck':
+                    if boom:
+                        raise RuntimeError('卡组转链接出错')
+                    st.append('URL:' + st.pop()['deck'])
+                else:
+                    raise AssertionError('没想到的调用 ' + nm)
+            elif op == 0xDE:
+                st.clear()
+                nx = t
+            elif op == 0x26:
+                st.pop()
+            else:
+                raise AssertionError(hex(op))
+        except RuntimeError:
+            assert to <= pc < to + tl, '异常不在保护范围里'
+            st, nx = ['异常'], ho
+        peak = max(peak, len(st))
+        pc = nx
+    assert pc == ho + hl and peak <= m['maxs'], (pc, ho + hl, peak)
+    return log, m['code'][pc:]
+
+
+def mr_name(a, tok):
+    st, sz, _n, csz = a.mr
+    q = st + ((tok & 0xFFFFFF) - 1) * sz + csz
+    return a.string(struct.unpack_from('<H' if a.sidx == 2 else '<I', a.raw, q)[0])
+
+
+def main(path):
+    raw = open(path, 'rb').read()
+    clean = h._evo_strip(raw) or raw                      # 可能已经打过别的补丁：先摘掉尾部记录
+    plain = bytes(h._plain(clean))
+    a0 = h._Asm(bytearray(plain))
+    bodies = h._tracker_bodies(a0)
+    print('改', len(bodies), '个方法：', [a0.method(r)[0] for r, _v, _b in bodies])
+    new, ch = h._evo_apply_raw(plain, (), tracker=True)
+    a = h._Asm(bytearray(new))
+    info = h._evo_find_footer(a)
+    ck(ch and h._tracker_in(a, info) and h._evo_state(a).get('tracker') is True, '打上了，状态认得出')
+    ck(not h._evo_apply_raw(new, (), tracker=True)[1], '再打一次不重复改')
+    decks, _u = h._tracker_decks(a)
+    orig = {r: h._parse_method_blob(a0, rva)['code'] for r, rva, _b in bodies}
+    for r, rva in decks:
+        nm = a.method(r)[0]
+        l1, rest = run(a, rva, (None, {'deck': '2.5.cdjE'}, 0), {})
+        l2, _x = run(a, rva, (None, None, 0), {})
+        l3, _x = run(a, rva, (None, {'deck': 'x'}, 0), {}, boom=True)
+        ck(l1 == ['URL:2.5.cdjE'] and not l2 and not l3 and rest == orig[r], f'{nm}：有卡组写链接、没卡组不写、出错吞掉、原代码原样')
+    r, rva = h._tracker_apply_row(a)
+    L = lambda *i: {'arr': [(x, 0) for x in i]}                              # noqa: E731
+    ally = 'CardIdAndStyleIdsAlly'
+    t = lambda old, new_, me: run(a, rva, (None, new_, me), {ally: old})      # noqa: E731
+    ck(t(None, L(), 1)[0] == ['PlayCard'], '新的一局：写一行空清单')
+    ck(t(L(), L(10124110), 1)[0] == ['PlayCard, CardId = 10124110'], '打第一张')
+    ck(t(L(10124110), L(10124110, 10244110), 1)[0] == ['PlayCard, CardId = 10124110, CardId = 10244110'], '打第二张：整份清单')
+    ck(not t(L(1), L(2), 1)[0] and not t(None, None, 1)[0], '张数没变、空引用：不写')
+    ck(not t(None, L(10124110), 0)[0], '对手打的牌不写')
+    ck(t(L(), L(*range(90)), 1)[0][0].count('CardId') == 90, '90 张也正常')
+    ck(t(None, L(), 1)[1] == orig[r], '后面的原代码原样')
+    r, rva = h._tracker_state_row(a)
+    card = lambda u, c: {'UniqueId': f'UniqueId({u})', 'CardId': f'CardId({c})'}   # noqa: E731
+    me = {'DeckCount': 36, 'Turn': 1, 'IsFirstSide': 1, 'IsEndMulligan': 0, 'HandCards': [card(3, 10931311), card(7, 10244110)],
+          'FieldCards': [card(81, 90021110)]}
+    oppo = dict(me, DeckCount=99, HandCards=[card(50, 1)])
+    root = lambda **k: {'Players': [dict(me, **k), oppo]}                      # noqa: E731
+    lg, rest = run(a, rva, (None, root()), {})
+    ck(lg == ['Hand 36 1 1 0 UniqueId(3)/CardId(10931311) UniqueId(7)/CardId(10244110) Field UniqueId(81)/CardId(90021110)'], '状态行：只写自己的')
+    ck(rest == orig[r], '状态行后面的原代码原样')
+    ck(run(a, rva, (None, root(HandCards=[], FieldCards=[])), {})[0] == ['Hand 36 1 1 0 Field'], '空手牌、空场')
+    ck(run(a, rva, (None, root(HandCards=None, FieldCards=None)), {})[0] == ['Hand 36 1 1 0 Field'] and not run(a, rva, (None, None), {})[0]
+       and not run(a, rva, (None, {'Players': None}), {})[0] and not run(a, rva, (None, root()), {}, boom=True)[0], '空引用、出错都不影响')
+    ck(len(run(a, rva, (None, root(HandCards=[card(i, 10244110) for i in range(9)], FieldCards=[card(i, 1) for i in range(5)])), {})[0][0].split()) == 20, '满手满场')
+    m0, m1 = h._parse_method_blob(a0, dict((x[0], x[1]) for x in bodies)[r]), h._parse_method_blob(a, rva)
+    ck(h._sig_blob(a, 0x11, m0['lsig'] & 0xFFFFFF) == b'\x07\x01\x08' and h._sig_blob(a, 0x11, m1['lsig'] & 0xFFFFFF) == b'\x07\x02\x08\x0e', '局部变量表只是多了一个字符串')
+    back, ch = h._evo_unpatch_raw(new)
+    ck(ch and back == plain, '还原后逐字节一致')
+    mix, _c = h._evo_apply_raw(plain, (1406,), diag=True, zevo=True, vsown=(1203,), tracker=True)
+    am = h._Asm(bytearray(mix))
+    s = h._evo_state(am)
+    ck(s['evo'] == 'patched' and s['diag'] and s['zevo'] and s['tracker'] and s['vsown'] == [1203], '和诊断、进化后立绘等补丁叠加')
+    off, _c = h._evo_apply_raw(mix, (1406,), diag=True, zevo=True, vsown=(1203,))
+    ck(not h._evo_state(h._Asm(bytearray(off)))['tracker'] and h._evo_unpatch_raw(off)[0] == plain, '单独关掉记牌器，别的补丁还在，再还原一致')
+    print('问题', bad, '个')
+    return bool(bad)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1]))
