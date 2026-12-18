@@ -129,7 +129,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (web == null) refresh();
+        if (web == null) {
+            refresh();
+        } else if (!GameFs.ready() && GameFs.shizukuGranted()) {
+            // 进网页后切到后台再切回时，如 `:fs` 子服务被系统回收则静默重连
+            new Thread(() -> GameFs.bind(5000)).start();
+        }
     }
 
     @Override
@@ -228,7 +233,9 @@ public class MainActivity extends Activity {
         setAction(null, null);
         new Thread(() -> {
             try {
-                if (!GameFs.ready() && !GameFs.bind(15000)) throw new IllegalStateException("文件服务没有启动");
+                if (!GameFs.ready() && !GameFs.bind(15000)) {
+                    throw new IllegalStateException("文件服务没有启动（" + GameFs.missingReason() + "）");
+                }
                 String dataDir = new java.io.File(getFilesDir(), "toolbox").getAbsolutePath();
                 int port = Python.getInstance().getModule("svapp").callAttr("start", dataDir).toInt();
                 ui.post(() -> showWeb(port));

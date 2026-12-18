@@ -6,6 +6,7 @@ App 自己读写不了，要经 Shizuku 文件服务，启动时用 set_backend(
 """
 import os
 import shutil
+import sys
 
 
 class LocalFS:
@@ -205,8 +206,47 @@ class buffered:
         return False
 
 
+class _AndroidRecoverFS:
+    """手机版兜底：文件服务在后台掉线时自动触发一次 GameFs.bind 重连并重试。"""
+
+    def __init__(self, base):
+        self._base = base
+
+    def __getattr__(self, name):
+        attr = getattr(self._base, name)
+        if not callable(attr):
+            return attr
+
+        def wrapped(*args, **kwargs):
+            _ensure_android_fs()
+            try:
+                return attr(*args, **kwargs)
+            except Exception as ex:
+                msg = str(ex)
+                if any(k in msg for k in ('文件服务', 'DeadObject', 'RemoteException')):
+                    _ensure_android_fs(force=True)
+                    return attr(*args, **kwargs)
+                raise
+
+        return wrapped
+
+
+def _ensure_android_fs(force=False):
+    if not hasattr(sys, 'getandroidapilevel'):
+        return
+    try:
+        from java import jclass
+        g = jclass('io.github.svtoolbox.GameFs')
+        if (force or not g.ready()) and g.shizukuGranted():
+            g.bind(8000)
+    except Exception:
+        pass
+
+
 def set_backend(fs):
     global FS
+    if hasattr(sys, 'getandroidapilevel') and not isinstance(fs, (LocalFS, _WriteBuffer, _AndroidRecoverFS)):
+        fs = _AndroidRecoverFS(fs)
     FS = fs
 
 

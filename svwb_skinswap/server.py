@@ -496,7 +496,14 @@ class Backend:
         return '\n\n'.join(parts) + '\n'
 
     def _watch_game(self):
+        last_fs_heal = 0.0
         while not self.quit_event.is_set():
+            if not self.demo and self.is_phone() and time.monotonic() - last_fs_heal >= 12.0:
+                last_fs_heal = time.monotonic()
+                try:
+                    gamefs._ensure_android_fs()
+                except Exception:
+                    pass
             name = None if self.demo else game_running()
             with self.lock:
                 exited = False

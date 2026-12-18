@@ -159,7 +159,9 @@ public class ExportActivity extends Activity {
         new Thread(() -> {
             String res;
             try {
-                if (!GameFs.ready() && !GameFs.bind(15000)) throw new IllegalStateException("文件服务没有启动");
+                if (!GameFs.ready() && !GameFs.bind(15000)) {
+                    throw new IllegalStateException("文件服务没有启动（" + GameFs.missingReason() + "）");
+                }
                 res = Python.getInstance().getModule("svexport").callAttr("candidates", installedApps()).toString();
             } catch (Throwable t) {
                 ui.post(() -> {
