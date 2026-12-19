@@ -92,17 +92,33 @@ def skel_regions(data):
 ALWAYS_LOADED = ('cab-71818e85',)
 
 
+def game_roots(game):
+    """检查时一律不许真写的目录（规范成小写绝对路径）：游戏目录，加上游戏在 LocalLow 里的另一份热更新代码。
+    2026-12-18 以前漏了后面这份，每次检查都真的改到它。"""
+    import glob as _g
+    from svwb_skinswap import hotfix, parkpatch
+    top = os.path.normcase(os.path.abspath(game))
+    roots = set()
+    for d in [game] + _g.glob(os.path.join(_g.escape(game), '*_Data')):
+        for f in (hotfix.copies, parkpatch.copies):
+            try:
+                roots |= {os.path.normcase(os.path.dirname(os.path.abspath(p))) for p in f(d)}
+            except Exception:
+                pass
+    return tuple([top + os.sep] + sorted(x + os.sep for x in roots if not x.startswith(top + os.sep)))
+
+
 def sandbox(game):
     """拦下 gamefs 里写游戏目录的操作，返回记录列表 [(操作, 路径, 数据或 None)]。"""
     wrote = []
     F = gamefs.FS
     real = {k: getattr(F, k) for k in ('write_atomic', 'copy_in', 'remove', 'makedirs')}
-    root = os.path.abspath(game).lower()
+    roots = game_roots(game)
 
     def guard(name):
         def f(p, *a, **k):
             target = a[0] if name == 'copy_in' and a else p
-            if os.path.abspath(str(target)).lower().startswith(root):
+            if os.path.normcase(os.path.abspath(str(target))).startswith(roots):
                 data = None
                 if name == 'write_atomic' and a and isinstance(a[0], (bytes, bytearray)):
                     data = bytes(a[0])
@@ -420,7 +436,7 @@ class VFS:
              'remove', 'makedirs', 'listdir')
 
     def __init__(self, game):
-        self.root = os.path.normcase(os.path.abspath(game))
+        self.roots = game_roots(game)
         self.over = {}                    # 规范路径 → 内容 bytes / None（删掉了）
         self.fail_after = None            # 测试中途出错：再写这么多个资源文件后抛异常
         self.fail_copy_in = False         # 测试：还原（拷回备份）资源文件时就出错
@@ -430,7 +446,7 @@ class VFS:
         return os.path.normcase(os.path.abspath(str(p)))
 
     def mine(self, k):
-        return k.startswith(self.root + os.sep)
+        return k.startswith(self.roots)
 
     def real_bytes(self, k):
         try:

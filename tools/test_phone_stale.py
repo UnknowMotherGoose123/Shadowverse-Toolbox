@@ -195,7 +195,7 @@ def t_shell_apk_path(env):
     def no_pm():
         raise RuntimeError('看不到别的应用')
     fps._pm = no_pm
-    code = os.path.dirname(env.apk)
+    code = os.path.dirname(env.apk).replace('\\', '/')             # 手机上的路径都是 /；Windows 上跑测试时换过来
     calls = []
 
     def info(pkg):
@@ -203,8 +203,8 @@ def t_shell_apk_path(env):
         return ('== dumpsys package ==\ncodePath=/data/app/~~zz==/com.netease.yzs-cc==\n'
                 f'versionName=11.10.15\ncodePath={code}\nlastUpdateTime=2026-12-14 20:31:05\n')
     fps.SHELL_PKG_INFO = info
-    assert fps._apk_path(env.game) == env.apk
-    assert fps._apk_path(env.game) == env.apk and len(calls) == 1, '路径没缓存'
+    assert fps._apk_path(env.game) == code + '/base.apk'
+    assert fps._apk_path(env.game) == code + '/base.apk' and len(calls) == 1, '路径没缓存'
     assert fps.apk_hotfix_version(env.game) == (11, 10, 15, 1)
     assert fps._apk_path(env.game.replace(PKG, 'com.netease.yzs')) is None   # 输出里没有官服自己的目录（不存在）
 

@@ -1,0 +1,173 @@
+"""手机版「扫不到游戏目录」的自测：电脑上用假目录模拟手机，跑安装包里真正的 svapp.py 和 server 的接口函数。
+
+python tools/test_phone_dirs.py
+全部通过最后打印 ALL_PHONE_DIRS_TESTS_OK。只在系统临时目录下 svwb_ 开头的目录里读写，用完删掉。
+"""
+import os
+import re
+import shutil
+import sys
+import tempfile
+import types
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [ROOT, os.path.join(ROOT, 'android', 'app', 'src', 'main', 'python')]
+sys.stdout.reconfigure(encoding='utf-8')
+TMP = tempfile.mkdtemp(prefix='svwb_phonedirs_')
+PHONE = os.path.join(TMP, 'phone')
+INTL = 'jp.co.cygames.ShadowverseWorldsBeyond'
+CN = 'com.netease.yzs'
+bad = []
+
+
+def real(p):
+    """手机路径 → 假目录（Windows 的 abspath 会加上盘符，去掉）。读不到的私有目录按没权限处理。"""
+    p = re.sub(r'^[A-Za-z]:', '', str(p)).replace('\\', '/')
+    return None if p.startswith('/data/') else os.path.join(PHONE, p.lstrip('/'))
+
+
+class GameFs:
+    locked = set()
+
+    @staticmethod
+    def list(p):
+        r = real(p)
+        if not r or not os.path.isdir(r) or any(x in str(p) for x in GameFs.locked):
+            return None
+        out = ''
+        for n in os.listdir(r):
+            f = os.path.join(r, n)
+            out += f'{"d" if os.path.isdir(f) else "f"}\t{os.path.getsize(f)}\t{int(os.path.getmtime(f) * 1000)}\t{n}\n'
+        return out
+
+    @staticmethod
+    def listTreeFd(p):
+        r, t = real(p), os.path.join(TMP, 'tree.txt')
+        with open(t, 'w', encoding='utf-8', newline='\n') as fp:
+            for d, ds, fs in os.walk(r):
+                for n in ds + fs:
+                    f = os.path.join(d, n)
+                    rel = os.path.relpath(f, r).replace('\\', '/')
+                    fp.write(f'{"d" if n in ds else "f"}\t{os.path.getsize(f)}\t0\t{rel}\n')
+        return os.open(t, os.O_RDONLY)
+
+    ready = staticmethod(lambda: True)
+    isRunning = staticmethod(lambda pkg: False)
+    whoami = staticmethod(lambda: 'uid=2000 pid=1')
+
+
+def gopen(p, mode='rb'):
+    return open(real(p), mode)
+
+
+sm = types.ModuleType('svmobile')
+sm.GameFs, sm.GAME_DIR, sm.gopen = GameFs, f'/storage/emulated/0/Android/data/{CN}/files', gopen
+
+
+def glist(p):
+    s = GameFs.list(p)
+    return None if s is None else [(a == 'd', int(b), int(c), n) for a, b, c, n in
+                                   (x.split('\t', 3) for x in s.splitlines())]
+
+
+sm.glist = glist
+sys.modules['svmobile'] = sm
+
+
+def put(pkg, files):
+    for rel, data in files.items():
+        f = os.path.join(PHONE, 'storage', 'emulated', '0', 'Android', 'data', pkg, *rel.split('/'))
+        os.makedirs(f if data is None else os.path.dirname(f), exist_ok=True)
+        if data is not None:
+            with open(f, 'wb') as fp:
+                fp.write(data)
+
+
+def ok(name, cond, info=''):
+    print(('通过' if cond else '不通过'), name, '' if cond else info)
+    if not cond:
+        bad.append(name)
+
+
+def err(fn):
+    try:
+        return None, fn()
+    except server.ApiError as ex:
+        return str(ex), None
+
+
+try:
+    import svapp
+    import svfs
+    from svwb_skinswap import core, fps, gamefs, server
+    gamefs.set_backend(svfs.ShizukuFS())
+    os.makedirs(os.path.join(TMP, 'data'))
+    svapp._patch(server, core, fps, os.path.join(TMP, 'data'))
+    picked = []
+
+    class B(server.Backend):
+        """只留和选目录有关的部分，不真的建界面后台。"""
+        def __init__(self):
+            self.cfg, self.sw, self.task = {}, None, None
+            self.data_dir = TMP
+
+        def diag(self):
+            p = '/storage/emulated/0/Download/d.txt'
+            os.makedirs(os.path.dirname(real(p)), exist_ok=True)
+            with gopen(p, 'wb') as fp:
+                fp.write('原报告'.encode())
+            return {'text': '原报告', 'path': p}
+
+    def reset():
+        shutil.rmtree(PHONE, ignore_errors=True)
+        os.makedirs(PHONE)
+        GameFs.locked = set()
+        gamefs.FS._dirs.clear()
+
+    b = B()
+    intl_dir = f'/storage/emulated/0/Android/data/{INTL}/files'
+
+    # 1. 反馈里的情况：只有国际服，files 里两项，没有 meta / dat；旁边还装着赛马娘
+    reset()
+    put(INTL, {'files/il2cpp/a.dat': b'x' * 10, 'files/UnityCache': None, 'cache/t': b'1'})
+    put('jp.co.cygames.umamusume', {'files/x': b'1'})
+    ok('扫描不到时不把国服默认位置当成检测到', b.detect() == [], b.detect())
+    e, _ = err(b.browse_dir)
+    ok('重新扫描：说明是国际服、列出两项、教怎么判断', e and '国际服' in e and 'il2cpp/' in e and 'UnityCache/' in e and '私有目录' in e
+       and 'umamusume' not in e, e)
+    print('   ', e)
+    e, _ = err(lambda: b.choose_dir(intl_dir))
+    ok('手动添加：同样的说明', e and '国际服' in e and 'il2cpp/' in e, e)
+    e, _ = err(lambda: b.set_game_dir(sm.GAME_DIR, auto_check=True, auto_pick=True))      # svapp.start 一个都没扫到时这样调
+    ok('启动时：不再报国服目录不存在', e and '国际服' in e and CN not in e, e)
+    r = b.diag_report()
+    ok('诊断：列出目录内容，另存的文件也补上', 'files/il2cpp/' in r['text'] and '没有权限读' in r['text'] and r['text'].startswith('原报告')
+       and gopen(r['path']).read().decode('utf-8') == r['text'], r['text'])
+    print(r['text'])
+
+    # 2. 资源在更深的位置：能找到
+    reset()
+    put(INTL, {'files/v1/Persistent/meta': b'm', 'files/v1/Persistent/dat/AA/f': b'd', 'svtoolbox_backup/k/meta': b'm', 'svtoolbox_backup/k/dat/x': b'd'})
+    ds = [x['dir'] for x in b.detect()]
+    ok('更深的位置能找到，备份文件夹不算', ds == [intl_dir + '/v1/Persistent'], ds)
+    ok('国际服认得出来', b.detect()[0]['kind'] == 'intl', b.detect())
+
+    # 3. 正常的手机：和以前一样
+    reset()
+    put(INTL, {'files/meta': b'm', 'files/dat/AA/f': b'd'})
+    ds = b.detect()
+    ok('正常目录照常扫到', [x['dir'] for x in ds] == [intl_dir] and ds[0]['persist'], ds)
+
+    # 4. 文件夹打不开 / 什么都没装
+    reset()
+    put(INTL, {'files/a': b'1'})
+    GameFs.locked = {INTL}
+    e, _ = err(b.browse_dir)
+    ok('打不开时提示看 Shizuku', e and 'Shizuku 正在运行' in e, e)
+    reset()
+    e, _ = err(b.browse_dir)
+    ok('没装游戏时是原来的提示', e and '没有找到影之诗的数据文件夹' in e, e)
+finally:
+    shutil.rmtree(TMP, ignore_errors=True)
+print('ALL_PHONE_DIRS_TESTS_OK' if not bad else f'有 {len(bad)} 项不通过：{bad}')
+sys.exit(1 if bad else 0)

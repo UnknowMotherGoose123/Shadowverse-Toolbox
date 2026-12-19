@@ -130,7 +130,7 @@
       <button class="tab" type="button" data-tab="stage" title="对战场地换成别的场景，或用自己的图片"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">战场背景</span><i class="tab-dot" id="dotStage" hidden></i><b class="tab-n" data-n="stage" hidden></b></button>
       <button class="tab" type="button" data-tab="title" title="游戏打开时的登录界面：固定成某一套，或换成自己的图"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">登录界面</span><i class="tab-dot" id="dotTitle" hidden></i></button>
       <button class="tab" type="button" data-tab="mods" title="导入别人做的主战者 Mod，套到你装备的皮肤上"><svg class="ico"><use href="#i-puzzle"/></svg><span class="tab-label">第三方 Mod</span><i class="tab-dot" id="dotMods" hidden></i><b class="tab-n" data-n="mods" hidden></b></button>
-      <button class="tab" type="button" data-tab="tracker" id="tabTracker" title="打开记牌器小窗：看牌库还剩哪些牌、打出过哪些牌（电脑国服）"><svg class="ico"><use href="#i-deck"/></svg><span class="tab-label">记牌器</span></button>
+      <button class="tab" type="button" data-tab="tracker" id="tabTracker" title="打开记牌器小窗：看牌库还剩哪些牌、打出过哪些牌（电脑版）"><svg class="ico"><use href="#i-deck"/></svg><span class="tab-label">记牌器</span></button>
       <button class="tab tab-settings" type="button" data-tab="settings" title="120 帧、配置方案、更新、外观、导出日志"><svg class="ico"><use href="#i-sliders"/></svg><span class="tab-label">设置</span></button>
     </nav>
     <button class="side-ver" id="sideVer" type="button" title="检查 GitHub 上有没有新版本"><span class="ver-dot"></span><span id="sideVerText">v—</span></button>
@@ -596,6 +596,9 @@
       </div>
       <div class="dir-error" id="dirError" hidden></div>
       <div class="dialog-actions">
+        <!-- 手机上没找到游戏时这个窗口关不掉，顶栏的诊断、设置里的更新包都点不到，所以这里也放一份（2026-12-19） -->
+        <button class="btn btn-ghost" id="dirDiag" type="button" hidden><svg class="ico"><use href="#i-info"/></svg>诊断</button>
+        <button class="btn btn-ghost" id="dirPatch" type="button" hidden>选择更新包…</button>
         <button class="btn btn-ghost" id="dirBrowse" type="button"><svg class="ico"><use href="#i-folder"/></svg>浏览…</button>
         <button class="btn btn-ghost" id="dirCancel" type="button">取消</button>
       </div>

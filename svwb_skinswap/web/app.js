@@ -152,7 +152,7 @@ function onState(st) {
   renderBanners(st);
   const auto = $('#autoRescan');
   if (document.activeElement !== auto) auto.checked = !!st.options.autoRescan;
-  $('#tabTracker').hidden = !!st.game.phone || !!st.game.intl;
+  $('#tabTracker').hidden = !!st.game.phone;
   renderFps(st);
   renderIntl(st);
   renderWhatsNew(st);
@@ -4775,6 +4775,7 @@ function openDir(firstRun = false) {
   const st = S.state;
   $('#dirOverlay').hidden = false;
   $('#dirCancel').hidden = !(st && st.game.ok);
+  $('#dirDiag').hidden = $('#dirPatch').hidden = !(st && !st.game.ok && st.game.phone);
   $('#dirError').hidden = !(st && st.game.error && !st.game.ok);
   if (st && st.game.error && !st.game.ok) $('#dirError').textContent = st.game.error;
   $('#dirInput').value = (st && st.game.dir) || '';
@@ -4792,7 +4793,7 @@ function closeDir() {
 function renderDetected() {
   const box = $('#detected');
   if (!S.detected) { box.innerHTML = '<div class="detected-loading"><div class="spinner"></div>正在自动查找…</div>'; return; }
-  if (!S.detected.length) { box.innerHTML = '<div class="detected-none">没有自动找到，请点「浏览…」或在下面粘贴路径。</div>'; return; }
+  if (!S.detected.length) { box.innerHTML = `<div class="detected-none">没有自动找到，请点「${$('#dirBrowse').textContent.trim()}」或在下面粘贴路径。</div>`; return; }
   const cur = (S.state && S.state.game.ok && S.state.game.dir || '').toLowerCase();
   box.innerHTML = S.detected.map((d) => {
     const isCur = d.dir.toLowerCase() === cur;
@@ -5994,6 +5995,8 @@ function bind() {
   $('#dirUse').addEventListener('click', () => useDir($('#dirInput').value));
   $('#dirInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') useDir(e.target.value); });
   $('#dirBrowse').addEventListener('click', browseDir);
+  $('#dirDiag').addEventListener('click', openDiag);
+  $('#dirPatch').addEventListener('click', () => $('#patchFile').click());
   $('#detected').addEventListener('click', (e) => {
     const b = e.target.closest('.detected-item');
     if (b) useDir(b.dataset.dir);

@@ -31,6 +31,7 @@ from . import xstyle
 from . import checkup as checkupmod
 from . import titlescreen
 from . import cardtracker
+from . import memtracker
 from . import trackerwin
 
 
@@ -338,6 +339,7 @@ class Backend:
         self.env_problem = None     # 运行环境的问题（组件没解压全、磁盘快满）：{'level','text'}，界面顶部提示
         self.last_seen = time.time()
         self.bye_at = None
+        self._trk_mem = None                    # 国际服记牌器：(同下, memtracker.Live, 卡牌资料)
         self._trk = None                        # 记牌器：(游戏目录+主数据, cardtracker.Live, 卡牌资料)
         self._trk_in = None                     # 记牌器补丁在不在游戏里：(代码文件时间, 结果)
         self._trk_lock = threading.Lock()
@@ -461,6 +463,38 @@ class Backend:
         except Exception:
             pass
 
+    def _tracker_report(self):
+        """导出日志里的记牌器状态：排查「用记牌器时卡顿」用。只写数量，不写卡组和牌的内容。"""
+        if os.name != 'nt' or not self.sw or self.demo:
+            return []
+        if self.sw.is_intl():                   # 国际服：读内存的情况（类找到没有、缺哪个字段、扫描用时），不含牌
+            m = self._trk_mem
+            return [f'国际服记牌器: {m[1].stage} {m[1].info}' if m else '国际服记牌器: 这次没打开过']
+        try:
+            import ctypes
+            import re as _re
+            sw, c = self.sw, self.cfg.get('tracker') or {}
+            u = ctypes.windll.user32
+            out = [f'记牌器: 开关 {"开" if self.cfg.get("card_tracker") else "关"} / 游戏里 '
+                   + ('还有会卡顿的旧补丁，要重新替换一次' if sw.tracker_outdated() else {True: '新补丁', False: '没装'}.get(sw.tracker_applied(), '看不出来'))
+                   + f' / 小窗 {"开着" if trackerwin.find() else "没开"}，置顶 {c.get("top", True)}，不透明度 {c.get("alpha", 100)}，位置 {c.get("rect")}',
+                   f'电脑: {os.cpu_count()} 线程，屏幕 {u.GetSystemMetrics(0)}×{u.GetSystemMetrics(1)}，120 帧 {bool(self.cfg.get("fps120"))}']
+            p = sw.game_log_path()
+            if p:
+                st = os.stat(p)
+                with open(p, 'rb') as fp:
+                    t = fp.read(64 * 1024 * 1024)
+                n = {k: len(_re.findall(v, t, _re.M)) for k, v in (
+                    ('状态', rb'^Hand \d+ '), ('出牌', rb'^PlayCard'), ('普通日志', rb'^UnityEngine\.Debug:Log\('),
+                    ('报错日志', rb'^UnityEngine\.Debug:LogError\('))}
+                gpu = _re.search(rb'Renderer:\s*([^\r\n(]+)', t)
+                out.append(f'游戏日志: {st.st_size >> 10} KB，最后写入 {time.strftime("%m-%d %H:%M:%S", time.localtime(st.st_mtime))}，'
+                           + '，'.join(f'{k} {v} 次' for k, v in n.items())
+                           + (f'，显卡 {gpu.group(1).decode("utf-8", "replace").strip()}' if gpu else ''))
+            return out
+        except Exception as ex:
+            return [f'记牌器: 状态读不出来（{ex!r}）']
+
     def export_logs(self):
         """导出最近日志文本（包含环境摘要、当前会话内存日志与磁盘历史日志尾部）。"""
         import platform
@@ -481,6 +515,7 @@ class Backend:
         ]
         if last_stats:
             hdr.append(f'最近一次替换统计: {json.dumps(last_stats, ensure_ascii=False)}')
+        hdr += self._tracker_report()
         parts = ['\n'.join(hdr)]
         hist_lines = []
         for p in (self.log_file + '.old', self.log_file, os.path.join(self.data_dir, 'app.log')):
@@ -1605,6 +1640,10 @@ class Backend:
         path = os.path.normpath(str(path).strip().strip('"'))
         # 经 gamefs 判断：手机版的游戏目录在 Android/data 下，App 进程自己看不到，要走 Shizuku
         if not path or not gamefs.FS.isdir(path):
+            # 手机版一个目录都没扫到时，svapp 会拿国服的默认位置来试：只装了国际服的人看到「目录不存在：…com.netease.yzs…」
+            # 会更糊涂，换成说明实际情况（2026-12-19）
+            if self.is_phone() and path.replace('\\', '/').endswith('/com.netease.yzs/files'):
+                raise ApiError(self._phone_dir_help('目录不存在：' + path))
             raise ApiError('目录不存在：' + path)
         if not find_persistent(path):
             raise ApiError('这个目录里没有找到影之诗的资源（应包含 *_Data\\Persistent\\meta）。'
@@ -2204,6 +2243,60 @@ class Backend:
         with ThreadPoolExecutor(max_workers=6) as ex:
             list(ex.map(one, ids))
 
+    def _phone_dir_help(self, default):
+        """手机版没有可用的游戏目录时的说明；查不了就用原来的提示。"""
+        try:
+            from . import phonedirs
+            infos = phonedirs.scan()
+            deep = phonedirs.usable(infos)
+            if deep:
+                return f'游戏资源在平时不用的位置：{deep[0]}。点「重新扫描」就能用。'
+            return phonedirs.explain(infos)
+        except Exception as ex:
+            print(f'[手机目录] 查不了：{ex!r}', flush=True)
+            return default
+
+    def browse_dir(self):
+        """「浏览…」/ 手机上的「重新扫描」。手机按平常的位置没扫到时，再往深处找一遍，还没有就说明原因（2026-12-19）。"""
+        try:
+            return self.browse()
+        except ApiError as ex:
+            if not self.is_phone() or ex.status == 409:
+                raise
+            try:
+                from . import phonedirs
+                infos = phonedirs.scan()
+            except Exception as ex2:
+                print(f'[手机目录] 查不了：{ex2!r}', flush=True)
+                raise ex
+            deep = phonedirs.usable(infos)
+            if deep:
+                return {'path': deep[0], 'state': self.set_game_dir(deep[0], auto_check=False)}
+            raise ApiError(phonedirs.explain(infos))
+
+    def choose_dir(self, path):
+        """点选或粘贴的游戏目录。手机上选了没有资源的目录时说明原因。"""
+        try:
+            return self.set_game_dir(path, auto_check=False)
+        except ApiError as ex:
+            if not self.is_phone() or ex.status == 409 or self.sw:
+                raise
+            raise ApiError(self._phone_dir_help(str(ex)))
+
+    def diag_report(self):
+        """手机版「诊断」：安装包里的报告 + 影之诗各版本的数据放在哪（同一个文件里补上）。"""
+        r = self.diag()
+        try:
+            from . import phonedirs
+            r['text'] += '\n' + phonedirs.report(phonedirs.scan())
+            if str(r.get('path') or '').startswith('/'):
+                from svmobile import gopen
+                with gopen(r['path'], 'wb') as fp:
+                    fp.write(r['text'].encode('utf-8'))
+        except Exception as ex:
+            r['text'] += f'\n（数据位置这一节出错：{ex!r}）'
+        return r
+
     def detect(self):
         out = []
         for d in detect_game_dirs():
@@ -2212,6 +2305,15 @@ class Backend:
             except Exception:
                 kind = None
             out.append({'dir': d, 'persist': find_persistent(d), 'kind': kind})   # kind：'cn' 国服 / 'intl' 国际服 / None
+        if self.is_phone() and not any(x['persist'] for x in out):
+            # 一个都没扫到时 svapp 给的是国服默认位置，别当成「自动检测到」；改到更深的地方找（2026-12-19）
+            out = []
+            try:
+                from . import phonedirs
+                for d in phonedirs.usable(phonedirs.scan()):
+                    out.append({'dir': d, 'persist': d, 'kind': game_kind(d)})
+            except Exception as ex:
+                print(f'[手机目录] 查不了：{ex!r}', flush=True)
         return out
 
     def browse(self):
@@ -2351,8 +2453,10 @@ class Backend:
                'waiting': bool(p and p['kind'] == 'apply'), 'wanted': bool(self.cfg.get('card_tracker'))}
         if not self.sw or self.demo:
             return dict(res, stage='nogame')
-        if os.name != 'nt' or self.sw.is_intl():
+        if os.name != 'nt':
             return dict(res, stage='unsupported')
+        if self.sw.is_intl():
+            return self._tracker_intl(res)
         if not t and not self._tracker_installed():
             return dict(res, stage='install')
         with self._trk_lock:
@@ -2360,24 +2464,53 @@ class Backend:
             path = self.sw.game_log_path()
             if path:
                 live.poll(path)
-            card = lambda c: {'id': c, **(info.get(c) or {'name': f'#{c}', 'cost': 0, 'type': 0, 'rarity': 0})}   # noqa: E731
-            b, d = live.battle, live.deck
-            if live.new_deck or not b:
-                total = d['cards'] if d else {}
-                out = {'battle': None, 'left': dict(total), 'count': sum(total.values()), 'exact': True, 'unseen': 0, 'plays': []}
-            else:
-                total = b.deck
-                left = b.remaining()
-                out = {'battle': {'turn': b.turn, 'first': b.first, 'mulligan': not b.ended}, 'left': left,
-                       'count': b.count if b.count is not None else sum(left.values()), 'exact': b.exact(), 'unseen': b.unseen,
-                       'plays': [dict(card(c), token=bool(total) and c not in total) for c in b.plays]}
-            left = out.pop('left')
-            out['cards'] = sorted((dict(card(c), n=n, left=left.get(c, 0)) for c, n in total.items()),
-                                  key=lambda x: (x['cost'], x['id']))
-            out['total'] = sum(total.values())
-            out['deck'] = {'code': d['code'], 'url': d['url'], 'cls': cardtracker.CLASS_NAMES.get(d['cls'], ''),
-                           'unknown': d['unknown']} if d else None
-        return dict(res, stage='ready', **out)
+            return dict(res, stage='ready', **self._tracker_view(live, info))
+
+    def _tracker_view(self, live, info):
+        """小窗要显示的内容；live 是 cardtracker.Live（国服读日志）或 memtracker.Live（国际服读内存）。"""
+        card = lambda c: {'id': c, **(info.get(c) or {'name': f'#{c}', 'cost': 0, 'type': 0, 'rarity': 0})}   # noqa: E731
+        b, d = live.battle, live.deck
+        if live.new_deck or not b:
+            total = d['cards'] if d else {}
+            out = {'battle': None, 'left': dict(total), 'count': sum(total.values()), 'exact': True, 'unseen': 0, 'plays': []}
+        else:
+            total = b.deck
+            left = b.remaining()
+            out = {'battle': {'turn': b.turn, 'first': b.first, 'mulligan': not b.ended}, 'left': left,
+                   'count': b.count if b.count is not None else sum(left.values()), 'exact': b.exact(), 'unseen': b.unseen,
+                   'plays': [dict(card(c), token=bool(total) and c not in total) for c in b.plays]}
+        left = out.pop('left')
+        out['cards'] = sorted((dict(card(c), n=n, left=left.get(c, 0)) for c, n in total.items()),
+                              key=lambda x: (x['cost'], x['id']))
+        out['total'] = sum(total.values())
+        out['deck'] = {'code': d['code'], 'url': d['url'], 'cls': cardtracker.CLASS_NAMES.get(d['cls'], ''),
+                       'unknown': d['unknown']} if d else None
+        return out
+
+    def _tracker_intl(self, res):
+        """国际服：不改游戏、不用安装，小窗开着时只读游戏内存（memtracker，2026-12-19）。"""
+        sw = self.sw
+        with self._trk_lock:
+            key = (sw.data_dir, (sw._rows().get(MASTER_NAME) or {}).get('h'))
+            if not self._trk_mem or self._trk_mem[0] != key:
+                if self._trk_mem:
+                    self._trk_mem[1].close()
+                by_hash, base, info = sw.tracker_cards()
+                self._trk_mem = (key, memtracker.Live({c: h for h, c in by_hash.items()}, base,
+                                                      store=os.path.join(self.data_dir, 'tracker_decks.json')), info)
+            _key, live, info = self._trk_mem
+        live.touch()
+        with live.lock:
+            out = self._tracker_view(live, info)
+            return dict(res, stage='ready', intl=True, mem=live.stage, memError=live.error if live.stage == 'error' else '',
+                        choices=[{'key': k, 'name': live.decks[k]['name'] or '没起名的卡组',
+                                  'cls': cardtracker.CLASS_NAMES.get(live.decks[k]['cls'], '')} for k in live.choices], **out)
+
+    def tracker_deck(self, key):
+        """国际服：有几副卡组都对得上时，用户在小窗里点选。"""
+        if self._trk_mem:
+            self._trk_mem[1].choose(str(key))
+        return self.tracker()
 
     def tracker_open(self):
         """点侧栏「记牌器」：开着就叫到前面，没开就开一个。"""
@@ -2432,7 +2565,7 @@ class Backend:
         """把记牌器装进游戏 / 从游戏里卸下：改设置，再走一遍一键替换；游戏开着就等它关掉后自动开始。"""
         self._require_game()
         if on and (os.name != 'nt' or self.sw.is_intl()):
-            raise ApiError('记牌器只支持电脑版国服')
+            raise ApiError('记牌器只支持电脑版' if os.name != 'nt' else '国际服的记牌器不用安装，打开小窗就能用')
         with self.lock:
             self.cfg['card_tracker'] = bool(on)
             self._save_cfg()
@@ -6140,9 +6273,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(self._classic_upload())
             body = self._body(self.MOD_JSON_MAX if path == '/api/mods/import' else None)
             if path == '/api/dir':
-                return self._json(b.set_game_dir(body.get('path', ''), auto_check=False))
+                return self._json(b.choose_dir(body.get('path', '')))
             if path == '/api/browse':
-                return self._json(b.browse())
+                return self._json(b.browse_dir())
             if path == '/api/plan':
                 return self._json(b.set_plan(body.get('plan')))
             if path == '/api/fps':
@@ -6153,6 +6286,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.launch_game())
             if path == '/api/tracker/open':
                 return self._json(b.tracker_open())
+            if path == '/api/tracker/deck':
+                return self._json(b.tracker_deck(body.get('key', '')))
             if path == '/api/tracker/win':
                 return self._json(b.tracker_win(body))
             if path == '/api/tracker/install':
@@ -6239,7 +6374,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/whats_new/ack':
                 return self._json(b.ack_whats_new())
             if path == '/api/diag':
-                return self._json(b.diag())
+                return self._json(b.diag_report())
             if path == '/api/checkup/save':
                 return self._json(b.checkup_save())
             if path == '/api/restore_meta':

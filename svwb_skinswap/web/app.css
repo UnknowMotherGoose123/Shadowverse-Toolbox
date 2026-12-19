@@ -495,6 +495,7 @@ img { user-select: none; -webkit-user-drag: none; }
 .dialog code { font-family: var(--num); background: rgba(var(--fg-rgb), .07); padding: 1px 6px; border-radius: 5px; color: var(--text); }
 .dialog-icon { width: 72px; height: 72px; border-radius: 14px; margin-bottom: 14px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.dialog-dir .dialog-actions { flex-wrap: wrap; }
 .detected { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
 .detected-loading { display: flex; align-items: center; gap: 10px; color: var(--text3); font-size: 13px; padding: 6px 0; }
 .detected-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border-radius: var(--r); border: 1px solid var(--line2); background: rgba(var(--fg-rgb), .03); text-align: left; transition: all .15s var(--ease); }

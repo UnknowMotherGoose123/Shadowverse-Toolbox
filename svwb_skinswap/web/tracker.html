@@ -65,6 +65,10 @@ main { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 10px 10px; scrollb
 
 .empty { margin: 12vh 14px 0; text-align: center; color: var(--dim); line-height: 1.75; }
 .empty b { display: block; color: var(--text); font-size: 16px; margin-bottom: 6px; }
+.pick { display: grid; gap: 6px; margin: 14px 8px 0; }
+.pick button { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 12px; border-radius: 9px; background: #211e29; border: 1px solid var(--line); text-align: left; font-weight: 600; overflow-wrap: anywhere; }
+.pick button:hover { border-color: var(--gold); }
+.pick small { margin-left: auto; flex: none; color: var(--dim); font-weight: 400; }
 .go { margin-top: 16px; padding: 9px 22px; border-radius: 10px; background: linear-gradient(180deg, var(--gold2), var(--gold)); color: #241a04; font-weight: 700; }
 .go:hover { filter: brightness(1.07); }
 footer { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 5px 10px 6px 14px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; }
@@ -108,7 +112,7 @@ function foot() {
   let t = say;
   if (!t && st && st.stage === 'ready') {
     if (!st.battle) t = d ? '选好的卡组，开打后自动记' : '';
-    else if (!st.total) t = '没读到卡组，只记打出的牌';
+    else if (!st.total) t = (st.choices || []).length ? '' : '没读到卡组，只记打出的牌';
     else if (st.unseen) t = `有 ${st.unseen} 张离开牌库但看不到是哪张`;
     else if (!st.exact) t = '和游戏里的剩余张数对不上，仅供参考';
   }
@@ -123,7 +127,7 @@ function draw() {
   $('#pin').classList.toggle('on', s.win.top);
   $('#pin').title = s.win.top ? '已置顶，点一下取消' : '窗口置顶';
   if (document.activeElement !== $('#alpha')) { $('#alpha').value = s.win.alpha; $('#alphaV').textContent = s.win.alpha + '%'; }
-  $('#uninstall').hidden = !ready;
+  $('#uninstall').hidden = !ready || !!s.intl;
   $('#tabs').hidden = !has;
   $('.count').hidden = !has;
   $('#cnt').textContent = has ? s.count : '';
@@ -137,17 +141,22 @@ function draw() {
   if (s.task) {
     h = empty('正在写入游戏…', esc(s.task.text || s.task.label) + (s.task.total ? `<br>${s.task.done} / ${s.task.total}` : ''));
   } else if (s.stage === 'nogame') h = empty('还没选游戏目录', '先在工具主窗口里选好影之诗的安装目录。');
-  else if (s.stage === 'unsupported') h = empty('这个版本用不了', '记牌器只支持电脑版国服。');
+  else if (s.stage === 'unsupported') h = empty('这个版本用不了', '记牌器只支持电脑版。');
   else if (s.stage === 'install') {
     h = s.waiting ? empty('等游戏关闭', '关掉游戏后会自动装好，<br>再打开游戏就能用。')
       : empty('先装进游戏', '装一次就行。会改游戏代码，让游戏把你自己的<br>卡组和牌写进日志；不读对手的牌。<br>会和主窗口里的替换方案一起写入。', '装上记牌器');
-  } else if (!has) h = empty(s.running ? '等你选卡组' : '游戏没开', s.running ? '在匹配或练习界面选好卡组，<br>这里就会显示整副牌。' : '打开游戏，选好卡组就会显示。');
+  } else if (s.intl && !has) h = s.memError ? empty('暂时读不到对局', esc(s.memError)) : s.mem === 'nogame' || !s.running && s.mem !== 'wait'
+      ? empty('游戏没开', '打开国际服进对局就会自动记。<br>只读取你自己的牌，不改游戏文件。<br>国际服是测试功能，可能不准。')
+      : empty('等对局开始', '在选卡组的界面停几秒，工具会记住你的卡组，<br>开打后自动认出是哪副。<br>只读取你自己的牌，不改游戏文件。<br>国际服是测试功能，可能不准。');
+  else if (!has) h = empty(s.running ? '等你选卡组' : '游戏没开', s.running ? '在匹配或练习界面选好卡组，<br>这里就会显示整副牌。' : '打开游戏，选好卡组就会显示。');
   else if (tab === 'deck') {
     h = s.total ? s.cards.map((c) => {
       const p = s.count > 0 && c.left ? (Math.min(1, c.left / s.count) * 100).toFixed(1) + '%' : '';
       const hit = last[c.id] !== undefined && last[c.id] > c.left;
       return `<div class="row r${c.rarity} t${c.type}${c.left ? '' : ' zero'}${hit ? ' hit' : ''}" title="${esc(c.name)}：还剩 ${c.left} / ${c.n}">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span><span class="pr">${p}</span><span class="n">${c.left}</span></div>`;
-    }).join('') : empty('没读到卡组', '从匹配或练习界面重新选一次卡组就能读到。');
+    }).join('') : (s.choices || []).length ? empty('用的是哪副卡组？', '这几副都对得上，点一下你用的那副。<br>抽到更多牌后也会自己认出来。')
+      + `<div class="pick">${s.choices.map((c) => `<button type="button" data-k="${esc(c.key)}">${esc(c.name)}<small>${esc(c.cls)}</small></button>`).join('')}</div>`
+      : s.intl ? empty('还没认出卡组', '这副卡组工具还没见过。<br>下局开打前在选卡组的界面停几秒，<br>记住一次以后就不用了。') : empty('没读到卡组', '从匹配或练习界面重新选一次卡组就能读到。');
   } else {
     h = s.plays.length ? s.plays.map((c, i) => `<div class="row r${c.rarity} t${c.type}">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span>${c.token ? '<span class="tag">衍生</span>' : ''}<span class="n">${i + 1}</span></div>`).reverse().join('')
       : empty('还没打出牌', '打出的牌会按顺序记在这里。');
@@ -157,6 +166,7 @@ function draw() {
     const m = $('#list'), top = m.scrollTop;
     m.innerHTML = h; m.scrollTop = top; shown = key;
     const go = $('#go');
+    document.querySelectorAll('.pick button').forEach((b) => { b.onclick = async () => { try { st = await post('/api/tracker/deck', { key: b.dataset.k }); draw(); } catch (e) { tell(e.message); } }; });
     if (go) go.onclick = async () => { go.disabled = true; try { st = await post('/api/tracker/install', { on: true }); draw(); } catch (e) { tell(e.message); go.disabled = false; } };
   }
   last = has && s.battle ? Object.fromEntries(s.cards.map((c) => [c.id, c.left])) : {};

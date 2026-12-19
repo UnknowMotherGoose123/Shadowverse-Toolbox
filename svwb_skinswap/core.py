@@ -440,8 +440,45 @@ def is_game_proc_name(name, own=''):
     return '影之诗' in name or 'shadowverse' in low
 
 
+def _proc_names():
+    """Windows 现在所有进程的名字，直接问系统。2026-12-18：以前每 4 秒启动一次 tasklist（每次三四百毫秒，杀毒软件还会扫），
+    用记牌器时工具一直开着，等于打牌时一直在后台反复起进程。读不到抛 OSError。"""
+    import ctypes
+    from ctypes import wintypes as w
+
+    class Entry(ctypes.Structure):
+        _fields_ = [('dwSize', w.DWORD), ('cntUsage', w.DWORD), ('pid', w.DWORD), ('heap', ctypes.c_size_t), ('module', w.DWORD),
+                    ('threads', w.DWORD), ('parent', w.DWORD), ('pri', w.LONG), ('flags', w.DWORD), ('exe', w.WCHAR * 260)]
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.CreateToolhelp32Snapshot.restype, k.CreateToolhelp32Snapshot.argtypes = w.HANDLE, [w.DWORD, w.DWORD]
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [w.HANDLE, ctypes.POINTER(Entry)]
+    k.CloseHandle.argtypes = [w.HANDLE]
+    h = k.CreateToolhelp32Snapshot(0x2, 0)                      # TH32CS_SNAPPROCESS
+    if not h or h == w.HANDLE(-1).value:
+        raise OSError('读不到进程列表')
+    try:
+        e, out = Entry(), []
+        e.dwSize = ctypes.sizeof(Entry)
+        ok = k.Process32FirstW(h, ctypes.byref(e))
+        while ok:
+            out.append(e.exe)
+            ok = k.Process32NextW(h, ctypes.byref(e))
+    finally:
+        k.CloseHandle(h)
+    if not out:
+        raise OSError('读不到进程列表')
+    return out
+
+
 def game_running():
     """返回正在运行的游戏进程名，没有则 None。"""
+    if os.name == 'nt':
+        try:
+            import sys
+            own = os.path.basename(sys.executable).lower()
+            return next((n for n in _proc_names() if is_game_proc_name(n, own)), None)
+        except Exception:
+            pass                                                # 退回用 tasklist
     try:
         import subprocess
         import sys
@@ -972,7 +1009,7 @@ UPGRADE_INFO = (
     ('一代卡背的生成方式', '动态一代卡背有黑斑、点卡背时游戏可能崩溃', '一代卡背', '一代卡背还是旧的做法'),
     ('国际服读错主战者皮肤数据', '国际服读错主战者皮肤数据', '国际服的换皮和一代主战者',
      '专属边框、豪华进化、一代边框可能出错'),
-    ('一代主战者的生成方式', '一代主战者的生成方式（赛马娘进化、待机动画等）', '一代主战者', '游戏里还是旧效果'),
+    ('一代主战者的生成方式', '一代主战者进化时会残留被替换的主战者的特效', '一代主战者', '进化时还会看到原主战者的特效'),
     ('一代主战者数据包已更新', '一代主战者数据包换成了新的', '一代主战者', '游戏里还是旧数据包做的'),
     ('普卡显示为闪卡', '普卡显示为闪卡（战斗中复制出来的卡卡名不是金色、查看与编辑牌组没效果）', '普卡显示为闪卡',
      '那几处还是旧效果'),
@@ -7798,7 +7835,7 @@ class SkinSwapper:
                 pass
         if self.state.get('classic') and self.state.get('classic_algo') != classic.ALGO_VER:
             # 一代主战者的生成方式更新了（2026-12-01：换了新版工具后自动检查仍说「替换仍然有效」，游戏里还是旧效果）
-            yield '工具更新了一代主战者的生成方式（赛马娘进化、待机动画等），需要重新替换一次'
+            yield '工具更新了一代主战者的生成方式（进化时不再残留原主战者的特效），需要重新替换一次'
         if self.state.get('classic') and self.classic_pack and self.state.get('classic_ident') != self.classic_pack.ident:
             yield '一代主战者数据包已更新，需要重新替换一次'
         if not self.xstyles_supported():
