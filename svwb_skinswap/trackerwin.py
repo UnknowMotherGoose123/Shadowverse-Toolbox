@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 """记牌器小窗（只有 Windows）：按标题找到窗口，置顶、调透明度、叫到前面来、关掉。
 
-窗口是 Edge/Chrome 的应用模式开的，和工具主窗口共用一份浏览器配置（server.start_browser）；页面自己改不了置顶和透明度，
+窗口由 webwin 开（没有系统标题栏，2026-12-19）；开不了时用 Edge/Chrome 的应用模式（server.start_browser）。页面自己改不了置顶和透明度，
 由后台用系统接口改。关掉主窗口小窗还在（小窗的轮询也算心跳，后台不会退出）。
 """
 import os
 
 TITLE = '影之诗记牌器'
 SIZE = (372, 760)
+CLASS = 'SvwbTrackerWindow'        # webwin 开的无标题栏小窗；开不了时才是 Edge/Chrome 的应用窗口
 
 
 def _u32():
@@ -45,7 +46,7 @@ def find():
     def each(h, _l):
         if u.IsWindowVisible(h) and u.GetWindowTextW(h, buf, 256) and buf.value.startswith(TITLE):
             u.GetClassNameW(h, buf, 256)
-            if buf.value.startswith('Chrome_WidgetWin'):
+            if buf.value.startswith(('Chrome_WidgetWin', CLASS)):
                 hit.append(h)
                 return False
         return True

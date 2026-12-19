@@ -1,6 +1,7 @@
 """MasterMemory (Cysharp) container used for Master/mastermemory.bytes."""
 import copy
 import struct
+from concurrent.futures import ThreadPoolExecutor
 
 import lz4.block
 import msgpack
@@ -17,8 +18,7 @@ def _ext_hook(code, data):
     return msgpack.ExtType(code, data)
 
 
-def _pack_lz4block(obj, high=False) -> bytes:
-    raw = msgpack.packb(obj, use_bin_type=True)
+def _lz4block(raw, high=False) -> bytes:
     if high:
         comp = lz4.block.compress(raw, store_size=False, mode='high_compression', compression=12)
     else:
@@ -46,7 +46,7 @@ class MasterMemory:
         up.feed(data)
         self.header = up.unpack()          # {table: [offset, length]} (ordered)
         self.base = up.tell()
-        self.replaced = {}
+        self.replaced = {}                 # 改过的表：(打包好的内容, 要不要高压缩)，build 时压缩成字节
         self.changed = {}                  # set_table 改过的表（已解码的行），后面再读这张表时读到的是改过的
 
     def raw_table(self, name):
@@ -77,12 +77,19 @@ class MasterMemory:
         if name in getattr(self, 'short', ()):
             at = _SHORT_TABLES[name][1]
             out = [r[:at] + r[at + 1:] for r in rows]
-        self.replaced[name] = _pack_lz4block(out, high=high)
+        # 内容当场打包定下来；压缩留到 build：一张表常被几步接力改，每步都压一遍只有最后一遍有用
+        self.replaced[name] = (msgpack.packb(out, use_bin_type=True), high)
         self.changed[name] = rows
 
     def build(self) -> bytes:
         names = list(self.header.keys())
         order = sorted(names, key=lambda n: self.header[n][0])
+        todo = [n for n in order if isinstance(self.replaced.get(n), tuple)]
+        if len(todo) > 1:                  # 压缩不占 Python 锁，几张表同时压
+            with ThreadPoolExecutor(min(4, len(todo))) as ex:
+                self.replaced.update(zip(todo, ex.map(lambda n: _lz4block(*self.replaced[n]), todo)))
+        elif todo:
+            self.replaced[todo[0]] = _lz4block(*self.replaced[todo[0]])
         blobs, pos, newhdr = [], 0, {}
         for n in order:
             b = self.replaced.get(n) or self.raw_table(n)

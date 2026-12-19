@@ -30,8 +30,10 @@ import time
 
 try:
     from . import gamefs        # 游戏目录的读写（手机版走 Shizuku）
+    from .contentmemo import by_content
 except ImportError:             # 被当成单独脚本加载时
     import gamefs
+    from contentmemo import by_content
 
 KEY = 0x5A
 NKEY = 10
@@ -340,6 +342,7 @@ def _menu_sites(img, tok_a, tok_b):
     return sites
 
 
+@by_content()
 def state_of(name, plain):
     """'120' / '60'（原版）/ 抛 PatchError（认不出来，游戏可能改了这部分逻辑）。"""
     img = Image(plain)

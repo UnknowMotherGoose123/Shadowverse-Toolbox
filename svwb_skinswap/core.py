@@ -861,6 +861,46 @@ INC_VER = 1
 INC_NO_GUARD_ENV = 'SVWB_INC_NO_GUARD'
 
 
+IO_WORKERS = 6
+
+
+def _each(fn, items, least=4):
+    """对每一项做 fn，按原来的顺序返回结果。电脑上几个线程同时做（读写、校验、加解密都不占 Python 锁；
+    固态硬盘上 620 MB 的还原从 1.6 秒降到 0.3～0.45 秒），手机版逐个做（文件服务一次只处理一个）。
+    出错时不再开始新的，等已经开始的做完再抛第一个错误；那时已经做好的结果在 ex.done 里（没做的是 None）。"""
+    items, out, err = list(items), [], None
+    stop = threading.Event()
+
+    def job(x):
+        if stop.is_set():
+            return None
+        try:
+            return (fn(x),)
+        except BaseException:
+            stop.set()
+            raise
+    if os.name != 'nt' or len(items) < least:
+        calls = (functools.partial(job, x) for x in items)
+        pool = None
+    else:
+        pool = ThreadPoolExecutor(max_workers=min(IO_WORKERS, len(items)))
+        calls = [pool.submit(job, x).result for x in items]
+    try:
+        for c in calls:
+            try:
+                out.append(c())
+            except BaseException as ex:
+                out.append(None)
+                err = err or ex
+    finally:
+        if pool:
+            pool.shutdown(wait=True)
+    if err is not None:
+        err.done = [x and x[0] for x in out]
+        raise err
+    return [x[0] for x in out]
+
+
 class NeedFull(Exception):
     """增量替换途中发现不能只重做一部分（共享输出冲突、自校验没过）：退回整套重新替换。"""
 
@@ -1502,6 +1542,8 @@ class SkinSwapper:
         self.classic_evo1 = set()
         self.swap_evo1 = set()      # 二代换皮里打开了「一代进化动画」的目标皮肤（按我装备的那个皮肤编号）
         self.last_stats = {}
+        self._stuck = {}                        # 这次没能还原的文件（原版备份丢了又取不回）：记录要留着，见 _revert_files
+        self.last_unreverted = 0                # 上次「全部还原」有几个没还原成
         self.mirror_dir = MIRROR(self.persist, key) if MIRROR else None
         self.state = self._load_state()
         self.adopted = 0
@@ -1538,7 +1580,7 @@ class SkinSwapper:
         n = 0
         for h in list((self.state.get('files') or {})):
             bp = self._backup_path(h)
-            if h in have or not os.path.exists(bp):
+            if h in have or not self._backup_ok(h, self.state['files'][h]):
                 continue
             with open(bp, 'rb') as fp:
                 self._mirror_put(h, fp.read())
@@ -1595,8 +1637,7 @@ class SkinSwapper:
                 continue
             if not self._verify(row, orig):
                 continue                              # 备份本身不完整，不能用
-            with open(bp, 'wb') as fp:
-                fp.write(orig)
+            self._write_backup(bp, orig)
             if h not in files:
                 files[h] = {'name': name, 'new': sha1(cur)}
             n += 1
@@ -1803,6 +1844,58 @@ class SkinSwapper:
 
     def _backup_path(self, h):
         return os.path.join(self.backup_dir, h)
+
+    @staticmethod
+    def _write_backup(bp, raw):
+        """先写临时文件再改名：中途失败（磁盘满、被强制结束）不会留下半截的备份。"""
+        tmp = bp + f'.{threading.get_ident()}.tmp'
+        try:
+            os.makedirs(os.path.dirname(bp), exist_ok=True)
+            with open(tmp, 'wb') as fp:
+                fp.write(raw)
+            os.replace(tmp, bp)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+
+    def _backup_ok(self, h, rec=None):
+        """备份在不在、完不完整。2026-12-19 审查复现：以前备份直接往正式文件里拷，C 盘满时留下半截，下次替换当成原版用，
+        「全部还原」就把半截写回游戏。比索引记的小、又不是完整的 Mod 文件，就是半截的。"""
+        bp = self._backup_path(h)
+        try:
+            n = os.path.getsize(bp)
+        except OSError:
+            return False
+        if rec and rec.get('foreign'):
+            return n > 0                              # 底子是别的 Mod 改过的：大小本来就和索引不一样
+        try:
+            row = self._rows().get((rec or {}).get('name'))
+        except Exception:
+            row = None
+        if not row or row['h'] != h or n >= row['l']:
+            return n > 0                              # 索引里已经没有这个资源了，没法核对
+        with open(bp, 'rb') as fp:
+            return self._foreign_check(row, fp.read()) is not None
+
+    def _make_backup(self, h, name, row, p):
+        """写游戏文件之前备份好原文件。返回底子是不是别的 Mod 改过的（大小和索引不一样）。
+        已经有备份、却没有记录（上次替换中途断了）：核对是完整的才用，不然重新备份。"""
+        bp, size = self._backup_path(h), (row or {}).get('l', -1)
+        if os.path.exists(bp):
+            with open(bp, 'rb') as fp:
+                old = fp.read()
+            if not row or self._verify(row, old) or len(old) >= size or self._foreign_check(row, old) is not None:
+                return len(old) != size
+            self.log(f'{name} 以前留下的备份不完整（{len(old)} / {size} 字节），重新备份', 'warn')
+        raw = gamefs.FS.read(p)
+        if row and os.path.exists(bp) and not self._verify(row, raw):
+            raw = self._fetch_original(row) or raw    # 那次断掉时可能已经写过游戏文件：先取官方原版
+        self._write_backup(bp, raw)
+        self._mirror_put(h, raw)
+        return len(raw) != size
 
     # ---- 原版资源 ----
     # 别的 Mod 工具常常直接改游戏缓存里的文件（主数据、主战者立绘、模型、语音……），游戏不核对，
@@ -2789,21 +2882,22 @@ class SkinSwapper:
             return self._revert_locked()
 
     def _revert_locked(self):
-        reverted, skipped = 0, 0
-        for h, rec in list(self.state.get('files', {}).items()):
+        reverted, skipped, left = 0, 0, {}
+        files = dict(self.state.get('files', {}))
+        for (h, rec), got in zip(files.items(), self._put_back(files.items())):
             p, bp = self._path(h), self._backup_path(h)
-            try:
-                cur = gamefs.FS.read(p) if gamefs.FS.getsize(p) >= 0 else None
-            except OSError:
-                cur = None
-            if (cur is not None and sha1(cur) == rec['new']
-                    and (os.path.exists(bp) or self._recover_backup(h, rec))):   # 备份丢了先从官方取回原版
+            if got == 'back':
+                reverted += 1
+            elif got == 'bad':
+                if not self._recover_backup(h, rec):     # 备份丢了、不完整：先从官方取回原版
+                    # 记录要留着：删掉的话工具以后认不出这是自己改的，会把它当原版备份（2026-12-19）
+                    self.log(f'{rec.get("name") or h} 的原版备份丢了或不完整，也没能从官方取回，这个文件没还原', 'warn')
+                    left[h] = rec
+                    continue
                 self._restore_file(h, rec, p, bp)
                 reverted += 1
             else:
-                if cur is not None and sha1(cur) == rec['new']:
-                    self.log(f'{rec.get("name") or h} 的原版备份丢了，也没能从官方取回，这个文件没还原', 'warn')
-                skipped += 1
+                skipped += 1                             # 被游戏更新过、已经没了的不动
             if os.path.exists(bp):
                 os.remove(bp)
             self._mirror_drop(h)
@@ -2827,7 +2921,8 @@ class SkinSwapper:
                 self.log(f'已修复游戏代码 {p}：判断高级异画的函数入口损坏（会导致打开牌组/手牌时卡死）')
         except Exception:
             pass
-        self.state = {'engine': 'inplace', 'files': {}, 'applied': []}
+        self.state = {'engine': 'inplace', 'files': left, 'applied': []}
+        self.last_unreverted = len(left)
         self._save_state()
         return reverted, skipped
 
@@ -3324,19 +3419,33 @@ class SkinSwapper:
         被游戏换掉或备份丢了的，和整体还原时一样：不拷回、删备份、去掉记录。"""
         files = self.state.get('files', {})
         intact = set()
+
+        def ours(h, rec):
+            try:
+                return gamefs.FS.getsize(self._path(h)) >= 0 and sha1(gamefs.FS.read(self._path(h))) == rec.get('new')
+            except OSError:
+                return False
+        self._fetch_ahead([(h, rec) for h, rec in files.items() if not self._backup_ok(h, rec) and ours(h, rec)])
         for h, rec in list(files.items()):
             p, bp = self._path(h), self._backup_path(h)
             ok = False
-            if not os.path.exists(bp):
+            good = self._backup_ok(h, rec)
+            if not good:
                 try:
                     if gamefs.FS.getsize(p) >= 0 and sha1(gamefs.FS.read(p)) == rec.get('new'):
-                        if not self._recover_backup(h, rec):
+                        good = self._recover_backup(h, rec)
+                        if not good and self.is_intl():
+                            # 国际服下载不到原版：等多久都一样，别拦住其它替换；这个文件保持现在的样子，记录留着
+                            self.log(f'{rec.get("name") or h} 的原版备份丢了或不完整，国际服取不回原版，这个文件保持现在的样子', 'warn')
+                            self._stuck[h] = rec
+                            continue
+                        if not good:
                             # 取不回原版：不能删记录（删了下次会把改过的文件当原版存成备份），这次替换先停下
-                            raise RuntimeError(f'{rec.get("name") or h} 是本工具改过的，原版备份丢了（多半是卸载重装过工具），'
+                            raise RuntimeError(f'{rec.get("name") or h} 是本工具改过的，原版备份丢了或不完整（卸载重装过工具、或备份时磁盘满了），'
                                                '从官方资源服务器也没取回原版。请连上网络后再替换。')
                 except OSError:
                     pass
-            if os.path.exists(bp):
+            if good:
                 try:
                     st = rec.get('stat')
                     if st and list(gamefs.FS.stat_key(p) or []) == list(st):
@@ -3404,12 +3513,7 @@ class SkinSwapper:
             raw = self._fetch_original(row)
             if raw is None or not self._verify(row, raw):
                 return False
-            bp = self._backup_path(h)
-            os.makedirs(os.path.dirname(bp), exist_ok=True)
-            tmp = bp + f'.{threading.get_ident()}.tmp'
-            with open(tmp, 'wb') as fp:
-                fp.write(raw)
-            os.replace(tmp, bp)
+            self._write_backup(self._backup_path(h), raw)
             self._mirror_put(h, raw)
             self.log(f'{rec.get("name") or h} 的原版备份丢了，已从官方资源服务器取回')
             return True
@@ -3420,6 +3524,48 @@ class SkinSwapper:
     def _restore_file(self, h, rec, p, bp):
         """把本工具改过的文件还原成替换前的样子（备份原样拷回；替换前是别的 Mod 改过的，就回到 Mod 版）。"""
         gamefs.FS.copy_in(bp, p)
+
+    def _put_back(self, items):
+        """[(h, 记录)] 里还是工具写的那份、备份也完整的，拷回原版。按顺序返回 'back' 拷回了 /
+        'gone' 被游戏换掉或没了，不动 / 'bad' 备份丢了或不完整，还没处理。"""
+        def one(it):
+            h, rec = it
+            p, bp = self._path(h), self._backup_path(h)
+            try:
+                cur = gamefs.FS.read(p) if gamefs.FS.getsize(p) >= 0 else None
+            except OSError:
+                cur = None
+            if cur is None or sha1(cur) != rec['new']:
+                return 'gone'
+            if not self._backup_ok(h, rec):
+                return 'bad'
+            self._restore_file(h, rec, p, bp)
+            return 'back'
+        items = list(items)
+        out = _each(one, items)
+        self._fetch_ahead([x for x, got in zip(items, out) if got == 'bad'])
+        return out
+
+    def _fetch_ahead(self, items):
+        """备份丢了的不止一个时（重装过工具）：先同时下载官方原版进缓存，后面逐个恢复时直接用，不用一个一个等。
+        头几个都失败、又等了很久 = 没网：剩下的十分钟内不再试，不让人干等。"""
+        if self.is_intl() or len(items) < 2:
+            return
+        rows = [r for r in (self._row_by_h(h, rec.get('name')) for h, rec in items) if r]
+        self.log(f'有 {len(rows)} 个文件的原版备份丢了，正在从官方资源服务器取回…', 'info')
+        t0, okd, bad = time.time(), [], []
+        fails = self.__dict__.setdefault('_fetch_fails', {})
+
+        def one(row):
+            if len(bad) >= 4 and not okd and time.time() - t0 > 20:
+                fails.setdefault(row['h'], time.time())
+                return
+            try:
+                (okd if self._fetch_original(row) is not None else bad).append(1)
+            except Exception:
+                bad.append(1)
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            list(ex.map(one, rows))
 
     def _row_by_h(self, h, name=None):
         rows = self._rows()
@@ -3432,16 +3578,16 @@ class SkinSwapper:
         """把这些缓存文件原样拷回（被游戏更新过的不动）。返回拷回的个数。"""
         n = 0
         files = self.state.get('files', {})
-        for h in hs:
-            rec = files.get(h)
-            if not rec:
-                continue
+        items = [(h, files[h]) for h in dict.fromkeys(hs) if files.get(h)]
+        for (h, rec), got in zip(items, self._put_back(items)):
             p, bp = self._path(h), self._backup_path(h)
-            try:
-                cur = gamefs.FS.read(p) if gamefs.FS.getsize(p) >= 0 else None
-            except OSError:
-                cur = None
-            if cur is not None and sha1(cur) == rec['new'] and os.path.exists(bp):
+            if got == 'back':
+                n += 1
+            elif got == 'bad':
+                if not self._recover_backup(h, rec):
+                    self.log(f'{rec.get("name") or h} 的原版备份丢了或不完整，也没能取回原版，这个文件没还原', 'warn')
+                    self._stuck[h] = rec              # 记录留着，以后还能再试
+                    continue
                 self._restore_file(h, rec, p, bp)
                 n += 1
             if os.path.exists(bp):
@@ -3459,6 +3605,7 @@ class SkinSwapper:
         saved = None                    # 部分替换时临时换掉的设置（结束后恢复）
         temp = {}
         self._intact = None             # 整体替换时：上次写的、还完好的文件（见 _settle_files）
+        self._stuck = {}
         # 增量记录：先按当前设置算好各组签名（下面会临时换掉设置），这次写完后游戏里应是的签名 = 选中组用新的、其它沿用
         self._inc_only = None
         cur_sigs = self.group_sigs(swaps)
@@ -3650,6 +3797,8 @@ class SkinSwapper:
         # 借来的模型包（一代骨骼写在它上面）：{A: (底子 ID, 明文 或 None)}
         donor_models = self._classic_donor_models(plan, results, donors)
         files = {}
+        ks = [k for k in sorted(results) if results[k][0] is not None]
+        sealed = dict(zip(ks, _each(lambda k: xor_file(results[k][0], rows[plan[k][3]]['e']), ks)))
         for k in sorted(results):
             a, b, nb, na = plan[k]
             fitted, notes, add = results[k]
@@ -3662,7 +3811,7 @@ class SkinSwapper:
                                    self.group_of(a, next((p for x, y, p in sel + sel_donors if x == a and y == b), None)))
             if fitted is not None:
                 dst = rows[na]
-                files[dst['h']] = (na, xor_file(fitted, dst['e']))
+                files[dst['h']] = (na, sealed.pop(k))
                 if k < len(plan_groups):
                     groups[dst['h']] = plan_groups[k]
                 else:
@@ -3919,7 +4068,13 @@ class SkinSwapper:
             intact = getattr(self, '_intact', None) or set()
             old_files = self.state.get('files', {})
             n_same = 0
-            for h, (name, enc) in files.items():
+
+            def put(item):
+                """写一个文件。返回 (状态记录, 是不是本来就一样)；原版没了不能动的返回 None。"""
+                h, (name, enc) = item
+                same = False
+                if h in self._stuck:
+                    return None               # 原版没了，不能再往上写（会把改过的当原版备份）
                 p, bp = self._path(h), self._backup_path(h)
                 rec = old_files.get(h) or {}
                 foreign = rec.get('foreign', False)
@@ -3927,27 +4082,41 @@ class SkinSwapper:
                 if h in intact and os.path.exists(bp):
                     # 上次写的还在游戏里、原版在备份里：内容一样就不用再写（2026-12-11 提速）
                     if rec.get('new') == new_sha:
-                        n_same += 1
+                        same = True
                     else:
                         gamefs.FS.write_atomic(p, enc)
                 else:
-                    if not os.path.exists(bp):
-                        gamefs.FS.copy_out(p, bp)
-                        foreign = os.path.getsize(bp) != (rows.get(name) or {}).get('l', -1)    # 底子是别的 Mod 改过的
-                        if self.mirror_dir:
-                            with open(bp, 'rb') as fp:
-                                self._mirror_put(h, fp.read())
+                    if not (rec and self._backup_ok(h, rec)):
+                        if rec and gamefs.FS.getsize(p) >= 0 and sha1(gamefs.FS.read(p)) == rec.get('new'):
+                            # 游戏里是工具改过的、备份又坏了：绝不能拿它当原版备份，先取回官方原版；取不回就不动这个文件
+                            if not self._recover_backup(h, rec):
+                                self.log(f'{name} 的原版备份丢了或不完整，也没能取回原版，这个文件保持现在的样子', 'warn')
+                                self._stuck[h] = rec
+                                return None
+                        else:
+                            foreign = self._make_backup(h, name, rows.get(name), p)
                     gamefs.FS.write_atomic(p, enc)
                 gl = ['master'] if name == MASTER_NAME else sorted(contrib.get(h) or ([groups[h]] if groups.get(h) else []))
-                written[h] = {'name': name, 'new': new_sha, 'group': 'master' if name == MASTER_NAME else groups.get(h),
-                              # 写完时的（修改时间, 大小）：下次方案没变时只比它就知道文件还在（quick_intact）
-                              'stat': list(gamefs.FS.stat_key(p) or []),
-                              # 增量替换：哪些组写的、按什么设置生成的（见 plan_incremental / verify_incremental）
-                              'groups': gl, 'sig': self._file_sig(gl, inc_target, inc_glob)}
+                r = {'name': name, 'new': new_sha, 'group': 'master' if name == MASTER_NAME else groups.get(h),
+                     # 写完时的（修改时间, 大小）：下次方案没变时只比它就知道文件还在（quick_intact）
+                     'stat': list(gamefs.FS.stat_key(p) or []),
+                     # 增量替换：哪些组写的、按什么设置生成的（见 plan_incremental / verify_incremental）
+                     'groups': gl, 'sig': self._file_sig(gl, inc_target, inc_glob)}
                 if foreign:
-                    written[h]['foreign'] = True
+                    r['foreign'] = True
                 if len(enc) != (rows.get(name) or {}).get('l', len(enc)):
-                    written[h]['size'] = len(enc)      # 实验开关写入的更大文件：记下实际大小，_file_ok 认它
+                    r['size'] = len(enc)               # 实验开关写入的更大文件：记下实际大小，_file_ok 认它
+                return r, same
+            try:
+                done = _each(put, files.items())
+            except BaseException as ex:
+                done = getattr(ex, 'done', [])
+                raise
+            finally:
+                for h, r in zip(files, done):          # 中途出错时，已经写进去的也要有记录
+                    if r:
+                        written[h] = r[0]
+                        n_same += r[1]
             # 上次写过、这次不再生成的文件：拷回原版（部分替换时没选中的组 keep 不动）
             stale = [h for h in intact if h not in files and h not in keep]
             n_back = self._revert_files(stale)
@@ -3960,7 +4129,7 @@ class SkinSwapper:
             _cur = self.state.get('files', {})
             leftover = {h: _cur[h] for h in _int if h in _cur and h not in written}
             fresh = [v for v in written.values() if v['name'] != MASTER_NAME]
-            written = dict(keep, **leftover, **written)
+            written = {**self._stuck, **keep, **leftover, **written}
             self.state = {'engine': 'inplace', 'files': written, 'applied': [swap_record(*s) for s in swaps],
                           'grow': bool(self.allow_grow),
                           'card_art': [int(c) for c in self.card_art] if MASTER_NAME in
@@ -4034,6 +4203,8 @@ class SkinSwapper:
             report.append(f'模型自带的进化动作/特效：{stats["merged"]} 个包已并入模型，随模型一起加载')
         if stats['no_target']:
             report.append(f'{stats["no_target"]} 项来源资源在原皮肤里没有对应位置（多为其它模式的图片），保持原样')
+        if self._stuck:
+            report.append(f'{len(self._stuck)} 个文件的原版备份丢了或不完整、也没能取回原版，这次没动它们，保持现在的样子')
         if progress:
             progress(total, total, '完成')
         self.last_stats = stats
@@ -7659,14 +7830,16 @@ class SkinSwapper:
     def scenes_downloaded(self, rows=None):
         """已经下载、能当来源的场景编号（两个 _Reduction 场景都在）。"""
         rows = rows if rows is not None else self._rows()
-        out = set()
-        for n in rows:
-            if n.startswith('Scenes/BGb') and n.endswith('_FullBake_Reduction'):
-                t = n[len('Scenes/BGb'):-len('_FullBake_Reduction')]
-                if t.isdigit() and all(f.format(int(t)) in rows and self._file_ok(rows[f.format(int(t))])
-                                       for f in stagemod.SCENES):
-                    out.add(int(t))
-        return out
+        c = getattr(self, '_scene_rows', None)
+        if not c or c[0] is not rows:          # 界面每秒要用，几万条资源名只在索引换了以后重新挑一遍；下载没下载每次都看
+            found = {}
+            for n in rows:
+                if n.startswith('Scenes/BGb') and n.endswith('_FullBake_Reduction'):
+                    t = n[len('Scenes/BGb'):-len('_FullBake_Reduction')]
+                    if t.isdigit() and all(f.format(int(t)) in rows for f in stagemod.SCENES):
+                        found[int(t)] = [rows[f.format(int(t))] for f in stagemod.SCENES]
+            c = self._scene_rows = (rows, found)
+        return {t for t, rs in c[1].items() if all(self._file_ok(r) for r in rs)}
 
     def stage_swaps_effective(self):
         """替换时真正会写进去的场景互换（来源场景已下载的；读不到资源索引时按配置）。"""

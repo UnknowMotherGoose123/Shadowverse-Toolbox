@@ -32,7 +32,7 @@ from . import checkup as checkupmod
 from . import titlescreen
 from . import cardtracker
 from . import memtracker
-from . import trackerwin
+from . import trackerwin, webwin
 
 
 def _exe_stamp():
@@ -339,6 +339,8 @@ class Backend:
         self.env_problem = None     # 运行环境的问题（组件没解压全、磁盘快满）：{'level','text'}，界面顶部提示
         self.last_seen = time.time()
         self.bye_at = None
+        self.phone_key = _phone_key() if self.is_phone() else ''      # 手机版：接口口令，见 _phone_key
+        self.phone_armed = False                # 收到过带口令的请求：之后不带口令的一律不收
         self._trk_mem = None                    # 国际服记牌器：(同下, memtracker.Live, 卡牌资料)
         self._trk = None                        # 记牌器：(游戏目录+主数据, cardtracker.Live, 卡牌资料)
         self._trk_in = None                     # 记牌器补丁在不在游戏里：(代码文件时间, 结果)
@@ -1264,6 +1266,9 @@ class Backend:
                          # canClose：能「现在关闭游戏」（电脑版；手机版要外壳的文件服务有 forceStop）；phone：界面按手机说法提示
                          'canWait': self.can_wait, 'canClose': self.can_close(), 'phone': self.is_phone(),
                          'intl': bool(self.sw and not self.demo and self.sw.is_intl()),
+                         # 全部还原以后还留着记录 = 有文件没还原成（备份丢了），按钮要还能再点
+                         'unreverted': (len(self.sw.state.get('files') or {}) if self.sw and not self.demo
+                                        and not self.sw.state.get('time') else 0),
                          'goldOk': bool(not self.sw or self.demo or self.sw._can_gold()),
                          'foilOk': bool(not self.sw or self.demo or self.sw._can_foil()),
                          'pending': self._pending_info()},
@@ -1643,6 +1648,10 @@ class Backend:
             # 手机版一个目录都没扫到时，svapp 会拿国服的默认位置来试：只装了国际服的人看到「目录不存在：…com.netease.yzs…」
             # 会更糊涂，换成说明实际情况（2026-12-19）
             if self.is_phone() and path.replace('\\', '/').endswith('/com.netease.yzs/files'):
+                old = self.cfg.get('game_dir')
+                if not self.sw and old and gamefs.FS.isdir(old) and find_persistent(old):
+                    self._reopen_phone_dir(old)
+                    raise ApiError('正在打开上次用的游戏目录，请稍等几秒')
                 raise ApiError(self._phone_dir_help('目录不存在：' + path))
             raise ApiError('目录不存在：' + path)
         if not find_persistent(path):
@@ -2243,6 +2252,21 @@ class Backend:
         with ThreadPoolExecutor(max_workers=6) as ex:
             list(ex.map(one, ids))
 
+    def _reopen_phone_dir(self, path):
+        """手机版启动时标准位置没扫到，但上次用的目录（「重新扫描」在深处找到的）还在：接着用，不用每次打开都重新扫描。
+        安装包里的 svapp 在这次调用结束后才记下「当前是哪个游戏」，所以等它处理完这次的报错再载入。"""
+        def run():
+            for _ in range(50):
+                if self.game_error:
+                    break
+                time.sleep(0.1)
+            try:
+                self.set_game_dir(path, auto_check=True, auto_pick=not self.cfg.get('game_dir_manual'))
+            except Exception as ex:
+                self.game_error = str(ex)
+                self.log(f'打开上次用的游戏目录失败：{ex}', 'error')
+        threading.Thread(target=run, daemon=True).start()
+
     def _phone_dir_help(self, default):
         """手机版没有可用的游戏目录时的说明；查不了就用原来的提示。"""
         try:
@@ -2271,7 +2295,7 @@ class Backend:
                 raise ex
             deep = phonedirs.usable(infos)
             if deep:
-                return {'path': deep[0], 'state': self.set_game_dir(deep[0], auto_check=False)}
+                return {'path': deep[0], 'state': self.set_game_dir(deep[0], auto_check=False, auto_pick=True)}
             raise ApiError(phonedirs.explain(infos))
 
     def choose_dir(self, path):
@@ -2504,10 +2528,17 @@ class Backend:
             out = self._tracker_view(live, info)
             return dict(res, stage='ready', intl=True, mem=live.stage, memError=live.error if live.stage == 'error' else '',
                         choices=[{'key': k, 'name': live.decks[k]['name'] or '没起名的卡组',
-                                  'cls': cardtracker.CLASS_NAMES.get(live.decks[k]['cls'], '')} for k in live.choices], **out)
+                                  'cls': cardtracker.CLASS_NAMES.get(live.decks[k]['cls'], '')} for k in live.choices],
+                        picked=bool(live.chosen), **out)
+
+    def tracker_stop(self):
+        """小窗关了：国际服马上停止读游戏内存，不用等它自己发现没人要数据。"""
+        if self._trk_mem:
+            self._trk_mem[1].stop()
+        return {'ok': True}
 
     def tracker_deck(self, key):
-        """国际服：有几副卡组都对得上时，用户在小窗里点选。"""
+        """国际服：有几副卡组都对得上时，用户在小窗里点选；key 为空 = 点错了，重新选。"""
         if self._trk_mem:
             self._trk_mem[1].choose(str(key))
         return self.tracker()
@@ -2521,6 +2552,12 @@ class Backend:
             trackerwin.show(h)
             return {'ok': True}
         url = f'http://127.0.0.1:{self.port}/tracker.html'
+        c = self._tracker_cfg()
+        w = webwin.open_window(url, self.data_dir, 'tracker', lambda t: self.log(t.replace('主窗口', '记牌器'), 'debug'),
+                               tracker={'rect': (self.cfg.get('tracker') or {}).get('rect'), 'top': c['top'], 'alpha': c['alpha']})
+        if w:
+            self._trk_window = w                # 留着引用，窗口进程结束时好收尾
+            return {'ok': True}
         exe = find_browser()
         if not exe:
             import webbrowser
@@ -3508,6 +3545,15 @@ class Backend:
             self.log(f'已取消 {sid} 号场地的战场背景（替换后恢复原样）', 'info')
         return self.state()
 
+    def _extra_wanted(self):
+        """不算「替换方案」、但也要写进游戏的设置：记牌器、登录界面。只设了这些时「一键替换」不能当成空方案去还原
+        （2026-12-19：以前漏了登录界面，只换登录画面的人点了一直不生效）。"""
+        sw = self.sw
+        if not sw:
+            return False
+        return bool(sw.tracker_wanted() or (titlescreen.norm_cfg(self.cfg.get('title_screen'))['mode'] != 'off'
+                                            and not self.is_phone() and not sw.is_intl()))
+
     def _has_cards(self):
         return bool(self.cfg.get('card_art') or self.cfg.get('card_style') or self.cfg.get('card_faces')
                     or self.cfg.get('frame_gold_cards') or self.cfg.get('card_setfx') or self.cfg.get('foil_scenes')
@@ -4217,6 +4263,8 @@ class Backend:
                 cur = dict(self.cfg.get('ui') or {})
                 if ui.get('theme') in ('dark', 'light'):
                     cur['theme'] = ui['theme']
+                if ui.get('ver') in ('new', 'old'):          # 电脑版界面样式：新版舞台 / 经典
+                    cur['ver'] = ui['ver']
                 acc = str(ui.get('accent') or '')
                 if re.fullmatch(r'#[0-9a-fA-F]{6}', acc):
                     cur['accent'] = acc.lower()
@@ -4278,6 +4326,8 @@ class Backend:
         return name
 
     def _require_idle(self):
+        if exe_replaced():
+            raise ApiError(EXE_REPLACED_MSG, 409)      # 早点拦：后面的步骤可能已经改了设置，才发现任务开始不了
         busy = self._game_busy()
         if busy:
             raise ApiError(f'游戏正在运行（{busy}），请先完全退出游戏再操作', 409,
@@ -4631,7 +4681,7 @@ class Backend:
         n = len(self._xstyle_missing())
         return {'xstyleMissing': n, 'xstyleHave': xstyle.available(), 'baseSummary': base} if n else {}
 
-    def _do_revert(self):
+    def _do_revert(self, clear_plan=False):
         if self.demo:
             n = len(self.demo_applied)
             for k in range(20):
@@ -4644,9 +4694,17 @@ class Backend:
             # 全部还原后游戏照样加载 files/Hotfix 里的代码：是更新安装包前留下、被旧版工具抬过版本号的旧代码的话仍会闪退，一起换掉
             self._fix_phone_stale_code(self.sw, force=True)
             self._note_dir()
-            summary = f'已全部还原：{reverted} 个条目' + (f'（{skipped} 个已被游戏更新，无需还原）' if skipped else '')
-        self.log(summary, 'ok')
-        return summary, {}
+            left = getattr(self.sw, 'last_unreverted', 0)
+            summary = (f'还原了 {reverted} 个条目，还有 {left} 个没能还原' if left else f'已全部还原：{reverted} 个条目') \
+                + (f'（{skipped} 个已被游戏更新，无需还原）' if skipped else '')
+            if left:
+                summary += ('：它们的原版备份丢了或不完整，' + ('国际服取不回原版，要让游戏重新下载资源才能恢复' if self.sw.is_intl()
+                                                        else '也没能从官方取回。请连上网络后再点一次「全部还原」'))
+        if clear_plan:
+            self._clear_plan()
+        unreverted = 0 if self.demo else getattr(self.sw, 'last_unreverted', 0)
+        self.log(summary, 'warn' if unreverted else 'ok')
+        return summary, ({'unreverted': unreverted} if unreverted else {})
 
     # ------------------------------------------------------------ 按组替换
     def _group_label(self, kind, a, b, parts=None):
@@ -4768,7 +4826,7 @@ class Backend:
         # 2026-12-14 复核：以配置为准把全部设置同步给替换引擎（上次替换期间界面改的自定义卡面、战场背景等都带上）
         self._sync_sw(self.sw)
         if (not swaps and not self._has_cards() and not self._classic_plan() and not self._avatar()
-                and not self._stages() and not self.sw.tracker_wanted()):
+                and not self._stages() and not self._extra_wanted()):
             return self._start_task('revert', '还原', self._do_revert, user=not from_pending)
         art = self._card_art()
         sty = self._card_style()
@@ -4815,43 +4873,46 @@ class Backend:
     def revert(self, clear_plan=True, from_pending=False):
         self._require_game()
         self._require_idle()
-        if clear_plan:
-            with self.lock:
-                self.cfg['swaps'] = []
-                self.cfg['home_swaps'] = []
-                self.cfg['sleeves'] = []
-                self.cfg['card_art'] = []
-                self.cfg['card_style'] = {}
-                self.cfg['card_quiet'] = []
-                self.cfg['card_style_keepvoice'] = []
-                self.cfg['card_faces'] = []
-                self.cfg['frame_gold_cards'] = []
-                self.cfg['card_setfx'] = []
-                self.cfg['card_tracker'] = False
-                self.cfg['foil_scenes'] = []
-                self.cfg['names'] = {}
-                self.cfg['custom_cards'] = {}
-                self.cfg['stages'] = {}
-                self.cfg['stage_swaps'] = {}
-                self.cfg['mods'] = []
-                if self.sw:
-                    self.sw.card_art = []
-                    self.sw.frame_gold_cards = []
-                    self.sw.card_setfx = []
-                    self.sw.card_tracker = False
-                    self.sw.foil_scenes = []
-                    self.sw.names = {}
-                    self.sw.card_style = {}
-                    self.sw.card_quiet = []
-                    self.sw.card_style_keepvoice = []
-                    self.sw.card_faces = []
-                    self.sw.custom_cards = {}
-                    self.sw.stages = {}
-                    self.sw.stage_swaps = {}
-                self._prune_custom_card_files()
-                self._prune_stage_files()
-                self._save_cfg()
-        return self._start_task('revert', '还原', self._do_revert, user=not from_pending)
+        return self._start_task('revert', '还原', lambda: self._do_revert(clear_plan), user=not from_pending)
+
+    def _clear_plan(self):
+        """「全部还原」成功以后清空方案。2026-12-19 审查复现：以前先清方案、删图片，再去开始还原，
+        还原没能开始（exe 刚换成新版）时游戏没还原，方案和自己的图片却没了。"""
+        with self.lock:
+            self.cfg['swaps'] = []
+            self.cfg['home_swaps'] = []
+            self.cfg['sleeves'] = []
+            self.cfg['card_art'] = []
+            self.cfg['card_style'] = {}
+            self.cfg['card_quiet'] = []
+            self.cfg['card_style_keepvoice'] = []
+            self.cfg['card_faces'] = []
+            self.cfg['frame_gold_cards'] = []
+            self.cfg['card_setfx'] = []
+            self.cfg['card_tracker'] = False
+            self.cfg['foil_scenes'] = []
+            self.cfg['names'] = {}
+            self.cfg['custom_cards'] = {}
+            self.cfg['stages'] = {}
+            self.cfg['stage_swaps'] = {}
+            self.cfg['mods'] = []
+            if self.sw:
+                self.sw.card_art = []
+                self.sw.frame_gold_cards = []
+                self.sw.card_setfx = []
+                self.sw.card_tracker = False
+                self.sw.foil_scenes = []
+                self.sw.names = {}
+                self.sw.card_style = {}
+                self.sw.card_quiet = []
+                self.sw.card_style_keepvoice = []
+                self.sw.card_faces = []
+                self.sw.custom_cards = {}
+                self.sw.stages = {}
+                self.sw.stage_swaps = {}
+            self._prune_custom_card_files()
+            self._prune_stage_files()
+            self._save_cfg()
 
     # ------------------------------------------------------------ 游戏开着时：等关闭后自动替换/还原（2026-12-11）
     @property
@@ -5126,7 +5187,8 @@ class Backend:
             need = sorted(map(list, swaps)) != sorted(self.demo_applied)
             return need, ('替换方案有变化' if need else '没有变化')
         if (not swaps and not self._has_cards() and not self._applied_all() and not self._foil_scenes_applied()
-                and not self._avatar() and not self._avatar_applied() and not self.sw.tracker_wanted()):
+                and not self._avatar() and not self._avatar_applied()
+                and not self.sw.tracker_wanted() and not self.sw.state.get('title')):     # 登录界面：写进过游戏的才查，全部还原后不再催
             return False, '没有设置替换'
         return self.sw.needs_update(swaps)
 
@@ -5888,6 +5950,8 @@ class Backend:
                 self.httpd.server_close()
         except Exception:
             pass
+        if isinstance(getattr(self, 'win_proc', None), webwin.Window):
+            self.win_proc.close()                # 窗口进程用的是旧程序的文件，新版会自己开新的
         try:
             launch_exe(exe, restart_args(self.port), os.path.join(self.data_dir, 'restart.log'))
         except Exception as ex:
@@ -5917,6 +5981,28 @@ class Backend:
 
 
 # ======================================================================= HTTP
+def _phone_key():
+    """手机版：每次启动生成一个随机口令，放进 App 自己网页的 Cookie（别的 App 读不到）。
+    2026-12-19 审查：手机上任何 App 都能连 127.0.0.1，只凭固定的 X-SVWB 请求头分不出是不是自己的界面，
+    别的 App 可以冒充界面改方案、甚至装进自己的更新包。放不进去（系统没有 WebView 的 Cookie）返回 ''。"""
+    try:
+        import secrets
+        from java import jclass
+        key = secrets.token_urlsafe(32)
+        cm = jclass('android.webkit.CookieManager').getInstance()
+        cm.setAcceptCookie(True)
+        cm.setCookie('http://127.0.0.1/', f'{PHONE_COOKIE}={key}; Path=/; HttpOnly')
+        if key in str(cm.getCookie('http://127.0.0.1/') or ''):
+            return key
+        print('[接口口令] 没能写进网页的 Cookie', flush=True)
+    except Exception as ex:
+        print(f'[接口口令] 生成失败：{ex!r}', flush=True)
+    return ''
+
+
+PHONE_COOKIE = 'svwb_key'
+
+
 class Handler(BaseHTTPRequestHandler):
     backend: Backend = None
     web_dir: str = None
@@ -5986,6 +6072,21 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return False
         return True
+
+    def _phone_ok(self, strict=False):
+        """手机版：请求带没带这次启动的口令（电脑版不用，直接通过）。界面第一次带着口令来以后，不带的一律不收；
+        界面还没带着口令来过时照旧放行（万一某台手机的网页存不了 Cookie，工具还能用），但 strict 的接口（能装代码）不放行。"""
+        b = self.backend
+        if not b.is_phone():
+            return True
+        key = getattr(b, 'phone_key', '')
+        import hmac
+        for part in (self.headers.get('Cookie') or '').split(';'):
+            k, _, v = part.strip().partition('=')
+            if key and k == PHONE_COOKIE and hmac.compare_digest(v.encode('utf-8', 'replace'), key.encode()):
+                b.phone_armed = True
+                return True
+        return not strict and not getattr(b, 'phone_armed', False)
 
     UPLOAD_MAX = 64 << 20          # 更新包约 4 MB，留足余量；再大的肯定不是更新包
 
@@ -6077,10 +6178,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not self._from_local():
                 raise ApiError('只接受工具自己窗口发来的请求', 403)
-            if path.startswith('/api/'):
+            if path.startswith('/api/'):           # 图片、网页文件不核对口令：诊断（svdiag）自己也要读图片
+                if not self._phone_ok():
+                    raise ApiError('只接受工具自己窗口发来的请求', 403)
                 self._touch()
                 if path == '/api/ping':
-                    return self._json({'app': APP_ID, 'version': VERSION, 'build': build_id()})
+                    return self._json({'app': APP_ID, 'version': VERSION, 'build': build_id(), 'code': code_id()})
                 if path == '/api/state':
                     return self._json(b.state())
                 if path == '/api/skins':
@@ -6259,7 +6362,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             # 2026-12-15 安全修复：以前 JSON 接口不看来源，任何网页都能跨站发 text/plain 请求（不用预检）
             # 改方案、开始替换、还原、换目录、退出工具
-            if not self._from_local() or self.headers.get(self.API_HEADER) != '1':
+            if (not self._from_local() or self.headers.get(self.API_HEADER) != '1'
+                    or not self._phone_ok(strict=path == '/api/app_update/install_file')):
                 self.close_connection = True     # 请求体没读，这个连接不能再复用
                 raise ApiError('只接受工具自己窗口发来的请求', 403)
             self._touch()
@@ -6288,6 +6392,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.tracker_open())
             if path == '/api/tracker/deck':
                 return self._json(b.tracker_deck(body.get('key', '')))
+            if path == '/api/tracker/stop':
+                return self._json(b.tracker_stop())
             if path == '/api/tracker/win':
                 return self._json(b.tracker_win(body))
             if path == '/api/tracker/install':
@@ -6470,8 +6576,11 @@ def start_browser(exe, url, data_dir, size):
     return subprocess.Popen(args, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
-def open_window(url, data_dir):
-    """用 Edge/Chrome 的应用模式打开（像独立程序一样的窗口）；没有就用默认浏览器。返回进程或 None。"""
+def open_window(url, data_dir, theme='dark', log=None):
+    """开主窗口：先用自己的无标题栏窗口（webwin），开不了就用 Edge/Chrome 的应用模式，都没有就用默认浏览器。返回窗口、进程或 None。"""
+    w = webwin.open_window(url, data_dir, theme, log)
+    if w:
+        return w
     exe = find_browser()
     if exe:
         try:
@@ -6490,6 +6599,9 @@ def close_window(proc):
     页面只会反复显示“与工具后台的连接中断 / 已重新连接到后台”，像出了故障一样。
     """
     if proc is None:
+        return
+    if isinstance(proc, webwin.Window):
+        proc.close()
         return
     try:
         if proc.poll() is not None:
@@ -6510,14 +6622,16 @@ def close_window(proc):
 
 
 def build_id():
-    """这一份程序的打包标识：exe 的大小和修改时间（源码运行时是版本号）。同版本号重新打包也能区分。"""
-    if getattr(sys, 'frozen', False):
-        try:
-            st = os.stat(sys.executable)
-            return f'{VERSION}-{st.st_size}-{int(st.st_mtime)}'
-        except OSError:
-            pass
-    return VERSION
+    """这一份程序的标识：版本号、正在跑的代码的构建号、exe 的大小和修改时间。同版本号重新打包也能区分。
+    2026-12-19 修：exe 的大小和时间用启动时记下的。原来每次现读文件，exe 在工具开着时被换掉以后，旧后台报出来的
+    是新文件的标识：再打开新 exe 会以为后台已经是新版，窗口连到旧后台、显示旧页面。"""
+    stamp = f'-{_EXE_STAMP[0]}-{int(_EXE_STAMP[1])}' if _EXE_STAMP else ''
+    return f'{VERSION}-{code_id()}{stamp}'
+
+
+def code_id():
+    """正在跑的代码的构建号（装了更新包就是更新包的）。"""
+    return str(hotpatch.running_key()[1])
 
 
 def _ping_info(port):
@@ -6537,7 +6651,8 @@ def _replace_old_instance(port):
     """已经开着的是另一份程序（比如 exe 换成了新打包的、旧的还在后台）：没在替换的话让它退出，返回 True 由这份接手。
     旧的正在替换/还原就不打断，返回 False（照旧只开个窗口连过去）。"""
     info = _ping_info(port)
-    if not info or info.get('build') == build_id():
+    # 2.6.6 及更早的后台没有 code，报的 build 又可能是换过以后的 exe 的（见 build_id）：没有 code 就当成旧的
+    if not info or ('code' in info and info.get('build') == build_id()):
         return False
     try:
         with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/state', timeout=3) as r:
@@ -6954,8 +7069,10 @@ def main(argv=None):
     ap.add_argument('--selftest', action='store_true', help='自检：读取皮肤并导出图片，结果写入 data/selftest.txt')
     args, _unknown = ap.parse_known_args(argv)     # 不认识的参数忽略（自动更新时新旧版本互相启动）
     if args.selftest:
+        hotpatch.boot_ok()
         return selftest(args)
     if relaunch_with_alt_tmp(argv):
+        hotpatch.boot_ok()                        # 代码能跑到这里就不算「没能启动」，别占次数
         return                                    # 已换到空间够的盘重新启动
     restarted = os.environ.pop('SVWB_RESTARTED', '') == '1'      # 自动更新后由旧版本启动
     os.environ.pop('PYINSTALLER_RESET_ENVIRONMENT', None)
@@ -6983,7 +7100,10 @@ def main(argv=None):
     if (not args.port and not args.no_browser and _ping(port)
             and not _replace_old_instance(port)):
         # 已经开着一个（同一份程序，或旧的正在替换中）：直接再打开一个窗口
-        open_window(f'http://127.0.0.1:{port}/', data_dir)
+        # 2026-12-19 审查复现：这里不清启动计数的话，工具开着时再双击两次 exe，下次打开更新包就被当成「没能正常启动」停用
+        hotpatch.boot_ok()
+        if not webwin.focus_existing(port):       # 窗口还开着就叫到前面，不再多开一个
+            open_window(f'http://127.0.0.1:{port}/', data_dir)
         return
     httpd = None
     for attempt in range(20 if restarted else 1):        # 刚更新完：旧版本可能还没让出端口，等一会儿
@@ -7039,13 +7159,15 @@ def main(argv=None):
         backend.quit_event.wait()
     else:
         proc, t0 = None, time.time()
-        if restarted:
-            # 自动更新后：原来的窗口还开着的话会自己连上来并刷新，不用再开一个
+        if restarted and not webwin.runtime_dll():
+            # 自动更新后：原来的窗口还开着的话会自己连上来并刷新，不用再开一个（用自己的窗口时直接开新的，旧的在下面关掉）
             while time.time() - t0 < 8 and backend.last_seen <= t0 and not backend.quit_event.is_set():
                 time.sleep(0.25)
-        if not (restarted and backend.last_seen > t0):
-            proc = open_window(url, data_dir)
+        if not (restarted and backend.last_seen > t0) or webwin.runtime_dll():
+            proc = open_window(url, data_dir, (backend.cfg.get('ui') or {}).get('theme') or 'dark', lambda t: backend.log(t, 'info'))
             backend.win_proc = proc
+            if isinstance(proc, webwin.Window):
+                webwin.close_edge_windows()          # 旧版留下的 Edge 窗口
         started = time.time()
         while not backend.quit_event.wait(1.0):
             idle = time.time() - backend.last_seen
@@ -7053,6 +7175,8 @@ def main(argv=None):
                 continue                      # 给窗口启动/握手留时间
             if backend.task:
                 continue                      # 正在替换时不退出
+            if isinstance(proc, webwin.Window) and proc.poll() is not None and not backend.bye_at:
+                backend.bye_at = time.time()  # 自己的窗口关没关是准的；记牌器小窗还开着的话心跳照旧，不会退出
             # 窗口是不是还开着，以页面心跳为准，不看那个浏览器进程：
             # Edge/Chrome 用 --app 打开时会把手上的活交给已经存在的浏览器进程，
             # 我们 spawn 的进程马上退出，proc.poll() 却会在窗口好好开着时报“已退出”。

@@ -28,6 +28,7 @@ import hashlib
 import os
 import struct
 
+from .contentmemo import by_content
 from . import gamefs
 
 DLL = 'GameAssembly.dll'
@@ -164,8 +165,14 @@ def _prepare(spec):
     if not best[0]:
         raise HotfixError('内部错误：空的字节特征')
     needle = bytes(toks[s:e])
-    checks = [(k, bytes([toks[k]]))
-              for k in range(n) if toks[k] is not None and not s <= k < e]
+    checks, k = [], 0                       # 其余固定字节，连着的并成一段比
+    while k < n:
+        j = k
+        while j < n and toks[j] is not None and not s <= j < e:
+            j += 1
+        if j > k:
+            checks.append((k, bytes(toks[k:j])))
+        k = max(j, k + 1)
     return needle, s, checks
 
 
@@ -602,7 +609,8 @@ def _reserved_caves(raw, card_why, home_why):
     skip = 0
     if not card_why:
         try:
-            if raw[_locate_premium(raw):][:1] != b'\xe9':
+            at = _locate_premium(raw)
+            if raw[at:at + 1] != b'\xe9':
                 skip += 1
         except HotfixError:
             pass
@@ -1073,6 +1081,7 @@ def _group_state(raw, pts):
     return state, '', out
 
 
+@by_content(keep=2)             # 200 MB 搜几十遍约 2.3 秒，算一次内容哈希只要 0.07 秒
 def _analyze(raw):
     card, card_why, home, home_why, gold, gold_why = _points(raw)
     c_state, c_why, c_pts = _group_state(raw, card) if card else ('unknown', card_why, [])

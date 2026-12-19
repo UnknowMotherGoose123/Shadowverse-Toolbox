@@ -42,21 +42,25 @@ class Game:
         self.klass('BattleFieldCardMpo', [(b('UniqueId'), 16), (b('CardId'), 20), (b('Cost'), 24)])
         self.klass('BattleStatePlayerMpo', [(b('HandCards'), 16), (b('FieldCards'), 24), (b('DeckCount'), 32), (b('Life'), 36),
                                             (b('Turn'), 32 + 2 * I), (b('IsEndMulligan'), 44), (b('PlayedCardIds'), 48), (b('IsFirstSide'), 56)])
+        self.klass('DeckInfo[]', [])
+        self.klass('DeckInfoList', [('DeckFormat', 16), ('DeckInfoDataList', 24), ('IsNewDeckCreatable', 32)])
         self.klass('DeckInfo', [('DeckId', 16), ('DeckName', 24), ('ClassId', 32), ('CardList', 40), ('DeckFormatId', 48)])
         self.klass('DeckCardInfo', [('CardId', 16), ('NumberOfSheets', 20)])
         # 干扰：名字一样、但不是类的结构；名字只是后缀一样；没初始化的对局对象
         fake = self.raw(0x128)
-        self.put(fake + 0x10, '<Q', self.text('BattleViewServerData'))
+        self.put(fake + 0x10, '<Q', self.text(self.rename.get('BattleViewServerData', 'BattleViewServerData')))
         self.text('OldBattleViewServerData')
         self.new('BattleViewServerData', 64)
         # 2026-12-19 真游戏里遇到的：反射用的字段信息对象里存着类的地址，从那儿往后看，正好像个「卡组」，它的清单里又是别的对象
         self.klass('RuntimeFieldInfo', [('klass', 16), ('fhandle', 24), ('name', 32), ('type', 40), ('attrs', 48)])
         self.klass('Object[]', [])
-        for target in ('DeckInfo', 'BattleViewServerData'):
+        for target in ('DeckInfo', 'DeckInfoList', 'BattleViewServerData'):
             infos = [self.new('RuntimeFieldInfo', 64) for _ in range(3)]
             x = self.new('RuntimeFieldInfo', 128)
             self.put(x + 16, '<QQQQQQi', self.cls[target], 0, self.array('Object[]', infos), self.string('CardList'), 3,
                      self.array('Object[]', infos), 1)
+        for _ in range(20):                                                    # 真的托管堆里到处是字符串
+            self.string('x')
         self.oppo = self.raw(256)                                              # 对手：工具不该来读这里
         self.view = None
 
@@ -78,7 +82,7 @@ class Game:
 
     def klass(self, name, fields):
         k, f = self.raw(0x140), self.raw(0x20 * (len(fields) + 1))
-        self.put(k + 0x10, '<QQ', self.text(name), self.text('Wizard2'))
+        self.put(k + 0x10, '<QQ', self.text(self.rename.get(name, name)), self.text('System' if name == 'String' else 'Wizard2'))
         self.put(k + 0x40, '<QQ', k, k)
         self.put(k + 0x58, '<Q', self.cls.get('System.Object', 0))
         self.put(k + 0x78, '<QQ', k, f if fields else 0)
@@ -107,15 +111,21 @@ class Game:
         self.put(a + 16, '<Qi', self.array(name, ptrs + [0, 0]), len(ptrs))       # 真的 List 后面会留空位
         return a
 
-    def deck(self, name, cls, mode, cards):
+    def deck(self, name, cls, mode, cards, did=1, listed=True):
+        """listed=False：扫码、好友分享来的别人的卡组，不挂在自己的清单里。"""
         one = []
         for cid, n in cards:
             c = self.new('DeckCardInfo', 48)
             self.put(c + 16, '<ii', cid, n)
             one.append(c)
         d = self.new('DeckInfo', 64)
+        self.put(d + 16, '<i', did)
         self.put(d + 24, '<Qi', self.string(name), cls)
         self.put(d + 40, '<Qi', self.list_('DeckCardInfo[]', one), mode)
+        if listed:
+            x = self.new('DeckInfoList', 48)
+            self.put(x + 16, '<i', mode)
+            self.put(x + 24, '<Q', self.list_('DeckInfo[]', [d]))
         for _ in range(12):
             self.string('x')
 
@@ -246,14 +256,24 @@ def main():
         if n < 1 << 16:
             small.append(addr)
         return orig(self, addr, n)
-    mt.Process.read, mt.POLL = spy, 0.04
+    mt.Process.read, mt.POLL, mt.GAP = spy, 0.04, (0.5, 1.0)
+    mbs, real_find = [], mt.Reader.find_objects
+
+    def find(self, *a):
+        out = real_find(self, *a)
+        mbs.append(self.cost['扫了MB'])
+        return out
+    mt.Reader.find_objects = find
     lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.p.pid)
     key = lambda cards: next((k for k, d in lv.decks.items() if d['cards'] == Counter(dict(cards))), '?')      # noqa: E731
     try:
         lv.touch()
         ok('没开打：等对局', wait_for(lambda: lv.stage == 'wait'), (lv.stage, lv.error, lv.info))
+        wait_for(lambda: lv.touch() or mbs and len(mbs) >= 4, 8)
+        ok('还没见到卡组就认得出托管堆，之后少扫', len(mbs) >= 4 and min(mbs[1:]) < mbs[0], mbs)
         for i, (n, d) in enumerate((('我的卡组', mine), ('别的', other), ('差一张', twin))):
-            g('deck', n, 3, 1, d)
+            g('deck', n, 3, 1, d, i + 1)
+        g('deck', '好友分享的', 3, 1, make(), 77, False)
         g('deck', '没组完', 3, 1, mine[:5])
         g('deck', '初级电脑', 3, 127, other[:-1] + [(next(c for c in pool if c not in dict(other)), 2)])
         g('deck', '预设牌组', 3, 90, mine)                # 和自己的一模一样：名字、赛制要用自己的
@@ -261,7 +281,7 @@ def main():
         g('state', m.state())
         lv.touch()
         ok('进对局后读到状态', wait_for(lambda: lv.history and lv.decks), (lv.stage, lv.error, lv.info))
-        ok('只认完整的卡组，不要电脑的', len(lv.decks) == 3, [d['name'] for d in lv.decks.values()])
+        ok('只认自己完整的卡组，不要电脑的、别人分享的', len(lv.decks) == 3, [d['name'] for d in lv.decks.values()])
         if bad:
             raise SystemExit(f'前面就没过，后面不用测了：{bad}')
         wrong = steps = late = 0
@@ -299,9 +319,52 @@ def main():
                                                                  and lv.deck['key'] == key(other)), 25), (lv.stage, lv.deck, lv.info))
         print(f'    {time.monotonic() - t:.1f} 秒后认出')
         ok('下一局：打出的牌清空', lv.battle and not lv.battle.plays)
-        mt.STALE = old
+        # 刚好在这局中途打开小窗：上一局的对象还在内存里，对手想很久也不能跳回去
         lv.close()
         ok('关掉后线程退出', wait_for(lambda: not lv.thread.is_alive(), 8))
+        lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.p.pid)
+        now_ = lambda: lv.deck and lv.deck['key'] == key(other) and lv.battle.turn == m2.turn                     # noqa: E731
+        ok('中途打开小窗：认出正在打的这局', wait_for(lambda: lv.touch() or now_()), (lv.deck, lv.info))
+        back = wait_for(lambda: lv.touch() or not now_(), 6)
+        ok('对手想很久，不跳回上一局', not back and lv.stage == 'battle', (lv.deck and lv.deck['name'], lv.stage))
+        mt.STALE = old
+
+        def follow(n):
+            for _ in range(n):
+                m2.step() if m2.ended else m2.mulligan()
+                st = json.loads(json.dumps(m2.state()))
+                g('state', st)
+                lv.touch()
+                if not wait_for(lambda: lv.touch() or lv.history and lv.history[-1]['count'] == st['count']
+                                and lv.history[-1]['hand'] == {u: c // 10 * 10 for u, c in st['hand']}, 8):
+                    return False
+            return lv.battle.remaining() == Counter(c for _u, c in m2.lib)
+        ok('接着打', follow(6), lv.info)
+        n = len(lv.history)
+        view, left = lv.view, [3]
+
+        def flaky(self, addr, size):                                  # 游戏正在换对象：有几次刚好读不到
+            if addr == view and left[0] > 0:
+                left[0] -= 1
+                return None
+            return spy(self, addr, size)
+        mt.Process.read = flaky
+        wait_for(lambda: lv.touch() or left[0] <= 0, 5)
+        ok('偶尔读不到：这局的记录不丢', follow(2) and len(lv.history) >= n and left[0] <= 0, (n, len(lv.history), left))
+        left[0] = 10 ** 9
+        ok('一直读不到：当作没有对局，记录留着', wait_for(lambda: lv.touch() or lv.view is None, 8) and lv.history and lv.battle, lv.stage)
+        left[0] = 0
+        ok('又读得到：接着记，不从头来', wait_for(lambda: lv.touch() or lv.view == view, 15) and follow(2) and len(lv.history) >= n,
+           (n, len(lv.history)))
+        mt.Process.read = spy
+        n = len(lv.history)
+        lv.stop()
+        ok('小窗关掉：马上停下', wait_for(lambda: not lv.thread.is_alive(), 5) and lv.stage == 'idle', lv.stage)
+        for _ in range(3):
+            m2.step()
+        g('state', m2.state())
+        ok('小窗再打开：接着记这局', follow(2) and len(lv.history) > n and lv.deck['key'] == key(other), (n, len(lv.history)))
+        lv.close()
     finally:
         lv.close()
         mt.Process.read = orig
@@ -319,6 +382,21 @@ def main():
     finally:
         lv.close()
         g.close()
+    # 游戏更新改了类名：说出来、慢慢找，不能一直说「等对局」
+    old, mt.GONE = mt.GONE, 3
+    # 假游戏是 Python 进程，源码里的名字也在它内存里，所以不给它改名，让工具去找一个确实没有的
+    name, defaults = ''.join(chr(ord(c) + 1) for c in 'AzzkdKhdrRdqudqC'), (mt.Reader.find_classes.__defaults__, mt.VIEW)
+    mt.VIEW, mt.Reader.find_classes.__defaults__ = name, ((name, mt.DECKS),)
+    g = Child()
+    lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.p.pid)
+    try:
+        g('state', Match(rng, mine).state())
+        ok('类改名：说出来', wait_for(lambda: lv.touch() or lv.stage == 'error', 40) and name in lv.error, (lv.stage, lv.info))
+    finally:
+        lv.close()
+        g.close()
+        mt.GONE = old
+        mt.Reader.find_classes.__defaults__, mt.VIEW = defaults
     lv = mt.Live(hashes, lambda c: c)
     mt.find_pid, f = lambda *a: 0, mt.find_pid
     lv.touch()
@@ -360,16 +438,53 @@ def main():
         order = [c for c, n in a for _ in range(n)]
         lv = mt.Live(hashes, lambda c: c // 10 * 10, store=f)
         lv._remember({lv._key(3, Counter(order)): {'name': '记住我', 'cls': 3, 'mode': 1, 'cards': Counter(order), 'order': order,
-                                                   'own': True, 'now': True}})
+                                                   'id': 1, 'own': True, 'now': True}})
         lv = mt.Live(hashes, lambda c: c // 10 * 10, store=f)
         s = Match(rng, a).state()
         lv._push({**s, 'hand': dict(s['hand']), 'field': {}, 'plays': []})
         ok('记住的卡组下次直接认出', lv.deck and lv.deck['name'] == '记住我' and lv.battle.exact(), lv.deck)
         with open(f, 'w', encoding='utf-8') as fp:
+            json.dump([{'name': '旧版记的', 'cls': 3, 'mode': 1, 'order': order}], fp)
+        ok('v2.6.6 记的（可能混进别人的）不要', mt.Live(hashes, lambda c: c, store=f).decks == {})
+        with open(f, 'w', encoding='utf-8') as fp:
             fp.write('{坏的')
         ok('记录文件坏了不影响使用', mt.Live(hashes, lambda c: c, store=f).decks == {})
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+    # 改过的卡组：只留最新的；点错了能重选
+    lv = mt.Live(hashes, lambda c: c // 10 * 10)
+
+    def one(cards, did=1, name='同名'):
+        o = [c for c, n in cards for _ in range(n)]
+        return {lv._key(3, Counter(o)): {'id': did, 'name': name, 'cls': 3, 'mode': 1, 'cards': Counter(o), 'order': o, 'own': True, 'now': True}}
+    a = make()
+    tw = a[:-1] + [(next(c for c in pool if c not in dict(a)), 2)]
+    A, B, C = one(a), one(tw), one(make(), 2)
+    lv._remember({**A, **C})
+    lv._remember({**A, **B, **C})                                         # 刚改完，旧清单还没回收
+    lv._remember({**A, **B, **C})
+    ok('卡组改过：只留新的，别的不动', set(lv.decks) == {*B, *C}, [d['name'] for d in lv.decks.values()])
+    lv._remember({**A, **C})
+    ok('又改回去：留改回去的', set(lv.decks) == {*A, *C})
+    lv._remember({**A, **one(tw, 5)})
+    ka, kb = next(iter(A)), next(iter(B))
+    m = Match(random.Random(3), a, messy=True)
+    while any(c == a[-1][0] for _u, c in m.hand):                          # 开局手牌里没有能分清的那张
+        m = Match(random.Random(rng.random()), a, messy=True)
+    push = lambda: lv._push({**m.state(), 'hand': dict(m.hand), 'field': {}, 'plays': list(m.plays)})      # noqa: E731
+    push()
+    ok('两副都对得上：让人选', not lv.deck and sorted(lv.choices) == sorted((ka, kb)), lv.choices)
+    lv.choose(kb)
+    ok('点了就用', lv.deck['key'] == kb and lv.chosen == kb)
+    lv.choose('')
+    ok('点错了能重新选', not lv.deck and not lv.chosen and sorted(lv.choices) == sorted((ka, kb)) and not lv.battle.deck, lv.choices)
+    lv.choose(kb)
+    i = next(i for i, x in enumerate(m.lib) if x[1] == a[-1][0])
+    back, m.hand = m.hand[0], [m.lib[i]] + m.hand[1:]
+    m.lib[i], m.ended = back, True
+    push()
+    ok('换完牌的手牌说明点错了：自己改过来', lv.deck and lv.deck['key'] == ka and not lv.chosen, lv.deck and lv.deck['name'])
 
     # 挑卡组的规则
     D = {k: {'cards': Counter(c), 'order': [], 'own': True, 'now': True} for k, c in

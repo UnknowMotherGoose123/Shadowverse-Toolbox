@@ -125,14 +125,18 @@ def _starter_map(mm):
         return {}
 
 
-def setfx_cards(mm, exists=None):
-    """有兑换券专属入场特效的卡：{普通卡 ID: 特效编号}。exists(编号) 判断 cmn_card_set_{编号}_2 在不在资源索引里：
-    官方数据个别行填了不存在的编号（拉拉安瑟姆的欢迎卡 10804000），同一张卡取存在且出现最多的那个。"""
+def _setfx_count(mm):
+    """{普通卡 ID: {特效编号: 出现次数}}。只由主数据决定，记在主数据对象上（界面每秒要用几次，重新解两张表要十几毫秒）；
+    set_table 改过的不记。返回的不要改。"""
+    keep = getattr(mm, 'changed', True) == {}
+    cnt = getattr(mm, '_setfx_count', None) if keep else None
+    if cnt is not None:
+        return cnt
+    cnt = {}
     csr = mm.table('CardStyleResource')
     cm = {r[0]: r for r in mm.table('CardMaster')}
     tokens = _token_ids(mm)
     starter = _starter_map(mm)
-    cnt = {}
     for r in csr:
         fx, cid = r[5], r[1]
         if not fx or r[0] in SENTINELS:
@@ -145,8 +149,16 @@ def setfx_cards(mm, exists=None):
             continue
         c = cnt.setdefault(base, {})
         c[fx] = c.get(fx, 0) + 1
+    if keep:
+        mm._setfx_count = cnt
+    return cnt
+
+
+def setfx_cards(mm, exists=None):
+    """有兑换券专属入场特效的卡：{普通卡 ID: 特效编号}。exists(编号) 判断 cmn_card_set_{编号}_2 在不在资源索引里：
+    官方数据个别行填了不存在的编号（拉拉安瑟姆的欢迎卡 10804000），同一张卡取存在且出现最多的那个。"""
     out = {}
-    for base, c in cnt.items():
+    for base, c in _setfx_count(mm).items():
         ok = [f for f in c if exists is None or exists(f)]
         if ok:
             out[base] = max(ok, key=lambda f: (c[f], -f))

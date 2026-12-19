@@ -25,6 +25,7 @@ AvatarDataMpo / 衣柜编辑数据 / NPC 都走它）。补丁在它结尾 Recal
 import struct
 
 from . import gamefs
+from .contentmemo import by_content
 from .hotfix import (HotfixError, _Asm, _plain, _encode_like, _align, _parse_method_blob, _pack_method_blob,
                      _decode_il, _body_ok, _copy_ver, _active_copy, _tok_name, copies as _hf_copies)
 
@@ -405,6 +406,7 @@ def _apply_raw(raw, rules, title=None):
     return bytes(raw), changed
 
 
+@by_content()
 def state_of(raw):
     """{'state': 'orig'|'patched'|'partial'|'unknown', 'rules': [...], 'title': [画面, 音乐] 或 None, 'why': ''}"""
     try:

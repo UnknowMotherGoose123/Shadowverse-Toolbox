@@ -22,10 +22,18 @@ header { display: flex; align-items: center; gap: 10px; padding: 10px 10px 8px 1
 .count span { color: var(--dim); font-size: 14px; }
 .info { flex: 1; min-width: 0; }
 .info b { display: block; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.info small { color: var(--dim); font-size: 12px; }
+.info small { display: block; color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ib { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; color: var(--dim); }
 .ib:hover { background: rgba(255, 255, 255, .07); color: var(--text); }
 .ib.on { background: var(--gold); color: #241a04; }
+.wb { display: none; margin: 0 -2px 0 -2px; }
+.own .wb { display: flex; }
+.own header { cursor: default; padding-right: 8px; gap: 8px; }
+.wb button { width: 28px; height: 32px; display: grid; place-items: center; border-radius: 9px; color: var(--dim); }
+.wb button:hover { background: rgba(255, 255, 255, .07); color: var(--text); }
+.wb button:last-child:hover { background: #c93c40; color: #fff; }
+.wb svg { width: 12px; height: 12px; stroke-width: 1.2; }
+.wedge { position: fixed; z-index: 9; top: 0; left: 0; right: 0; height: 4px; cursor: ns-resize; }
 .bar { height: 3px; margin: 0 14px; border-radius: 2px; background: rgba(255, 255, 255, .08); overflow: hidden; }
 .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #b9852c, var(--gold2)); transition: width .35s; }
 
@@ -69,6 +77,8 @@ main { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 10px 10px; scrollb
 .pick button { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 12px; border-radius: 9px; background: #211e29; border: 1px solid var(--line); text-align: left; font-weight: 600; overflow-wrap: anywhere; }
 .pick button:hover { border-color: var(--gold); }
 .pick small { margin-left: auto; flex: none; color: var(--dim); font-weight: 400; }
+.repick { display: block; margin: 6px 14px 2px auto; color: var(--dim); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
+.repick:hover { color: var(--text); }
 .go { margin-top: 16px; padding: 9px 22px; border-radius: 10px; background: linear-gradient(180deg, var(--gold2), var(--gold)); color: #241a04; font-weight: 700; }
 .go:hover { filter: brightness(1.07); }
 footer { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 5px 10px 6px 14px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; }
@@ -83,6 +93,7 @@ footer button:hover { background: rgba(255, 255, 255, .07); }
   <div class="info"><b id="line1">记牌器</b><small id="line2"></small></div>
   <button class="ib" id="pin" title="窗口置顶"><svg viewBox="0 0 24 24"><path d="M9 4h6l-.8 6 3.3 3.5H6.5L9.8 10zM12 13.5V21"/></svg></button>
   <button class="ib" id="more" title="透明度和其它设置" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
+  <div class="wb" id="wb"><button type="button" data-w="min" title="最小化"><svg viewBox="0 0 12 12"><path d="M1.5 6h9"/></svg></button><button type="button" data-w="close" title="关闭"><svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
 </header>
 <div class="bar"><i id="bar"></i></div>
 <div class="menu" id="menu" hidden>
@@ -110,6 +121,7 @@ function foot() {
   const d = st && st.stage === 'ready' ? st.deck : null;
   $('#copy').hidden = $('#site').hidden = !d;
   let t = say;
+  if (!t && st && st.stage === 'ready' && st.memError && (st.battle || st.deck)) t = `现在读不到游戏，上面是之前的记录。${st.memError}`;
   if (!t && st && st.stage === 'ready') {
     if (!st.battle) t = d ? '选好的卡组，开打后自动记' : '';
     else if (!st.total) t = (st.choices || []).length ? '' : '没读到卡组，只记打出的牌';
@@ -135,7 +147,8 @@ function draw() {
   $('#bar').style.width = has && s.total ? Math.min(100, s.count / s.total * 100) + '%' : '0';
   const cls = ready && s.deck ? s.deck.cls : '';
   $('#line1').textContent = !has ? '记牌器' : !s.battle ? `${cls}卡组` : s.battle.mulligan ? '换牌中' : `第 ${s.battle.turn} 回合`;
-  $('#line2').textContent = !has ? '' : !s.battle ? '等待开始' : [s.battle.first ? '先手' : '后手', cls].filter(Boolean).join(' · ') + (s.running ? '' : '（上次的记录）');
+  $('#line2').textContent = !has ? '' : !s.battle ? '等待开始' : [s.battle.first ? '先手' : '后手', cls].filter(Boolean).join(' · ') + (s.memError ? '（读取出错）' : s.running ? '' : '（上次的记录）');
+  $('#line2').title = $('#line2').textContent;
   $('#pn').textContent = has && s.plays.length ? s.plays.length : '';
   let h = '';
   if (s.task) {
@@ -150,7 +163,7 @@ function draw() {
       : empty('等对局开始', '在选卡组的界面停几秒，工具会记住你的卡组，<br>开打后自动认出是哪副。<br>只读取你自己的牌，不改游戏文件。<br>国际服是测试功能，可能不准。');
   else if (!has) h = empty(s.running ? '等你选卡组' : '游戏没开', s.running ? '在匹配或练习界面选好卡组，<br>这里就会显示整副牌。' : '打开游戏，选好卡组就会显示。');
   else if (tab === 'deck') {
-    h = s.total ? s.cards.map((c) => {
+    h = s.total ? (s.picked ? '<button class="repick" id="repick" type="button">不是这副？重新选</button>' : '') + s.cards.map((c) => {
       const p = s.count > 0 && c.left ? (Math.min(1, c.left / s.count) * 100).toFixed(1) + '%' : '';
       const hit = last[c.id] !== undefined && last[c.id] > c.left;
       return `<div class="row r${c.rarity} t${c.type}${c.left ? '' : ' zero'}${hit ? ' hit' : ''}" title="${esc(c.name)}：还剩 ${c.left} / ${c.n}">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span><span class="pr">${p}</span><span class="n">${c.left}</span></div>`;
@@ -166,7 +179,9 @@ function draw() {
     const m = $('#list'), top = m.scrollTop;
     m.innerHTML = h; m.scrollTop = top; shown = key;
     const go = $('#go');
-    document.querySelectorAll('.pick button').forEach((b) => { b.onclick = async () => { try { st = await post('/api/tracker/deck', { key: b.dataset.k }); draw(); } catch (e) { tell(e.message); } }; });
+    const pick = async (key) => { try { st = await post('/api/tracker/deck', { key }); draw(); } catch (e) { tell(e.message); } };
+    document.querySelectorAll('.pick button').forEach((b) => { b.onclick = () => pick(b.dataset.k); });
+    if ($('#repick')) $('#repick').onclick = () => pick('');
     if (go) go.onclick = async () => { go.disabled = true; try { st = await post('/api/tracker/install', { on: true }); draw(); } catch (e) { tell(e.message); go.disabled = false; } };
   }
   last = has && s.battle ? Object.fromEntries(s.cards.map((c) => [c.id, c.left])) : {};
@@ -198,7 +213,22 @@ $('#uninstall').onclick = async () => {
 };
 $('#copy').onclick = async () => { try { await navigator.clipboard.writeText(st.deck.code); tell('已复制卡组码'); } catch (e) { tell('复制失败'); } };
 $('#site').onclick = () => window.open(st.deck.url, '_blank');
-window.addEventListener('pagehide', () => { try { fetch('/api/bye', { method: 'POST', keepalive: true, headers: { 'X-SVWB': '1' } }); } catch (e) { /* 忽略 */ } });
+window.addEventListener('pagehide', () => { for (const u of ['/api/tracker/stop', '/api/bye']) { try { fetch(u, { method: 'POST', keepalive: true, headers: { 'X-SVWB': '1' } }); } catch (e) { /* 忽略 */ } } });
+// 没有系统标题栏的窗口（webwin.py）：顶上空白处按住拖动，右边两个是最小化、关闭；用 Edge 打开时没有这些
+const host = window.chrome && window.chrome.webview;
+if (host) {
+  document.documentElement.classList.add('own');
+  const edge = document.createElement('div');
+  edge.className = 'wedge';
+  document.body.append(edge);
+  $('#wb').onclick = (e) => { const b = e.target.closest('button'); if (b) host.postMessage(b.dataset.w); };
+  document.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    if (e.target === edge) { e.preventDefault(); host.postMessage('top'); } else if (e.target.closest('header') && !e.target.closest('button')) { e.preventDefault(); host.postMessage('drag'); }
+  });
+  document.querySelector('header').addEventListener('contextmenu', (e) => { e.preventDefault(); host.postMessage('menu'); });
+  host.postMessage('hello');
+}
 tick();
 </script>
 </body>

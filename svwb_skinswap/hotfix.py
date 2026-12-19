@@ -18,6 +18,7 @@ import os
 import struct
 
 from . import gamefs      # 游戏目录的读写（手机版走 Shizuku）
+from .contentmemo import by_content
 
 KEY = 0x5A
 NKEY = 10
@@ -86,7 +87,7 @@ class _Asm:
         p = self.md + 16 + vlen + 2
         n = struct.unpack_from('<H', r, p)[0]
         p += 2
-        self.streams = {}
+        self.streams, self._strs = {}, {}
         for _ in range(n):
             o, size = struct.unpack_from('<II', r, p)
             e = r.index(b'\0', p + 8)
@@ -117,9 +118,11 @@ class _Asm:
         return bytes(self.raw[p:p + n - 1]).decode('utf-16le', 'replace') if n else ''
 
     def string(self, idx):
-        base = self.md + self.streams['#Strings']
-        e = self.raw.index(b'\0', base + idx)
-        return self.raw[base + idx:e].decode('utf-8', 'replace')
+        s = self._strs.get(idx)               # 名字堆不会原地改（补丁都生成新文件再解析），同一个名字要查几十遍
+        if s is None:
+            p = self.md + self.streams['#Strings'] + idx
+            s = self._strs[idx] = self.raw[p:self.raw.index(b'\0', p)].decode('utf-8', 'replace')
+        return s
 
     def _tables(self):
         r = self.raw
@@ -154,12 +157,11 @@ class _Asm:
             start[tb] = p
             p += rows[tb] * sizes[tb]
         rd = lambda pos, n: struct.unpack_from('<H' if n == 2 else '<I', r, pos)[0]
-        self.types = []
-        for i in range(rows[0x02]):
-            q = start[0x02] + i * sizes[0x02] + 4
-            name, ns = rd(q, sidx), rd(q + sidx, sidx)
-            ml = rd(q + 2 * sidx + tdor + simple(0x04), simple(0x06))
-            self.types.append((self.string(ns), self.string(name), ml))
+        col = lambda n: 'H' if n == 2 else 'I'
+        one = struct.Struct(f'<4x{col(sidx)}{col(sidx)}{tdor + simple(0x04)}x{col(simple(0x06))}')
+        tds = r[start[0x02]:start[0x02] + rows[0x02] * sizes[0x02]]
+        string = self.string
+        self.types = [(string(ns), string(name), ml) for name, ns, ml in one.iter_unpack(tds)]
         self.n_methods = rows[0x06]
         self.m_start, self.m_size, self.sidx = start[0x06], sizes[0x06], sidx
         self.f_start, self.f_size, self.bidx, self.n_fields = start[0x04], sizes[0x04], bidx, rows[0x04]
@@ -2649,6 +2651,7 @@ def _state(pts):
     return 'patched' if all(done) else ('orig' if not any(done) else 'partial')
 
 
+@by_content()
 def analyze(raw):
     """返回 {'state': 卡面异画补丁 'orig'|'patched'|'partial'|'unknown', 'points': [(偏移, 原版字节, 补丁字节)], 'why',
     'home': 主页语音补丁 'orig'|'patched'|'unknown', 'home_point': (偏移, 原版字节, 补丁字节) 或 None,

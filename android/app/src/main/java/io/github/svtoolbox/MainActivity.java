@@ -468,6 +468,9 @@ public class MainActivity extends Activity {
     private void runFromIntent(Intent intent) {
         String target = intent == null ? null : intent.getStringExtra("run");
         if (target == null || !target.contains(".")) return;
+        // 2026-12-19 审查：这个界面对外开放，正式版里别的 App 也能带着 run 参数来调用。只在调试版、或放了开发代码目录时才认
+        // （files/py 由 adb 放，别的 App 写不进来）
+        if (!BuildConfig.DEBUG && !new java.io.File(getExternalFilesDir(null), "py").isDirectory()) return;
         intent.removeExtra("run");
         new Thread(() -> {
             String out;

@@ -203,7 +203,8 @@ function onState(st) {
           : '还没有下载联动风格数据包，到「卡牌风格」页下载';
         toast('warn', `替换完成，但有 ${r.xstyleMissing} 张联动风格卡没换上`,
           `${why}，下载好后再点「一键替换」。其它的已经换好：${r.baseSummary || r.summary}`, 20000);
-      } else if (r.ok) { if (r.kind === 'apply') applyDone(); toast('ok', `${nm}完成`, r.summary + (r.kind === 'apply' ? '。启动游戏即可看到效果。' : ''), 7000); }
+      } else if (r.ok && r.unreverted) toast('warn', `有 ${r.unreverted} 个文件没还原`, r.summary + '（点这里关闭）', 0);
+      else if (r.ok) { if (r.kind === 'apply') applyDone(); toast('ok', `${nm}完成`, r.summary + (r.kind === 'apply' ? '。启动游戏即可看到效果。' : ''), 7000); }
       // 复核 2026-12-11：「游戏关闭后自动替换/还原」没能开始（r.auto）时用户多半没盯着工具，
       // 9 秒自动消失就等于没提示，界面和成功了一样。这种一直留着，点一下才关
       else if (r.startup) showLostPend(r);
@@ -943,7 +944,7 @@ function renderRightPanel(st) {
   const c2 = card.filter((f) => f.tab !== tab), o2 = other.filter((f) => f.tab !== tab);
   if (c2.length) out.push(sec('卡牌', c2.reduce((a, f) => a + (f.cnt || 0), 0), c2.map(line).join('')));
   if (o2.length) out.push(sec('其他', o2.length, o2.map(line).join('')));
-  if (!out.length) out.push('<div class="rp-empty"><svg class="ico"><use href="#i-list"/></svg><b>还没有替换方案</b><span>在左边选好「我装备的」和「换成」，点「加入方案」。卡牌、主页插画等在左侧菜单里设置。</span></div>');
+  if (!out.length) out.push('<div class="rp-empty"><svg class="ico"><use href="#i-list"/></svg><b>还没有替换方案</b><span>在左边选好「我装备的」和「换成」，点「加入方案」。卡牌、主页插画等在各自的页面里设置。</span></div>');
   const html = out.join('');
   if (html !== S.rpHtml) { S.rpHtml = html; body.innerHTML = html; }
   const badge = $('#rpBadge');
@@ -1350,7 +1351,7 @@ function renderActions(st) {
   if (!S.applyDone) txt.textContent = label;
   btn.disabled = disabled;
   $('#btnFull').disabled = blocked || !planN;
-  $('#btnRevert').disabled = blocked || (!appliedN && !planN);
+  $('#btnRevert').disabled = blocked || (!appliedN && !planN && !st.game.unreverted);
   $('#btnPick').disabled = blocked || (!appliedN && !planN);
   $('#btnCheck').disabled = !st.game.ok || busy;
   // 免模拟器启动：电脑上找到了合作版启动器才显示；游戏在运行或正在替换时不能点
@@ -1858,7 +1859,7 @@ function renderFoilPanel(st) {
   if (note) {
     note.textContent = intl
       ? '手机版国际服暂时不支持“普卡显示为官方闪卡”（国服和电脑版国际服可以用）。'
-      : '仅修改所选场景的客户端视觉效果，100% 不影响抽卡包开包、分解合成与对手视角；改动后点右边的「一键替换」生效。';
+      : '仅修改所选场景的客户端视觉效果，100% 不影响抽卡包开包、分解合成与对手视角；改动后点「一键替换」生效。';
   }
 }
 
@@ -2894,7 +2895,24 @@ function renderSleeve1(st) {
   S.sleeve1Seen = key;
 }
 
+// 一格一个按钮的大列表（卡背两千多个）：点选一下只换有变化的几格，不整页重建（整页重建每点一下要卡 0.15 秒）。
+// src 是列表的来源数据，换了新的一份（重新读取、导入）就整页重建；筛选后数目变了、变化太多也整页重建
+function setTiles(el, src, tiles, empty) {
+  const old = el._tiles;
+  if (old && tiles.length && el._tilesSrc === src && old.length === tiles.length && el.children.length === tiles.length) {
+    const diff = [];
+    for (let i = 0; i < tiles.length && diff.length <= 60; i++) if (old[i] !== tiles[i]) diff.push(i);
+    if (diff.length <= 60) {
+      for (const i of diff) el.children[i].outerHTML = tiles[i];
+      el._tiles = tiles;
+      return;
+    }
+  }
+  el.innerHTML = tiles.length ? tiles.join('') : empty;
+  el._tiles = tiles; el._tilesSrc = src;
+}
 async function openSleeves() {
+  $('#sleeveGrid')._tiles = null;
   S.sleeveSel = ((S.state && S.state.sleeves) || []).map((p) => ({ target: p.target, source: p.source }));
   S.sleevePick = { a: [], b: '', slot: 'a' };
   $('#sleeveSearch').value = '';
@@ -2927,10 +2945,10 @@ function renderSleeves() {
   const list = all.filter((x) => (!q || x.name.includes(q) || (x.nameJp || '').includes(q) || x.id.includes(q) || (x.cat || '').includes(q))
     && (!animOnly || x.anim) && (!gen || (gen === 'mod' ? !!x.mod : (gen === 'c1') === !!x.classic && !x.mod)));
   const used = new Set(S.sleeveSel.map((p) => p.target));
-  $('#sleeveGrid').innerHTML = list.length ? list.map((x) => `<button type="button" class="home-tile sleeve-tile${pk.a.includes(x.id) ? ' is-a' : ''}${pk.b === x.id ? ' is-b' : ''}" data-id="${x.id}"${x.downloaded ? '' : ' disabled title="这个卡背还没下载"'} title="${esc(x.name)}${x.nameJp ? '（日文名：' + esc(x.nameJp) + '）' : ''}（${x.id}${x.cat ? ' · ' + esc(x.cat) : ''}）">
-      <img src="${x.mod ? esc(x.thumbUrl || '') : '/img/sleeve/' + x.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(x.id) ? '<i class="face-mark">已换</i>' : ''}${x.anim || x.classic || x.mod ? `<i class="home-vo${x.classic || x.mod ? ' gen-c1' : ''}">${[x.classic && '一代', x.mod && 'Mod', x.anim && '动态'].filter(Boolean).join(' · ')}</i>` : ''}<span>${esc(x.name)}</span></button>`).join('')
-    : `<div class="plan-empty">${gen === 'c1' && !all.some((x) => x.classic) ? '还没有导入一代卡背数据包：点上面的「导入一代卡背…」'
-      : gen === 'mod' && !all.some((x) => x.mod) ? '还没有导入卡背 Mod：点上面的「导入卡背 Mod…」' : '没有找到这个卡背'}</div>`;
+  setTiles($('#sleeveGrid'), S.sleeves, list.map((x) => `<button type="button" class="home-tile sleeve-tile${pk.a.includes(x.id) ? ' is-a' : ''}${pk.b === x.id ? ' is-b' : ''}" data-id="${x.id}"${x.downloaded ? '' : ' disabled title="这个卡背还没下载"'} title="${esc(x.name)}${x.nameJp ? '（日文名：' + esc(x.nameJp) + '）' : ''}（${x.id}${x.cat ? ' · ' + esc(x.cat) : ''}）">
+      <img src="${x.mod ? esc(x.thumbUrl || '') : '/img/sleeve/' + x.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(x.id) ? '<i class="face-mark">已换</i>' : ''}${x.anim || x.classic || x.mod ? `<i class="home-vo${x.classic || x.mod ? ' gen-c1' : ''}">${[x.classic && '一代', x.mod && 'Mod', x.anim && '动态'].filter(Boolean).join(' · ')}</i>` : ''}<span>${esc(x.name)}</span></button>`),
+    `<div class="plan-empty">${gen === 'c1' && !all.some((x) => x.classic) ? '还没有导入一代卡背数据包：点上面的「导入一代卡背…」'
+      : gen === 'mod' && !all.some((x) => x.mod) ? '还没有导入卡背 Mod：点上面的「导入卡背 Mod…」' : '没有找到这个卡背'}</div>`);
   const nC1 = all.filter((x) => x.classic || x.mod).length;
   $('#sleeveGen').querySelector('option[value="wb"]').textContent = `只看二代卡背（${all.length - nC1}）`;
   $('#sleeveCount').textContent = `已选 ${S.sleeveSel.length} 组 · 显示 ${list.length} / ${all.length}`;
@@ -4133,6 +4151,7 @@ function renderCustomCardBar(st) {
 }
 
 async function openCustomCards() {
+  $('#ccGrid')._tiles = null;
   if (!S.faces) {
     try {
       const r = await api('/api/card_faces');
@@ -4220,12 +4239,12 @@ function renderCustomCardGrid() {
   const list = (S.faces || []).filter((c) => (tok || !c.token) && (!cls || String(c.cls) === cls)
     && (!onlySet || String(c.id) in cc)
     && (!q || c.name.includes(q) || String(c.id).includes(q) || c.also.some((n) => n.includes(q))));
-  $('#ccGrid').innerHTML = list.length ? list.map((c) => {
+  setTiles($('#ccGrid'), S.faces, list.map((c) => {
     const has = String(c.id) in cc;
     const isCur = S.ccCid === c.id;
     return `<button type="button" class="home-tile face-tile${has ? ' is-cc' : ''}${isCur ? ' is-a' : ''}" data-id="${c.id}" title="${esc(c.name + (c.also.length ? '\n同一卡面：' + c.also.join('、') : ''))}">
       <img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${has ? '<i class="cc-badge">已改</i>' : ''}<span>${esc(c.name)}</span></button>`;
-  }).join('') : '<div class="plan-empty">没有找到符合条件的卡牌</div>';
+  }), '<div class="plan-empty">没有找到符合条件的卡牌</div>');
   $('#ccCount').textContent = `已自定义 ${Object.keys(cc).length} 张 / 共 ${(S.faces || []).length} 张`;
 }
 
@@ -4382,7 +4401,7 @@ function renderVersion(st) {
     const manual = S.verManual;
     S.verSeen = u.time;
     S.verManual = false;
-    const where = isPhone() ? '点右上角「⋮」里的「检查更新」' : '点左下角的版本号';
+    const where = isPhone() ? '点右上角「⋮」里的「检查更新」' : document.documentElement.dataset.ui === 'cinema' ? '点右上角的版本号' : '点左下角的版本号';
     if (u.newer) toast('warn', `发现新版本 v${u.latest}`, u.canInstall ? `${where}即可自动更新${u.mode === 'patch' ? '（只需下载几 MB 的更新包）' : ''}。` : `${where}打开下载页。`, 8000);
     // 手机上入口藏在「⋮」菜单里不好找：能一键安装时直接弹出更新窗口（每个版本只弹一次）
     if (u.newer && u.canInstall && isPhone() && !S.updating && localStorage.getItem('svAutoUpd') !== u.latest) {
@@ -5733,7 +5752,7 @@ function bind() {
     const plan = ((S.state && S.state.modPlan) || []).filter((p) => p.target !== pk.a).concat([{ target: pk.a, modId: pk.b, parts: null }]);
     try {
       onState(await api('/api/mods/plan', { items: plan }));
-      toast('ok', '已加入方案', '点右边的「一键替换」即可写入游戏。');
+      toast('ok', '已加入方案', '点「一键替换」即可写入游戏。');
     } catch (err) { fail(err); }
   });
   $('#modPairs').addEventListener('click', async (e) => {

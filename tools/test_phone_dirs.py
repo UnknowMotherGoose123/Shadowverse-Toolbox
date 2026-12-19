@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -151,6 +152,23 @@ try:
     ds = [x['dir'] for x in b.detect()]
     ok('更深的位置能找到，备份文件夹不算', ds == [intl_dir + '/v1/Persistent'], ds)
     ok('国际服认得出来', b.detect()[0]['kind'] == 'intl', b.detect())
+
+    # 2b. 上次「重新扫描」在更深处找到的目录：下次打开直接接着用，不用再扫一遍
+    deep, calls, real_set = ds[0], [], server.Backend.set_game_dir
+    b.cfg, b.game_error = {'game_dir': deep}, None
+    b.set_game_dir = lambda p, **k: calls.append(p) if p == deep else real_set(b, p, **k)
+    e, _ = err(lambda: b.set_game_dir(sm.GAME_DIR, auto_check=True, auto_pick=True))
+    b.game_error = e                                      # svapp.start 接着会记下这次的报错
+    for _ in range(40):
+        if calls:
+            break
+        time.sleep(0.05)
+    ok('更深的目录：下次打开自动接着用', e and '上次用的' in e and calls == [deep], (e, calls))
+    b = B()
+    b.cfg = {'game_dir': intl_dir + '/v9/没了'}
+    e, _ = err(lambda: b.set_game_dir(sm.GAME_DIR, auto_check=True, auto_pick=True))
+    ok('上次的目录没了：照旧说明情况', e and '上次用的' not in e, e)
+    b = B()
 
     # 3. 正常的手机：和以前一样
     reset()

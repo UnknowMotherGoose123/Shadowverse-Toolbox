@@ -10,6 +10,7 @@
 <link rel="icon" href="icon-48.png" sizes="48x48" type="image/png">
 <link rel="icon" href="icon.png" sizes="512x512" type="image/png">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="cinema.css">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -742,7 +743,7 @@
   <div class="overlay" id="cardOverlay" hidden>
     <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="cardTitle">
       <h2 id="cardTitle">卡面换成动态异画</h2>
-      <p class="dialog-sub" data-intro="art" data-short="换成官方的动态异画（会动的卡面）：勾选的卡普通版、闪卡版都换，改好点「一键替换」生效。">勾选的卡，普通版和闪卡版都会显示成它的高级异画（带动画和专属登场特效）。只改你电脑上的显示，卡牌本身和对手看到的都不变。为了让人物动画显示出来，会改一处游戏代码，「全部还原」时一起恢复。勾选后可以用卡片下面的「入场立绘」按钮单独关掉这张卡打出时的异画专属登场演出；带有兑换券专属落场特效的卡也合并在下面列表里，可直接点「入场特效：开/关」设置。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="art" data-short="换成官方的动态异画（会动的卡面）：勾选的卡普通版、闪卡版都换，改好点「一键替换」生效。">勾选的卡，普通版和闪卡版都会显示成它的高级异画（带动画和专属登场特效）。只改你电脑上的显示，卡牌本身和对手看到的都不变。为了让人物动画显示出来，会改一处游戏代码，「全部还原」时一起恢复。勾选后可以用卡片下面的「入场立绘」按钮单独关掉这张卡打出时的异画专属登场演出；带有兑换券专属落场特效的卡也合并在下面列表里，可直接点「入场特效：开/关」设置。改动自动保存，点「一键替换」生效。</p>
       <div class="foil-panel" id="foilPanel">
         <label class="foil-main">
           <input type="checkbox" id="foilEnable">
@@ -755,7 +756,7 @@
           <label title="牌组编辑、牌组列表、查看牌组里的卡牌金字与闪卡卡面（游戏里这些界面和卡牌一览用的是同一种卡牌，卡牌一览也会一起变）"><input type="checkbox" name="foilScene" value="deck">查看与编辑牌组</label>
           <label title="收藏图鉴 2D 列表、卡牌详情 3D 大卡与描述栏金字与动态效果"><input type="checkbox" name="foilScene" value="collection">收藏与卡牌详情</label>
         </div>
-        <div class="foil-note" id="foilNote">仅修改所选场景的客户端视觉效果，100% 不影响抽卡包开包、分解合成与对手视角；改动后点右边的「一键替换」生效。</div>
+        <div class="foil-note" id="foilNote">仅修改所选场景的客户端视觉效果，100% 不影响抽卡包开包、分解合成与对手视角；改动后点「一键替换」生效。</div>
       </div>
       <div class="card-tools">
         <input id="cardSearch" type="text" placeholder="搜索卡名" spellcheck="false">
@@ -774,7 +775,7 @@
   <div class="overlay" id="styleOverlay" hidden>
     <div class="dialog dialog-cards dialog-styles" role="dialog" aria-modal="true" aria-labelledby="styleTitle">
       <h2 id="styleTitle">换成其它卡牌风格</h2>
-      <p class="dialog-sub" data-intro="style" data-short="换成官方出过的其它风格（联动版等）：每张卡点一下想要的风格；暗金框在卡名下面逐张打开。改好点「一键替换」生效。">每张卡点一下想要的风格（不用拥有这个风格）。普通版、闪卡版都会换成它。只改你电脑上的显示，卡牌本身和对手看到的都不变。同一张卡也选了「卡面异画」时以异画为准。想要暗金框的卡，点卡名下面的「暗金框」按钮逐张打开（只有官方有暗金框版本的卡才有这个按钮，没打开的卡保持原版卡框）。标着「语音」的风格带专属语音，默认跟着换，可以在卡名下改回原版语音。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="style" data-short="换成官方出过的其它风格（联动版等）：每张卡点一下想要的风格；暗金框在卡名下面逐张打开。改好点「一键替换」生效。">每张卡点一下想要的风格（不用拥有这个风格）。普通版、闪卡版都会换成它。只改你电脑上的显示，卡牌本身和对手看到的都不变。同一张卡也选了「卡面异画」时以异画为准。想要暗金框的卡，点卡名下面的「暗金框」按钮逐张打开（只有官方有暗金框版本的卡才有这个按钮，没打开的卡保持原版卡框）。标着「语音」的风格带专属语音，默认跟着换，可以在卡名下改回原版语音。改动自动保存，点「一键替换」生效。</p>
       <div class="card-tools">
         <input id="styleSearch" type="text" placeholder="搜索卡名或风格名" spellcheck="false">
         <label class="style-only" title="关掉后，所有选了风格的卡都只换卡面和特效，语音保留这张卡原来的"><input type="checkbox" id="styleVoiceAll">风格语音也一起换</label>
@@ -811,7 +812,7 @@
   <div class="overlay" id="nameOverlay" hidden>
     <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="nameTitle">
       <h2 id="nameTitle">卡牌改名</h2>
-      <p class="dialog-sub" data-intro="name" data-short="把卡名改成你想要的文字，只改你这边的显示。改好点「一键替换」生效。">把卡名改成你想要的文字。只改你电脑上的显示，卡牌本身和对手看到的都不变；同一张卡的普通版、闪卡版、异画都用同一个名字。改动自动保存，点右边的「一键替换」生效，「全部还原」恢复原名。</p>
+      <p class="dialog-sub" data-intro="name" data-short="把卡名改成你想要的文字，只改你这边的显示。改好点「一键替换」生效。">把卡名改成你想要的文字。只改你电脑上的显示，卡牌本身和对手看到的都不变；同一张卡的普通版、闪卡版、异画都用同一个名字。改动自动保存，点「一键替换」生效，「全部还原」恢复原名。</p>
       <div class="card-tools">
         <input id="nameSearch" type="text" placeholder="搜索卡名或卡牌 ID" spellcheck="false">
         <span class="card-count" id="nameCount"></span>
@@ -827,7 +828,7 @@
   <div class="overlay" id="avatarOverlay" hidden>
     <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="avatarTitle">
       <h2 id="avatarTitle">乐园小人</h2>
-      <p class="dialog-sub" data-intro="avatar" data-short="上面一排点你穿着的套装，下面一排点想显示成的套装，再点「加入方案」。">乐园里的变身套装：先在上面一排点你穿着的套装，再在下面一排点想让它显示成的套装，然后点「加入方案」。以后穿这套时，小人的模型、配色、体型、语音和专属动作都会显示成另一套。名字和游戏里一致；标「未上架」的是游戏数据里有、但还没开放获取的套装。只改你电脑上的显示，改动自动保存，点右边的「一键替换」生效，「全部还原」恢复。</p>
+      <p class="dialog-sub" data-intro="avatar" data-short="上面一排点你穿着的套装，下面一排点想显示成的套装，再点「加入方案」。">乐园里的变身套装：先在上面一排点你穿着的套装，再在下面一排点想让它显示成的套装，然后点「加入方案」。以后穿这套时，小人的模型、配色、体型、语音和专属动作都会显示成另一套。名字和游戏里一致；标「未上架」的是游戏数据里有、但还没开放获取的套装。只改你电脑上的显示，改动自动保存，点「一键替换」生效，「全部还原」恢复。</p>
       <div class="avatar-costume" id="avatarCostume">
         <div class="avatar-costume-row">
           <b>穿着的套装</b>
@@ -924,7 +925,7 @@
   <div class="overlay" id="faceOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-face" role="dialog" aria-modal="true" aria-labelledby="faceTitle">
       <h2 id="faceTitle">卡面互换</h2>
-      <p class="dialog-sub" data-intro="face" data-short="借用游戏里另一张卡的卡面：先点要换卡面的卡，再点想显示成的那张，然后点「加入方案」。">先点要换卡面的卡，再点想显示成的那张。普通版、闪卡版都会换，进化后的卡面也跟着换；卡牌的效果、数值都不变，只改你电脑上的显示；勾「名字也换」时卡名也显示成来源卡的。随从要换成同样有进化卡面的卡（随从或部分护符），法术、护符可以换成任何卡。标着「异画」的卡有动态异画，选它当来源时可以连人物动画和异画的入场立绘一起换（会改一处游戏代码，「全部还原」时一起恢复）。同一张卡也选了「卡面异画」或「卡牌风格」时以那两个为准。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="face" data-short="借用游戏里另一张卡的卡面：先点要换卡面的卡，再点想显示成的那张，然后点「加入方案」。">先点要换卡面的卡，再点想显示成的那张。普通版、闪卡版都会换，进化后的卡面也跟着换；卡牌的效果、数值都不变，只改你电脑上的显示；勾「名字也换」时卡名也显示成来源卡的。随从要换成同样有进化卡面的卡（随从或部分护符），法术、护符可以换成任何卡。标着「异画」的卡有动态异画，选它当来源时可以连人物动画和异画的入场立绘一起换（会改一处游戏代码，「全部还原」时一起恢复）。同一张卡也选了「卡面异画」或「卡牌风格」时以那两个为准。改动自动保存，点「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="faceSlotA" data-slot="a"><small>要换卡面的卡</small><b>点下面的卡</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
@@ -955,7 +956,7 @@
   <div class="overlay" id="customCardOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-customcard" role="dialog" aria-modal="true" aria-labelledby="customCardTitle">
       <h2 id="customCardTitle">自定义卡面</h2>
-      <p class="dialog-sub" data-intro="customcard" data-short="用你自己的图片当卡面：点一张卡上传图片；随从可以另外传进化后的图。">选择下面的任意卡牌，把自己的图片（JPG / PNG / WebP / BMP）直接画进它的高清原图、低配卡图和牌组横条里。随从支持分别为「进化前」与「进化后」传图；只传一张主图时，默认进化后也自动使用这张图。改动自动保存，点右边的「一键替换」写进游戏。</p>
+      <p class="dialog-sub" data-intro="customcard" data-short="用你自己的图片当卡面：点一张卡上传图片；随从可以另外传进化后的图。">选择下面的任意卡牌，把自己的图片（JPG / PNG / WebP / BMP）直接画进它的高清原图、低配卡图和牌组横条里。随从支持分别为「进化前」与「进化后」传图；只传一张主图时，默认进化后也自动使用这张图。改动自动保存，点「一键替换」写进游戏。</p>
       <div class="cc-editor" id="ccEditor">
         <div class="cc-empty" id="ccEmpty">先在下方搜索并点击一张想要自定义卡面的卡牌</div>
         <div class="cc-panel" id="ccPanel" hidden>
@@ -1111,7 +1112,7 @@
   <div class="overlay" id="homeOverlay" hidden>
     <div class="dialog dialog-cards dialog-home" role="dialog" aria-modal="true" aria-labelledby="homeTitle">
       <h2 id="homeTitle">主页插画换成其它插画</h2>
-      <p class="dialog-sub" data-intro="home" data-short="先点你装备的插画（可多选），再点「换成」选想显示成的那张，点「加入方案」。">先在游戏里装备一张你有的主页插画，再在这里点它（「我装备的」，可以连点多张），然后点「换成」、再点想显示成的那张，点「加入方案」。插画、动画、主页语音和台词都会换成那张的；原插画本身没有语音（职业默认、活动插画等）时，会直接播放来源插画的语音。游戏里选了<b>随机主页</b>时，随机列表里的每一张都要加进来（可以多选后一起换成同一张）。只改你电脑上的显示。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="home" data-short="先点你装备的插画（可多选），再点「换成」选想显示成的那张，点「加入方案」。">先在游戏里装备一张你有的主页插画，再在这里点它（「我装备的」，可以连点多张），然后点「换成」、再点想显示成的那张，点「加入方案」。插画、动画、主页语音和台词都会换成那张的；原插画本身没有语音（职业默认、活动插画等）时，会直接播放来源插画的语音。游戏里选了<b>随机主页</b>时，随机列表里的每一张都要加进来（可以多选后一起换成同一张）。只改你电脑上的显示。改动自动保存，点「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="homeSlotA" data-slot="a"><small>我装备的</small><b>点下面的插画</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
@@ -1134,7 +1135,7 @@
   <div class="overlay" id="sleeveOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-sleeve" role="dialog" aria-modal="true" aria-labelledby="sleeveTitle">
       <h2 id="sleeveTitle">卡背换成其它卡背</h2>
-      <p class="dialog-sub" data-intro="sleeve" data-short="先点你装备的卡背（可多选），再点「换成」选想显示成的那个，点「加入方案」。">先在游戏里给卡组装备一个你有的卡背，再在这里点它（「我装备的」，可以连点多个），然后点「换成」、再点想显示成的那个，点「加入方案」。整个卡背都会换成那个的：动态卡背的光效、遮罩也一起换过来（格子上标「动态」）。只改你电脑上的显示，对手看到的仍是你实际装备的卡背。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="sleeve" data-short="先点你装备的卡背（可多选），再点「换成」选想显示成的那个，点「加入方案」。">先在游戏里给卡组装备一个你有的卡背，再在这里点它（「我装备的」，可以连点多个），然后点「换成」、再点想显示成的那个，点「加入方案」。整个卡背都会换成那个的：动态卡背的光效、遮罩也一起换过来（格子上标「动态」）。只改你电脑上的显示，对手看到的仍是你实际装备的卡背。改动自动保存，点「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="sleeveSlotA" data-slot="a"><small>我装备的</small><b>点下面的卡背</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
@@ -1179,7 +1180,7 @@
           <button type="button" class="btn btn-outline btn-sm" id="classicHelpBtn" title="展开 / 收起详细说明"><svg class="ico"><use href="#i-help"/></svg>说明</button>
         </div>
       </div>
-      <p class="dialog-sub classic-long" id="classicLong" hidden>把初代影之诗的主战者放进二代：战斗里的动画模型、匹配和选择界面的立绘、头像，以及对战语音和台词字幕都换成一代的。先在游戏里装备一个你有的皮肤（哪个都行），在这里点「我装备的」、选它，再点「换成」、选一代主战者，点「加入方案」。进化和超进化统一使用普通皮肤的通用效果；选的是带专属进化演出或专属边框的皮肤时（格子上标「通用进化」），这些专属效果也会换回普通的。<b>要不要一代主战者的边框（战斗边框、进化点框）每一组单独选</b>：选好一代主战者后勾上「带边框」，左边就只列出能放边框的皮肤（自己独占一套专属边框的豪华皮肤；普通皮肤和跟别的皮肤共用边框的放不了，防止串到别的皮肤）；不勾就只换人物，任何皮肤都能放。加入后也可以点每一组后面的「带边框 / 不带边框」切换。<b>用一代还是二代的进化动画也每一组单独选</b>：默认「二代进化动画」，进化时放大的卡牌照二代原样放在中间；需要的话点一下换成「一代进化动画」，像一代那样把卡牌放到左上角、不挡住主战者的脸（国际服不支持，始终是二代的）。只改你电脑上的显示，对手看到的仍是你实际装备的皮肤。改动自动保存，点右边的「一键替换」生效。</p>
+      <p class="dialog-sub classic-long" id="classicLong" hidden>把初代影之诗的主战者放进二代：战斗里的动画模型、匹配和选择界面的立绘、头像，以及对战语音和台词字幕都换成一代的。先在游戏里装备一个你有的皮肤（哪个都行），在这里点「我装备的」、选它，再点「换成」、选一代主战者，点「加入方案」。进化和超进化统一使用普通皮肤的通用效果；选的是带专属进化演出或专属边框的皮肤时（格子上标「通用进化」），这些专属效果也会换回普通的。<b>要不要一代主战者的边框（战斗边框、进化点框）每一组单独选</b>：选好一代主战者后勾上「带边框」，左边就只列出能放边框的皮肤（自己独占一套专属边框的豪华皮肤；普通皮肤和跟别的皮肤共用边框的放不了，防止串到别的皮肤）；不勾就只换人物，任何皮肤都能放。加入后也可以点每一组后面的「带边框 / 不带边框」切换。<b>用一代还是二代的进化动画也每一组单独选</b>：默认「二代进化动画」，进化时放大的卡牌照二代原样放在中间；需要的话点一下换成「一代进化动画」，像一代那样把卡牌放到左上角、不挡住主战者的脸（国际服不支持，始终是二代的）。只改你电脑上的显示，对手看到的仍是你实际装备的皮肤。改动自动保存，点「一键替换」生效。</p>
       <div class="classic-pack" id="classicPack">
         <span id="classicPackText">还没有导入一代主战者数据包</span>
       </div>
@@ -1242,7 +1243,7 @@
   <div class="overlay" id="modsOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-mods" role="dialog" aria-modal="true" aria-labelledby="modsTitle">
       <h2 id="modsTitle">第三方 Mod 自定义主战者</h2>
-      <p class="dialog-sub" data-intro="mods" data-short="先导入 Mod，再点「我装备的」选主战者、「换成」选 Mod，点「加入方案」。">支持导入别人做好的第三方主战者 Mod（「影之诗Mod制作器」导出的 .zip 也行；卡背 Mod 导入后到「卡背」页里用。文件夹或 .zip / .7z / .rar 压缩包，无论里面是游戏哈希文件、标准路径还是打包好的 Bundle 和 .pck 语音都会自动扫描识别）。导入后在下方点「我装备的」选要替换的主战者，再点「换成」选第三方 Mod，点「加入方案」，再点右边的「一键替换」即可自动压缩对齐写进游戏（不修改资源索引）。</p>
+      <p class="dialog-sub" data-intro="mods" data-short="先导入 Mod，再点「我装备的」选主战者、「换成」选 Mod，点「加入方案」。">支持导入别人做好的第三方主战者 Mod（「影之诗Mod制作器」导出的 .zip 也行；卡背 Mod 导入后到「卡背」页里用。文件夹或 .zip / .7z / .rar 压缩包，无论里面是游戏哈希文件、标准路径还是打包好的 Bundle 和 .pck 语音都会自动扫描识别）。导入后在下方点「我装备的」选要替换的主战者，再点「换成」选第三方 Mod，点「加入方案」，再点「一键替换」即可自动压缩对齐写进游戏（不修改资源索引）。</p>
       <div class="classic-pack mod-import-bar">
         <span id="modImportInfo">支持一键扫描文件夹、.zip（有 7-Zip 时同时支持 .7z / .rar）与跨服哈希文件</span>
         <div class="bg-acts">
@@ -1298,7 +1299,7 @@
       <ol class="help-list help-desk">
         <li><b>准备</b>：游戏要登录过、资源下载完。顶部显示「游戏目录已就绪」就可以开始；不对的话点「更换」重新选目录。</li>
         <li><b>换皮肤</b>（「主战者换皮」）：① 点上面的「我装备的」，再在下面点你游戏里正在用的皮肤 → ② 点想显示成的皮肤（填进「换成」）→ ③ 在「替换部位」里取消不想换的部分，点「加入方案」。可以加很多组。</li>
-        <li><b>其它功能</b>：一代主战者、卡面异画、卡牌风格、卡背等在左边菜单里设置，改动会自动保存，右边「替换方案」里能看到全部改动和是否已生效。</li>
+        <li><b>其它功能</b>：一代主战者、卡面异画、卡牌风格、卡背等在各自的页面里设置，改动会自动保存，「替换方案」里能看到全部改动和是否已生效。</li>
         <li><b>一键替换</b>：先<b>完全退出游戏</b>，再点右下角的「一键替换」，等进度走完再打开游戏。只想改几项可以点「只替换选中的」，更快。</li>
         <li><b>还原</b>：点右下角的「全部还原」，本工具改过的文件都会原样恢复，替换方案也会清空。顶部提示条里的「一键还原原版」是另一回事：它从官方下载原版，写回被别的 Mod 改过的文件。</li>
         <li><b>游戏更新后</b>：更新可能把替换覆盖掉，顶部会出现提示，点「重新替换」即可；也可以点「检查替换」手动检查。</li>
@@ -1332,5 +1333,6 @@
 </div>
 
 <script src="app.js"></script>
+<script src="cinema.js"></script>
 </body>
 </html>

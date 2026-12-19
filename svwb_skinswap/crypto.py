@@ -30,11 +30,13 @@ def xor_file(data: bytes, e: int) -> bytes:
         a = _np.frombuffer(body, dtype=_np.uint8)
         k = _np.frombuffer(rep, dtype=_np.uint8)
         full = a.size - a.size % n
-        out = _np.empty_like(a)
+        whole = _np.empty(a.size + 256, dtype=_np.uint8)        # 连文件头一起放，少拷一遍
+        whole[:256] = _np.frombuffer(data, dtype=_np.uint8, count=256)
+        out = whole[256:]
         _np.bitwise_xor(a[:full].reshape(-1, n), k, out=out[:full].reshape(-1, n))
         if full < a.size:
             _np.bitwise_xor(a[full:], k[:a.size - full], out=out[full:])
-        return bytes(data[:256]) + out.tobytes()
+        return whole.tobytes()
     full = (rep * (len(body) // n + 1))[:len(body)]
     x = int.from_bytes(body, 'little') ^ int.from_bytes(full, 'little')
     return bytes(data[:256]) + x.to_bytes(len(body), 'little')

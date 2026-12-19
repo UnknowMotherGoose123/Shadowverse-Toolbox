@@ -4,14 +4,16 @@
 国服靠改热更新代码让游戏写日志（hotfix._tracker_bodies）；国际服的逻辑编译在 GameAssembly.dll 里，没有能这样改的代码。
 这里不改游戏文件、不往游戏里写任何东西，只用 ReadProcessMemory 读：
   BattleViewServerData._players[0]（自己，BattleStatePlayerMpo）→ HandCards / FieldCards / DeckCount / Turn / PlayedCardIds …
-  DeckInfo.CardList → 自己的卡组
+  DeckInfoList.DeckInfoDataList → DeckInfo.CardList：自己的卡组（按赛制分的清单）
 游戏是 Unity 2022.3 的 il2cpp：每个类在内存里有一个 Il2CppClass，带名字和字段表（名字 → 偏移）。按名字现找、偏移现读，
 不写死地址，游戏更新后只要类和字段没改名就还能用。对手那一份（_players[1]）不读。
+只收挂在 DeckInfoList 里的 DeckInfo：扫码、好友分享、一起玩来的别人的卡组是单独的 DeckInfo，不挂在清单里，不读也不存
+（2026-12-19 按游戏的类型表核对：用到 DeckInfoList 的都是「我的卡组」界面，外加练习里电脑对手的，赛制 127）。
 
 卡组：只在选卡组的界面和结算界面才在内存里，开打后就没了，所以大厅里要勤看，见过的记在本机（store）下次接着用。
 服务器不说这局用的是哪副，靠牌的编号顺序和手牌认（pick_deck）；仍分不出来由用户在小窗里选（choices）。
 练习里电脑对手的卡组（赛制 127）不要。
-只有小窗开着（一直有人调 touch）时才读，停掉 10 秒就放手。扫描分小块、低优先级，别让游戏掉帧。
+只有小窗开着（一直有人调 touch）时才读，小窗关掉就停（stop），一直没人要数据也会停；同一次开游戏里接着读时，这局的记录不丢。扫描分小块、低优先级，别让游戏掉帧。
 """
 import json
 import os
@@ -24,19 +26,22 @@ from collections import Counter
 from .cardtracker import PORTAL, Battle
 
 PROCESS = 'shadowversewb.exe'
-VIEW, DECK = 'BattleViewServerData', 'DeckInfo'
+VIEW, DECK, DECKS = 'BattleViewServerData', 'DeckInfo', 'DeckInfoList'
 CHUNK = 4 << 20
 PIECE = 64 << 10
 # Il2CppClass（Unity 2022.3，64 位）：名字、命名空间、自己（element_class、klass 两处都指向自己，用来认真假）、父类、字段表
-K_NAME, K_ELEM, K_PARENT, K_SELF, K_FIELDS, K_HEAD = 0x10, 0x40, 0x58, 0x78, 0x80, 0x88
+K_NAME, K_NS, K_ELEM, K_PARENT, K_SELF, K_FIELDS, K_HEAD = 0x10, 0x18, 0x40, 0x58, 0x78, 0x80, 0x88
 FIELD = 0x20                              # FieldInfo：名字、类型、所属类、偏移 int32、token
 ARR_LEN, ARR_DATA, LIST_ITEMS, LIST_SIZE = 0x18, 0x20, 0x10, 0x18
 PLAYER = ('handcards', 'fieldcards', 'deckcount', 'turn', 'isfirstside', 'isendmulligan', 'playedcardids')
 CPU_MODE, PRESET_MODES = 127, (90, 93)     # 赛制：电脑对手的卡组；官方预设、体验卡组（自己组的是 1 等）
 KEEP = 60                                 # 本机最多记几副见过的卡组
-IDLE = 10                                 # 这么多秒没人要数据就停
+IDLE = 75                                 # 这么多秒没人要数据就停。小窗被游戏盖住、最小化时浏览器可能一分钟才让它要一次，不能比这短
 POLL = 0.3                                # 对局中多久看一次有没有新状态（没变化时只读几个指针）
 STALE = 40                                # 对局这么久没变化：可能已经结束，隔一会儿找一次新的对局
+GAP = 2.0, 8.0                            # 没有对局时、对局没动静时，隔多久找一次
+FAILS = 10                                # 连着这么多次读不到，才当这局的对象没了（偶尔一次多半是游戏正在换）
+GONE = 60                                 # 游戏开着这么多秒、整遍找了几次都没有要找的类名：多半是游戏更新改了名
 
 
 class MemError(RuntimeError):
@@ -105,6 +110,10 @@ class Process:
             raise MemError('读不了游戏：没有权限。游戏要是用管理员身份开的，工具也要用管理员身份打开'
                            if ctypes.get_last_error() == 5 else f'打不开游戏进程（错误 {ctypes.get_last_error()}）')
         self.dw = w.DWORD
+        k.GetProcessTimes.argtypes = [w.HANDLE] + [ctypes.POINTER(ctypes.c_uint64)] * 4
+        t = [ctypes.c_uint64() for _ in range(4)]
+        k.GetProcessTimes(self.h, *[ctypes.byref(x) for x in t])
+        self.ident = (pid, t[0].value)           # 进程号会被重复使用，连启动时间一起才算同一次开游戏
 
     def close(self):
         if self.h:
@@ -157,10 +166,11 @@ class Reader:
         self.fld = {}                    # 类地址 → {字段名: 偏移}
         self.kname = {}                  # 类地址 → 名字
         self.managed = {}                # 内存块 → 是不是托管堆（有没有字符串对象）
-        self.str_klass = 0
+        self.str_klass, self.str_names = 0, set()      # System.String 的类；它的名字在哪
         self.passes = 0
         self.holes = 0
         self.strings, self.full = {}, False
+        self.whole, self.lost = set(), {}         # 见过完整名字的类名；类名 → 找了几次都没有完整的名字
         self.cost = {}                   # 给诊断看的：上次扫描用时、扫了多少
 
     # ---------------------------------------------------------------- 扫描
@@ -183,7 +193,7 @@ class Reader:
                 off += n
                 time.sleep(0.001)        # 让出时间，别和游戏抢内存带宽
 
-    def find_classes(self, names=(VIEW, DECK)):
+    def find_classes(self, names=(VIEW, DECKS)):
         """按名字找 Il2CppClass。先找名字字符串的位置，再找哪里存着指向它的指针。游戏还没用到的类找不到，过会儿再来。"""
         import numpy as np
         t = time.perf_counter()
@@ -191,26 +201,45 @@ class Reader:
         need = [n for n in want if n not in self.strings]
         if need:
             pats = {n: n.encode() + b'\0' for n in need}
-            hit = {n: set() for n in need}
-            for _r, at, b in self._chunks(self.p.regions(heap=False), 64):
+            hit, whole = {n: set() for n in need}, set()
+            full_at = None                        # 名字找齐时在哪块内存
+            for r, at, b in self._chunks(self.p.regions(heap=False), 64):
+                if full_at and r != full_at:
+                    break                         # 名字一般只有一处，先用找到的；不行下次再全找
+                i = b.find(b'\0String\0') if not self.str_klass else -1
+                while i >= 0:                     # 顺便找 System.String：知道了它就能认出托管堆，以后少扫四分之三
+                    self.str_names.add(at + i + 1)
+                    i = b.find(b'\0String\0', i + 1)
                 for n, pat in pats.items():
                     i = b.find(pat)
                     while i >= 0:
                         hit[n].add(at + i)
+                        if not i or b[i - 1] == 0:         # 前面也断开了才是完整的名字，不是别的名字的后半截
+                            whole.add(n)
                         i = b.find(pat, i + 1)
-                if not self.full and all(hit.values()):
-                    break                         # 名字一般只有一处，先用找到的；不行下次再全找
+                if not self.full and not full_at and all(hit.values()):
+                    full_at = r                   # 名字都在同一张表里：把这块看完，String 也在里面
             self.strings.update({n: v for n, v in hit.items() if v})
+            self.whole |= whole
         addr = {a: n for n in want for a in self.strings.get(n, ())}
         if addr:
+            if not self.str_klass:
+                addr.update(dict.fromkeys(self.str_names - set(addr), 'String'))
             keys = np.array(sorted(addr), dtype=np.uint64)
             for _r, at, b in self._chunks(self.p.regions()):
                 v = np.frombuffer(b, dtype='<u8', count=len(b) // 8)
-                for i in np.nonzero((v >= keys[0]) & (v <= keys[-1]))[0]:
+                near = np.nonzero((v >= keys[0]) & (v <= keys[-1]))[0]
+                # 几处名字可能离得很远，中间会夹进大量不相干的数：先比对再逐个看
+                for i in near[np.isin(v[near], keys)] if len(near) else ():
                     n = addr.get(int(v[i]))
                     k = at + int(i) * 8 - K_NAME
-                    if n and n not in self.klass and self._is_class(k):
+                    if n == 'String':
+                        if not self.str_klass and self._is_class(k) and self.p.text(self.p.ptr(k + K_NS)) == 'System':
+                            self.str_klass = k
+                    elif n and n not in self.klass and self._is_class(k):
                         self.klass[n] = k
+        for n in want:
+            self.lost[n] = 0 if n in self.klass or n in self.whole else self.lost.get(n, 0) + 1
         self.cost['找类'] = round(time.perf_counter() - t, 2)
         if not self.full and any(n not in self.klass for n in names):
             self.full, self.strings = True, {}
@@ -220,7 +249,7 @@ class Reader:
         h = self.p.read(k, K_HEAD)
         return bool(h and struct.unpack_from('<Q', h, K_SELF)[0] == k and struct.unpack_from('<Q', h, K_ELEM)[0] == k)
 
-    def find_objects(self, names=(VIEW, DECK)):
+    def find_objects(self, names=(VIEW, DECKS)):
         """每个类现有的对象 {类名: [地址]}。认得出托管堆以后只扫托管堆和新出现的内存块，隔几次全扫一遍。"""
         import numpy as np
         t, self.passes, total = time.perf_counter(), self.passes + 1, 0
@@ -360,9 +389,14 @@ class Reader:
             raise MemError('读到的数不合理')
         return s
 
+    def deck_list(self, addr):
+        """DeckInfoList → [DeckInfo 的地址]。"""
+        _n, g = self.obj(addr, DECKS, ('deckinfodatalist',))
+        return self.items(g('deckinfodatalist', '<Q'))
+
     def deck(self, addr):
-        """DeckInfo → {'name', 'cls', 'mode', 'cards': [(卡号, 张数)]}；不是一副完整的牌返回 None。"""
-        _n, g = self.obj(addr, DECK, ('cardlist', 'classid', 'deckformatid', 'deckname'))
+        """DeckInfo → {'id', 'name', 'cls', 'mode', 'cards': [(卡号, 张数)]}；不是一副完整的牌返回 None。"""
+        _n, g = self.obj(addr, DECK, ('cardlist', 'classid', 'deckformatid', 'deckname', 'deckid'))
         cards = []
         for c in self.items(g('cardlist', '<Q'), 60):
             _c, gc = self.obj(c, 'DeckCardInfo', ('cardid', 'numberofsheets'))
@@ -374,10 +408,19 @@ class Reader:
             self.str_klass = self.class_of(s)[0]
         n = struct.unpack('<i', self.p.read(s + 0x10, 4) or b'\0' * 4)[0] if s else 0
         name = (self.p.read(s + 0x14, n * 2) or b'').decode('utf-16-le', 'replace') if 0 < n <= 64 else ''
-        return {'name': name, 'cls': g('classid'), 'mode': g('deckformatid'), 'cards': cards}
+        return {'id': g('deckid'), 'name': name, 'cls': g('classid'), 'mode': g('deckformatid'), 'cards': cards}
 
 
 # -------------------------------------------------------------------- 这局用的是哪副牌
+def fits(order, uids):
+    """几张牌的编号（uids：{编号: 底牌}）对不对得上这副卡组的排列。"""
+    for s in (3, 43):
+        got = [order[u - s] == c for u, c in uids.items() if s <= u < s + len(order)]
+        if len(got) >= 3 and all(got):
+            return True
+    return False
+
+
 def pick_deck(decks, hands, seen, uids=None):
     """decks: {键: {'cards': Counter(底牌), 'order': [按卡组排列展开的底牌], 'own': 自己组的, 'now': 这次开游戏见到的}}；
     hands: 换牌阶段见过的手牌 [Counter]（一定全来自牌库）；seen: 后来见过的底牌；uids: {编号: 底牌}。
@@ -387,15 +430,7 @@ def pick_deck(decks, hands, seen, uids=None):
     所以几张牌的编号对得上排列，就能认出是哪副，连只差一两张的也分得开。对不上（规律变了）再用手牌筛。"""
     if not decks:
         return None, []
-    uids = uids or {}
-
-    def fits(order):
-        for s in (3, 43):
-            got = [order[u - s] == c for u, c in uids.items() if s <= u < s + len(order)]
-            if len(got) >= 3 and all(got):
-                return True
-        return False
-    left = [k for k, d in decks.items() if fits(d.get('order') or [])]
+    left = [k for k, d in decks.items() if fits(d.get('order') or [], uids or {})]
     if not left:
         left = [k for k, d in decks.items() if not any(h - d['cards'] for h in hands)]
         if not hands:
@@ -422,8 +457,12 @@ class Live:
         self.info = {}                            # 给诊断用：类、字段、扫描用时；不含牌
         self.new_deck = False
         self._clear()
+        self.ident, self.rd = None, None          # 正在记的是哪一次开的游戏、它的 Reader
+        self.view, self.known = None, {}          # 正在跟的对局对象；见过的 {对局对象: 当时的 _players}
+        self.born, self.batch = {}, 0             # 卡组 → 第几批见到的（同一副改过以后分得出新旧）
         self.store = store                        # 见过的卡组记在这个文件里（只在本机）
         self.decks = self._load()
+        self.born = dict.fromkeys(self.decks, 0)
 
     def _clear(self):
         self.battle, self.deck, self.history, self.hands, self.seen = None, None, [], [], set()
@@ -439,19 +478,30 @@ class Live:
                 self.thread = threading.Thread(target=self._run, daemon=True, name='memtracker')
                 self.thread.start()
 
+    def stop(self):
+        """小窗关了：马上停下，这局的记录留着，再打开接着记。"""
+        self.touched = 0.0
+
     def close(self):
         self.quit = True
 
     def choose(self, key):
-        """用户在小窗里点了是哪副牌。"""
+        """用户在小窗里点了是哪副牌；key 为空 = 点错了，重新选。"""
         with self.lock:
-            if key in self.decks and self.history:
+            if not self.history:
+                return
+            if key in self.decks:
                 self.chosen = key
                 self._rebuild(key)
+            elif not key and self.chosen:
+                self.chosen = self.deck = None
+                self._match()
+                if not self.deck:
+                    self._rebuild(None)
 
     # ---------------------------------------------------------------- 后台
     def _stopped(self):
-        return self.quit or time.monotonic() - self.touched > IDLE
+        return self.quit or not self.touched or time.monotonic() - self.touched > IDLE
 
     def _run(self):
         try:
@@ -491,84 +541,115 @@ class Live:
             self.stage = 'idle'
 
     def _fail(self, text):
-        self.stage, self.error = 'error', text
-        self.info['错误'] = text
-        print(f'[国际服记牌器] {text}', flush=True)
+        self.stage = 'error'
+        if text != self.error or self.info.get('错误') != text:
+            print(f'[国际服记牌器] {text}', flush=True)
+        self.error = self.info['错误'] = text
 
     def _game(self, proc):
-        """守着一个游戏进程，直到它关掉或者没人要数据。"""
-        rd = Reader(proc, self._stopped)
+        """守着一个游戏进程，直到它关掉或者没人要数据。停下后又接着读同一次开的游戏时，这局的记录、跟到哪儿都接着用。"""
+        again = self.ident == proc.ident
         with self.lock:
-            self._clear()
-            for d in self.decks.values():
-                d['now'] = False
+            if not again:
+                self._clear()
+                for d in self.decks.values():
+                    d['now'] = False
+                self.ident, self.rd, self.view, self.known = proc.ident, None, None, {}
+        rd, self.rd = self.rd or Reader(proc, self._stopped), None      # 出错退出的不再用，重新找
+        rd.p = proc
         self.stage = 'search'
-        view = arr = None
-        dead, views = set(), []
-        changed = scanned = 0.0
-        wait = 3.0
+        try:
+            self._follow(proc, rd)
+        except MemError as ex:
+            if not isinstance(ex, Layout):
+                self.rd = rd
+            raise
+        self.rd = rd
+
+    def _switch(self, view):
+        """换一局跟。"""
+        with self.lock:
+            self.view = view
+            self._clear()
+
+    def _follow(self, proc, rd):
+        known = self.known
+        arr, views, fails, lost = None, [], 0, None
+        changed = float('-inf')                               # 接着读时先找一次：停下的这段时间可能已经开了新的一局
+        scanned, wait, start = 0.0, 3.0, time.monotonic()
         while proc.alive() and not self._stopped():
             now = time.monotonic()
-            if VIEW not in rd.klass or DECK not in rd.klass:
+            if VIEW not in rd.klass or DECKS not in rd.klass:
                 if now - scanned >= wait:
                     rd.find_classes()
                     scanned, wait = time.monotonic(), min(20.0, wait * 1.5)     # 没进过对局时这个类还没建出来
                     self.info.update(rd.cost, 类=sorted(rd.klass))
-                    if len(rd.klass) == 2:
+                    gone = [n for n in (VIEW, DECKS) if n not in rd.klass and rd.lost.get(n, 0) >= 3]
+                    if gone and scanned - start >= GONE:
+                        # 连名字都没有，再找也多半没用：说出来，慢慢找（每次要翻几 GB 内存）
+                        wait, why = GONE, f'没找到 {"、".join(gone)}，游戏可能更新了，要等工具跟着更新'
+                        if VIEW in gone:
+                            self._fail(why)
+                        else:
+                            self.info['错误'] = why            # 只是认不出卡组，打出的牌还能记
+                    elif len(rd.klass) == 2:
                         scanned = 0.0
                 if VIEW not in rd.klass:
-                    self.stage = 'wait' if DECK in rd.klass else 'search'
+                    if self.stage != 'error':
+                        self.stage = 'wait' if DECKS in rd.klass else 'search'
                     time.sleep(0.5)
                     continue
             # 没有对局，或者这局很久没动静（多半结束了）：找找有没有新的
-            if now - scanned >= (2.0 if view is None else 8.0) and (view is None or now - changed > STALE):
+            # 间隔至少是上次扫描用时的一倍半：机器慢、内存大的时候不要一直占着一个核心
+            if now - scanned >= max(GAP[self.view is not None], 1.5 * rd.cost.get('找对象', 0)) and (self.view is None or now - changed > STALE):
                 hit = rd.find_objects()
                 scanned = time.monotonic()
-                self.info.update(rd.cost, 对局对象=len(hit[VIEW]), 卡组对象=len(hit[DECK]))
-                self._read_decks(rd, hit[DECK])
+                self.info.update(rd.cost, 对局对象=len(hit[VIEW]), 卡组清单=len(hit[DECKS]))
+                self._read_decks(rd, hit[DECKS])
                 views = []
                 for v in hit[VIEW]:
                     try:
-                        a, _me = rd.players(v)
+                        views.append((v, rd.players(v)[0]))
                     except Layout:
                         raise
                     except MemError:
                         continue
-                    if (v, a) not in dead:
-                        views.append((v, a))
                 self.info['有效对局'] = len(views)
-                new = [x for x in views if x[0] != view]
+                # 只换到没见过的、或者又有了动静的。上一局的对象可能一直没回收，对手想得久一点不能就跳回去
+                new = [(v, a) for v, a in views if v not in (self.view, lost) and known.get(v) != a]
+                known.update(views)
                 if new:
-                    if view is not None:
-                        dead.add((view, arr))
-                    view, arr = new[-1][0], None
+                    self._switch(new[-1][0])
+                    arr, fails, lost, changed = None, 0, None, time.monotonic()
+                elif self.view is None and lost in [v for v, _a in views]:
+                    self.view, arr, fails, lost, changed = lost, None, 0, None, time.monotonic()     # 还是刚才那局，记录接着用
+                elif changed == float('-inf') and self.view is not None:
                     changed = time.monotonic()
-                    with self.lock:
-                        self._clear()
-            if view is None:
+            if self.view is None:
                 self.stage = 'wait'
                 time.sleep(0.5)
                 continue
-            for v, a in views:                                # 有几个对局对象时（旧的还没回收），跟着在变的那个走
-                if v != view and self._moved(rd, v, a):
-                    dead.add((view, arr))
-                    view, arr, changed = v, None, time.monotonic()
-                    with self.lock:
-                        self._clear()
+            for v, _a in views:                               # 有几个对局对象时（旧的还没回收），跟着在变的那个走
+                if v != self.view and self._moved(rd, v, known.get(v)):
+                    self._switch(v)
+                    arr, fails, changed = None, 0, time.monotonic()
                     break
             try:
-                a, me = rd.players(view)
+                a, me = rd.players(self.view)
                 if a != arr:                                  # 服务器推来新状态时整份换新的
                     s = rd.state(me)
-                    if rd.players(view)[0] == a:
+                    if rd.players(self.view)[0] == a:
                         arr, changed = a, time.monotonic()
+                        known[self.view] = a
                         self._push(s)
                         self.info['字段'] = 'ok'
-                self.stage = 'battle'
+                self.stage, fails = 'battle', 0
             except Layout:
                 raise
             except MemError:
-                view = arr = None                             # 这局的对象没了；上一局的记录留着给人看
+                fails += 1
+                if fails >= FAILS:                            # 这局的对象没了；记录留着给人看
+                    lost, self.view, arr, fails = self.view, None, None, 0
             time.sleep(POLL)
 
     @staticmethod
@@ -582,7 +663,15 @@ class Live:
 
     def _read_decks(self, rd, addrs):
         found, why = {}, Counter()              # why：没认成卡组的原因（导出日志里有，不含牌）
+        mine = {}
         for a in addrs:
+            try:
+                mine.update(dict.fromkeys(rd.deck_list(a)))
+            except Layout:
+                raise
+            except MemError as ex:
+                why[str(ex)[:60]] += 1
+        for a in mine:
             try:
                 d = rd.deck(a)
             except Layout:
@@ -603,7 +692,7 @@ class Live:
             else:
                 key = self._key(d['cls'], c)
                 if key not in found or d['mode'] not in PRESET_MODES and not found[key]['own']:
-                    found[key] = {'name': d['name'], 'cls': d['cls'], 'mode': d['mode'], 'cards': c, 'order': order,
+                    found[key] = {'id': d['id'], 'name': d['name'], 'cls': d['cls'], 'mode': d['mode'], 'cards': c, 'order': order,
                                   'own': d['mode'] not in PRESET_MODES, 'now': True}
         with self.lock:
             self._remember(found)                             # 开打后大厅的卡组对象会被回收，见过的留着
@@ -613,14 +702,14 @@ class Live:
                 self._match()
 
     def _load(self):
-        """以前记下的卡组。文件坏了就当没有。"""
+        """以前记下的卡组。文件坏了就当没有。没有 id 的是 v2.6.6 记的，里面可能混进了别人分享的卡组，不要。"""
         out = {}
         try:
             with open(self.store, encoding='utf-8') as fp:
                 for d in json.load(fp):
                     order = [int(x) for x in d['order']]
                     c = Counter(order)
-                    out[self._key(d['cls'], c)] = {'name': str(d['name']), 'cls': int(d['cls']), 'mode': int(d['mode']), 'cards': c,
+                    out[self._key(d['cls'], c)] = {'id': int(d['id']), 'name': str(d['name']), 'cls': int(d['cls']), 'mode': int(d['mode']), 'cards': c,
                                                    'order': order, 'own': int(d['mode']) not in PRESET_MODES, 'now': False}
         except (OSError, ValueError, KeyError, TypeError):
             pass
@@ -631,10 +720,13 @@ class Live:
         return f'{cls}.' + '.'.join(f'{x}x{n}' for x, n in sorted(cards.items()))
 
     def _remember(self, found):
+        self.batch += 1
         fresh = {k: d for k, d in found.items() if k not in self.decks or {**self.decks[k], 'now': 0} != {**d, 'now': 0}}
         for k, d in found.items():
             self.decks.pop(k, None)                           # 挪到最后：最近见过的
             self.decks[k] = d
+            self.born.setdefault(k, self.batch)
+        fresh = self._drop_old(found) or fresh
         own = [k for k in self.decks if self.decks[k]['own']]
         for k in own[:-KEEP]:
             del self.decks[k]
@@ -643,10 +735,28 @@ class Live:
         try:
             tmp = self.store + '.tmp'
             with open(tmp, 'w', encoding='utf-8') as fp:
-                json.dump([{x: d[x] for x in ('name', 'cls', 'mode', 'order')} for d in self.decks.values()], fp, ensure_ascii=False)
+                json.dump([{x: d[x] for x in ('id', 'name', 'cls', 'mode', 'order')} for d in self.decks.values()], fp, ensure_ascii=False)
             os.replace(tmp, self.store)
         except OSError as ex:
             self.info['存卡组'] = repr(ex)
+
+    def _drop_old(self, found):
+        """同一副卡组（赛制、卡组编号一样）改过以后，只留最新的，不然两个同名的分不清。返回有没有删。"""
+        same, n = {}, 0
+        for k, d in self.decks.items():
+            if d['own']:
+                same.setdefault((d['mode'], d['id']), []).append(k)
+        for ks in same.values():
+            now = [k for k in ks if k in found]
+            if len(ks) < 2 or not now:
+                continue
+            # 刚改完时旧清单可能还没回收，新旧两份都见得到：后出现的是新的（同一批出现的分不出，都留着）
+            top = max(self.born.get(k, 0) for k in now)
+            for k in ks:
+                if (k not in found or self.born.get(k, 0) < top) and not (self.deck and self.deck['key'] == k):
+                    del self.decks[k]                         # 正在用的那副先不删
+                    n += 1
+        return n
 
     def _push(self, s):
         """新的一份状态。"""
@@ -654,7 +764,7 @@ class Live:
             conv = lambda d: {u: self.base_of(c) for u, c in d.items()}                        # noqa: E731
             s = dict(s, hand=conv(s['hand']), field=conv(s['field']), plays=[self.base_of(c) for c in s['plays']])
             last = self.history[-1] if self.history else None
-            if last and (last['ended'] and not s['ended'] or s['turn'] < last['turn'] or s['plays'][:len(last['plays'])] != last['plays']):
+            if last and (last['ended'] and (not s['ended'] or s['first'] != last['first']) or s['turn'] < last['turn'] or s['plays'][:len(last['plays'])] != last['plays']):
                 self._clear()                                 # 同一个界面对象接着打下一局
                 last = None
             if s == last:
@@ -675,9 +785,14 @@ class Live:
                 self._feed(s)
 
     def _match(self):
+        key, left = pick_deck(self.decks, self.hands, self.seen, self.uids)
         if self.chosen:
-            return
-        key, self.choices = pick_deck(self.decks, self.hands, self.seen, self.uids)
+            d = self.decks.get(self.chosen)
+            if d and not (key and key != self.chosen and (any(h - d['cards'] for h in self.hands)
+                                                          or fits(self.decks[key]['order'], self.uids) and not fits(d['order'], self.uids))):
+                return
+            self.chosen = None                                # 后来见到的牌说明点错了：改用认出来的
+        self.choices = left
         if key and (not self.deck or self.deck['key'] != key):
             self._rebuild(key)
 
