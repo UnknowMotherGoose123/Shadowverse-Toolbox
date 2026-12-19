@@ -964,6 +964,7 @@ class _GroupLog(dict):
 
 # 工具升级后要重做的原因：修了什么、影响哪些设置、不重做会怎样（合并提示用；按原因里的关键字认）
 UPGRADE_INFO = (
+    ('记牌器让游戏卡顿', '用记牌器时游戏卡顿、记牌内容会被当成错误上报', '记牌器', '继续卡顿、继续上报'),
     ('对战开场 VS 画面', '对战开场 VS 画面显示原版立绘（暂停菜单里却是替换后的）',
      '换了皮肤（选了进化演出/战斗边框）或放了一代主战者', '开场 VS 画面仍然显示原版立绘'),
     ('低画质时一代主战者', '低画质时一代主战者（对战开场立绘、对战里的主战者）不跟着「位置调整」走',
@@ -3775,7 +3776,7 @@ class SkinSwapper:
             diag = bool(self.diag_battle) and not self.is_intl()
             diag_off = not diag and not self.is_intl() and self.diag_applied()     # 关掉后要把打过的诊断补丁摘掉
             tracker = self.tracker_wanted()
-            trk_off = not tracker and not self.is_intl() and self.tracker_applied()
+            trk_off = not tracker and not self.is_intl() and (self.tracker_applied() or self.tracker_outdated())
             vsown = [] if self.is_intl() or not has_master else list(getattr(self, '_vsown_ids', None) or [])
             want_code = (((card_code or home_voice or gold_code) and has_master) or foil_scenes or evo_ids or diag or zevo
                          or vsown or tracker)
@@ -4878,6 +4879,13 @@ class SkinSwapper:
             return None if st is None or st.get('evo') == 'unknown' else bool(st.get('tracker'))
         except Exception:
             return None
+
+    def tracker_outdated(self):
+        """哪份游戏代码里还留着 v2.6.4 的旧记牌器补丁（写报错级别的日志：游戏卡顿，内容还会被当错误上报）。"""
+        try:
+            return any(st.get('tracker_old') for st in hotfix.status(self.data_dir))
+        except Exception:
+            return False
 
     def tracker_cards(self):
         """记牌器要的卡牌资料：({HashId: 普通卡号}, 归到普通卡号的函数, {普通卡号: {name, cost, type, rarity}})。"""
@@ -7763,7 +7771,9 @@ class SkinSwapper:
                 yield ('打开了「诊断：记录开局被踢的原因」，需要重新替换一次' if self.diag_battle
                               else '关掉了「诊断：记录开局被踢的原因」，需要重新替换一次把诊断补丁去掉')
             have_trk = self.tracker_applied()
-            if have_trk is not None and have_trk != self.tracker_wanted():
+            if self.tracker_outdated():
+                yield '工具修复了记牌器让游戏卡顿的问题，需要重新替换一次'
+            elif have_trk is not None and have_trk != self.tracker_wanted():
                 yield ('记牌器要装进游戏（或游戏更新把它盖掉了），需要重新替换一次' if self.tracker_wanted()
                        else '卸下了记牌器，需要重新替换一次把它从游戏代码里去掉')
             # 一代「进化后立绘」（2026-12-08）：装着圣辉女剑士这类一代主战者，游戏当前那份代码里却没有补丁

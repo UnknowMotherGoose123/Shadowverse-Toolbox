@@ -45,6 +45,9 @@ def run(a, rva, args, fields, boom=False):
             elif op in (0x2E, 0x32, 0x3F):
                 y, x = st.pop(), st.pop()
                 nx = t if (x == y if op == 0x2E else x < y) else nx
+            elif op == 0x3B:                                        # beq：比的是不是同一个对象
+                y, x = st.pop(), st.pop()
+                nx = t if x is y else nx
             elif op == 0x9A:
                 i, arr = st.pop(), st.pop()
                 st.append(arr[i])
@@ -66,7 +69,8 @@ def run(a, rva, args, fields, boom=False):
             elif op in (0x28, 0x6F):
                 tok = struct.unpack_from('<I', b, 1)[0]
                 nm = a.method(tok & 0xFFFFFF)[0] if tok >> 24 == 6 else mr_name(a, tok)
-                if nm == 'LogError':
+                assert nm != 'LogError', '报错级别的日志会触发网易崩溃组件生成错误报告，让游戏卡顿'
+                if nm == 'Log':
                     log.append(st.pop())
                 elif nm == 'Concat':
                     z, y, x = st.pop(), st.pop(), st.pop()
@@ -150,6 +154,9 @@ def main(path):
     lg, rest = run(a, rva, (None, root()), {})
     ck(lg == ['Hand 36 1 1 0 UniqueId(3)/CardId(10931311) UniqueId(7)/CardId(10244110) Field UniqueId(81)/CardId(90021110)'], '状态行：只写自己的')
     ck(rest == orig[r], '状态行后面的原代码原样')
+    same = root()
+    ck(not run(a, rva, (None, same), {'_players': same['Players']})[0], '同一份状态连着刷新：只写一次')
+    ck(len(run(a, rva, (None, root()), {'_players': same['Players']})[0]) == 1, '换了一份新状态：照常写')
     ck(run(a, rva, (None, root(HandCards=[], FieldCards=[])), {})[0] == ['Hand 36 1 1 0 Field'], '空手牌、空场')
     ck(run(a, rva, (None, root(HandCards=None, FieldCards=None)), {})[0] == ['Hand 36 1 1 0 Field'] and not run(a, rva, (None, None), {})[0]
        and not run(a, rva, (None, {'Players': None}), {})[0] and not run(a, rva, (None, root()), {}, boom=True)[0], '空引用、出错都不影响')
@@ -158,6 +165,26 @@ def main(path):
     ck(h._sig_blob(a, 0x11, m0['lsig'] & 0xFFFFFF) == b'\x07\x01\x08' and h._sig_blob(a, 0x11, m1['lsig'] & 0xFFFFFF) == b'\x07\x02\x08\x0e', '局部变量表只是多了一个字符串')
     back, ch = h._evo_unpatch_raw(new)
     ck(ch and back == plain, '还原后逐字节一致')
+    # 旧补丁（v2.6.4 首发，用 LogError）：认得出要重新装，重新装后是新的，还原一致
+    real = h._Asm.memberref_toks
+    h._Asm.memberref_toks = lambda self, ns, t, n, sig=None: real(self, ns, t, 'LogError' if (t, n) == ('Debug', 'Log') else n, sig)
+    try:
+        old, _c = h._evo_apply_raw(plain, (), tracker=True)
+    finally:
+        h._Asm.memberref_toks = real
+    so = h._evo_state(h._Asm(bytearray(old)))
+    ck(old != new and so.get('tracker') is False and so.get('tracker_old') and not h._evo_state(a).get('tracker_old'), '旧补丁认得出来（会提示重新替换一次）')
+    both, _c = h._evo_apply_raw(plain, (1406,), tracker=True)
+    h._Asm.memberref_toks = lambda self, ns, t, n, sig=None: real(self, ns, t, 'LogError' if (t, n) == ('Debug', 'Log') else n, sig)
+    try:
+        oldb, _c = h._evo_apply_raw(plain, (1406,), tracker=True)
+    finally:
+        h._Asm.memberref_toks = real
+    gone, ch = h._evo_apply_raw(oldb, (1406,))
+    sg = h._evo_state(h._Asm(bytearray(gone)))
+    ck(ch and not sg['tracker'] and not sg['tracker_old'] and sg['evo_ids'] == [1406] and oldb != both, '已经关掉记牌器、旧补丁还在：也会去掉，别的补丁留着')
+    up, ch = h._evo_apply_raw(old, (), tracker=True)
+    ck(ch and up == new and h._evo_unpatch_raw(old)[0] == plain, '旧补丁能直接换成新的，也能还原干净')
     mix, _c = h._evo_apply_raw(plain, (1406,), diag=True, zevo=True, vsown=(1203,), tracker=True)
     am = h._Asm(bytearray(mix))
     s = h._evo_state(am)

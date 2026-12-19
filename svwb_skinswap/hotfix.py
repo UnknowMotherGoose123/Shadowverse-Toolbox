@@ -1767,6 +1767,10 @@ def _diag_in(a, info):
 # ③ 算牌库剩余用的状态：BattleViewServerData.Update(战斗状态) 每次更新都会走到，开头写一行我方的
 #    Hand <牌库张数> <回合> <先手 1/0> <换牌结束 1/0> <编号>/<卡号> … Field <编号>/<卡号> …（手牌在 Field 前，场上在后）。
 #    服务器只告诉牌库还剩几张；每张牌有自己的编号，靠它分清新出现的牌是抽上来的还是效果生成的（cardtracker.Live）。
+# 写日志用 Debug.Log，不能用 LogError（2026-12-18 用户：「用记牌器的时候游戏有卡顿」）：游戏里的网易崩溃组件
+#    （Hunter4CSWizard2.HandleLog）收到报错级别的日志就当场算 MD5、调 CrashHunter_PostScriptDump 生成一份错误报告交给
+#    上报组件，每次出牌、对手每动一下都卡，还会把这几行当错误报上去。普通级别（Log、LogWarning）它不管。
+#    ③ 同一份状态会连着刷新好几次：和界面手里那份（_players）是同一个对象就不写。
 # 加不了新字符串和新的局部变量表，用的都是游戏代码里现成的。和诊断补丁放在同一块尾部记录里，还原走同一套。国际服不支持。
 TRK_MARK, TRK_SEP = 'PlayCard', ', CardId = '
 TRK_HAND, TRK_FIELD, TRK_SP, TRK_SL = 'Hand', 'Field', ' ', '/'
@@ -1925,6 +1929,12 @@ def _tracker_state_body(a, exc, i4, log, concat, tostr):
     if not (hit and loc and len(strs) == 4 and len(box) == 2 and all(tok.values()) and all(all(x) for x in lists)):
         raise HotfixError('找不到对战状态的代码或它用到的类型（游戏代码可能更新了）')
     row, rva = hit
+    # 原代码第一句：this._players = root.Players（ldarg.0; ldarg.1; ldfld Players; stfld _players）
+    ins = [x[1] for x in _decode_il(_parse_method_blob(a, rva)['code'])[:4]]
+    held = struct.unpack_from('<I', ins[3], 1)[0] if ([x[:1] for x in ins] == [b'\x02', b'\x03', b'\x7b', b'\x7d']
+                                                      and ins[2][1:] == T(tok['Players'])) else 0
+    if held >> 24 != 0x04:
+        raise HotfixError('对战状态更新的代码和预期不一样（游戏代码可能更新了）')
     code, fix, lab = bytearray(), [], {}
 
     def br(op, label):                                                        # 一律用长跳转
@@ -1937,6 +1947,7 @@ def _tracker_state_body(a, exc, i4, log, concat, tostr):
         code.extend(b'\x07\x72' + T(strs[sep]) + value + b'\x8c' + T(boxtok) + cat)
     code += b'\x03'; br(0x39, 'end')
     code += b'\x03\x7b' + T(tok['Players']); br(0x39, 'end')
+    code += b'\x02\x7b' + T(held) + b'\x03\x7b' + T(tok['Players']); br(0x3B, 'end')      # this._players == root.Players
     code += b'\x72' + T(strs[TRK_HAND]) + b'\x0b'
     for g in ('get_DeckCount', 'get_Turn', 'get_IsFirstSide', 'get_IsEndMulligan'):
         add(TRK_SP, me + b'\x6f' + T(tok[g]), i4)
@@ -1965,7 +1976,7 @@ def _tracker_bodies(a):
     T = lambda t: struct.pack('<I', t)                                       # noqa: E731
     exc = a.typeref_tok('System', 'Exception')
     i4 = a.typeref_tok('System', 'Int32')
-    logs = a.memberref_toks('UnityEngine', 'Debug', 'LogError', DIAG_LOGERROR_SIG)
+    logs = a.memberref_toks('UnityEngine', 'Debug', 'Log', DIAG_LOGERROR_SIG)
     concat = a.memberref_toks('System', 'String', 'Concat', b'\x00\x03\x0e\x0e\x0e\x0e')
     tostr = a.memberref_toks('System', 'Object', 'ToString', b'\x20\x00\x0e')
     strs = _us_tokens(a, (TRK_MARK, TRK_SEP))
@@ -2030,15 +2041,23 @@ def _tracker_bodies(a):
 
 
 def _tracker_in(a, info):
-    """尾部记录里记牌器的几条是不是都在。"""
+    return _tracker_state(a, info) == 'new'
+
+
+def _tracker_state(a, info):
+    """尾部记录里的记牌器：'' 没有 / 'new' / 'old' = 用 LogError 写日志的旧补丁（v2.6.4），会让游戏卡顿、触发错误上报，要换掉。"""
     ap, sr = _tracker_apply_row(a), _tracker_state_row(a)
     if not (info and ap and sr):
-        return False
+        return ''
     rows = {row for row, _o, _n in info['entries']}
     try:
-        return ap[0] in rows and sr[0] in rows and all(r in rows for r, _v in _tracker_decks(a)[0])
+        if not (ap[0] in rows and sr[0] in rows and all(r in rows for r, _v in _tracker_decks(a)[0])):
+            return ''
+        err = {struct.pack('<I', t) for t in a.memberref_toks('UnityEngine', 'Debug', 'LogError', DIAG_LOGERROR_SIG)}
+        old = any(x[1][:1] == b'\x28' and x[1][1:] in err for x in _decode_il(_parse_method_blob(a, sr[1])['code']))
+        return 'old' if old else 'new'
     except HotfixError:
-        return False
+        return ''
 
 
 # ------------------------------------------------------------------ 一代主战者「进化后立绘」
@@ -2425,7 +2444,7 @@ def _evo_apply_raw(raw, ids, diag=False, zevo=False, vsown=(), tracker=False):
     if (cur and cur['ver'] == EVO_VER and cur['ids'] == norm and cur.get('vsids', ()) == vsn
             and (norm or diag or zevo or vsn or tracker)
             and _diag_in(a, cur) == bool(diag) and _zevo_in(a, cur) == bool(zevo)
-            and _tracker_in(a, cur) == bool(tracker)
+            and _tracker_state(a, cur) == ('new' if tracker else '')
             and _evo_entries_ok(a, cur)):
         return bytes(raw), False
     changed = False
@@ -2487,7 +2506,8 @@ def _evo_state(a):
             return {'evo': 'orig', 'evo_ids': []}
         return {'evo': 'patched' if _evo_entries_ok(a, info) else 'partial', 'evo_ids': list(info['ids']),
                 'evo_ver': info.get('ver', EVO_VER), 'diag': _diag_in(a, info), 'zevo': _zevo_in(a, info),
-                'vsown': list(info.get('vsids') or ()), 'tracker': _tracker_in(a, info)}
+                'vsown': list(info.get('vsids') or ()), 'tracker': _tracker_in(a, info),
+                'tracker_old': _tracker_state(a, info) == 'old'}
     except HotfixError as ex:
         return {'evo': 'unknown', 'evo_ids': [], 'evo_why': str(ex)}
 

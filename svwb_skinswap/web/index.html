@@ -525,6 +525,7 @@
       <!-- 电脑版（A 版界面）：右栏直接列出全部替换方案 -->
       <div class="rp desk-only" id="rp">
         <div class="rp-head"><h2>替换方案</h2><span class="rp-badge" id="rpBadge" hidden></span></div>
+        <div class="rp-stat" id="rpStat" hidden></div>
         <div class="rp-body" id="rpBody"></div>
       </div>
 
@@ -623,8 +624,11 @@
       <div class="confirm-icon"><svg class="ico"><use href="#i-undo"/></svg></div>
       <h2 id="confirmTitle">全部还原？</h2>
       <p class="dialog-sub" id="confirmText">所有替换都会撤销，游戏里恢复成原本的皮肤，替换方案也会清空。</p>
+      <div class="confirm-list" id="confirmList"></div>
+      <p class="confirm-note" id="confirmNote"></p>
       <div class="dialog-actions">
         <button class="btn btn-ghost" id="confirmNo" type="button">取消</button>
+        <button class="btn btn-outline" id="confirmSave" type="button">先存一份再还原</button>
         <button class="btn btn-danger" id="confirmYes" type="button">确定还原</button>
       </div>
     </div>
