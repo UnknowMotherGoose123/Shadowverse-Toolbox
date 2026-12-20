@@ -309,12 +309,14 @@ def test_title_only(new_dir):
 
 
 def test_double_click(new_dir):
-    from svwb_skinswap import hotpatch, server
+    from svwb_skinswap import hotpatch, server, webwin
     tmp = new_dir()
     root = os.path.join(tmp, 'hotpatch')
     os.makedirs(root)
     old, os.environ['SVWB_HOTPATCH_ROOT'] = os.environ.get('SVWB_HOTPATCH_ROOT'), root
-    save, opened = (server._ping, server._replace_old_instance, server.open_window), []
+    save, opened = (server._ping, server._replace_old_instance, server.open_window, webwin.focus_existing), []
+    # 2026-12-20：不隔离的话，跑测试时用户正开着工具，会真的把那个窗口叫到前面，这一项也跟着不过
+    webwin.focus_existing = lambda port: False
     server._ping, server._replace_old_instance = lambda p: True, lambda p: False
     server.open_window = lambda url, d: opened.append(url)
     try:
@@ -325,8 +327,11 @@ def test_double_click(new_dir):
             server.main(['--data-dir', tmp])
         ok('工具开着时再双击几次：只开窗口，不算「没能启动」', len(opened) == 3 and not os.path.exists(os.path.join(root, 'boot.json'))
            and hotpatch.MAX_TRIES <= 2, (opened, os.listdir(root)))
+        webwin.focus_existing = lambda port: True
+        server.main(['--data-dir', tmp])
+        ok('窗口已经开着：叫到前面，不再多开', len(opened) == 3, opened)
     finally:
-        server._ping, server._replace_old_instance, server.open_window = save
+        server._ping, server._replace_old_instance, server.open_window, webwin.focus_existing = save
         os.environ.pop('SVWB_HOTPATCH_ROOT') if old is None else os.environ.update(SVWB_HOTPATCH_ROOT=old)
 
 

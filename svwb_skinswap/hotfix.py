@@ -1524,7 +1524,7 @@ def _evo_find_footer_one(a, seg, rptr, seg_end, vsz, EVO_MAGIC_BEG, EVO_MAGIC_EN
             total_len, orig_vsz, cnt, nids = hdr[:4]
             nvs = hdr[4] if ver >= 4 else 0
             end_tag = meta + hlen + 12 * cnt + 4 * nids + 4 * nvs
-            if cnt <= 16 and end_tag + len(EVO_MAGIC_END) + 4 <= seg_end and \
+            if cnt <= 64 and end_tag + len(EVO_MAGIC_END) + 4 <= seg_end and \
                     bytes(a.raw[end_tag:end_tag + len(EVO_MAGIC_END)]) == EVO_MAGIC_END and \
                     struct.unpack_from('<I', a.raw, end_tag + len(EVO_MAGIC_END))[0] == total_len:
                 fend = end_tag + len(EVO_MAGIC_END) + 4
@@ -1779,11 +1779,27 @@ TRK_HAND, TRK_FIELD, TRK_SP, TRK_SL = 'Hand', 'Field', ' ', '/'
 TRK_STATE = ('Wizard2.View', 'BattleViewServerData', 'Update')
 TRK_APPLY = ('Wizard2.View', 'BattleLogPagePlayCardContents', 'Apply')
 TRK_URL = ('PortalDeckUrlUtility', 'GetUrlFromDeck')
-TRK_DECKS = (('RandomMatchView', 'UpdateViewOnDeckData', True),          # 匹配界面：打开、换模式、换卡组
-             ('NtShadowbrawlView', 'UpdateViewOnDeckData', False),
-             ('BattleResultLastPage', 'OnClickMatchingButton', False),   # 结算页直接再匹配
-             ('PracticeBattle', 'SetDeckForUser', False),                # 练习
-             ('TwoPickCardSelectView', 'UpdateDeckInfo', False))         # 2Pick 选牌
+_V, _QP = 'Wizard2.View', 'Wizard2.View.Metaverse.BattleSummary.QuickPlay'
+TRK_DECKS = ((_V, 'RandomMatchView', 'UpdateViewOnDeckData', True),          # 匹配界面：打开、换模式、换卡组
+             (_V, 'NtShadowbrawlView', 'UpdateViewOnDeckData', False),
+             (_V, 'BattleResultLastPage', 'OnClickMatchingButton', False),   # 结算页直接再匹配
+             (_V, 'PracticeBattle', 'SetDeckForUser', False),                # 练习
+             (_V, 'TwoPickCardSelectView', 'UpdateDeckInfo', False),         # 2Pick 选牌
+             # 2026-12-20 用户：「记牌器在广场赛中没有正常读取牌组」。乐园里的对战、大奖赛走各自的界面
+             (_QP, 'RankMatchView', 'UpdateSelectedMyDeck', False),          # 乐园里的快速对战
+             (_QP, 'StarterMatchView', 'UpdateSelectedMyDeck', False),
+             ('Wizard2.View.Metaverse', 'UIFestivalRepresentativeMatchMenuView', 'SetSelectedDeck', False),
+             (_V, 'TwoPickLobbyView', 'InitializeDeck', False),
+             (_V, 'GrandprixLobbyView', 'InitializeDeck', False))
+# ④ 2026-12-20 用户：「用能把手牌洗回牌堆的牌之后被洗回牌堆的牌没有正确显示，还有手牌超出上限后爆掉的牌也没被移除」。
+#    只看状态推断不出爆掉的是哪张，洗回几张又抽几张（张数没变）也看不出来。服务器其实会发明细，游戏拿来播动画
+#    （BattleResponseRunner.Run → BattleView 的这几个方法），开头各写一行自己这边的：
+#    Card <进手牌张数> <编号>/<卡号> …  抽牌，爆掉的排在进手牌的后面（游戏自己的对战记录也是这么认的）
+#    CardBack <编号>/<卡号> …           手牌回牌库
+#    DeckList <编号>/<卡号>             效果塞进牌库（一张一行）
+#    DeckSelect <编号>/<卡号> …         从牌库直接上场
+#    场上的牌回牌库（BounceIntoDeck）没加：要改写原代码，而牌从场上不见、牌库同时变多，推断就够准。
+TRK_DRAW, TRK_BACK, TRK_PUSH, TRK_PUT = 'Card', 'CardBack', 'DeckList', 'DeckSelect'
 
 
 def _heap_table(a, tb):
@@ -1874,8 +1890,8 @@ def _tracker_decks(a):
     if us[:3] != b'\x00\x01\x0e' or us[3:4] != b'\x12':
         raise HotfixError('GetUrlFromDeck 的参数和预期不一样（游戏代码可能更新了）')
     out = []
-    for tn, mn, must in TRK_DECKS:
-        hit = [(r, rva) for r, (nm, rva) in a.methods_of('Wizard2.View', tn).items()
+    for ns, tn, mn, must in TRK_DECKS:
+        hit = [(r, rva) for r, (nm, rva) in a.methods_of(ns, tn).items()
                if nm == mn and rva and _method_sig(a, r)[:1] == b'\x20' and _method_sig(a, r)[3:].startswith(us[3:])]
         if len(hit) == 1:
             out.append(hit[0])
@@ -1973,6 +1989,211 @@ def _tracker_state_body(a, exc, i4, log, concat, tostr):
     return row, rva, _guarded(a, rva, bytes(code), exc, extra_lsig=loc[0], stack=6)
 
 
+def _sig_locals(blob):
+    """局部变量表里每一项的类型字节；碰到没见过的写法返回 None。"""
+    def num(i):
+        x = blob[i]
+        return (x, i + 1) if x < 0x80 else ((x & 0x3F) << 8 | blob[i + 1], i + 2) if x < 0xC0 else (0, i + 4)
+
+    def skip(i):
+        x = blob[i]
+        if 1 <= x <= 0x0E or x in (0x18, 0x19, 0x1C):
+            return i + 1
+        if x in (0x11, 0x12, 0x13, 0x1E):
+            return num(i + 1)[1]
+        if x in (0x0F, 0x10, 0x1D, 0x45):
+            return skip(i + 1)
+        if x == 0x15:
+            i = skip(i + 1)
+            n, i = num(i)
+            for _ in range(n):
+                i = skip(i)
+            return i
+        raise ValueError(hex(x))
+    try:
+        if blob[0] != 7:
+            return None
+        n, i = num(1)
+        out = []
+        for _ in range(n):
+            j = skip(i)
+            out.append(bytes(blob[i:j]))
+            i = j
+        return out
+    except (ValueError, IndexError):
+        return None
+
+
+def _tracker_extra(a, build=True):
+    """记牌器在 2026-12-20 加的几处 [(MethodDef 行, 原 RVA, 新方法体或 None, 必须有)]：
+    广场赛的卡组、抽牌、回牌库、塞进牌库、从牌库上场。每处单独认，认不出就不加（只是少一项记录，不影响别的）。
+    build=False 只认位置和要用的引用，不看方法体：已经打过补丁的代码也能用，查装没装全。"""
+    T = lambda t: struct.pack('<I', t)                                       # noqa: E731
+    one = lambda t, n, ns='UnityEngine', sig=None: (a.memberref_toks(ns, t, n, sig) or [0])[0]         # noqa: E731
+    exc, i4 = a.typeref_tok('System', 'Exception'), a.typeref_tok('System', 'Int32')
+    log, concat, tostr = one('Debug', 'Log', sig=DIAG_LOGERROR_SIG), one('String', 'Concat', 'System', b'\x00\x03\x0e\x0e\x0e\x0e'), one('Object', 'ToString', 'System', b'\x20\x00\x0e')
+    strs = _us_tokens(a, (TRK_DRAW, TRK_BACK, TRK_PUSH, TRK_PUT, TRK_SP, TRK_SL))
+    loc2 = _local_sig_tok(a, (b'\x07\x02\x08\x0e',))                          # 0 = int，1 = string
+    box = ('CardId', 'BattleCardUniqueId')
+    if not (exc and i4 and log and concat and tostr and loc2):
+        return []
+    url = [r for r, (nm, rva) in a.methods_of('Wizard2.View', TRK_URL[0]).items() if nm == TRK_URL[1] and rva]
+    if len(url) != 1:
+        return []
+    say = b'\x28' + T(0x06000000 | url[0]) + b'\x28' + T(log)                    # Debug.Log(GetUrlFromDeck(栈顶的卡组))
+    cat = b'\x6f' + T(tostr) + b'\x28' + T(concat)                              # .ToString(); Concat(3)
+    di = _method_sig(a, url[0])[3:]                                            # DeckInfo 的类型字节（12 xx）
+    out = []
+
+    def find(ns, tn, mn, head):
+        hit = [(r, rva) for r, (nm, rva) in a.methods_of(ns, tn).items() if nm == mn and rva and _method_sig(a, r).startswith(head)]
+        return hit[0] if len(hit) == 1 else None
+
+    def add(hit, make, must=True):
+        """make(行) 返回 (方法开头的代码, 局部变量表或 0)；抛异常 = 认不出。"""
+        if not hit:
+            return
+        row, rva = hit
+        try:
+            code, lsig = make(row)
+            body = _guarded(a, rva, code, exc, extra_lsig=lsig, stack=6) if build else None
+        except (HotfixError, TypeError, IndexError, struct.error):
+            return
+        out.append((row, rva, body, must))
+
+    def boxed(tok):
+        """取出来的值装箱用的类型：按成员引用写明的返回值认（有的卡号是 int，有的是 CardId）。"""
+        q = a.mr[0] + ((tok & 0xFFFFFF) - 1) * a.mr[1] + a.mr[3] + a.sidx
+        sg = a.blob(struct.unpack_from('<H' if a.bidx == 2 else '<I', a.raw, q)[0])
+        rt = sg[1:] if sg[:1] == b'\x06' else sg[2:]         # 字段 06 <类型>；方法 20 00 <类型>
+        if rt[:1] == b'\x08':
+            return T(i4)
+        ref = rt[1:] + b'\0\0\0'
+        v = ref[0] if ref[0] < 0x80 else (ref[0] & 0x3F) << 8 | ref[1]
+        if rt[:1] != b'\x11' or v & 3 != 1 or a.typeref(v >> 2)[1] not in box:
+            raise HotfixError('编号或卡号的类型和预期不一样')
+        return T(0x01000000 | v >> 2)
+
+    def need(*toks):
+        if not all(toks):
+            raise HotfixError('缺少引用')
+        return toks[0] if len(toks) == 1 else toks
+
+    # ---- 广场赛（报名页）：UpdateDecks 里按登记的编号找卡组的那个小函数，找到的就是登记的
+    def entry(row):
+        m = _parse_method_blob(a, a.method(row)[1])
+        c = m['code'][-15:]                        # ldarg1; ldfld DeckId; ldarg0; ldfld selectedDeckId; ceq; ret
+        if not (c[0] == 0x03 and c[1] == 0x7B and c[6] == 0x02 and c[7] == 0x7B and c[12:] == b'\xfe\x01\x2a'):
+            raise HotfixError('和预期不一样')
+        tail = b'\x03' + say
+        return b'\x03\x2c' + bytes([14 + len(tail)]) + c[:12] + b'\x33' + bytes([len(tail)]) + tail, 0
+    hits = [(r, rva) for i, (_ns, tn, ml) in enumerate(a.types) if tn.startswith('<>c__DisplayClass')
+            for r in range(ml, a.types[i + 1][2] if i + 1 < len(a.types) else a.n_methods + 1)
+            for nm, rva in (a.method(r),) if rva and nm == '<UpdateDecks>b__0' and _method_sig(a, r) == b'\x20\x01\x02' + di]
+    add(hits[0] if len(hits) == 1 else None, entry)
+    # ---- 私人广场赛：UpdateDeckSlot(第几格, 卡组, 要几副)
+    add(find('Wizard2.View.Metaverse', 'PrivateLobbyTournamentMainPage', 'UpdateDeckSlot', b'\x20\x03\x01\x08' + di + b'\x08'),
+        lambda row: (b'\x04\x2c' + bytes([1 + len(say)]) + b'\x04' + say, 0))
+
+    # ---- 广场赛打到一半：每轮之间的进度页带着自己登记的卡组
+    def progress(row):
+        cnt, item = need(_generic_tok(a, 'IReadOnlyCollection`1', 'DeckInfo', 'get_Count'), _generic_tok(a, 'IReadOnlyList`1', 'DeckInfo', 'get_Item'))
+        sig = _method_sig(a, row)
+        want = sig.find(di)                        # 第 8 个参数 IReadOnlyList<DeckInfo>
+        if want < 0 or sig[1] != 13:
+            raise HotfixError('和预期不一样')
+        code, at = b'', b'\x0e\x08'
+        for k in (2, 1, 0):                        # 从后往前拼：张数不够就跳到末尾
+            n = bytes([0x16 + k])
+            code = at + b'\x6f' + T(cnt) + n + b'\x31' + bytes([len(at) + 6 + len(say) + len(code)]) + at + n + b'\x6f' + T(item) + say + code
+        return at + b'\x2c' + bytes([len(code)]) + code, 0
+    add(find('Wizard2.View', 'TournamentProgressViewData', '.ctor', b'\x20'), progress)
+
+    # ---- 一行写整份清单：s = 开头 [+ 张数]; for (i…) s += " " + 编号 + "/" + 卡号
+    def line(mark, lst, only, num, cnt, item, uid, cid):
+        need(cnt, item, uid, cid, strs.get(mark), strs.get(TRK_SP), strs.get(TRK_SL))
+        one_ = lst + b'\x06\x6f' + T(item)
+        head = b'\x72' + T(strs[mark]) + b'\x0b'
+        if num:
+            head += b'\x07\x72' + T(strs[TRK_SP]) + num + b'\x8c' + T(i4) + cat + b'\x0b'
+        loop = (b'\x07\x72' + T(strs[TRK_SP]) + one_ + b'\x6f' + T(uid) + b'\x8c' + boxed(uid) + cat
+                + b'\x72' + T(strs[TRK_SL]) + one_ + b'\x6f' + T(cid))
+        # 上面栈里是 s+" "+编号 和 "/"，再拼卡号
+        loop += b'\x8c' + boxed(cid) + cat + b'\x0b' + b'\x06\x17\x58\x0a'
+        cond = b'\x06' + lst + b'\x6f' + T(cnt)
+        code = head + b'\x16\x0a' + b'\x38' + struct.pack('<i', len(loop)) + loop + cond + b'\x3f' + struct.pack('<i', -(len(loop) + len(cond) + 5)) + b'\x07\x28' + T(log)
+        pre = only and only + b'\x39' + struct.pack('<i', len(lst) + 5 + len(code))
+        return (pre or b'') + lst + b'\x39' + struct.pack('<i', len(code)) + code, loc2[0]
+    H, F = 'BattleHandCardMpo', 'BattleFieldCardMpo'
+    hand = lambda: (_generic_tok(a, 'IReadOnlyCollection`1', H, 'get_Count'), _generic_tok(a, 'IReadOnlyList`1', H, 'get_Item'),   # noqa: E731
+                    _any_method_tok(a, H, 'get_UniqueId'), _any_method_tok(a, H, 'get_CardId'))
+    add(find('Wizard2.View', 'BattleView', 'DrawCardOpen', b'\x20\x04\x01\x15'), lambda row: line(TRK_DRAW, b'\x03', None, b'\x04', *hand()))
+    add(find('Wizard2.View', 'BattleView', 'DrawShakdow', b'\x20\x05\x01\x02\x15'), lambda row: line(TRK_DRAW, b'\x04', b'\x03', b'\x05', *hand()))
+    add(find('Wizard2.View', 'BattleView', 'PutCardFromDeck', b'\x20\x07\x01\x15'), lambda row: line(
+        TRK_PUT, b'\x03', b'\x04', None, _generic_tok(a, 'List`1', F, 'get_Count'), _generic_tok(a, 'List`1', F, 'get_Item'),
+        _any_method_tok(a, F, 'get_UniqueId'), _any_method_tok(a, F, 'get_CardId')))
+
+    def target(row):
+        """第一个参数 List<Target> 的 (类型字节, Target 的类型字节, 清单的成员, Target 的成员)。同名的 Target 有几十个，按引用编号认。"""
+        sig = _method_sig(a, row)
+        el = (_sig_locals(b'\x07\x01' + sig[3:]) or [b''])[0]
+        at = el.find(b'\x01\x12')
+        if el[:2] != b'\x15\x12' or at < 0:
+            raise HotfixError('和预期不一样')
+        return el, el[at + 1:], _members_of(a, spec=el), _members_of(a, ref=el[at + 2:])
+
+    def back(row):
+        _el, _t, lm, tm = target(row)
+        return line(TRK_BACK, b'\x03', b'\x04', None, lm.get('get_Count'), lm.get('get_Item'), tm.get('get_UniqueId'), tm.get('get_CardId'))
+    add(find('Wizard2.View', 'BattleView', 'ReturnDeck', b'\x20\x02\x01\x15'), back)
+
+    # ---- 一张一行：这个清单在游戏代码里只有枚举器的引用，借现成的带枚举器的局部变量表（原方法没有局部变量）
+    def push(row):
+        _el, t, lm, tm = target(row)
+        tail, hit = b'\x01' + t, None
+        for i in range(1, _heap_table(a, 0x11)[1] + 1):
+            blob = _sig_blob(a, 0x11, i)
+            ls = _sig_locals(blob) or [] if tail in blob else []
+            hit = next(((i, k, x) for k, x in enumerate(ls) if x[:2] == b'\x15\x11' and x.endswith(tail)), None)
+            if hit:
+                break
+        if not hit:
+            raise HotfixError('没有能用的局部变量表')
+        em = _members_of(a, spec=hit[2])
+        uid, cid = need(tm.get('get_UniqueId'), tm.get('CardId'))
+        need(lm.get('GetEnumerator'), em.get('get_Current'), em.get('MoveNext'), strs.get(TRK_PUSH), strs.get(TRK_SP), strs.get(TRK_SL))
+        cur = b'\x12' + bytes([hit[1]])
+        val = cur + b'\x28' + T(em['get_Current'])
+        loop = (b'\x72' + T(strs[TRK_PUSH]) + b'\x72' + T(strs[TRK_SP]) + val + b'\x6f' + T(uid) + b'\x8c' + boxed(uid) + cat
+                + b'\x72' + T(strs[TRK_SL]) + val + b'\x7b' + T(cid) + b'\x8c' + boxed(cid) + cat + b'\x28' + T(log))
+        cond = cur + b'\x28' + T(em['MoveNext'])
+        code = (b'\x03\x6f' + T(lm['GetEnumerator']) + b'\x13' + bytes([hit[1]]) + b'\x38' + struct.pack('<i', len(loop)) + loop
+                + cond + b'\x3a' + struct.pack('<i', -(len(loop) + len(cond) + 5)))
+        return (b'\x04\x39' + struct.pack('<i', 6 + len(code)) + b'\x03\x39' + struct.pack('<i', len(code)) + code), 0x11000000 | hit[0]
+    add(find('Wizard2.View', 'BattleView', 'PushDeckQueue', b'\x20\x04\x01\x15'), push, must=False)
+    return out
+
+
+def _members_of(a, spec=None, ref=None):
+    """泛型实例（类型字节）或被引用类型（引用编号的压缩写法）上现成的成员引用 {名字: 令牌}。"""
+    st, sz, cnt, csz = a.mr
+    if spec is not None:
+        at, n = _heap_table(a, 0x1B)
+        b = a.bidx
+        own = {i + 1 << 3 | 4 for i in range(n) if a.blob(struct.unpack_from('<H' if b == 2 else '<I', a.raw, at + i * b)[0]) == spec}
+    else:
+        v = ref[0] if ref[0] < 0x80 else (ref[0] & 0x3F) << 8 | ref[1] if ref[0] < 0xC0 else struct.unpack('>I', ref[:4])[0] & 0x1FFFFFFF
+        if v & 3 != 1:
+            return {}
+        own = {v >> 2 << 3 | 1}
+    out = {}
+    for i in range(cnt):
+        q = st + i * sz
+        if struct.unpack_from('<H' if csz == 2 else '<I', a.raw, q)[0] in own:
+            out.setdefault(a.string(struct.unpack_from('<H' if a.sidx == 2 else '<I', a.raw, q + csz)[0]), 0x0A000001 + i)
+    return out
+
+
 def _tracker_bodies(a):
     """记牌器的新方法体：[(MethodDef 行, 原 RVA, 新方法体)]。认不出代码抛 HotfixError。"""
     T = lambda t: struct.pack('<I', t)                                       # noqa: E731
@@ -2039,6 +2260,7 @@ def _tracker_bodies(a):
         struct.pack_into('<b', code, at - 1, lab[label] - at)
     out.append((row, rva, _guarded(a, rva, bytes(code), exc, extra_lsig=loc[0], stack=6)))
     out.append(_tracker_state_body(a, exc, i4, logs[0], concat[0], tostr[0]))
+    out += [x[:3] for x in _tracker_extra(a)]
     return out
 
 
@@ -2047,17 +2269,20 @@ def _tracker_in(a, info):
 
 
 def _tracker_state(a, info):
-    """尾部记录里的记牌器：'' 没有 / 'new' / 'old' = 用 LogError 写日志的旧补丁（v2.6.4），会让游戏卡顿、触发错误上报，要换掉。"""
+    """尾部记录里的记牌器：'' 没有 / 'new' / 'part' = v2.6.5～2.6.7 的（能用，没有抽牌、回牌库的明细，不认广场赛的卡组）/
+    'old' = 用 LogError 写日志的旧补丁（v2.6.4），会让游戏卡顿、触发错误上报，要换掉。"""
     ap, sr = _tracker_apply_row(a), _tracker_state_row(a)
     if not (info and ap and sr):
         return ''
     rows = {row for row, _o, _n in info['entries']}
     try:
-        if not (ap[0] in rows and sr[0] in rows and all(r in rows for r, _v in _tracker_decks(a)[0])):
+        decks = [r for r, _v in _tracker_decks(a)[0]]
+        if not (ap[0] in rows and sr[0] in rows and any(r in rows for r in decks)):
             return ''
         err = {struct.pack('<I', t) for t in a.memberref_toks('UnityEngine', 'Debug', 'LogError', DIAG_LOGERROR_SIG)}
-        old = any(x[1][:1] == b'\x28' and x[1][1:] in err for x in _decode_il(_parse_method_blob(a, sr[1])['code']))
-        return 'old' if old else 'new'
+        if any(x[1][:1] == b'\x28' and x[1][1:] in err for x in _decode_il(_parse_method_blob(a, sr[1])['code'])):
+            return 'old'
+        return 'new' if all(r in rows for r in decks + [x[0] for x in _tracker_extra(a, build=False) if x[3]]) else 'part'
     except HotfixError:
         return ''
 
@@ -2506,10 +2731,10 @@ def _evo_state(a):
         if not info:
             _evo_bodies(a, (1,))
             return {'evo': 'orig', 'evo_ids': []}
+        trk = _tracker_state(a, info)
         return {'evo': 'patched' if _evo_entries_ok(a, info) else 'partial', 'evo_ids': list(info['ids']),
                 'evo_ver': info.get('ver', EVO_VER), 'diag': _diag_in(a, info), 'zevo': _zevo_in(a, info),
-                'vsown': list(info.get('vsids') or ()), 'tracker': _tracker_in(a, info),
-                'tracker_old': _tracker_state(a, info) == 'old'}
+                'vsown': list(info.get('vsids') or ()), 'tracker': trk in ('new', 'part'), 'tracker_old': trk == 'old', 'tracker_part': trk == 'part'}
     except HotfixError as ex:
         return {'evo': 'unknown', 'evo_ids': [], 'evo_why': str(ex)}
 

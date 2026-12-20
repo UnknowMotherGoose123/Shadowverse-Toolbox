@@ -11,8 +11,10 @@ import math
 import os
 import struct
 import threading
+from collections import deque
 
 import attrs
+from . import memuse        # 要在 UnityPy（numpy）之前
 import UnityPy
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 from UnityPy.export.Texture2DConverter import image_to_texture2d
@@ -92,24 +94,27 @@ def _chunk_compress_par(data, block_info_flag):
     n = len(data)
     starts = list(range(0, n - n % chunk, chunk))
     tail = n % chunk
-    pieces = [bytes(data[p:p + chunk]) for p in starts] + ([bytes(data[n - tail:])] if tail else [])
+    if tail:
+        starts.append(n - tail)
+    view = memoryview(data)
     with _CC_LOCK:
         if _CC_POOL is None:
             from concurrent.futures import ThreadPoolExecutor
             _CC_POOL = ThreadPoolExecutor(max_workers=max(2, min(8, (os.cpu_count() or 2))))
         pool = _CC_POOL
-    comp = list(pool.map(func, pieces))
     out = bytearray()
     info = []
-    for i, (raw, cd) in enumerate(zip(pieces, comp)):
-        last = tail and i == len(pieces) - 1
-        too_big = len(cd) > len(raw) if last else len(cd) >= len(raw)       # 原函数最后一块用 >，其余用 >=
-        if too_big:
-            out.extend(raw)
-            info.append((len(raw), len(raw), block_info_flag ^ switch))
-        else:
-            out.extend(cd)
-            info.append((len(raw), len(cd), block_info_flag))
+    for b in range(0, len(starts), 128):          # 一批一批切、压（2026-12-20 省内存：以前先把整个包切成小块另存一份）
+        pieces = [bytes(view[p:p + chunk]) for p in starts[b:b + 128]]
+        for i, (raw, cd) in enumerate(zip(pieces, pool.map(func, pieces)), b):
+            last = tail and i == len(starts) - 1
+            too_big = len(cd) > len(raw) if last else len(cd) >= len(raw)       # 原函数最后一块用 >，其余用 >=
+            if too_big:
+                out.extend(raw)
+                info.append((len(raw), len(raw), block_info_flag ^ switch))
+            else:
+                out.extend(cd)
+                info.append((len(raw), len(cd), block_info_flag))
     return bytes(out), info
 
 
@@ -131,6 +136,7 @@ def _install_fast_lzma():
 
 
 _install_fast_lzma()
+memuse.watch_unitypy(UnityPy)
 
 # ---------------------------------------------------------------- 多进程 BC7 编码
 from . import procwatch  # noqa: E402
@@ -176,15 +182,23 @@ def shutdown_pool():
 
 def _bc7_parallel(img: Image.Image) -> bytes:
     from . import _bc7worker
-    img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)      # 与 image_to_texture2d 一致：Unity 纹理自下而上
     w, h = img.size
-    raw = img.tobytes('raw', 'RGBA')
     pool = _get_pool()
     parts = max(2, pool._max_workers * 2)
     step = max(4, (h // parts + 3) // 4 * 4)
-    jobs = [pool.submit(_bc7worker.encode, raw[y * w * 4:min(h, y + step) * w * 4], w, min(step, h - y))
-            for y in range(0, h, step)]
-    return b''.join(procwatch.result(pool, j, procwatch.IDLE_ENCODE) for j in jobs)
+    step = max(4, min(step, (8 << 20) // (w * 4) // 4 * 4))      # 每条最多 8 MB（条切多大不影响结果）
+    # 2026-12-20 省内存：以前先把整图翻转、转成字节、切成条，全部排进队列（同时多出三四份整图）；
+    # 现在切一条送一条，排队的只比进程数多一两条。结果逐字节一样
+    out, jobs = [], deque()
+    for y in range(0, h, step):
+        n = min(step, h - y)
+        strip = img.crop((0, h - y - n, w, h - y)).transpose(Image.Transpose.FLIP_TOP_BOTTOM)     # Unity 纹理自下而上
+        while len(jobs) > pool._max_workers:
+            out.append(procwatch.result(pool, jobs.popleft(), procwatch.IDLE_ENCODE))
+        jobs.append(pool.submit(_bc7worker.encode, strip.tobytes('raw', 'RGBA'), w, n))
+    while jobs:
+        out.append(procwatch.result(pool, jobs.popleft(), procwatch.IDLE_ENCODE))
+    return b''.join(out)
 
 
 # 贴图编码结果缓存（2026-12-10 用户：「再给我的工具优化100倍速度」）。一代主战者生成方式（classic.ALGO_VER）一改，
@@ -206,7 +220,8 @@ def set_encode_cache(path):
 def _enc_cache_key(img, fmt):
     import hashlib
     h = hashlib.sha1(f'{ENC_CACHE_VER}|{int(fmt)}|{img.mode}|{img.width}x{img.height}'.encode())
-    h.update(img.tobytes())
+    for y in range(0, img.height, 1024):            # 一条一条算，和整张一起算的结果一样，不用多拷一份整图
+        h.update(img.crop((0, y, img.width, min(img.height, y + 1024))).tobytes())
     return h.hexdigest()
 
 
@@ -291,7 +306,7 @@ def _encode_image(img: Image.Image, fmt) -> bytes:
     if (POOL_OK and int(fmt) == BC7 and img.width % 4 == 0 and img.height % 4 == 0
             and img.width * img.height >= 2048 * 2048):
         try:
-            return _bc7_parallel(img.convert('RGBA'))
+            return _bc7_parallel(img if img.mode == 'RGBA' else img.convert('RGBA'))
         except Exception as ex:
             if isinstance(ex, procwatch.PoolStuck):
                 POOL_OK = False             # 这台电脑现在开不动子进程：后面的都在本进程里编码，别每张图都等一遍

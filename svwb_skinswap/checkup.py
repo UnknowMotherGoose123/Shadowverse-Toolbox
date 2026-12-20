@@ -20,6 +20,8 @@ import re
 import time
 import zipfile
 
+from . import memuse
+
 # 备份的游戏日志文件名：日志最后写入的时间（≈ 那次游戏退出的时间）+ 国服/国际服，见 server.Backend._backup_game_logs
 LOG_NAME_RE = re.compile(r'^(\d{8}-\d{6})_(.+)\.log$')
 
@@ -110,8 +112,7 @@ class LogScanner:
         if hit and hit[0] == key:
             return hit[1]
         try:
-            with open(path, 'rb') as fp:
-                res = scan_game_log(fp.read())
+            res = scan_game_log(memuse.read_tail(path))
         except OSError:
             return None
         self._cache[path] = (key, res)
@@ -264,8 +265,7 @@ def build_zip(report_text, tool_log_text, game_logs):
         z.writestr('工具日志.txt', tool_log_text.encode('utf-8-sig'))
         for arc, src in game_logs:
             try:
-                with open(src, 'rb') as fp:
-                    z.writestr('游戏日志/' + arc, fp.read())
+                z.writestr('游戏日志/' + arc, memuse.read_tail(src))
             except OSError:
                 continue
     return buf.getvalue()

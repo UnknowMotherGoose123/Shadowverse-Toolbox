@@ -5,6 +5,7 @@
 所以这里把 3.8 的 JSON 转成 4.2 的 JSON，换进目标皮肤的模型包即可。
 """
 import copy
+import functools
 import json
 import math
 import re
@@ -516,6 +517,16 @@ class Pack:
     def image(self, name):
         from PIL import Image
         im = Image.open(io.BytesIO(self.read(name)))
+        if im.format == 'WEBP' and getattr(im, 'rawmode', '') == 'RGBA':
+            # 2026-12-20 省内存：Pillow 读 WebP 时解码器的两块画布、解出的数据、图片、转换后的拷贝同时都在，
+            # 一张 8192×8192 的图要 1.2 GB；这里解完立刻放掉解码器，图片直接用解出的数据，不再拷贝（像素完全一样）
+            try:
+                dec, im._decoder = im._decoder, None
+                data = dec.get_next()[0]
+                del dec
+                return Image.frombuffer('RGBA', im.size, data, 'raw', 'RGBA', 0, 1)
+            except Exception:                        # 别的 Pillow 版本内部不一样：照原来的方式读
+                im = Image.open(io.BytesIO(self.read(name)))
         im.load()
         return im.convert('RGBA')
 
@@ -1977,7 +1988,7 @@ def face_box(base, thumb):
 
     def gray(im):
         c = Image.new('RGBA', im.size, (128, 128, 128, 255))
-        c.alpha_composite(im.convert('RGBA'))
+        c.alpha_composite(_rgba(im))
         return np.asarray(c.convert('L'), np.float64)
     k = FACE_WORK / base.width
     F = gray(base.resize((FACE_WORK, max(1, round(base.height * k))), Image.BILINEAR))
@@ -2072,7 +2083,7 @@ def _deck_top_fade(img, face_cx, face_w):
     """卡组横幅人物层：露在框外的顶上一截只留脸上方那一列。face_cx / face_w：输出图里脸框中心 x、宽（像素）。"""
     import numpy as np
     from PIL import Image
-    a = np.asarray(img.convert('RGBA'), np.float32).copy()
+    a = np.asarray(_rgba(img), np.float32).copy()
     H, W = a.shape[:2]
     band = DECK_OVER_TOP * H
     ys = (np.arange(H) + 0.5)[:, None]
@@ -2396,8 +2407,13 @@ def skeleton_names_of(skel_bytes):
 # ------------------------------------------------------------------ 写进二代的资源包
 def _premultiply(img):
     from PIL import Image, ImageChops
-    r, g, b, a = img.split()
-    return Image.merge('RGBA', (ImageChops.multiply(r, a), ImageChops.multiply(g, a), ImageChops.multiply(b, a), a))
+    if img.mode != 'RGBA' or img.height <= 1024:
+        r, g, b, a = img.split()
+        return Image.merge('RGBA', (ImageChops.multiply(r, a), ImageChops.multiply(g, a), ImageChops.multiply(b, a), a))
+    out = Image.new('RGBA', img.size)                # 大图一条一条做：结果一样，不用同时多留三份整图
+    for y in range(0, img.height, 512):
+        out.paste(_premultiply(img.crop((0, y, img.width, min(img.height, y + 512)))), (0, y))
+    return out
 
 
 def _set_textures(env, todo):
@@ -2463,7 +2479,7 @@ def _bleed_rgb(img, radii=(1, 2, 4, 8)):
     """将透明边缘的颜色按多级模糊从不透明区外延填色，防止放大采样在轮廓边缘混出黑边。"""
     import numpy as np
     from PIL import Image, ImageFilter
-    rgba = np.asarray(img.convert('RGBA'))
+    rgba = np.asarray(_rgba(img))
     alpha = rgba[..., 3]
     known = alpha > 5                      # 透明度 > 2%
     if known.all() or not known.any():
@@ -2493,7 +2509,7 @@ def _upscale_nonstatic_img(img, target_wh):
     from PIL import Image, ImageFilter
     if img.size == target_wh:
         return img
-    rgba = img.convert('RGBA')
+    rgba = _rgba(img)
     # 同一张原图放大两遍（超出预算时按小一点的尺寸重试）时，扩色结果一样，记下来复用（2026-12-11 提速）
     e = _BLEED_MEMO.get('e')                     # (原图, 扩色结果) 一个元组整取整存，多线程也不会拿错
     bled = e[1] if e is not None and e[0] is img else _bleed_rgb(rgba)
@@ -2698,6 +2714,8 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
     skel_pre = _jcopy(skel) if upscaled_wh else None
 
     def _pack_variant(cur_env, cur_sk_obj, cur_at_obj, cur_tx_obj, cur_img, cur_skel, fmt_override=None):
+        if isinstance(cur_img, list):
+            cur_img = cur_img.pop()              # 装在列表里传进来的：外面不再留着，用完就能释放
         if kind == 'class' and not leader.get('static'):
             from PIL import Image as _Image
             if hq:
@@ -2756,11 +2774,13 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         cur_at_obj.m_Script = at_str
         cur_at_obj.save()
         pma = _premultiply(cur_img)
+        cur_img = None
         extra = ({'m_TextureFormat': fmt_override},) if fmt_override else ()
         _set_textures(cur_env, [(cur_tx_obj, pma, True, *extra)])
         return cur_env.file.save(packer=texfit_flags(cur_env)), sk_bytes, at_str, pma
 
-    out, skel_bytes, atlas_str, pma_img = _pack_variant(env, d_sk, d_at, tex, img, skel)
+    box, img = [img], None                  # 下面要再用时会重新赋值
+    out, skel_bytes, atlas_str, pma_img = _pack_variant(env, d_sk, d_at, tex, box, skel)
     if upscaled_wh and budget and len(out) > budget:
         import math
         cur_scale = upscaled_wh[0] / img_orig.width
@@ -2801,6 +2821,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         out = env2.file.save(packer=texfit_flags(env2))
     if leader.get('static') and budget and len(out) > budget:
         tight_bgt = max(int(budget * 0.40), int(budget * (budget * 0.90) / len(out)))
+        img = pma_img = out = None                   # 重做一遍，前一遍的先放掉
         skel, img, page_text, bgd, bg_n, place, wide_bg, cutin_center = _prepare_skel_and_img(tight_bgt)
         env2 = UnityPy.load(data_a)
         tas2 = [o.read() for o in env2.objects if o.type.name == 'TextAsset']
@@ -4004,6 +4025,48 @@ def clean_uma_spine(sk, page_img, ref_img, meta):
     return culled + reordered
 
 
+def _rgba(im):
+    """已经是 RGBA 就直接用（convert 会再拷一份，8192×8192 的图一份 256 MB）。拿到的图只读，别改它。"""
+    return im if im.mode == 'RGBA' else im.convert('RGBA')
+
+
+class _Lazy:
+    """还没解开的一张图：只知道大小和「怎么得到」，真要用时才 get()。（2026-12-20 省内存：赛马娘有上千帧，
+    以前全部解开、整批裁剪、整批缩放，一位就要 3～4.4 GB）"""
+    __slots__ = ('size', '_make')
+
+    def __init__(self, size, make):
+        self.size, self._make = tuple(size), make
+
+    width = property(lambda self: self.size[0])
+    height = property(lambda self: self.size[1])
+
+    def get(self):
+        im = self._make()
+        if im.size != self.size:
+            raise ValueError(f'图片大小和预计的不一样：{im.size} != {self.size}')
+        return im
+
+
+def _real(im):
+    return im.get() if isinstance(im, _Lazy) else im
+
+
+def _each_real(ims, fn):
+    """按顺序对每张图做 fn(图)，图用完就放；几张几张地并行解（解 WebP、缩放时不占 Python 锁）。"""
+    from concurrent.futures import ThreadPoolExecutor
+    ims = list(ims)
+    n = min(4, os.cpu_count() or 1)
+    if n <= 1 or not any(isinstance(x, _Lazy) for x in ims):
+        return [fn(_real(x)) for x in ims]
+    out = []
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        for i in range(0, len(ims), 16):
+            for im in ex.map(_real, ims[i:i + 16]):
+                out.append(fn(im))
+    return out
+
+
 def classic_idle(leader, pack=None):
     """这位赛马娘的 3D 渲染帧：(meta, [待机帧 PIL…], {动作: [表情帧 PIL…]}) 或 None。
     优先读取已整合在 .svpack 内 `idle/{id}/` 下的数据；不存在时回退读取外置 `影之诗赛马娘动画数据.zip`。"""
@@ -4022,11 +4085,15 @@ def classic_idle(leader, pack=None):
                 return z.read(name)
     try:
         meta = json.loads(read_bytes(f'{prefix}meta.json').decode('utf-8'))
-        frames = [Image.open(io.BytesIO(read_bytes(f'{prefix}{i:03d}.webp'))).convert('RGBA') for i in range(meta['frames'])]
-        emotes = {c: [Image.open(io.BytesIO(read_bytes(f'{prefix}e/{c}/{i:03d}.webp'))).convert('RGBA') for i in range(e['frames'])]
+        def lazy(name):
+            with Image.open(io.BytesIO(read_bytes(name))) as im:         # 只看大小，不解开
+                size = im.size
+            return _Lazy(size, lambda: Image.open(io.BytesIO(read_bytes(name))).convert('RGBA'))
+        frames = [lazy(f'{prefix}{i:03d}.webp') for i in range(meta['frames'])]
+        emotes = {c: [lazy(f'{prefix}e/{c}/{i:03d}.webp') for i in range(e['frames'])]
                   for c, e in (meta.get('emotes') or {}).items()}
         eh = meta.get('evo_hi') or {}
-        hi = [Image.open(io.BytesIO(read_bytes(f'{prefix}x/{i:03d}.webp'))).convert('RGBA') for i in range(eh.get('frames', 0))]
+        hi = [lazy(f'{prefix}x/{i:03d}.webp') for i in range(eh.get('frames', 0))]
         eb = meta.get('evo_bg') or {}
         if eb:
             meta['_evo_bg'] = [Image.open(io.BytesIO(read_bytes(f'{prefix}eb/{i:03d}.webp'))).convert('RGBA') for i in range(eb.get('frames', 0))]
@@ -4046,10 +4113,20 @@ def classic_idle(leader, pack=None):
         ne = freeze_uma_eyes(sp[0]) if UMA_FREEZE_EYES else 0
         if ne:
             print(f'[一代主战者] 赛马娘表情里眼部骨骼保持睁眼姿势 {ne} 根', flush=True)
-        nc = clean_uma_spine(sp[0], sp[1], frames[0], meta)
+        nc = clean_uma_spine(sp[0], sp[1], _real(frames[0]), meta)
         if nc:
             print(f'[一代主战者] 赛马娘骨骼背面剔除与前后层重排处理 {nc} 项', flush=True)
     return (meta, frames, emotes, hi, sp) if frames else None
+
+
+def _alpha_bbox(im):
+    return im.getchannel('A').point(lambda v: 255 if v > 8 else 0).getbbox()
+
+
+def _crop_lazy(im, box):
+    if not isinstance(im, _Lazy):
+        return im.crop(box)
+    return _Lazy((box[2] - box[0], box[3] - box[1]), lambda: im.get().crop(box))
 
 
 def _tight_crop_frames(fs, rect, pad=2, uniform=False):
@@ -4060,8 +4137,7 @@ def _tight_crop_frames(fs, rect, pad=2, uniform=False):
     if uniform and fs:
         fw, fh = fs[0].size
         ub = None
-        for fr in fs:
-            bb = fr.getchannel('A').point(lambda v: 255 if v > 8 else 0).getbbox()
+        for bb in _each_real(fs, _alpha_bbox):
             if bb:
                 ub = bb if ub is None else (min(ub[0], bb[0]), min(ub[1], bb[1]), max(ub[2], bb[2]), max(ub[3], bb[3]))
         if not ub:
@@ -4071,19 +4147,18 @@ def _tight_crop_frames(fs, rect, pad=2, uniform=False):
         kx, ky = (rx1 - rx0) / fw, (ry1 - ry0) / fh
         ur = (rx0 + ub[0] * kx, ry0 + ub[1] * ky, rx0 + ub[2] * kx, ry0 + ub[3] * ky)
         for fr in fs:
-            out_fs.append(fr.crop(ub))
+            out_fs.append(_crop_lazy(fr, ub))
             out_rects.append(ur)
         return out_fs, out_rects
-    for fr in fs:
+    for fr, bb in zip(fs, _each_real(fs, _alpha_bbox)):
         fw, fh = fr.size
-        bb = fr.getchannel('A').point(lambda v: 255 if v > 8 else 0).getbbox()
         if not bb:
             bb = (0, 0, min(4, fw), min(4, fh))
         else:
             bx0, by0, bx1, by1 = bb
             bb = (max(0, bx0 - pad), max(0, by0 - pad), min(fw, bx1 + pad), min(fh, by1 + pad))
         kx, ky = (rx1 - rx0) / fw, (ry1 - ry0) / fh
-        out_fs.append(fr.crop(bb))
+        out_fs.append(_crop_lazy(fr, bb))
         out_rects.append((rx0 + bb[0] * kx, ry0 + bb[1] * ky, rx0 + bb[2] * kx, ry0 + bb[3] * ky))
     return out_fs, out_rects
 
@@ -4236,7 +4311,9 @@ def static_idle(sv1, leader, img, atlas_text, kind='class', budget=None, pack=No
         keep = max(0.4, min(0.6, f)) if hi else max(0.5, min(1.0, f))
         area = a0 + (aev / (0.36 if hi else 1.0)) * keep * keep + sum(t.width * t.height for _n, t in tiles)
         width = forced_w or (16384 if area * 1.1 > 8192 * 15000 else 8192 if area * 1.1 > 4096 * 15000 else None)
-        packed = _repack_static(img, atlas_text, tiles, drop_evolve or bool(evo_bg), keep, width)
+        # 太高、还能再缩的先不真的画出来（只排位置）
+        packed = _repack_static(img, atlas_text, tiles, drop_evolve or bool(evo_bg), keep, width,
+                                accept=lambda _w, h_: h_ <= 16384 or (f <= 0.3 and fe <= 0.3))
         if packed is None:
             return None
         canvas, text = packed
@@ -4647,11 +4724,12 @@ def _crop_view(frames, rect, view):
     n = max(1, round(VIEW_FADE * k))
     fade = np.ones(h, np.float32)
     fade[-n:] = np.linspace(1, 0, n + 1)[1:]
-    out = []
-    for f in frames:
-        a = np.asarray(f.crop((0, 0, f.width, h))).copy()
+
+    def one(f):
+        a = np.asarray(_real(f).crop((0, 0, f.width, h))).copy()
         a[..., 3] = (a[..., 3] * fade[:, None]).astype(np.uint8)
-        out.append(Image.fromarray(a, 'RGBA'))
+        return Image.fromarray(a, 'RGBA')
+    out = [_Lazy((f.width, h), functools.partial(one, f)) if isinstance(f, _Lazy) else one(f) for f in frames]
     return out, [rect[0], rect[1], rect[2], rect[1] + h / k]
 
 
@@ -4678,12 +4756,15 @@ def _atlas_align(img, atlas_text):
 def _scaled(im, k, sharpen=False, align=1):
     from PIL import Image, ImageFilter
     w, h = im.size
+    tw, th = w, h
     if k < 0.98 or (align > 1 and (w % align or h % align)):
         sc = min(1.0, k)
         tw = max(4, align, round(w * sc / align) * align)
         th = max(4, align, round(h * sc / align) * align)
-        if (tw, th) != (w, h):
-            im = im.resize((tw, th), Image.LANCZOS)
+    if isinstance(im, _Lazy):
+        return _Lazy((tw, th), lambda: _scaled(im.get(), k, sharpen, align))
+    if (tw, th) != (w, h):
+        im = im.resize((tw, th), Image.LANCZOS)
     if sharpen:
         r_, g_, b_, a_ = im.split()
         shp = Image.merge('RGB', (r_, g_, b_)).filter(ImageFilter.UnsharpMask(radius=0.8, percent=45, threshold=4))
@@ -4904,7 +4985,7 @@ def trim_vs_atlas(skel, img, atlas_text):
     si = next((i for i, ln in enumerate(head) if ln.replace(' ', '').lower().startswith('size:')), None)
     if si is None or not regions:
         return None
-    img = img.convert('RGBA')
+    img = _rgba(img)
     W1, H1 = img.size
     Wa, Ha = (float(v) for v in head[si].split(':', 1)[1].split(','))
     ax, ay = Wa / W1, Ha / H1
@@ -4947,11 +5028,13 @@ def trim_vs_atlas(skel, img, atlas_text):
     return canvas, '\n'.join(out) + '\n'
 
 
-def _repack_static(img, atlas_text, extra, drop_evolve=False, evolve_keep=None, width=None):
+def _repack_static(img, atlas_text, extra, drop_evolve=False, evolve_keep=None, width=None, accept=None):
     """赛马娘静态骨骼的贴图整张重排：原有区域抠出来（evolve_### 缩到 evolve_keep 倍，drop_evolve 时不要）+ extra
-    [(区域名, PIL)]，按高度从高到低分层排进新贴图（宽 width，默认和原来一样）。返回 (新贴图, 新图集文本) 或 None。"""
+    [(区域名, PIL)]，按高度从高到低分层排进新贴图（宽 width，默认和原来一样）。返回 (新贴图, 新图集文本) 或 None。
+    accept(宽, 高) 为假时不画，返回 (只有大小的 _Lazy, '')，调用的一方换个大小再来。"""
     from PIL import Image
-    img = img.convert('RGBA')
+    if img.mode != 'RGBA':
+        img = img.convert('RGBA')
     W1, H1 = img.size
     keep = EVOLVE_KEEP if evolve_keep is None else evolve_keep
     head, regions, cur = [], [], None
@@ -4983,10 +5066,14 @@ def _repack_static(img, atlas_text, extra, drop_evolve=False, evolve_keep=None, 
         x, y = (int(v) for v in r['xy'].split(','))
         w, h = (int(v) for v in r['size'].split(','))
         px, py, pw, ph = round(x / ax), round(y / ay), round(w / ax), round(h / ay)
-        t = img.crop((px, py, px + pw, py + ph))
+        size = (pw, ph)
         if r['name'].startswith('evolve_'):
-            t = t.resize((max(1, round(pw * keep)), max(1, round(ph * keep))), Image.LANCZOS)
-        tiles.append((r['name'], t))
+            size = (max(1, round(pw * keep)), max(1, round(ph * keep)))
+
+        def cut(box=(px, py, px + pw, py + ph), size=size, ev=r['name'].startswith('evolve_')):
+            t = img.crop(box)
+            return t.resize(size, Image.LANCZOS) if ev else t
+        tiles.append((r['name'], _Lazy(size, cut)))
     tiles += list(extra)
     PW = max(width or W1, max((t.width for _n, t in tiles), default=0))
     # Skyline 紧凑排图：维护水平轮廓分段 [x0, x1, y]，优先放到 y 最低且横向能容纳的区段，消除超高图右侧空白浪费
@@ -5035,12 +5122,15 @@ def _repack_static(img, atlas_text, extra, drop_evolve=False, evolve_keep=None, 
         sky = merged
     newH = max(s[2] for s in sky)
     newH += -newH % 4
+    if accept and not accept(PW, newH):
+        return _Lazy((PW, newH), lambda: None), ''
     canvas = Image.new('RGBA', (PW, newH), (0, 0, 0, 0))
     out = head[:]
     out[si] = f'size: {round(PW * ax)},{round(newH * ay)}'
+    where = iter([pos[nm] for nm, _t in tiles])
+    _each_real([t for _nm, t in tiles], lambda im: canvas.paste(im, next(where)))
     for nm, t in tiles:
         px, py = pos[nm]
-        canvas.paste(t, (px, py))
         rw, rh = round(t.width * ax), round(t.height * ay)
         out += [nm, '  rotate: false', f'  xy: {round(px * ax)}, {round(py * ay)}', f'  size: {rw}, {rh}',
                 f'  orig: {rw}, {rh}', '  offset: 0, 0', '  index: -1']
@@ -5504,7 +5594,7 @@ def static_cutin(skel, img, atlas_text, wide_bg=False, center=None, cutin_scale=
             break
     kx, ky = W1 / (Wa or W1), H1 / (Ha or H1)
     regs = re.findall(r'\n(evolve_\d+)\n\s*rotate: \w+\n\s*xy: (\d+), (\d+)\n\s*size: (\d+), (\d+)', '\n' + text)
-    a = np.asarray(img.convert('RGBA')).copy()
+    out = _rgba(img).copy()                  # 只改各个进化帧那几块，不把整张图转成数组（那样要同时留三份）
     mask = None
     for _nm, x, y, w, h in regs:
         x0, y0 = int(round(int(x) * kx)), int(round(int(y) * ky))
@@ -5514,10 +5604,14 @@ def static_cutin(skel, img, atlas_text, wide_bg=False, center=None, cutin_scale=
             fx = np.clip(np.minimum(np.arange(w1), np.arange(w1)[::-1]) / max(1.0, w1 * CUTIN_FEATHER), 0, 1)
             f = np.outer(fy, fx)
             mask = f * f * (3 - 2 * f)                     # 平滑淡出
-        blk = a[y0:y0 + h1, x0:x0 + w1]
+        box = (x0, y0, min(W1, x0 + w1), min(H1, y0 + h1))
+        if box[2] <= x0 or box[3] <= y0:
+            continue
+        blk = np.array(out.crop(box))
         mh, mw = blk.shape[:2]
         blk[..., 3] = (blk[..., 3] * mask[:mh, :mw]).astype(np.uint8)
-    return Image.fromarray(a, 'RGBA')
+        out.paste(Image.fromarray(blk, 'RGBA'), (x0, y0))
+    return out
 
 
 # ------------------------------------------------------------------ 二代进化特效移植
@@ -5658,8 +5752,8 @@ def graft_fx(d, fx, wb_img, img, atlas_text, prefix='wbfx', max_h=8192):
     newH = H1 + hh + 2
     newH += -newH % 4
     canvas = Image.new('RGBA', (W1, newH), (0, 0, 0, 0))
-    canvas.paste(img.convert('RGBA'), (0, 0))
-    wb = wb_img.convert('RGBA')
+    canvas.paste(_rgba(img), (0, 0))
+    wb = _rgba(wb_img)
     for i, (x0, y0, x1, y1) in enumerate(rects):
         c = np.asarray(wb.crop((x0, y0, x1, y1)), np.float32)
         a = c[..., 3:4]
@@ -6018,7 +6112,7 @@ def merge_bg_page(img, atlas_text, bg_img, bg_atlas, max_h=8192):
     newH = H1 + 2 + ph
     newH += -newH % 4
     canvas = Image.new('RGBA', (W1, newH), (0, 0, 0, 0))
-    canvas.paste(img.convert('RGBA'), (0, 0))
+    canvas.paste(_rgba(img), (0, 0))
     canvas.paste(bg_img.resize((pw, ph), Image.LANCZOS) if (pw, ph) != (bW, bH) else bg_img, (0, H1 + 2))
     ax, ay = 1.0, 1.0
     for i, ln in enumerate(lines):

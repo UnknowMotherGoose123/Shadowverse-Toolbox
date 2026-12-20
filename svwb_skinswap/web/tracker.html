@@ -127,6 +127,7 @@ function foot() {
     else if (!st.total) t = (st.choices || []).length ? '' : '没读到卡组，只记打出的牌';
     else if (st.unseen) t = `有 ${st.unseen} 张离开牌库但看不到是哪张`;
     else if (!st.exact) t = '和游戏里的剩余张数对不上，仅供参考';
+    if (st.battle && st.partial && (!st.total || t)) t = '记牌器有改进：关掉游戏，在主窗口重新替换一次就会更准';
   }
   $('#note').textContent = t || '';
   $('#foot').hidden = !d && !t;
@@ -166,10 +167,10 @@ function draw() {
     h = s.total ? (s.picked ? '<button class="repick" id="repick" type="button">不是这副？重新选</button>' : '') + s.cards.map((c) => {
       const p = s.count > 0 && c.left ? (Math.min(1, c.left / s.count) * 100).toFixed(1) + '%' : '';
       const hit = last[c.id] !== undefined && last[c.id] > c.left;
-      return `<div class="row r${c.rarity} t${c.type}${c.left ? '' : ' zero'}${hit ? ' hit' : ''}" title="${esc(c.name)}：还剩 ${c.left} / ${c.n}">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span><span class="pr">${p}</span><span class="n">${c.left}</span></div>`;
+      return `<div class="row r${c.rarity} t${c.type}${c.left ? '' : ' zero'}${hit ? ' hit' : ''}" title="${esc(c.name)}：还剩 ${c.left}${c.n ? ' / ' + c.n : '（不是卡组里的，效果放进牌库的）'}">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span>${c.n ? '' : '<span class="tag">加入</span>'}<span class="pr">${p}</span><span class="n">${c.left}</span></div>`;
     }).join('') : (s.choices || []).length ? empty('用的是哪副卡组？', '这几副都对得上，点一下你用的那副。<br>抽到更多牌后也会自己认出来。')
       + `<div class="pick">${s.choices.map((c) => `<button type="button" data-k="${esc(c.key)}">${esc(c.name)}<small>${esc(c.cls)}</small></button>`).join('')}</div>`
-      : s.intl ? empty('还没认出卡组', '这副卡组工具还没见过。<br>下局开打前在选卡组的界面停几秒，<br>记住一次以后就不用了。') : empty('没读到卡组', '从匹配或练习界面重新选一次卡组就能读到。');
+      : s.intl ? empty('还没认出卡组', '这副卡组工具还没见过。<br>下局开打前在选卡组的界面停几秒，<br>记住一次以后就不用了。') : empty('没读到卡组', '重新打开一次选卡组的界面就能读到<br>（匹配、练习、乐园对战、广场赛都行）。');
   } else {
     h = s.plays.length ? s.plays.map((c, i) => `<div class="row r${c.rarity} t${c.type}">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span>${c.token ? '<span class="tag">衍生</span>' : ''}<span class="n">${i + 1}</span></div>`).reverse().join('')
       : empty('还没打出牌', '打出的牌会按顺序记在这里。');

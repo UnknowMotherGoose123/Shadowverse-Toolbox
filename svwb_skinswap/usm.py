@@ -7,6 +7,7 @@
 画面内容、帧数、帧率、分辨率都和来源一致，只是换了编码/码率。
 """
 import io
+import os
 import struct
 
 SIGS = {b'CRID', b'@SFV', b'@SFA', b'@ALP', b'@CUE', b'@SBT', b'@USR'}
@@ -349,7 +350,7 @@ def _encode_vp9(chunks, info, bitrate, keyint, opts=None, cancel=None):
     cc.framerate = Fraction(fn, fd)
     cc.bit_rate = int(bitrate)
     cc.gop_size = keyint
-    cc.thread_count = 0
+    cc.thread_count = 16 if (os.cpu_count() or 1) > 16 else 0      # 每个线程都留缓冲，再多不会更快（结果和线程数无关）
     cc.options = {'deadline': 'good', 'cpu-used': VP9_SPEED, 'row-mt': '1', 'auto-alt-ref': '0',
                   'lag-in-frames': '16', 'undershoot-pct': '0', 'overshoot-pct': '0',
                   'tile-columns': '2', 'frame-parallel': '0', **(opts or {})}

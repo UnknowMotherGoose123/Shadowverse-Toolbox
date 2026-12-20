@@ -29,22 +29,30 @@ def run(a, rva, args, fields, boom=False):
         nx = order[order.index(pc) + 1]
         op = b[0]
         try:
-            if op in (2, 3, 4):
+            if op in (2, 3, 4, 5):
                 st.append(args[op - 2])
+            elif op == 0x0E:
+                st.append(args[b[1]])
+            elif op == 0x12:
+                st.append(loc[b[1]])
+            elif op == 0x13:
+                loc[b[1]] = st.pop()
             elif 6 <= op <= 9:
                 st.append(loc[op - 6])
             elif 10 <= op <= 13:
                 loc[op - 10] = st.pop()
-            elif op in (0x16, 0x17):
+            elif op in (0x16, 0x17, 0x18):
                 st.append(op - 0x16)
             elif op in (0x2C, 0x39):
                 v = st.pop()
                 nx = t if v is None or v is False or (isinstance(v, int) and v == 0) else nx
             elif op in (0x2B, 0x38):
                 nx = t
-            elif op in (0x2E, 0x32, 0x3F):
+            elif op == 0x3A:
+                nx = t if st.pop() else nx
+            elif op in (0x2E, 0x31, 0x32, 0x33, 0x3F):
                 y, x = st.pop(), st.pop()
-                nx = t if (x == y if op == 0x2E else x < y) else nx
+                nx = t if {0x2E: x == y, 0x31: x <= y, 0x33: x != y}.get(op, x < y) else nx
             elif op == 0x3B:                                        # beq：比的是不是同一个对象
                 y, x = st.pop(), st.pop()
                 nx = t if x is y else nx
@@ -65,7 +73,7 @@ def run(a, rva, args, fields, boom=False):
             elif op == 0x7B:
                 tok = struct.unpack_from('<I', b, 1)[0]
                 o = st.pop()
-                st.append(o['Players'] if isinstance(o, dict) and 'Players' in o else o[0] if tok >> 24 == 0x0A else fields.get(a.field(tok & 0xFFFFFF)[0]))
+                st.append(o[mr_name(a, tok)] if isinstance(o, dict) and tok >> 24 == 0x0A and 'Players' not in o else o['Players'] if isinstance(o, dict) and 'Players' in o else o[0] if tok >> 24 == 0x0A else fields.get(a.field(tok & 0xFFFFFF)[0]))
             elif op in (0x28, 0x6F):
                 tok = struct.unpack_from('<I', b, 1)[0]
                 nm = a.method(tok & 0xFFFFFF)[0] if tok >> 24 == 6 else mr_name(a, tok)
@@ -77,6 +85,14 @@ def run(a, rva, args, fields, boom=False):
                     st.append(x + y + z)
                 elif nm == 'ToString':
                     st.append(str(st.pop()))
+                elif nm == 'GetEnumerator':
+                    st.append([iter(st.pop()), None])
+                elif nm == 'MoveNext':
+                    e = st.pop()
+                    e[1] = next(e[0], None)
+                    st.append(e[1] is not None)
+                elif nm == 'get_Current':
+                    st.append(st.pop()[1])
                 elif nm == 'get_Item':
                     i, lst = st.pop(), st.pop()
                     st.append(lst[i])
@@ -134,6 +150,31 @@ def main(path):
         l2, _x = run(a, rva, (None, None, 0), {})
         l3, _x = run(a, rva, (None, {'deck': 'x'}, 0), {}, boom=True)
         ck(l1 == ['URL:2.5.cdjE'] and not l2 and not l3 and rest == orig[r], f'{nm}：有卡组写链接、没卡组不写、出错吞掉、原代码原样')
+    # 2026-12-20 加的几处：广场赛的卡组、抽牌、回牌库、塞进牌库、从牌库上场
+    more = {a.method(r)[0]: (r, a.method(r)[1]) for r, _v, _b, _m in h._tracker_extra(a, build=False)}
+    ck(set(more) == {'<UpdateDecks>b__0', 'UpdateDeckSlot', '.ctor', 'DrawCardOpen', 'DrawShakdow', 'PutCardFromDeck', 'ReturnDeck', 'PushDeckQueue'}, f'新加的 8 处都认出来了（{len(more)}）')
+    cd = lambda u, c: {'UniqueId': f'UniqueId({u})', 'CardId': f'CardId({c})'}     # noqa: E731
+    two, dk = [cd(5, 10244110), cd(9, 10931311)], lambda i: {'deck': f'd{i}', 'DeckId': i}                  # noqa: E731
+
+    def go(nm, *args, fields=None, **k):
+        r_, rva_ = more[nm]
+        lg_, rest_ = run(a, rva_, (None,) + args, fields or {}, **k)
+        assert rest_ == orig[r_], nm + ' 原代码变了'
+        return lg_
+    pairs = ' UniqueId(5)/CardId(10244110) UniqueId(9)/CardId(10931311)'
+    ck(go('DrawCardOpen', two, 1, 0, 1) == ['Card 1' + pairs] and go('DrawCardOpen', [], 0, 0, 1) == ['Card 0'] and not go('DrawCardOpen', None, 0, 0, 1)
+       and not go('DrawCardOpen', two, 1, 0, 1, boom=True), '抽牌：进手牌 1 张、爆掉 1 张都写；空引用、出错不影响')
+    ck(go('DrawShakdow', 1, two, 2, None, 0) == ['Card 2' + pairs] and not go('DrawShakdow', 0, two, 2, None, 0), '带特效的抽牌：只写自己的')
+    ck(go('ReturnDeck', two, 1) == ['CardBack' + pairs] and not go('ReturnDeck', two, 0), '手牌回牌库：只写自己的')
+    ck(go('PutCardFromDeck', two, 1, 0, 0, 0, 0, 0) == ['DeckSelect' + pairs] and not go('PutCardFromDeck', two, 0, 0, 0, 0, 0, 0), '从牌库上场：只写自己的')
+    ck(go('PushDeckQueue', two, 1, 0, 0) == ['DeckList UniqueId(5)/CardId(10244110)', 'DeckList UniqueId(9)/CardId(10931311)']
+       and not go('PushDeckQueue', two, 0, 0, 0) and not go('PushDeckQueue', None, 1, 0, 0) and not go('PushDeckQueue', [], 1, 0, 0), '塞进牌库：一张一行，只写自己的')
+    pick = lambda d, i, **k: run(a, more['<UpdateDecks>b__0'][1], (None, d), {'selectedDeckId': i}, **k)       # noqa: E731
+    ck(pick(dk(3), 3)[0] == ['URL:d3'] and not pick(dk(2), 3)[0] and not pick(None, 3)[0] and not pick(dk(3), 3, boom=True)[0]
+       and pick(dk(3), 3)[1] == orig[more['<UpdateDecks>b__0'][0]], '广场赛报名页：只写登记的那副')
+    ck(go('UpdateDeckSlot', 0, dk(1), 2) == ['URL:d1'] and not go('UpdateDeckSlot', 0, None, 2), '私人广场赛：写选好的卡组')
+    prog = lambda ds: go('.ctor', *([0] * 7), ds, *([0] * 5))                  # noqa: E731
+    ck([prog([dk(i) for i in range(n)]) for n in range(4)] == [[f'URL:d{i}' for i in range(n)] for n in range(4)] and not prog(None), '广场赛进度页：登记的 0～3 副都写')
     r, rva = h._tracker_apply_row(a)
     L = lambda *i: {'arr': [(x, 0) for x in i]}                              # noqa: E731
     ally = 'CardIdAndStyleIdsAlly'
@@ -174,6 +215,17 @@ def main(path):
         h._Asm.memberref_toks = real
     so = h._evo_state(h._Asm(bytearray(old)))
     ck(old != new and so.get('tracker') is False and so.get('tracker_old') and not h._evo_state(a).get('tracker_old'), '旧补丁认得出来（会提示重新替换一次）')
+    # v2.6.5～2.6.7 的补丁（没有 2026-12-20 加的几处）：照常能用，提示重新替换，重新装后是新的
+    keep = h.TRK_DECKS, h._tracker_extra
+    h.TRK_DECKS, h._tracker_extra = h.TRK_DECKS[:5], lambda a, build=True: []
+    try:
+        v267, _c = h._evo_apply_raw(plain, (), tracker=True)
+    finally:
+        h.TRK_DECKS, h._tracker_extra = keep
+    sp = h._evo_state(h._Asm(bytearray(v267)))
+    up, ch = h._evo_apply_raw(v267, (), tracker=True)
+    ck(sp['tracker'] and sp['tracker_part'] and not sp['tracker_old'] and ch and up == new and h._evo_unpatch_raw(v267)[0] == plain
+       and not h._evo_state(a)['tracker_part'], '2.6.7 的补丁还能用、认得出要更新，能直接换新、能还原')
     both, _c = h._evo_apply_raw(plain, (1406,), tracker=True)
     h._Asm.memberref_toks = lambda self, ns, t, n, sig=None: real(self, ns, t, 'LogError' if (t, n) == ('Debug', 'Log') else n, sig)
     try:

@@ -2,14 +2,19 @@
 """记牌器（2026-12-18）：从游戏日志 Player.log 里读自己的卡组、出牌和当前状态，算牌库还剩哪些牌。
 
 日志是 hotfix._tracker_bodies 那个补丁让游戏写的，只有自己这边的：
-  …/deck/detail/?hash=<赛制>.<职业>.<HashId>.<HashId>…      选好卡组（匹配界面、练习、结算页再匹配、2Pick）
+  …/deck/detail/?hash=<赛制>.<职业>.<HashId>.<HashId>…      选好卡组（匹配、练习、乐园、广场赛、结算页再匹配、2Pick…）
   Hand <牌库张数> <回合> <先手> <换牌结束> <编号>/<卡号> … Field <编号>/<卡号> …     每次更新时的状态
   PlayCard, CardId = 10124110, CardId = 10244110           本局到现在打出的牌（整份，按打出顺序）
+  Card <进手牌的张数> <编号>/<卡号> …                       从牌库抽的牌，含手牌满了爆掉的（排在进手牌的后面）
+  CardBack <编号>/<卡号> …                                  从手上回牌库的牌
+  DeckList <编号>/<卡号> …                                  效果塞进牌库的牌
+  DeckSelect <编号>/<卡号> …                                从牌库直接上场的牌
 HashId 是主数据 CardMaster 第 12 列，闪卡和普通卡相同，同一张卡有几张就写几次。
 
-牌库剩余怎么算：服务器只给牌库还剩几张，不给内容。每张牌有自己的编号，新编号出现时：牌库少了几张就认几张是抽上来的
-（优先编号小的——整副卡组开局时先编号，效果生成的排在后面），其余当效果生成的，不扣。牌库少了却没看到新牌（被破坏、
-爆牌）记进 unseen；牌库多了就是有牌洗回去。算出来的张数和游戏给的对不上时 exact 为假，界面上标「约」。
+牌库剩余怎么算：有后四种记录（2026-12-20 加的）就按记录一张张加减。老补丁、国际服没有这些，只能推断：每张牌有自己的编号，
+牌库少了几张就认几张新编号是抽上来的（优先编号小的——整副卡组开局时先编号，效果生成的排在后面），其余当效果生成的；
+牌库少了却没看到新牌记进 unseen；牌库多了就是有牌洗回去。编号对得上卡组排列时（国际服核对过）更准：一次更新里洗回几张又抽
+几张、张数没变，也分得出来。推断只是暂时的：后面来了记录就推翻重算。和游戏给的张数对不上时 exact 为假，界面上标「约」。
 """
 import os
 import re
@@ -24,75 +29,215 @@ _STATE = re.compile(r'^Hand (\d+) (-?\d+) (\d) (\d)((?: [^ /]+/[^ /]+)*) Field((
 _PAIR = re.compile(r'(\d+)\D*/\D*(\d+)')
 
 
-class Battle:
-    """一局：deck 是 {底牌: 张数}（底牌 = 普通卡号），空的表示没读到卡组。"""
+_EVENT = re.compile(r'^(Card|CardBack|DeckList|DeckSelect)(?: (\d+))?((?: [^ /]+/[^ /]+)+)\s*$')
 
-    def __init__(self, deck):
-        self.deck = Counter(deck or {})
-        self.out = {}                    # 编号 → 底牌：已经离开牌库的
+
+def deck_start(order, uids):
+    """卡组排列（order：展开的底牌）从几号开始编号；几张牌（uids：{编号: 底牌}）对不上返回 None。
+    2026-12-19 国际服真对局三局核对：自己这副从 3 号排到 42 号，效果生成的从 83 号起；后手可能从 43 号起（没验证）。"""
+    for s in (3, 43):
+        got = [order[u - s] == c for u, c in uids.items() if s <= u < s + len(order)]
+        if len(got) >= 3 and all(got):
+            return s
+    return None
+
+
+class Battle:
+    """一局：deck 是 {底牌: 张数}（底牌 = 普通卡号），空的表示没读到卡组；order 是按卡组排列展开的底牌（可以没有）。"""
+
+    def __init__(self, deck, order=None):
+        self.deck, self.order = Counter(deck or {}), list(order or [])
         self.seen = set()                # 见过的编号（手牌、场上）
-        self.hand = {}
+        self.known = {}                  # 编号 → 底牌
+        self.now = {}                    # 手牌和场上
         self.plays = []
         self.count = None                # 游戏给的牌库张数
         self.turn, self.first, self.ended = 0, None, False
-        self.unseen = 0                  # 离开牌库但没看到是哪张
         self.joined_late = False         # 打到一半才开始记（重连、中途打开）
+        self.start = None                # 卡组编号从几号开始（None = 还没认出来）
+        self.early = True                # 明细写在状态行前面（实际先后没在真游戏里量过，看内容认）
+        self._clear()
+
+    def _clear(self):
+        self.out = {}                    # 编号 → 底牌：卡组里已经离开牌库的
+        self.extra = {}                  # 编号 → 底牌：牌库里不是卡组原有的（生成的牌洗进去了）
+        self.off, self.back = set(), set()         # 已经从牌库出来的 / 已经回到牌库的编号
+        self.unseen = 0                  # 离开牌库但没看到是哪张
+        self.added = 0                   # 进了牌库但没看到是哪张
+        self.new, self.gone, self.played = {}, [], []             # 最近一次更新：新出现的、不见了的、刚打出的
+        self._keep()
+
+    def _keep(self):
+        """记下现在这份账；后面的推断都从这里重来。"""
+        self._base = (dict(self.out), dict(self.extra), set(self.off), set(self.back), self.unseen, self.added)
+
+    def _undo(self):
+        o, e, f, b, self.unseen, self.added = self._base
+        self.out, self.extra, self.off, self.back = dict(o), dict(e), set(f), set(b)
 
     def remaining(self):
-        return self.deck - Counter(self.out.values())
+        return self.deck - Counter(self.out.values()) + Counter(self.extra.values())
+
+    def _over(self):
+        """账上的牌库比游戏给的多几张。"""
+        return sum(self.remaining().values()) - self.unseen + self.added - (self.count or 0)
+
+    # ---------------------------------------------------------------- 一张牌进出牌库
+    def _draw(self, uid, card):
+        if uid in self.off:
+            return
+        self.off.add(uid)
+        self.back.discard(uid)
+        if uid in self.extra:
+            del self.extra[uid]
+        elif self.remaining()[card] > 0 and uid not in self.out:
+            self.out[uid] = card
+        elif self.added > 0:
+            self.added -= 1
+        else:
+            self.unseen += 1
+
+    def _return(self, uid, card):
+        if uid in self.back:
+            return
+        card = card or self.known.get(uid, 0)
+        if card and self.out.get(uid) == card:
+            del self.out[uid]
+        elif card:
+            self.extra[uid] = card       # 生成的牌，或在手里变成了别的牌
+        else:
+            self.added += 1
+        self.off.discard(uid)
+        self.seen.discard(uid)           # 之后可能再抽到
+        self.back.add(uid)
 
     def _take(self, ids, n):
         """ids（{编号: 底牌}）里最多 n 张算作从牌库出来的，返回认了几张。"""
-        left, got = self.remaining(), 0
+        got = 0
         for uid in sorted(ids):
             if got >= n:
                 break
-            if left[ids[uid]] > 0:
-                left[ids[uid]] -= 1
-                self.out[uid] = ids[uid]
+            if uid not in self.off and self.remaining()[ids[uid]] > 0:
+                self._draw(uid, ids[uid])
                 got += 1
         return got
 
-    def state(self, count, turn, first, ended, hand, field):
+    def _infer(self):
+        """没有记录可用时，按张数变化和新出现、不见了的牌推断。"""
+        if not self.deck or self.count is None:
+            return
+        fresh = {u: c for u, c in self.new.items() if u not in self.off}
+        if self.start is not None:
+            lib = range(self.start, self.start + len(self.order))
+            for u in sorted(fresh):
+                if u in lib or u in self.back:               # 卡组里的牌第一次露面，只可能是从牌库来的
+                    self._draw(u, fresh.pop(u))
+        more = self._over()
+        if more > 0:
+            if self.start is not None:                       # 剩下的新牌编号都在卡组之外：不是抽的
+                again = {self.known.get(u) for u in self.back}                # 洗回去的牌再抽到时可能换了编号
+                fresh = {u: c for u, c in fresh.items() if c in again}
+            self.unseen += more - self._take(fresh, more)
+        elif more < 0:
+            # 洗回牌库的：之前在手上或场上、现在不见了，也不是刚打出去的
+            used = Counter(self.played)
+            can = []
+            for u in self.gone:
+                c = self.known.get(u)
+                if used[c] > 0:
+                    used[c] -= 1
+                elif u not in self.back:
+                    can.append(u)
+            can.sort(key=lambda u: u not in self.out)
+            for u in can[:-more]:
+                self._return(u, 0)
+            left = -self._over()
+            fix = min(left, self.unseen)
+            self.unseen -= fix
+            self.added += left - fix
+
+    # ---------------------------------------------------------------- 日志里的三种内容
+    def state(self, count, turn, first, ended, hand, field, plays=None):
         now = {**field, **hand}
         total = sum(self.deck.values())
-        if not ended or (not self.ended and self.count is not None):
+        gone = [u for u in self.now if u not in now]
+        self.known.update(now)
+        if self.order and self.start is None:
+            self.start = deck_start(self.order, {**self.known, **hand})
+        fresh = self.count is None
+        self.count, self.turn, self.first = count, turn, bool(first)
+        if not ended or (not self.ended and not fresh):
             # 换牌阶段：换回去的牌又在牌库里，所以每次按当前手牌重新算
-            self.out, self.unseen, self.seen = {}, 0, set()      # 换回去的编号也要忘掉，之后可能再抽到
-            self._take(now, max(0, total - count) if total else len(now))
-        elif self.count is None:
+            self.seen = set()            # 换回去的编号也要忘掉，之后可能再抽到
+            self._clear()
+            self._take(now, max(0, total - count) if total else 0)
+            self._keep()
+        elif fresh:
             self.joined_late = True
-            self._take(now, max(0, total - count) if total else len(now))
+            self._take(now, max(0, total - count) if total else 0)
+            self._keep()
         else:
-            less = self.count - count
             new = {u: c for u, c in now.items() if u not in self.seen}
-            if less > 0:
-                self.unseen += less - self._take(new, less)
-            elif less < 0:
-                # 洗回牌库的：之前在手上、现在不见了，也不是刚打出去的
-                gone = [u for u in self.hand if u in self.out and u not in now]
-                for u in gone[:-less]:
-                    del self.out[u]
-                    self.seen.discard(u)
-                self.unseen = max(0, self.unseen - max(0, -less - len(gone)))
+            self._keep()
+            self.new, self.gone = new, gone
+            self.played = list(plays[len(self.plays):]) if plays is not None else []
+            self._infer()
         self.seen |= set(now)
-        self.hand = dict(hand)
-        self.count, self.turn, self.first, self.ended = count, turn, bool(first), bool(ended)
+        self.now, self.ended = now, bool(ended)
+
+    def event(self, kind, n, cards):
+        """一条记录：cards 是 [(编号, 底牌)]。"""
+        for u, c in cards:
+            if c:
+                self.known[u] = c
+        if self.count is None or not self.ended:             # 换牌还没结束：状态行会按手牌重新算
+            return
+        # 这条说的是刚才那份状态，还是马上要来的那份？进手牌的牌已经在手上、回牌库的牌已经不在 = 刚才那份；反过来是下一份；
+        # 看不出来（全爆掉了、塞牌、刚洗回去又抽到）就跟上一条一样
+        show = [u in self.now for u, _c in (cards[:n] if kind == 'Card' else cards if kind != 'DeckList' else [])
+                if kind == 'CardBack' or u not in self.back]
+        if show and kind != 'CardBack':
+            self.early = not any(show)
+        elif show:
+            self.early = all(show)
+        if self.early:
+            self._keep()                                     # 刚才那份已经算完了，推断的结果定下来
+        else:
+            self._undo()                                     # 有明细了：刚才的推断推翻，明细没说到的再推断
+        for u, c in cards:
+            if kind in ('CardBack', 'DeckList'):
+                self._return(u, c)
+            else:
+                self._draw(u, c)
+                self.seen.add(u)
+        self._keep()
+        if not self.early:
+            self._infer()
 
     def play(self, plays):
+        add = plays[len(self.plays):]
         self.plays = plays
-        if self.joined_late and self.deck and self.count is not None:
+        if not self.deck or self.count is None:
+            return
+        if self.joined_late:
             # 中途开始记：之前打出去的牌只能从出牌清单补
-            short = sum(self.remaining().values()) - self.count - self.unseen
+            short = self._over()
             self.unseen += max(0, short - self._take({-1 - i: c for i, c in enumerate(plays)}, short))
             self.joined_late = False
+            self._keep()
+        elif add and not self.played and self.ended:
+            self._undo()                                     # 国服的出牌清单在状态后面：知道打了哪张再推断一次
+            self.played = list(add)
+            self._infer()
 
     def exact(self):
-        return bool(self.deck) and (self.count is None or sum(self.remaining().values()) - self.unseen == self.count)
+        return bool(self.deck) and (self.count is None or not self._over())
 
 
 class Live:
     """跟着日志往后读。card_of_hash(HashId) → 底牌或 None；base_of(卡号) → 底牌（闪卡、欢迎卡、初始卡组副本都归到普通卡）。"""
+
+    CHUNK = 16 << 20
 
     def __init__(self, card_of_hash, base_of):
         self.card_of_hash, self.base_of = card_of_hash, base_of
@@ -100,8 +245,10 @@ class Live:
 
     def reset(self):
         self.pos, self.key = 0, None
-        self.deck = None                 # {'code', 'url', 'mode', 'cls', 'cards': Counter, 'unknown'}
+        self.deck = None                 # {'code', 'url', 'mode', 'cls', 'cards': Counter, 'order', 'unknown'}
+        self.decks = {}                  # 卡组码 → 这次开游戏见过的卡组（最近的在最后）
         self.battle = None
+        self.log, self.hands, self.lib = [], [], {}      # 这局到现在的内容、换牌阶段的手牌、确定来自牌库的牌
         self.new_deck = False            # 选了卡组、还没开打
         self.rev = 0
 
@@ -119,13 +266,19 @@ class Live:
         self.key = key
         if st.st_size == self.pos:
             return False
-        with open(path, 'rb') as fp:
-            fp.seek(self.pos)
-            data = fp.read()
-        cut = data.rfind(b'\n') + 1          # 最后一行可能还没写完，留到下次
-        self.pos += cut
         rev = self.rev
-        self.feed(data[:cut].decode('utf-8', 'replace'))
+        with open(path, 'rb') as fp:
+            while True:                       # 一段一段读：日志出错时可能有好几 GB，别整个读进内存（2026-12-20）
+                fp.seek(self.pos)
+                data = fp.read(self.CHUNK)
+                full = len(data) == self.CHUNK
+                cut = data.rfind(b'\n') + 1  # 最后一行可能还没写完，留到下次
+                if full and not cut:
+                    cut = len(data)           # 一整段都没有换行：不是我们写的行，跳过
+                self.pos += cut
+                self.feed(data[:cut].decode('utf-8', 'replace'))
+                if not full:
+                    break
         return self.rev != rev
 
     def feed(self, text):
@@ -134,6 +287,10 @@ class Live:
                 m = _STATE.match(line)
                 if m:
                     self._state(m)
+            elif line.startswith(('Card', 'Deck')):
+                m = _EVENT.match(line)
+                if m and (m.group(1) == 'Card') == bool(m.group(2)):
+                    self._event(m.group(1), int(m.group(2) or 0), [(int(u), int(c) and self.base_of(int(c))) for u, c in _PAIR.findall(m.group(3))])
             elif line.startswith('PlayCard'):
                 m = _PLAY.match(line)
                 if m:
@@ -147,12 +304,51 @@ class Live:
         ids = [self.card_of_hash(x) for x in cards.split('.')[1:]]
         code = f'{mode}.{cls}{cards}'
         self.deck = {'code': code, 'url': PORTAL + code, 'mode': int(mode), 'cls': int(cls),
-                     'cards': Counter(x for x in ids if x), 'unknown': ids.count(None)}
+                     'cards': Counter(x for x in ids if x), 'order': ids, 'unknown': ids.count(None)}
+        self.decks.pop(code, None)
+        self.decks[code] = self.deck
+        while len(self.decks) > 40:
+            del self.decks[next(iter(self.decks))]
         self.new_deck = True                 # 回到选卡组的界面了：下面再有对战就是新的一局
         self.rev += 1
 
+    # ---------------------------------------------------------------- 这局用的是哪副
+    def _fit(self, d):
+        """见过的牌和这副卡组合不合：0 不合，1 合，2 连编号都对得上。有认不出的卡就不排除。"""
+        lib = [self.hands[-1] - Counter(), Counter(self.lib.values())] if self.hands else [Counter(self.lib.values())]
+        if any(h - d['cards'] for h in self.hands + lib) and not d['unknown']:
+            return 0
+        return 2 if deck_start(d['order'], self.lib) is not None else 1
+
+    def _check_deck(self, drop=True):
+        """最后显示的卡组不一定是这局用的（广场赛要登记好几副；有的入口读不到卡组，留着的是上一局的）：
+        用起手的牌和抽到的牌对一遍，对不上就换成见过的卡组里对得上的；都对不上就当没读到，不拿错的来算
+        （drop=False：打到后面了，只在另一副对得上时才换）。"""
+        if not (self.hands or self.lib):
+            return
+        now = self._fit(self.deck) if self.deck else 0
+        best = max(reversed(list(self.decks.values())), key=self._fit, default=None)
+        got = self._fit(best) if best else 0
+        if now and now >= got:
+            return
+        pick = best if got else None
+        if not (pick or drop):
+            return
+        if pick is self.deck and (self.battle.deck or not pick):
+            return
+        self.deck = pick
+        self.battle = Battle(pick['cards'], pick['order']) if pick else Battle(None)
+        for fn, args in self.log:
+            getattr(self.battle, fn)(*args)
+
+    def _do(self, fn, *args):
+        self.log.append((fn, args))
+        getattr(self.battle, fn)(*args)
+
     def _start(self):
-        self.battle = Battle(self.deck['cards'] if self.deck else None)
+        d = self.deck
+        self.battle = Battle(d['cards'], d['order']) if d else Battle(None)
+        self.log, self.hands, self.lib = [], [], {}
         self.new_deck = False
         return self.battle
 
@@ -162,12 +358,28 @@ class Live:
         b = self.battle
         if b is None or self.new_deck or (b.ended and not ended) or turn < b.turn:
             b = self._start()
-        b.state(count, turn, first, ended, hand, field)
+        opening = not ended or (b.count is not None and not b.ended)
+        self._do('state', count, turn, first, ended, hand, field)
+        if opening:                          # 换牌阶段（和刚换完）的手牌全来自牌库
+            self.hands.append(Counter(hand.values()))
+            self.lib.update(hand)
+            self._check_deck()
+        self.rev += 1
+
+    def _event(self, kind, n, cards):
+        b = self.battle
+        if b is None or self.new_deck:
+            return
+        if kind != 'CardBack' and kind != 'DeckList' and b.ended:
+            self.lib.update({u: c for u, c in cards if u not in b.extra and u not in b.seen and c})
+        self._do('event', kind, n, cards)
+        if kind == 'Card':
+            self._check_deck(False)
         self.rev += 1
 
     def _play(self, plays):
         b = self.battle
         if b is None or (self.new_deck and not plays) or plays[:len(b.plays)] != b.plays:
-            b = self._start()                # 清单变短或对不上：新的一局
-        b.play(plays)
+            self._start()                    # 清单变短或对不上：新的一局
+        self._do('play', plays)
         self.rev += 1

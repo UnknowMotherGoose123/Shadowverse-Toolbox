@@ -4,6 +4,7 @@
 
 --demo：只读演示模式，替换/还原只模拟进度，不写任何游戏文件（界面开发用）。
 """
+from . import memuse        # 要在 numpy 之前（见 memuse.py）
 import argparse
 import json
 import mimetypes
@@ -478,7 +479,7 @@ class Backend:
             sw, c = self.sw, self.cfg.get('tracker') or {}
             u = ctypes.windll.user32
             out = [f'记牌器: 开关 {"开" if self.cfg.get("card_tracker") else "关"} / 游戏里 '
-                   + ('还有会卡顿的旧补丁，要重新替换一次' if sw.tracker_outdated() else {True: '新补丁', False: '没装'}.get(sw.tracker_applied(), '看不出来'))
+                   + ('还有会卡顿的旧补丁，要重新替换一次' if sw.tracker_outdated() else '2.6.7 以前的补丁' if sw.tracker_partial() else {True: '新补丁', False: '没装'}.get(sw.tracker_applied(), '看不出来'))
                    + f' / 小窗 {"开着" if trackerwin.find() else "没开"}，置顶 {c.get("top", True)}，不透明度 {c.get("alpha", 100)}，位置 {c.get("rect")}',
                    f'电脑: {os.cpu_count()} 线程，屏幕 {u.GetSystemMetrics(0)}×{u.GetSystemMetrics(1)}，120 帧 {bool(self.cfg.get("fps120"))}']
             p = sw.game_log_path()
@@ -487,7 +488,7 @@ class Backend:
                 with open(p, 'rb') as fp:
                     t = fp.read(64 * 1024 * 1024)
                 n = {k: len(_re.findall(v, t, _re.M)) for k, v in (
-                    ('状态', rb'^Hand \d+ '), ('出牌', rb'^PlayCard'), ('普通日志', rb'^UnityEngine\.Debug:Log\('),
+                    ('状态', rb'^Hand \d+ '), ('出牌', rb'^PlayCard'), ('抽牌明细', rb'^Card \d+ '), ('回牌库明细', rb'^(?:CardBack|DeckList) '), ('选卡组', rb'/deck/detail/\?hash='), ('普通日志', rb'^UnityEngine\.Debug:Log\('),
                     ('报错日志', rb'^UnityEngine\.Debug:LogError\('))}
                 gpu = _re.search(rb'Renderer:\s*([^\r\n(]+)', t)
                 out.append(f'游戏日志: {st.st_size >> 10} KB，最后写入 {time.strftime("%m-%d %H:%M:%S", time.localtime(st.st_mtime))}，'
@@ -1839,10 +1840,9 @@ class Backend:
         if len(raw) > self.BG_MAX:
             raise ApiError('图片太大了（超过 30 MB），请换一张小一点的')
         try:
-            import io
-            im = Image.open(io.BytesIO(raw))
-            im.load()
-            im = im.convert('RGB')
+            im = memuse.open_image(raw, 'RGB', self.TITLE_IMG_SIDE)
+        except memuse.ImageTooBig as ex:
+            raise ApiError(str(ex))
         except Exception:
             raise ApiError('打不开这张图片，请换 JPG 或 PNG')
         if min(im.size) < 64:
@@ -2447,7 +2447,7 @@ class Backend:
         sw = self.sw
         key = (sw.data_dir, tuple((p, os.stat(p).st_mtime_ns, os.path.getsize(p)) for p in hotfix.copies(sw.data_dir)))
         if not self._trk_in or self._trk_in[0] != key:
-            self._trk_in = (key, bool(sw.tracker_applied()))
+            self._trk_in = (key, bool(sw.tracker_applied()), sw.tracker_partial())
         return self._trk_in[1]
 
     def _tracker_rect(self):
@@ -2488,7 +2488,7 @@ class Backend:
             path = self.sw.game_log_path()
             if path:
                 live.poll(path)
-            return dict(res, stage='ready', **self._tracker_view(live, info))
+            return dict(res, stage='ready', partial=bool(self._trk_in and self._trk_in[2]), **self._tracker_view(live, info))
 
     def _tracker_view(self, live, info):
         """小窗要显示的内容；live 是 cardtracker.Live（国服读日志）或 memtracker.Live（国际服读内存）。"""
@@ -2504,7 +2504,8 @@ class Backend:
                    'count': b.count if b.count is not None else sum(left.values()), 'exact': b.exact(), 'unseen': b.unseen,
                    'plays': [dict(card(c), token=bool(total) and c not in total) for c in b.plays]}
         left = out.pop('left')
-        out['cards'] = sorted((dict(card(c), n=n, left=left.get(c, 0)) for c, n in total.items()),
+        # 效果塞进牌库的牌不在卡组里，也列出来（n=0）
+        out['cards'] = sorted((dict(card(c), n=total.get(c, 0), left=left.get(c, 0)) for c in set(total) | {c for c, n in left.items() if n > 0}),
                               key=lambda x: (x['cost'], x['id']))
         out['total'] = sum(total.values())
         out['deck'] = {'code': d['code'], 'url': d['url'], 'cls': cardtracker.CLASS_NAMES.get(d['cls'], ''),
@@ -2931,6 +2932,29 @@ class Backend:
                 self.sw.names = clean
         return self.state()
 
+    def receive_mod_upload(self, rfile, n, name):
+        """手机版选的 Mod 压缩包：边收边写到数据目录再导入，不整个读进内存（2026-12-20；以前转成 base64 发，要占包的 3～4 倍）。"""
+        import tempfile
+        self._require_game()
+        os.makedirs(self.data_dir, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix='svmod_up_', suffix='.zip', dir=self.data_dir)
+        try:
+            with os.fdopen(fd, 'wb') as fp:
+                while n > 0:
+                    b = rfile.read(min(4 << 20, n))
+                    if not b:
+                        raise ApiError('文件没有传完整（连接中断），请重试')
+                    fp.write(b)
+                    n -= len(b)
+            return self.import_mod({'path': tmp, 'name': name[:-4] if name.lower().endswith('.zip') else name or None})
+        except OSError as ex:
+            raise ApiError(f'保存 Mod 压缩包失败：{ex}')
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
     def import_mod(self, body):
         """扫描并导入第三方 Mod（支持文件夹路径、压缩包路径或浏览器上传的 base64 .zip）。"""
         import base64
@@ -2988,6 +3012,7 @@ class Backend:
         try:
             rows = self.sw._rows()
             extra_rows = []
+            pers = [find_persistent(d) for d in [self.cfg.get('game_dir'), *(self.cfg.get('game_dirs') or {}).values()] if d]
             cur_dir = os.path.normcase(os.path.normpath(self.cfg.get('game_dir') or ''))
             for d in (self.cfg.get('game_dirs') or {}).values():
                 if not d or os.path.normcase(os.path.normpath(d)) == cur_dir or not find_persistent(d):
@@ -2997,7 +3022,7 @@ class Backend:
                 except Exception:
                     pass
             mf = thirdmod.scan_and_import(src_path, self._mods_dir(), rows, ASSET_ANY, categorize,
-                                          name=name, extra_rows=extra_rows)
+                                          name=name, extra_rows=extra_rows, game_dirs=[p for p in pers if p])
         except ValueError as ex:
             raise ApiError(str(ex))
         except Exception as ex:
@@ -3276,13 +3301,14 @@ class Backend:
         if len(raw) > self.BG_MAX:
             raise ApiError('图片太大了（请换 30 MB 以内的图片）')
         try:
-            with Image.open(io.BytesIO(raw)) as im:
-                im = im.convert('RGBA')
-                if max(im.size) > 2048:
-                    im.thumbnail((2048, 2048), Image.LANCZOS)
-                buf = io.BytesIO()
-                im.save(buf, format='PNG', optimize=False, compress_level=4)
-                png_bytes = buf.getvalue()
+            im = memuse.open_image(raw, 'RGBA', 2048)
+            if max(im.size) > 2048:
+                im.thumbnail((2048, 2048), Image.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, format='PNG', optimize=False, compress_level=4)
+            png_bytes = buf.getvalue()
+        except memuse.ImageTooBig as ex:
+            raise ApiError(str(ex))
         except Exception:
             raise ApiError('认不出这张图片，请使用 JPG、PNG、WebP 或 BMP 格式')
 
@@ -3513,13 +3539,14 @@ class Backend:
             if len(raw) > self.BG_MAX:
                 raise ApiError('图片太大了（请换 30 MB 以内的图片）')
             try:
-                with Image.open(io.BytesIO(raw)) as im:
-                    im = im.convert('RGB')
-                    if max(im.size) > 8192:
-                        im.thumbnail((8192, 8192), Image.LANCZOS)
-                    buf = io.BytesIO()
-                    im.save(buf, format='PNG', compress_level=4)
-                    png = buf.getvalue()
+                im = memuse.open_image(raw, 'RGB', 8192)
+                if max(im.size) > 8192:
+                    im.thumbnail((8192, 8192), Image.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, format='PNG', compress_level=4)
+                png = buf.getvalue()
+            except memuse.ImageTooBig as ex:
+                raise ApiError(str(ex))
             except Exception:
                 raise ApiError('认不出这张图片，请使用 JPG、PNG、WebP 或 BMP 格式')
             digest = hashlib.sha1(png).hexdigest()
@@ -3642,13 +3669,16 @@ class Backend:
         self._sync_classic(self.sw)
         return self.state()
 
+    _PREVIEW_SEM = threading.BoundedSemaphore(2)      # 拖滑块时请求一个接一个，每张要解一张高清立绘：同时最多算两张
+
     def classic_preview(self, cid, kind, adj):
         """位置调整预览图（JPEG 字节），adj 为 None = 自动摆放。没有立绘返回 None。"""
         pk = self._classic_pack()
         L = pk.leaders.get(str(cid)) if pk else None
         if not L or kind not in ('class', 'vs'):
             return None
-        return classic.preview_image(L, pk, kind, adj)
+        with self._PREVIEW_SEM:
+            return classic.preview_image(L, pk, kind, adj)
 
     def classic_adjust_geom(self, cid):
         """位置调整预览图的几何信息（只读，2026-12-14 拖动/缩放用）：各预览图的像素大小、一个头高多少像素、头部中心位置。
@@ -3676,7 +3706,8 @@ class Backend:
         L = pk.leaders.get(str(cid)) if pk else None
         if not L:
             return None
-        return classic.vslow_preview(L, pk, adj, size, fmt)
+        with self._PREVIEW_SEM:
+            return classic.vslow_preview(L, pk, adj, size, fmt)
 
     def _swap_evo1(self):
         """二代换皮里打开了「一代进化动画」（进化卡牌放左上角）的目标皮肤，默认关闭（2026-12-05）。"""
@@ -4359,7 +4390,7 @@ class Backend:
                 if kind in ('apply', 'revert'):
                     self._set_health(False, '替换已是最新' if kind == 'apply' else '已还原')
             except BaseException as ex:
-                ok, summary = False, str(ex)
+                ok, summary = False, memuse.TOO_MUCH if isinstance(ex, MemoryError) else str(ex)
                 if exe_replaced():
                     summary = EXE_REPLACED_MSG
                 # 报错处理本身也不能崩：不然任务一直不结束，界面永远卡在「正在执行」
@@ -6118,7 +6149,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError('只能从工具自己的窗口安装更新包', 403)
         return bytes(buf)
 
-    def _classic_upload(self):
+    def _classic_upload(self, receive=None):
         """拖进窗口的一代数据包（2026-12-11）：请求体就是 .svpack 本身，交给 Backend 边收边写，不读进内存。
         和 _upload 一样只收本机界面发来的二进制请求（别的网站发这种请求要先预检，本服务不回应预检）。"""
         ctype = (self.headers.get('Content-Type') or '').split(';')[0].strip().lower()
@@ -6143,6 +6174,8 @@ class Handler(BaseHTTPRequestHandler):
                 return b
         rd = _Counted(self.rfile)
         try:
+            if receive:
+                return receive(rd, n, name)
             path, msg = self.backend.receive_classic_upload(rd, n, name or '数据包')
             return {'path': path, 'name': name, 'msg': msg}
         except ApiError:
@@ -6322,7 +6355,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as ex:
             traceback.print_exc()
             try:
-                self._json({'error': f'内部错误：{ex}'}, 500)
+                self._json({'error': memuse.TOO_MUCH if isinstance(ex, MemoryError) else f'内部错误：{ex}'}, 500)
             except Exception:
                 pass
 
@@ -6375,6 +6408,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.install_patch_file(self._upload(), os.path.basename(name.replace('\\', '/'))))
             if path == '/api/classic/upload':                   # 请求体是拖进来的 .svpack 本身（2026-12-11）
                 return self._json(self._classic_upload())
+            if path == '/api/mods/upload':                      # 请求体是 Mod 压缩包本身（2026-12-20）
+                return self._json(self._classic_upload(b.receive_mod_upload))
             body = self._body(self.MOD_JSON_MAX if path == '/api/mods/import' else None)
             if path == '/api/dir':
                 return self._json(b.choose_dir(body.get('path', '')))
@@ -6506,7 +6541,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as ex:
             traceback.print_exc()
             try:
-                self._json({'error': f'内部错误：{ex}'}, 500)
+                self._json({'error': memuse.TOO_MUCH if isinstance(ex, MemoryError) else f'内部错误：{ex}'}, 500)
             except Exception:
                 pass
 
@@ -7118,6 +7153,7 @@ def main(argv=None):
     if httpd is None:
         httpd = Server(('127.0.0.1', 0), Handler)
     port = httpd.server_address[1]
+    memuse.cap_process()
     backend = Backend(data_dir, demo=args.demo)
     backend.httpd, backend.port = httpd, port
     Handler.backend = backend

@@ -124,7 +124,8 @@ def compose_flat(base, img, recipe):
 def crop(img, aspect, recipe):
     """按构图参数从原图里裁出宽高比为 aspect 的一块（和 Atelier 的 source_crop 一样）。返回 RGB 图。"""
     r = norm_recipe(recipe)
-    img = img.convert('RGB')
+    if img.mode != 'RGB':
+        img = img.convert('RGB')
     w = min(img.width, img.height * aspect) / r['zoom']
     h = w / aspect
     left = (img.width - w) * r['x']
@@ -511,12 +512,12 @@ def _sample(rgb, mx, my):
 def project_faces(img, basis, fov, size, fmt, cancel=None):
     """把图片按相机投影到立方体贴图的六个面，按贴图格式 fmt 编码后拼在一起。"""
     from .texfit import encode_image
-    rgb = np.ascontiguousarray(np.asarray(img.convert('RGBA')))
+    rgb = np.ascontiguousarray(np.asarray(img if img.mode == 'RGBA' else img.convert('RGBA')))
     h, w = rgb.shape[:2]
     axis = (np.arange(size, dtype=np.float32) + 0.5) * 2 / size - 1
     tan = math.tan(math.radians(fov) / 2)
     basis = basis.astype(np.float32)
-    faces = [np.empty((size, size, 4), np.uint8) for _ in range(6)]
+    faces = [None] * 6
 
     def strip(job):
         face, row = job
@@ -542,8 +543,14 @@ def project_faces(img, basis, fov, size, fmt, cancel=None):
     from concurrent.futures import ThreadPoolExecutor
     n = max(2, min(16, (os.cpu_count() or 2) - 2)) if os.name == 'nt' else 2
     with ThreadPoolExecutor(max_workers=n) as ex:
-        list(ex.map(strip, [(f, r) for f in range(6) for r in range(0, size, 128)]))
-        parts = list(ex.map(encode, range(6)))        # map 按面的顺序返回，拼起来和逐个算一样
+        parts = []
+        for group in ((0, 1), (2, 3), (4, 5)):        # 两面一批：六面 4096 的图同时在内存里要 400 MB（2026-12-20）
+            for f in group:
+                faces[f] = np.empty((size, size, 4), np.uint8)
+            list(ex.map(strip, [(f, r) for f in group for r in range(0, size, 128)]))
+            parts += ex.map(encode, group)            # map 按面的顺序返回，拼起来和逐个算一样
+            for f in group:
+                faces[f] = None
     return b''.join(parts)
 
 

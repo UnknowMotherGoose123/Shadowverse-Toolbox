@@ -4351,11 +4351,25 @@ function renderModsPane() {
     : '<div class="plan-empty">没有找到已下载的目标主战者</div>';
 }
 
+/* 手机版：压缩包直接当请求体发，后台边收边存（2026-12-20；以前先整个转成 base64 文本，大的 Mod 会把内存占满） */
+async function uploadThirdMod(f) {
+  let res;
+  try {
+    res = await fetch('/api/mods/upload', {
+      method: 'POST', body: f,
+      headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(f.name), 'X-SVWB': '1' },
+    });
+  } catch (e) { throw new Error('文件没有传完（与工具后台的连接中断），请重试'); }
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* 非 JSON */ }
+  if (!res.ok || !data) throw new Error((data && data.error) || `请求失败（${res.status}）`);
+  return data;
+}
 async function importThirdMod(body) {
   const b1 = $('#modImportDir'), b2 = $('#modImportFile');
   b1.disabled = true; b2.disabled = true;
   try {
-    const r = await api('/api/mods/import', body);
+    const r = body.file ? await uploadThirdMod(body.file) : await api('/api/mods/import', body);
     if (r.state) onState(r.state);
     if (!r.cancelled && r.imported) {
       if (!S.modPick) S.modPick = { a: '', b: '', slot: 'a' };
@@ -5699,13 +5713,7 @@ function bind() {
   $('#modFileUp').addEventListener('change', async (e) => {
     const f = e.target.files && e.target.files[0]; e.target.value = '';
     if (!f) return;
-    const data = await new Promise((ok, bad) => {
-      const r = new FileReader();
-      r.onload = () => ok(r.result);
-      r.onerror = () => bad(new Error('读取文件失败'));
-      r.readAsDataURL(f);
-    }).catch((err) => { fail(err); return null; });
-    if (data) importThirdMod({ name: f.name, data });
+    importThirdMod({ file: f });
   });
   $('#modSlotA').addEventListener('click', () => { S.modPick.slot = 'a'; renderModsPane(); });
   $('#modSlotB').addEventListener('click', () => { S.modPick.slot = 'b'; renderModsPane(); });

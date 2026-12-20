@@ -109,6 +109,125 @@ for _g in range(300):
     wrong += L.battle.remaining() != Counter(c for _u, c in lib) or not L.battle.exact()
 ck(not wrong, f'随机 300 局和真实牌库一致（错 {wrong} 局）')
 
+# ---------------------------------------------------------------- 2026-12-20 洗回牌库、爆牌、广场赛
+ev = lambda kind, cs, n=None: kind + ('' if n is None else f' {n}') + ''.join(f' BattleCardUniqueId({u})/CardId({c})' for u, c in cs) + '\n'   # noqa: E731
+big = [c for c in sorted(H.values())[:14] for _i in range(3)][:40]
+nine = [(u, big[u - 3]) for u in range(3, 12)]
+
+
+def opened(events=True, late=False):
+    """40 张的卡组，手上 9 张、牌库 31 张，第 5 回合。late：状态行写在明细前面。"""
+    L = new()
+    L.feed(url(big) + st(36, 0, 0, nine[:4]) + play() + st(36, 0, 1, nine[:4]))
+    two = [ev('Card', nine[4:], 5) if events else '', st(31, 5, 1, nine)]
+    L.feed(''.join(two[::-1] if late else two))
+    return L
+
+
+L = opened()
+L.feed(ev('Card', [(20, big[17])], 0) + st(30, 6, 1, nine))
+ck(L.battle.remaining()[big[17]] == 2 and L.battle.unseen == 0 and L.battle.exact(), '手牌满了爆掉的牌：从牌库里扣掉')
+L = opened(late=True)
+L.feed(st(30, 6, 1, nine))
+was = L.battle.unseen
+L.feed(ev('Card', [(20, big[17])], 0))
+ck(was == 1 and L.battle.remaining()[big[17]] == 2 and L.battle.unseen == 0 and L.battle.exact(), '状态先到、明细后到：先记没看到，明细来了改过来')
+for order in ('明细先到', '状态先到'):
+    L = opened()
+    got, rest = [(30, big[27]), (31, big[28]), (32, big[29])], nine[:6]
+    text = [ev('CardBack', nine[6:]) + ev('Card', got, 3), st(31, 6, 1, rest + got)]
+    L.feed(''.join(text if order == '明细先到' else text[::-1]))
+    want = Counter(big) - Counter(c for _u, c in rest + got)
+    ck(L.battle.remaining() == want and L.battle.exact(), f'洗回 3 张又抽 3 张、张数没变（{order}）')
+L = opened(False)
+L.feed(st(31, 6, 1, rest + got))
+ck(L.battle.remaining() == want and L.battle.exact(), '没有明细（老补丁、国际服）但编号有规律：也分得出来')
+L = opened()
+L.feed(ev('DeckList', [(90, 90021110)]) + st(32, 6, 1, nine))
+ck(L.battle.remaining()[90021110] == 1 and L.battle.exact(), '效果塞进牌库的牌：列出来')
+L.feed(ev('Card', [(90, 90021110)], 0) + st(31, 7, 1, nine))
+ck(90021110 not in L.battle.remaining() and L.battle.exact(), '塞进去的牌又抽到：扣掉')
+L = opened()
+L.feed(st(31, 6, 1, nine[:8], [nine[8]]) + play(nine[8][1]) + st(32, 6, 1, nine[:8]))
+ck(L.battle.remaining()[nine[8][1]] == Counter(big)[nine[8][1]] - sum(c == nine[8][1] for _u, c in nine[:8]) and L.battle.exact(), '场上的牌回牌库（没有明细）')
+
+# 随机对局：和真的牌库一张张对
+errs = {}
+for mode in ('明细先到', '状态先到', '没有明细、编号有规律', '没有明细、编号没规律'):
+    rnd, wrong, off, steps = random.Random(11), 0, 0, 0
+    for _g in range(120):
+        cards = [c for c in rnd.sample(sorted(H.values()), 14) for _i in range(3)][:40]
+        uid = list(range(3, 43))
+        if mode.endswith('没规律'):
+            rnd.shuffle(uid)
+        lib = list(zip(uid, cards))
+        rnd.shuffle(lib)
+        L, nid, played, field = new(), 83, [], []
+        hand = [lib.pop() for _ in range(4)]
+        L.feed(url(cards) + st(len(lib), 0, 0, hand) + play() + st(len(lib), 0, 1, hand))
+        for turn in range(1, 13):
+            for step in range(rnd.randint(1, 4)):
+                mx, kind = '', 'draw' if not step else rnd.choice(['play', 'play', 'gen', 'back', 'redraw', 'push', 'summon', 'bounce', 'draw'])
+                pl = ''
+                if kind in ('back', 'redraw') and hand:
+                    k = rnd.sample(hand, min(len(hand), rnd.randint(1, 3)))
+                    hand = [c for c in hand if c not in k]
+                    lib += k
+                    rnd.shuffle(lib)
+                    mx += ev('CardBack', k)
+                if kind in ('draw', 'redraw') and lib:
+                    k = [lib.pop() for _ in range(min(len(lib), 1 if kind == 'draw' else 3))]
+                    room = 9 - len(hand)
+                    mx += ev('Card', k, min(room, len(k)))
+                    hand += k[:room]
+                if kind == 'play' and hand:
+                    c = hand.pop(rnd.randrange(len(hand)))
+                    played.append(c[1])
+                    pl = play(*played)
+                    if len(field) < 5 and rnd.random() < .6:
+                        field.append(c)
+                    elif field:
+                        field.pop(0)
+                if kind == 'gen' and len(hand) < 9:
+                    hand.append((nid, rnd.choice(cards)))
+                    nid += 1
+                if kind == 'push':
+                    lib.insert(rnd.randrange(len(lib) + 1), (nid, 90021110))
+                    mx += ev('DeckList', [lib[[u for u, _c in lib].index(nid)]])
+                    nid += 1
+                if kind == 'summon' and lib and len(field) < 5:
+                    field.append(lib.pop())
+                    mx += ev('DeckSelect', field[-1:])
+                if kind == 'bounce' and field:
+                    lib.insert(rnd.randrange(len(lib) + 1), field.pop())
+                now = st(len(lib), turn, 1, hand, field)
+                L.feed({'明细先到': mx + now + pl, '状态先到': now + mx + pl}.get(mode, now + pl))
+                steps += 1
+                wrong += L.battle.remaining() != Counter(c for _u, c in lib)
+                off += not L.battle.exact()
+    errs[mode] = wrong / steps
+    print(f'    {mode}：{steps} 步，牌库列表有出入 {wrong} 步（{errs[mode]:.1%}），张数对不上 {off} 步')
+ck(errs['明细先到'] == 0 and errs['状态先到'] == 0, '有明细时随机 120 局 ×2 和真实牌库一张不差')
+
+# 广场赛：登记了两副，日志里最后写的不一定是这局用的
+d1, d2 = big, [c for c in sorted(H.values())[30:44] for _i in range(3)][:40]
+L = new()
+L.feed(url(d1, 3) + url(d2, 5) + st(36, 0, 0, nine[:4]) + play() + st(36, 0, 1, nine[:4]))
+ck(L.deck['cls'] == 3 and L.battle.deck == Counter(d1) and L.battle.exact(), '广场赛登记两副：起手的牌认出是哪副')
+L.feed(ev('Card', [(20, big[17])], 1) + st(35, 1, 1, nine[:4] + [(20, big[17])]))
+h2 = [(3, d2[0]), (4, d2[1]), (10, d2[7]), (12, d2[9])]
+L.feed(st(36, 0, 0, h2) + play())
+ck(L.deck['cls'] == 5 and L.battle.deck == Counter(d2) and L.battle.exact(), '下一局换了另一副、没有再写卡组：也认得出')
+L.feed(st(36, 0, 1, h2) + st(36, 0, 0, [(3, H['c150']), (4, H['c151']), (9, H['c152']), (10, H['c153'])]) + play())
+ck(L.deck is None and not L.battle.deck and L.battle.count == 36, '没见过的卡组：当没读到，不拿上一局的来算')
+L.feed(st(36, 0, 1, [(3, H['c150'])]) + st(36, 0, 0, nine[:4]) + play())
+ck(L.deck['cls'] == 3, '再下一局又是见过的：认回来')
+d3 = d1[:-1] + [H['c150']]
+L = new()
+L.feed(url(d1, 3) + url(d3, 6) + st(36, 0, 0, nine[:4]) + play() + st(36, 0, 1, nine[:4]))
+L.feed(ev('Card', [(42, d1[-1])], 1) + st(35, 1, 1, nine[:4] + [(42, d1[-1])]))
+ck(L.deck['cls'] == 3 and L.battle.exact(), '两副只差一张：抽到那张时改过来')
+
 d = tempfile.mkdtemp(prefix='svwb_trk_')
 try:
     p = os.path.join(d, 'Player.log')

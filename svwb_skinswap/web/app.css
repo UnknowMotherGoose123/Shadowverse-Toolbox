@@ -2128,3 +2128,26 @@ img { user-select: none; -webkit-user-drag: none; }
   .classbar .same-class { align-self: center; margin-left: auto; padding: 0 10px; height: 26px; line-height: 26px; font-size: 12px; white-space: nowrap; }
 }
 @media (max-width: 720px) { :root[data-theme="light"] .skin .nm { text-shadow: 0 0 3px rgba(255, 255, 255, .9), 0 0 6px rgba(255, 255, 255, .7); } }
+
+/* ---------- 2026-12-20 电脑版功能页：窗口不够高时整页滚动 ----------
+   原来 .pane .dialog 是 overflow: hidden，全靠里面的列表自己滚：窗口矮或内容多时，列表被压成一条缝、后面的按钮被裁掉够不到
+   （战场背景页选中场地后，导入图片和滑块全在外面）。现在：够高时列表照旧占满、自己滚；不够高时列表至少留 260px，整页一起滚。 */
+@media (min-width: 721px) {
+  .pane .dialog { overflow-x: hidden; overflow-y: auto; }
+  .pane .dialog > *, #classicBody > * { flex-shrink: 0; }
+  .pane .dialog > .card-list, .pane .dialog > .style-list, .pane .dialog > .home-grid:not(.stage-grid), #classicBody > .classic-grid { flex: 1 0 260px; }
+  #classicBody { flex: 1 0 auto; }
+  .pane .home-grid.stage-grid { max-height: none; overflow: visible; }      /* 场地只有十几个，直接全部摆开 */
+  .dialog-mods:not(.mods-none) .mod-split { flex: 1 0 320px; }
+}
+@media (min-width: 721px) and (max-width: 900px) {
+  .dialog-mods:not(.mods-none) .mod-split { flex: none; }                    /* 上下两栏时各自定高 */
+  .dialog-mods:not(.mods-none) .mod-lib, .dialog-mods:not(.mods-none) .mod-target-grid { flex: none; height: 260px; }
+}
+@media (min-width: 721px) {
+  .avatar-parts .home-pick { flex-wrap: wrap; }                              /* 窄窗口一行放不下就换行，不挤到右边外面去 */
+  :root:not([data-ui="cinema"]) .browser-head, :root:not([data-ui="cinema"]) .quickbar { flex-wrap: wrap; }
+  :root:not([data-ui="cinema"]) .main > .browser { overflow-x: hidden; overflow-y: auto; }     /* 经典界面换皮页同理：矮窗口整页滚，皮肤列表至少 260px */
+  :root:not([data-ui="cinema"]) .main > .browser > * { flex-shrink: 0; }
+  :root:not([data-ui="cinema"]) .main > .browser > .grid-wrap { flex: 1 0 260px; }
+}

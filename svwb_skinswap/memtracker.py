@@ -23,7 +23,7 @@ import threading
 import time
 from collections import Counter
 
-from .cardtracker import PORTAL, Battle
+from .cardtracker import PORTAL, Battle, deck_start
 
 PROCESS = 'shadowversewb.exe'
 VIEW, DECK, DECKS = 'BattleViewServerData', 'DeckInfo', 'DeckInfoList'
@@ -414,11 +414,7 @@ class Reader:
 # -------------------------------------------------------------------- 这局用的是哪副牌
 def fits(order, uids):
     """几张牌的编号（uids：{编号: 底牌}）对不对得上这副卡组的排列。"""
-    for s in (3, 43):
-        got = [order[u - s] == c for u, c in uids.items() if s <= u < s + len(order)]
-        if len(got) >= 3 and all(got):
-            return True
-    return False
+    return deck_start(order, uids) is not None
 
 
 def pick_deck(decks, hands, seen, uids=None):
@@ -806,11 +802,11 @@ class Live:
             self.deck = {'key': key, 'code': code, 'url': PORTAL + code, 'mode': d['mode'], 'cls': d['cls'], 'name': d['name'],
                          'cards': d['cards'], 'unknown': hashes.count(None)}
             self.choices = []
-        self.battle = Battle(d['cards'] if d else None)
+        self.battle = Battle(d['cards'], d.get('order')) if d else Battle(None)
         for s in self.history:
             self._feed(s)
 
     def _feed(self, s):
-        self.battle.state(s['count'], s['turn'], s['first'], s['ended'], s['hand'], s['field'])
+        self.battle.state(s['count'], s['turn'], s['first'], s['ended'], s['hand'], s['field'], s['plays'])
         if s['plays'] != self.battle.plays:
             self.battle.play(list(s['plays']))

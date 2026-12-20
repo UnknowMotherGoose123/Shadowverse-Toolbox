@@ -5,6 +5,7 @@
 口型数据名、CAB 名等），然后**原地**写进 A 自己的缓存文件（大小保持完全一致），meta 一字不改。
 被改的原文件先备份，还原时原样拷回。字幕在 Master/mastermemory.bytes 中同理处理。
 """
+from . import memuse        # 要在 numpy / UnityPy 之前（见 memuse.py）
 import base64
 import functools
 import glob
@@ -843,6 +844,10 @@ FIT_CACHE_VER = 'fit-2026.12.04-1'      # 处理算法有变化时改这里，�
 CLASSIC_WORKERS_MAX = 12                # 一代主战者同时生成几项（电脑版；手机版内存小，一项一项做）。12-11 改子进程后 6→12（用户：允许占满）
 CLASSIC_PROCS = os.name == 'nt'         # 一代生成的重活交给子进程（电脑版；手机版本来就一项一项做）
 CLASSIC_WORKER_GB = 2.0                 # 每项生成大约占的内存（超分大图、扩色、编码），可用内存不够就少开几个
+CLASSIC_HEAVY_MAX = 5                   # 其中最费内存的（战斗模型、对战立绘）最多同时做几个（2026-12-20：内存优先）
+ENCODE_WORKERS_MAX = 4                  # 每个大模型最多开几个编码子进程
+CLASSIC_HEAVY_GB = 1.7                  # 一个大模型连同编码子进程大约占的内存
+CLASSIC_UMA_GB = 2.6                    # 赛马娘（上千帧拼成 8192×12000 的大图）
 
 # ------------------------------------------------------------ 增量替换（2026-12-14）
 # 「一键替换」默认只重做设置有变化的那几项（功能组，键和「只替换选中的」一样：skin:A / home:A / sleeve:A /
@@ -899,6 +904,9 @@ def _each(fn, items, least=4):
         err.done = [x and x[0] for x in out]
         raise err
     return [x[0] for x in out]
+
+
+SRC_KEEP = 256 << 20            # 换皮来源文件最多在内存里留这么多，其余的用到时再读（见 _compute）
 
 
 class NeedFull(Exception):
@@ -1086,25 +1094,8 @@ def reason_kind(text):
 
 
 def _free_mem_gb():
-    """Windows 可用物理内存（GB），读不到返回 None。"""
-    if os.name != 'nt':
-        return None
-    try:
-        import ctypes
-
-        class _MS(ctypes.Structure):
-            _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong),
-                        ('ullTotalPhys', ctypes.c_ulonglong), ('ullAvailPhys', ctypes.c_ulonglong),
-                        ('ullTotalPageFile', ctypes.c_ulonglong), ('ullAvailPageFile', ctypes.c_ulonglong),
-                        ('ullTotalVirtual', ctypes.c_ulonglong), ('ullAvailVirtual', ctypes.c_ulonglong),
-                        ('ullAvailExtendedVirtual', ctypes.c_ulonglong)]
-        m = _MS()
-        m.dwLength = ctypes.sizeof(_MS)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
-            return m.ullAvailPhys / 1024 ** 3
-    except Exception:
-        pass
-    return None
+    """Windows 可用内存（GB），读不到返回 None。"""
+    return memuse.free_gb()
 
 
 CLASSIC_BG_WORKERS = 4          # 后台提前生成一代主战者时最多同时几项（用户在用电脑，别占满）
@@ -1125,10 +1116,24 @@ def _classic_workers(n):
     return w
 
 
+def _classic_gb(job):
+    """一代主战者的一项生成大约要多少内存（GB），排队（memuse.gate）用。job 见 _classic_files 的 jobs。"""
+    if job[5] not in ('class', 'vs'):
+        return 0.3
+    return CLASSIC_UMA_GB if str(job[0]) in classic.UMA_IDS else CLASSIC_HEAVY_GB
+
+
+def _heavy_workers(workers):
+    """最费内存的（战斗模型、对战立绘）同时做几个：最多用掉空闲内存的三分之一，别把用户电脑占满。"""
+    w = min(workers, CLASSIC_HEAVY_MAX)
+    free = _free_mem_gb()
+    return max(1, min(w, int(free / 3 / CLASSIC_HEAVY_GB))) if free else w
+
+
 def _encode_workers(outer):
     """每个生成子进程里还能开几个编码大贴图的子进程：核数和可用内存都按同时在跑的份数平分（每个约 0.15 GB）。
     以前只看核数：12 个子进程各开 2～8 个，内存小的电脑一下被占满，子进程起不来、替换停在 95%（2026-12-18）。"""
-    n = max(1, min(8, ((os.cpu_count() or 2) - 2) // max(1, outer)))
+    n = max(1, min(ENCODE_WORKERS_MAX, ((os.cpu_count() or 2) - 2) // max(1, outer)))
     free = _free_mem_gb()
     if free:
         n = min(n, max(1, int((free - outer * CLASSIC_WORKER_GB * 0.75) / 0.15 / max(1, outer))))
@@ -1285,6 +1290,7 @@ def _classic_bg_child():
 
 def _classic_warm(paths, enc_dir):
     """预热子进程：导入模块、打开一代数据包、设好编码缓存目录（_classic_job 第一次用时就不用再等）。"""
+    memuse.cap_process()
     _texfit.POOL_OK = False
     if enc_dir:
         _texfit.set_encode_cache(enc_dir)
@@ -1295,6 +1301,24 @@ def _classic_warm(paths, enc_dir):
 
 
 def _classic_job(t):
+    """_classic_job_run，做完马上把内存还回去（2026-12-20）：一个大模型做完后还占着 1～2 GB 没回收的旧数据，
+    以前每个子进程都带着它们一直留到替换结束。"""
+    heavy = t['kind'] in ('class', 'vs')
+    if t.get('child'):
+        memuse.cap_process()
+    if t.get('child') and not heavy:
+        t['bc7'] = 1                                 # 小图不另开编码进程
+    try:
+        return _classic_job_run(t)
+    finally:
+        if heavy:
+            classic._BLEED_MEMO.clear()
+            if t.get('child'):
+                _texfit.shutdown_pool()              # 编码进程每个约 80 MB，别空着等下一个大模型
+        memuse.done(memuse.STEP if heavy else 4 * len(t.get('data_a') or b''))
+
+
+def _classic_job_run(t):
     """一代主战者的一项生成，可以在子进程里跑（2026-12-11 提速：线程受 GIL 限制，5 位一代几乎是轮流算的）。
     t：只含可序列化数据的 dict（子进程里按 paths 重新打开数据包）。返回 dict：
     class/vs → {'out': 改写后的包}（定长在主进程做）；image → {'fitted', 'notes', 'img_fail'}；voice → {'fitted', 'notes'}。"""
@@ -2679,7 +2703,9 @@ class SkinSwapper:
             if os.path.exists(out):
                 return out
             try:
-                env = UnityPy.load(self._read_orig(row))
+                raw = self._read_orig(row)
+                memuse.done(2 * len(raw or b''))          # 翻页时一张接一张，上一张用完的及时还回去
+                env = UnityPy.load(raw)
                 texs = [o for o in env.objects if o.type.name == 'Texture2D']
                 if kind == 'sleeve':
                     texs.sort(key=lambda o: o.read().m_Name != f'sleeve_{sid}')
@@ -2826,8 +2852,7 @@ class SkinSwapper:
         if not p:
             return None
         try:
-            with open(p, 'rb') as f:
-                text = f.read()
+            text = memuse.read_tail(p)
         except OSError:
             return None
         err = text.rfind(b'SetNtDownloadErrorInfo')
@@ -3733,6 +3758,7 @@ class SkinSwapper:
                 pass
             self._save_state()
         try:
+            memuse.wipe(self._spool_dir())
             res = self._apply_inner(swaps if only is None else eff, sel, progress, only, keep, prev)
         finally:
             pool = getattr(self, '_classic_pool', None)
@@ -3796,9 +3822,14 @@ class SkinSwapper:
 
         # 借来的模型包（一代骨骼写在它上面）：{A: (底子 ID, 明文 或 None)}
         donor_models = self._classic_donor_models(plan, results, donors)
-        files = {}
+        files = memuse.Files(self._spool_dir())       # 取内容要用 memuse.data()
         ks = [k for k in sorted(results) if results[k][0] is not None]
-        sealed = dict(zip(ks, _each(lambda k: xor_file(results[k][0], rows[plan[k][3]]['e']), ks)))
+        sealed, sp = {}, memuse.Spool(self._spool_dir())
+        while ks:                       # 一批一批加密，加密完就丢掉明文（以前两份都留到最后，内存多一倍）
+            part, ks = ks[:32], ks[32:]
+            sealed.update(zip(part, _each(lambda k: sp.hold(xor_file(memuse.data(results[k][0]), rows[plan[k][3]]['e'])), part)))
+            for k in part:
+                results[k] = (True,) + tuple(results[k][1:])
         for k in sorted(results):
             a, b, nb, na = plan[k]
             fitted, notes, add = results[k]
@@ -4072,6 +4103,7 @@ class SkinSwapper:
             def put(item):
                 """写一个文件。返回 (状态记录, 是不是本来就一样)；原版没了不能动的返回 None。"""
                 h, (name, enc) = item
+                enc = memuse.data(enc)
                 same = False
                 if h in self._stuck:
                     return None               # 原版没了，不能再往上写（会把改过的当原版备份）
@@ -4210,8 +4242,19 @@ class SkinSwapper:
         self.last_stats = stats
         return stats['changed'], report
 
-    def _compute(self, swaps, rows, stats, progress=None, cancel=None):
-        """生成每一项要写入的内容（不碰游戏文件，结果进缓存）。返回 (plan, {k: (明文, 日志, 统计)}, total)。"""
+    def _spool_dir(self):
+        return os.path.join(self.state_dir, 'spool')
+
+    def _compute(self, swaps, rows, stats, progress=None, cancel=None, keep=True):
+        """生成每一项要写入的内容（不碰游戏文件，结果进缓存）。返回 (plan, {k: (明文, 日志, 统计)}, total)。
+        明文可能暂存在硬盘上，用 memuse.data() 取。keep=False（后台预先计算）：只放进缓存，不留结果；给一组目标时只留它们的。"""
+        spool = memuse.Spool(self._spool_dir())
+
+        def hold(k, res):
+            if res[0] is None or keep is True or (keep and plan[k][0] in keep):
+                return (spool.hold(res[0]),) + tuple(res[1:])
+            return (None,) + tuple(res[1:])
+
         plan, plan_groups = [], []
         self._sleeve_fx = {}   # (目标卡背, c1_一代卡背) -> {一代贴图名: (二代贴图名, 是否借来当载体)}（_fit_item 用）
         merges = {}            # (A, 来源模型) -> [并进模型的来源依赖包]
@@ -4238,9 +4281,8 @@ class SkinSwapper:
                         continue
                     if base and src_sid == base and nb in base_set:
                         # 底子皮肤自己的资源：下面按普通换皮排计划，读数据时用 Mod 里的这份
-                        raw = thirdmod.read_mod_asset(self.mods_dir, b, rec)
-                        if raw is not None:
-                            mem_srcs[(a, nb)] = raw
+                        if thirdmod.has_mod_asset(self.mods_dir, b, rec):
+                            mem_srcs[(a, nb)] = functools.partial(thirdmod.read_mod_asset, self.mods_dir, b, rec)
                             src_ids[(a, nb)] = base
                         continue
                     na = rep(nb, src_sid, a)
@@ -4253,12 +4295,11 @@ class SkinSwapper:
                     if na not in rows:
                         stats['no_target'] = stats.get('no_target', 0) + 1
                         continue
-                    raw = thirdmod.read_mod_asset(self.mods_dir, b, rec)
-                    if raw is None:
+                    if not thirdmod.has_mod_asset(self.mods_dir, b, rec):
                         stats['skipped'] = stats.get('skipped', 0) + 1
                         self._inc_note_skip(grp)
                         continue
-                    mem_srcs[(a, nb)] = raw
+                    mem_srcs[(a, nb)] = functools.partial(thirdmod.read_mod_asset, self.mods_dir, b, rec)
                     src_ids[(a, nb)] = src_sid
                     bound_m, mb_m = model_bound(rows, deps, src_sid)
                     if nb in bound_m:
@@ -4379,8 +4420,15 @@ class SkinSwapper:
         self._plan_groups = plan_groups
         total = len(plan) + 1
 
-        # 先全部读出来（来源和目标都按原始内容）
-        cab_maps, srcs = {}, {}
+        # 先全部过一遍（来源和目标都按原始内容）：改名表要先收齐。
+        # 2026-12-20：以前把所有来源都留在内存里，换的皮肤越多占得越多；现在只留前 SRC_KEEP 这么多，其余的用到时再读
+        cab_maps, srcs, kept_src = {}, {}, 0
+
+        def source(a, nb):
+            d = mem_srcs.get((a, nb))            # 第三方 Mod 的是读取函数，一代卡背等是现成的内容
+            if d is None:
+                return self._read_orig(rows[nb]) if nb in rows else None
+            return d() if callable(d) else d
 
         def add_cabs(a, data):
             if data and data[:7] == b'UnityFS':
@@ -4391,19 +4439,18 @@ class SkinSwapper:
             _check(cancel)
             if progress:
                 progress(0, total, f'读取 {os.path.basename(nb)}')
-            data = mem_srcs.get((a, nb))
-            if data is None:
-                data = self._read_orig(rows[nb])
-            srcs[(a, nb)] = data
+            data = source(a, nb)
             add_cabs(a, data)
+            if data is None or kept_src + len(data) <= SRC_KEEP:
+                srcs[(a, nb)] = data
+                kept_src += len(data or b'')
+            memuse.done(len(data or b''))
         # 要并进模型的来源依赖包（改名规则和其它来源包一致，模型里对它们的引用才对得上）
         embeds = {}
         for (a, mb), names in merges.items():
             got = []
             for nb in names:
-                data = mem_srcs.get((a, nb))
-                if data is None and nb in rows:
-                    data = self._read_orig(rows[nb])
+                data = source(a, nb)
                 if not data or data[:7] != b'UnityFS':
                     stats['skipped'] = stats.get('skipped', 0) + 1
                     self._inc_note_skip(f'skin:{a}')
@@ -4413,9 +4460,7 @@ class SkinSwapper:
             embeds[(a, mb)] = got
         for (a, nb), names in shares.items():
             for dn in names:
-                data = mem_srcs.get((a, dn))
-                if data is None and dn in rows:
-                    data = self._read_orig(rows[dn])
+                data = source(a, dn)
                 if data and data[:7] == b'UnityFS':
                     embeds.setdefault((a, nb), []).append((dn, data, True))
                 else:
@@ -4423,11 +4468,26 @@ class SkinSwapper:
                     k0 = next((i for i, x in enumerate(plan) if x[0] == a and x[2] == nb), None)
                     self._inc_note_skip(plan_groups[k0] if k0 is not None and k0 < len(plan_groups) else f'skin:{a}')
 
+        def fit(*args):
+            args = list(args)
+            if callable(args[6]):
+                args[6] = args[6]()
+                if args[6] is None:
+                    return None, [f'跳过（来源读不到了）：{args[4]}'], {'skipped': 1}
+            n = len(args[6])
+            try:
+                with memuse.gate.room(0.6, functools.partial(_check, cancel)):      # 内存不够时等前面的做完
+                    return self._fit_item(*args)
+            finally:
+                args[6] = None
+                memuse.done(n * 3)          # 贴图解开后比文件大得多
+
         results, todo, futures = {}, [], {}
         video_pool = ThreadPoolExecutor(max_workers=2)    # 视频编码一开始就放到后台线程，和模型包处理全程并行
         try:
             for k, (a, b, nb, na) in enumerate(plan):
-                data = srcs.pop((a, nb))
+                late = (a, nb) not in srcs              # 没留在内存里的：算缓存键时读一次，真要生成时再读一次
+                data = source(a, nb) if late else srcs.pop((a, nb))
                 dst = rows[na]
                 if data is None:
                     results[k] = (None, [f'跳过（来源未下载）：{nb}'], {'skipped': 1})
@@ -4441,24 +4501,31 @@ class SkinSwapper:
                 key = self._fit_key(a, b_eff, nb, na, dst, data, cab_maps.get(a, {}), [e[1] for e in emb], kv)
                 hit = self._cache_get(key)
                 if hit is not None:
-                    results[k] = hit
+                    results[k] = hold(k, hit)
+                    hit = None
                     continue
-                args = (k, total, a, b_eff, nb, na, data, dst, cab_maps, emb, progress, cancel, kv)
+                args = (k, total, a, b_eff, nb, na, functools.partial(source, a, nb) if late else data, dst, cab_maps, emb, progress, cancel, kv)
                 if data[:4] == b'CRID':
-                    futures[k] = (key, video_pool.submit(self._fit_item, *args))
+                    futures[k] = (key, video_pool.submit(fit, *args))
                 else:
                     todo.append((k, key, args))
+            data = None
             item_workers = min(4, max(1, (os.cpu_count() or 2) // 2))
+            free = _free_mem_gb()
+            if free:
+                item_workers = max(1, min(item_workers, int(free)))       # 每项同时处理时大约要几百 MB
             if len(todo) > 1 and item_workers > 1:
                 done_cnt = 0
                 with ThreadPoolExecutor(max_workers=item_workers) as item_pool:
-                    pending = {item_pool.submit(self._fit_item, *args): (k, key) for k, key, args in todo}
-                    for fut in as_completed(pending):
+                    pending = {item_pool.submit(fit, *args): (k, key) for k, key, args in todo}
+                    todo = args = None
+                    for fut in as_completed(list(pending)):
                         _check(cancel)
-                        k, key = pending[fut]
+                        k, key = pending.pop(fut)
                         res = fut.result()
-                        results[k] = res
                         self._cache_put(key, res)
+                        results[k] = hold(k, res)
+                        del fut, res
                         done_cnt += 1
                         if progress:
                             progress(min(done_cnt, max(0, total - 1)), total, plan[k][3])
@@ -4467,16 +4534,20 @@ class SkinSwapper:
                     _check(cancel)
                     if progress:
                         progress(k, total, plan[k][3])
-                    results[k] = self._fit_item(*args)
-                    self._cache_put(key, results[k])
+                    res = fit(*args)
+                    self._cache_put(key, res)
+                    results[k] = hold(k, res)
             for k, (key, fut) in futures.items():
                 if progress:
                     progress(len(plan) - 1, total, '等待视频编码完成…')
-                results[k] = fut.result()
-                self._cache_put(key, results[k])
+                res = fut.result()
+                self._cache_put(key, res)
+                results[k] = hold(k, res)
         finally:
             video_pool.shutdown(wait=True)
             shutdown_pool()
+        srcs = embeds = todo = None
+        memuse.done(memuse.STEP)                     # 普通换皮算完：先还回去，再做后面的
         return plan, results, total
 
     # ------------------------------------------------------------ 后台预先计算
@@ -4531,7 +4602,7 @@ class SkinSwapper:
                 t0 = time.time()
                 rows = self._rows()
                 if job['swaps']:
-                    self._compute(job['swaps'], rows, {}, lambda k, n, t: job.update(progress=(k, n, t)), job['cancel'])
+                    self._compute(job['swaps'], rows, {}, lambda k, n, t: job.update(progress=(k, n, t)), job['cancel'], keep=False)
                     if on_done:
                         on_done(time.time() - t0, job['swaps'])
                 if job['classic']:
@@ -4578,7 +4649,7 @@ class SkinSwapper:
             self._classic_yield = self._classic_yields(swaps)
             donors = self._classic_donor_swaps(user_targets)
             stats = {'changed': 0, 'skipped': 0, 'failed': 0, 'too_big': 0, 'labels': 0, 'no_target': 0, 'native': 0}
-            plan, results, total = self._compute(swaps + donors, rows, stats, None, cancel)
+            plan, results, total = self._compute(swaps + donors, rows, stats, None, cancel, keep={d[0] for d in donors})
             n = self._classic_files(rows, user_targets, {}, stats, [], None, total,
                                     self._classic_donor_models(plan, results, donors),
                                     self._classic_frame_slots(rows, user_targets, swaps), {}, bg=cancel)
@@ -5078,15 +5149,22 @@ class SkinSwapper:
         """记牌器要不要打：开了开关，且是电脑国服（国际服没有热更新代码；手机读不到游戏日志）。"""
         return bool(self.card_tracker) and os.name == 'nt' and not self.is_intl()
 
-    def tracker_applied(self):
-        """游戏当前加载的那份代码里有没有记牌器补丁：True/False；读不到返回 None。"""
+    def _tracker_status(self, key):
         try:
             sts = hotfix.status(self.data_dir)
             act = hotfix._active_copy([st['path'] for st in sts])
             st = next((x for x in sts if x['path'] == act), None)
-            return None if st is None or st.get('evo') == 'unknown' else bool(st.get('tracker'))
+            return None if st is None or st.get('evo') == 'unknown' else bool(st.get(key))
         except Exception:
             return None
+
+    def tracker_applied(self):
+        """游戏当前加载的那份代码里有没有记牌器补丁：True/False；读不到返回 None。"""
+        return self._tracker_status('tracker')
+
+    def tracker_partial(self):
+        """装着的是不是 v2.6.5～2.6.7 的补丁：能用，但没有抽牌、回牌库的明细，也读不到广场赛的卡组（2026-12-20）。"""
+        return bool(self._tracker_status('tracker_part'))
 
     def tracker_outdated(self):
         """哪份游戏代码里还留着 v2.6.4 的旧记牌器补丁（写报错级别的日志：游戏卡顿，内容还会被当错误上报）。"""
@@ -5278,6 +5356,7 @@ class SkinSwapper:
                 bg100k = None
         done = []
         seq = []          # 按原顺序记下要做的事：('msg', 文本, 统计键) / ('item', 序号) / ('end', A, 一代 ID, 名字)
+        spool = memuse.Spool(self._spool_dir())
         jobs = []         # [(cid, nm, a, na, dst, kind, mk_override, base, head, key)]
         hits = {}
         asset_names = [n for n in rows if ASSET_ANY.search(n)]      # 先筛一遍皮肤资源，每位只在这里面找（同 is_skin_asset）
@@ -5406,7 +5485,7 @@ class SkinSwapper:
                 adj = self.classic_adjust_for(cid, kind) if kind in ('class', 'vs') else None
                 adj = json.loads(json.dumps(adj)) if adj else adj
                 key = hashlib.sha1('\0'.join([FIT_CACHE_VER, 'classic', classic.ALGO_VER, pk.ident, cid, a, na,
-                                              dst['h'], str(dst['l']), donor, sha1(base) if base else '']
+                                              dst['h'], str(dst['l']), donor, sha1(memuse.data(base)) if base else '']
                                              + (['grow-hq2'] if grow else [])
                                              # 位置调整（2026-12-08）：调过才进键，没调过的键和以前一样、旧缓存照用
                                              + ([f'adj:{json.dumps(adj, sort_keys=True)}'] if adj else [])
@@ -5429,7 +5508,8 @@ class SkinSwapper:
                 seq.append(('item', idx, None))
                 hit = self._cache_get(key)
                 if hit is not None:
-                    hits[idx] = hit
+                    hits[idx] = (spool.hold(hit[0]),) + tuple(hit[1:])
+                    hit = None
             seq.append(('end', a, cid, nm))
 
         pack = pk               # 下面几个函数在别的线程里跑：用开始时的数据包，期间换了包也不混用
@@ -5438,7 +5518,7 @@ class SkinSwapper:
         def task(job, child, pk):
             """这一项的生成参数（_classic_job 用）；child=True 时只放能传进子进程的数据。"""
             cid, nm, a, na, dst, kind, mk_override, base, head, key, recipe, adj = job
-            data_a = base if base else self._read_orig(dst)
+            data_a = memuse.data(base) if base else self._read_orig(dst)
             if data_a is None:
                 raise RuntimeError('读不到原文件')
             t = {'kind': kind, 'cid': cid, 'na': na, 'a': a, 'dst': dict(dst), 'data_a': data_a, 'head': head,
@@ -5552,26 +5632,35 @@ class SkinSwapper:
                 # 最重的先交（战斗模型 > 对战立绘 > 语音 > 图片）：按位提交时最后一位的战斗模型很晚才开始，
                 # 别的都做完了还要单独等它十几秒（2026-12-11 测时）
                 order = sorted(todo, key=lambda i: (self.CLASSIC_HEAVY.get(jobs[i][5], 3), i))
+                heavy = _heavy_workers(workers)
                 # 子进程里的 BC7 大图编码分到的核数（2026-12-13）：以前子进程里不开编码进程池，战斗模型/对战立绘的大贴图
                 # 单进程编码，并行时反而比逐项跑慢 3 倍。按「核数 - 2」平分给同时在跑的子进程，最多 8
                 if proc is not None:
-                    bc7_each[0] = _encode_workers(min(workers, len(child)))
+                    bc7_each[0] = _encode_workers(min(len(child), heavy))
                 def timed(i):
-                    running[i] = time.time()
-                    try:
-                        return (gen_child if proc is not None and i in child else gen)(jobs[i])
-                    finally:
-                        running.pop(i, None)
+                    with memuse.gate.room(_classic_gb(jobs[i])):        # 内存不够时等前面的做完
+                        running[i] = time.time()
+                        try:
+                            return (gen_child if proc is not None and i in child else gen)(jobs[i])
+                        finally:
+                            running.pop(i, None)
 
-                with ThreadPoolExecutor(max_workers=workers) as ex:
-                    futs = {ex.submit(timed, i): i for i in order}
+                # 最费内存的和其它的分两队：大模型同时做的个数单独限制，小图照样占满剩下的子进程
+                big = {i for i in order if jobs[i][5] in ('class', 'vs')}
+                with ThreadPoolExecutor(max_workers=heavy) as ex_big, \
+                        ThreadPoolExecutor(max_workers=workers) as ex:
+                    futs = {(ex_big if i in big else ex).submit(timed, i): i for i in order}
                     left = set(futs)
                     while left:
                         ok, left = wait_futures(left, timeout=1, return_when=FIRST_COMPLETED)
                         for fut in ok:
                             i = futs[fut]
-                            hits[i] = fut.result()
-                            self._cache_put(jobs[i][9], hits[i])
+                            res = fut.result()
+                            self._cache_put(jobs[i][9], res)
+                            hits[i] = (spool.hold(res[0]),) + tuple(res[1:])
+                            futs.pop(fut)
+                            res = None
+                        fut = ok = None
                         if progress and left:
                             # 显示还在做的里面最久的那项，不再停在「最后做完的那项」上（看着像卡死，2026-12-18）
                             now = sorted(running.items(), key=lambda x: x[1])
@@ -5587,8 +5676,9 @@ class SkinSwapper:
             for i in todo:
                 if progress:
                     progress(total - 1, total, label[i])
-                hits[i] = gen(jobs[i])
-                self._cache_put(jobs[i][9], hits[i])
+                res = gen(jobs[i])
+                self._cache_put(jobs[i][9], res)
+                hits[i] = (spool.hold(res[0]),) + tuple(res[1:])
 
         # 第三遍：按原顺序汇总（日志顺序和以前一样）
         wrote = 0
@@ -5606,7 +5696,8 @@ class SkinSwapper:
                 wrote = 0
                 continue
             cid, nm, a, na, dst = jobs[op[1]][:5]
-            fitted, notes, add = hits[op[1]]
+            fitted, notes, add = hits.pop(op[1])
+            fitted = memuse.data(fitted)
             report.extend(f'一代 {nm}：{x}' for x in notes)
             for k2, v in add.items():
                 stats[k2] = stats.get(k2, 0) + v
@@ -5634,7 +5725,10 @@ class SkinSwapper:
         order = sorted(todo, key=lambda i: (self.CLASSIC_HEAVY.get(jobs[i][5], 3), i))
         ex = ThreadPoolExecutor(max_workers=w)
         try:
-            futs = {ex.submit(gen_child, jobs[i]): i for i in order}
+            def one(i):
+                with memuse.gate.room(_classic_gb(jobs[i]), functools.partial(_check, cancel)):
+                    return gen_child(jobs[i])
+            futs = {ex.submit(one, i): i for i in order}
             left = set(futs)
             while left:
                 ok, left = wait_futures(left, timeout=0.2, return_when=FIRST_COMPLETED)
@@ -7216,7 +7310,7 @@ class SkinSwapper:
             if name not in cache:
                 res = None
                 try:
-                    plain = (xor_file(files[by_name[name]][1], rows[name]['e']) if name in by_name
+                    plain = (xor_file(memuse.data(files[by_name[name]][1]), rows[name]['e']) if name in by_name
                              else self._read_orig(rows[name]))
                     mf = _main_file(UnityPy.load(plain).file)
                     res = (mf.name, [pid for pid, o in mf.objects.items() if o.type.name == 'Texture2D'])
@@ -7234,8 +7328,9 @@ class SkinSwapper:
             if not texs:
                 continue
             row = rows[na]
+            enc = memuse.data(enc)
             # 按材质内容 + 用到的卡图包（要写进去的按内容、没写的按哈希名）缓存结果（2026-12-11 提速）
-            tid = [(d, hashlib.sha1(files[by_name[d]][1]).hexdigest() if d in by_name else rows[d]['h'])
+            tid = [(d, hashlib.sha1(memuse.data(files[by_name[d]][1])).hexdigest() if d in by_name else rows[d]['h'])
                    for d in sorted(deps.get(na, ())) if 'Card/Textures/' in d and d in rows]
             tkey = hashlib.sha1('|'.join([FIT_CACHE_VER, 'xstyle-tex-1', na, hashlib.sha1(enc).hexdigest(),
                                             json.dumps(tid)]).encode()).hexdigest()
@@ -7296,7 +7391,7 @@ class SkinSwapper:
                 if out is not None:
                     files[h] = (na, xor_file(out, row['e']))
                     fixed += 1
-                    self._cache_put(tkey, (files[h][1], [], {}))
+                    self._cache_put(tkey, (memuse.data(files[h][1]), [], {}))
             except Exception as ex:
                 print(f'[国际服风格] 校正 {na} 的卡面引用失败：{ex!r}', flush=True)
         return fixed
@@ -7536,12 +7631,15 @@ class SkinSwapper:
                 if not data_a:
                     return t, (None, [f'自定义卡面 {cname}：读不到原包 {short(na)}'], {'skipped': 1})
                 with img_lock:
-                    im = img_cache.get(ipath)
+                    im = img_cache.pop(ipath, None)
                     if im is None:
                         with Image.open(ipath) as raw_im:
                             im = raw_im.convert('RGBA')
-                        img_cache[ipath] = im
-                fitted = self._fit_custom_card_bundle(data_a, im, fit, dst['l'], centering, na, notes)
+                    img_cache[ipath] = im
+                    while len(img_cache) > 4:            # 同一张图的几个尺寸是挨着做的，只留最近几张（每张 16 MB）
+                        img_cache.pop(next(iter(img_cache)))
+                with memuse.gate.room(0.4):
+                    fitted = self._fit_custom_card_bundle(data_a, im, fit, dst['l'], centering, na, notes)
                 res = (fitted, notes, {} if fitted is not None else {'too_big': 1})
                 if fitted is None:
                     notes.append(f'自定义卡面 {cname}：{short(na)} 放不进原文件，跳过')
@@ -7639,8 +7737,10 @@ class SkinSwapper:
                             src = stagemod.crop(img, self.STAGE_ASPECT, recipe)
                             fitted = None
                             for size in ((None,) if self.allow_grow else (2048, 1024)):
-                                out = stagemod.rebuild_scene(data_a, src, cam[0], cam[1], shader_ref, size,
-                                                             face_cache=face_cache)
+                                with memuse.gate.room(2.0):
+                                    out = stagemod.rebuild_scene(data_a, src, cam[0], cam[1], shader_ref, size,
+                                                                 face_cache=face_cache)
+                                memuse.done(memuse.STEP)         # 一个场景解开有几百 MB，做完马上还回去
                                 fitted = fit_size('bundle', out, dst['l'], self.allow_grow)
                                 if fitted is not None:
                                     break
@@ -7674,6 +7774,8 @@ class SkinSwapper:
                     files[dst['h']] = (n, xor_file(fitted, dst['e']))
                     groups[dst['h']] = f'stage:{sid_s}'
                     done += 1
+                data_a = src = out = t = fitted = res = None      # 这一项的大图都放掉再做下一项
+                memuse.done(memuse.STEP)
             if done:
                 report.append(f'战场背景：{sid} 号场地换成了自定义图片（{done} 个文件）')
 
@@ -7983,6 +8085,8 @@ class SkinSwapper:
             have_trk = self.tracker_applied()
             if self.tracker_outdated():
                 yield '工具修复了记牌器让游戏卡顿的问题，需要重新替换一次'
+            elif have_trk and self.tracker_wanted() and self.tracker_partial():
+                yield '记牌器改进了：洗回牌库、爆掉的牌算得准，广场赛也能读到卡组，需要重新替换一次'
             elif have_trk is not None and have_trk != self.tracker_wanted():
                 yield ('记牌器要装进游戏（或游戏更新把它盖掉了），需要重新替换一次' if self.tracker_wanted()
                        else '卸下了记牌器，需要重新替换一次把它从游戏代码里去掉')

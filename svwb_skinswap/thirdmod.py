@@ -5,15 +5,18 @@
 2. 标准资源路径或还原后的目录文件（如 `Prefabs/LeaderSkin/class_101111`、`UI/ClassChar/...`、`sound/Windows/d/.../dx_btl_101111.pck`）；
 3. 任意改名/扁平放置的 UnityFS AssetBundle（通过 `AssetBundle.m_Container` 虚拟路径与包内对象反查原资源名和来源皮肤 ID）及 Wwise `.pck` 语音/音效包。
 """
+import functools
 import hashlib
 import io
 import json
 import os
 import re
 import shutil
+import tempfile
 import time
 import zipfile
 
+from . import memuse        # 要在 UnityPy（numpy）之前
 import UnityPy
 
 from . import modformat
@@ -43,6 +46,35 @@ LABEL_RE = re.compile(r'^(ET_[A-Za-z0-9]+_|ET_[A-Za-z0-9]+_[A-Za-z0-9]+_|LSPT_[N
                       r'HomeIllustMessageText_dx_home_|HomeIllustrationName_)(\d+)(_ENG|_\d+)?$')
 MASTER_LOGIC = 'Master/mastermemory.bytes'
 LABEL_TEXT_EXTS = ('.txt', '.json', '.csv', '.tsv')
+
+# 2026-12-20 用户反馈工具占 50 GB 内存：以前把选中的文件夹里每个文件（含所有子文件夹）都读进内存再识别，
+# 选到游戏目录（约 30 GB）这类大文件夹就把内存占满。现在先只看文件头，要用的才一个一个读、识别完立刻写盘。
+MAX_FILES = 200_000             # 文件比这还多，多半选错了地方（比如整个硬盘）
+MAX_TOTAL = 6 << 30             # 像游戏资源的文件加起来最多这么大
+STAGE_PREFIX = '_importing_'    # mods 目录里导入到一半的临时文件夹
+
+
+class _Entry:
+    """Mod 里的一个文件：要用时才读（read），平时只看文件头（head）。"""
+
+    def __init__(self, rel, size, opener):
+        self.rel, self.size, self._open = rel, size, opener
+        self._head = None
+
+    def head(self):
+        if self._head is None:
+            with self._open() as f:
+                self._head = f.read(16)
+        return self._head
+
+    def read(self):
+        with self._open() as f:
+            return f.read()
+
+
+def _inside(p, d):
+    p, d = (os.path.normcase(os.path.realpath(x)).rstrip('\\/') + os.sep for x in (p, d))
+    return p.startswith(d)
 
 
 class _AnyAsset:
@@ -150,13 +182,14 @@ def _scan_labels(entries, text_entries, by_hashes, rows, any_hash=False):
         for r in bh.values():
             if r.get('n') == MASTER_LOGIC and r not in mrows:
                 mrows.append(r)
-    for rel, raw in entries:
+    for ent in entries:
+        rel = ent.rel
         base = os.path.basename(rel)
         rs = []
         if HASH_NAME_RE.fullmatch(base.upper()):
             rs = [bh.get(base.upper()) for bh in by_hashes]
             rs = [r for r in rs if r and r.get('n') == MASTER_LOGIC]
-            if not rs and any_hash and _magic_kind(raw) is None:
+            if not rs and any_hash and _magic_kind(ent.head()) is None:
                 rs = mrows
             if not rs:
                 continue
@@ -164,6 +197,8 @@ def _scan_labels(entries, text_entries, by_hashes, rows, any_hash=False):
             rs = [mrow] if mrow else [{}]
         else:
             continue
+        raw = ent.read()
+        memuse.done(ent.size)
         got = None
         for r in rs:
             cands = ([xor_file(raw, r['e'])] if r.get('e') else []) + [raw]
@@ -485,13 +520,43 @@ def _collect_archive_dir(src_path: str):
     return td, td
 
 
-def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categorize_fn,
-                    name: str = None, extra_rows: list = None):
+def _sweep_stage(mods_dir):
+    """清掉以前导入到一半（工具被关掉）留下的临时文件夹：超过一天的才删，别删到正在导入的。"""
+    for e in os.listdir(mods_dir):
+        p = os.path.join(mods_dir, e)
+        try:
+            if e.startswith(STAGE_PREFIX) and time.time() - os.path.getmtime(p) > 86400:
+                shutil.rmtree(p, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def scan_and_import(*args, **kw):
+    """见 _scan_and_import；不管成不成功都关掉压缩包、删掉临时文件夹。"""
+    cleanup = []
+    try:
+        return _scan_and_import(cleanup, *args, **kw)
+    finally:
+        for fn in reversed(cleanup):
+            try:
+                fn()
+            except Exception:
+                pass
+
+
+def _scan_and_import(cleanup, src_path: str, mods_dir: str, rows: dict, asset_any, categorize_fn,
+                     name: str = None, extra_rows: list = None, game_dirs=()):
     """自动扫描第三方 Mod 文件夹或压缩包（.zip / 本机有7z时支持 .7z/.rar），识别其全部资产并导入到 mods_dir。
-    返回保存后的 manifest 字典。无可用 Mod 资源时抛出 ValueError。"""
+    返回保存后的 manifest 字典。无可用 Mod 资源时抛出 ValueError。
+    game_dirs：游戏的资源目录（…_Data/Persistent）。选中的文件夹包含它、或就在它的 dat 里时说明选错了；
+    Mod 解压在游戏安装目录里别的地方的照常导入。"""
     src_path = os.path.abspath(src_path)
     if not os.path.exists(src_path):
         raise ValueError(f'路径不存在：{src_path}')
+    if os.path.isdir(src_path):
+        for d in game_dirs or ():
+            if d and os.path.isdir(d) and (_inside(d, src_path) or _inside(src_path, os.path.join(d, 'dat'))):
+                raise ValueError('选中的是游戏自己的文件夹（或者包含了整个游戏），不是 Mod。请选 Mod 解压出来的那个文件夹')
 
     rows_low = {k.lower(): k for k in rows}
     asset_any = _AnyAsset(asset_any)                 # 卡背 Mod（Sleeve/Materials/sleeve_<ID>_M）也认
@@ -510,56 +575,55 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
         ext_dir, ext_tmp = _collect_archive_dir(src_path)
         if ext_dir:
             scan_root = ext_dir
+            cleanup.append(lambda: shutil.rmtree(ext_tmp, ignore_errors=True))
             default_name = default_name or os.path.splitext(os.path.basename(src_path))[0] or '第三方Mod'
 
-    try:
-        if os.path.isdir(scan_root):
-            default_name = default_name or os.path.basename(src_path.rstrip('\\/')) or '第三方Mod'
-            for dp, _, fns in os.walk(scan_root):
-                for fn in fns:
-                    fp = os.path.join(dp, fn)
-                    rel = os.path.relpath(fp, scan_root).replace('\\', '/')
-                    if rel.lower().startswith('__macosx/'):
-                        continue
-                    if os.path.getsize(fp) == 0:
-                        continue
-                    low = fn.lower()
-                    if low == modformat.PREVIEW and os.path.getsize(fp) <= 8 << 20:
-                        with open(fp, 'rb') as f:
-                            previews.append((rel, f.read()))
-                    if os.path.splitext(low)[1] in LABEL_TEXT_EXTS:
-                        if os.path.getsize(fp) <= 4 << 20:
-                            with open(fp, 'rb') as f:
-                                text_entries.append((rel, f.read()))
-                        continue
-                    if '.' in fn and os.path.splitext(low)[1] in SKIP_EXTS and not HASH_NAME_RE.fullmatch(fn.upper()):
-                        continue
+    if os.path.isdir(scan_root):
+        default_name = default_name or os.path.basename(src_path.rstrip('\\/')) or '第三方Mod'
+        for dp, _, fns in os.walk(scan_root):
+            for fn in fns:
+                fp = os.path.join(dp, fn)
+                rel = os.path.relpath(fp, scan_root).replace('\\', '/')
+                if rel.lower().startswith('__macosx/'):
+                    continue
+                if os.path.getsize(fp) == 0:
+                    continue
+                low = fn.lower()
+                if low == modformat.PREVIEW and os.path.getsize(fp) <= 8 << 20:
                     with open(fp, 'rb') as f:
-                        entries.append((rel, f.read()))
-        elif zipfile.is_zipfile(scan_root):
-            default_name = default_name or os.path.splitext(os.path.basename(src_path))[0] or '第三方Mod'
-            with zipfile.ZipFile(scan_root, 'r') as zf:
-                for zi in zf.infolist():
-                    if zi.is_dir() or zi.file_size <= 0:
-                        continue
-                    rel = zi.filename.replace('\\', '/').lstrip('/')
-                    if rel.lower().startswith('__macosx/'):
-                        continue
-                    bn = os.path.basename(rel)
-                    if bn.lower() == modformat.PREVIEW and zi.file_size <= 8 << 20:
-                        previews.append((rel, zf.read(zi.filename)))
-                    if os.path.splitext(bn.lower())[1] in LABEL_TEXT_EXTS:
-                        if zi.file_size <= 4 << 20:
-                            text_entries.append((rel, zf.read(zi.filename)))
-                        continue
-                    if '.' in bn and os.path.splitext(bn.lower())[1] in SKIP_EXTS and not HASH_NAME_RE.fullmatch(bn.upper()):
-                        continue
-                    entries.append((rel, zf.read(zi.filename)))
-        else:
-            raise ValueError('请选择第三方 Mod 的文件夹或 .zip / .7z / .rar 压缩包')
-    finally:
-        if ext_tmp:
-            shutil.rmtree(ext_tmp, ignore_errors=True)
+                        previews.append((rel, f.read()))
+                if os.path.splitext(low)[1] in LABEL_TEXT_EXTS:
+                    if os.path.getsize(fp) <= 4 << 20:
+                        with open(fp, 'rb') as f:
+                            text_entries.append((rel, f.read()))
+                    continue
+                if '.' in fn and os.path.splitext(low)[1] in SKIP_EXTS and not HASH_NAME_RE.fullmatch(fn.upper()):
+                    continue
+                entries.append(_Entry(rel, os.path.getsize(fp), functools.partial(open, fp, 'rb')))
+                if len(entries) > MAX_FILES:
+                    raise ValueError(f'选中的文件夹里文件太多（超过 {MAX_FILES} 个），不像是 Mod。请选 Mod 解压出来的那个文件夹')
+    elif zipfile.is_zipfile(scan_root):
+        default_name = default_name or os.path.splitext(os.path.basename(src_path))[0] or '第三方Mod'
+        zf = zipfile.ZipFile(scan_root, 'r')
+        cleanup.append(zf.close)
+        for zi in zf.infolist():
+            if zi.is_dir() or zi.file_size <= 0:
+                continue
+            rel = zi.filename.replace('\\', '/').lstrip('/')
+            if rel.lower().startswith('__macosx/'):
+                continue
+            bn = os.path.basename(rel)
+            if bn.lower() == modformat.PREVIEW and zi.file_size <= 8 << 20:
+                previews.append((rel, zf.read(zi.filename)))
+            if os.path.splitext(bn.lower())[1] in LABEL_TEXT_EXTS:
+                if zi.file_size <= 4 << 20:
+                    text_entries.append((rel, zf.read(zi.filename)))
+                continue
+            if '.' in bn and os.path.splitext(bn.lower())[1] in SKIP_EXTS and not HASH_NAME_RE.fullmatch(bn.upper()):
+                continue
+            entries.append(_Entry(rel, zi.file_size, functools.partial(zf.open, zi.filename)))
+    else:
+        raise ValueError('请选择第三方 Mod 的文件夹或 .zip / .7z / .rar 压缩包')
 
     if not entries:
         raise ValueError('没有在里面找到任何有效的模型、图片或音频文件')
@@ -578,15 +642,38 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
     if made and made.get('name') and not name:
         default_name = made['name']
 
+    # 只看文件头就能排除的先排除：既不是游戏里有的哈希名，开头也不是游戏资源的格式（和 _identify_asset 的判断一致）
+    def maybe(ent):
+        up = os.path.basename(ent.rel).upper()
+        return (HASH_NAME_RE.fullmatch(up) and any(up in bh for bh in by_hashes)) or _magic_kind(ent.head()) is not None
+
+    use, total = set(), 0
+    for ent in entries:
+        if maybe(ent):
+            use.add(ent.rel)
+            total += ent.size
+            if total > MAX_TOTAL:
+                raise ValueError(f'选中的内容太大（游戏资源超过 {MAX_TOTAL >> 30} GB），不像是一个 Mod。'
+                                 '请选 Mod 解压出来的那个文件夹；有很多 Mod 时请分开导入')
+
     matched, unmatched = [], []
     seen_orig = set()
     digest = hashlib.sha1()
     all_labels, master_rels = _scan_labels(entries, text_entries, by_hashes, rows)
+    os.makedirs(mods_dir, exist_ok=True)
+    _sweep_stage(mods_dir)
+    stage = tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=mods_dir)      # 识别一个写一个，最后再搬进 Mod 自己的文件夹
+    cleanup.append(lambda: shutil.rmtree(stage, ignore_errors=True))
 
-    for rel, raw in sorted(entries, key=lambda x: x[0]):
+    for ent in sorted(entries, key=lambda x: x.rel):
+        rel = ent.rel
         if rel in master_rels:
             continue
-        res = _identify_asset(rel, raw, rows, rows_low, by_hashes, asset_any, categorize_fn)
+        if rel not in use:
+            unmatched.append(rel)
+            continue
+        res = _identify_asset(rel, ent.read(), rows, rows_low, by_hashes, asset_any, categorize_fn)
+        memuse.done(ent.size)
         if not res:
             unmatched.append(rel)
             continue
@@ -600,6 +687,8 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
         seen_orig.add(orig_name)
         fhash = sha1_hex(plain)
         digest.update(orig_name.encode('utf-8') + b':' + fhash.encode('ascii') + b'\n')
+        with open(os.path.join(stage, str(len(matched))), 'wb') as f:
+            f.write(plain)
         matched.append({
             'rel': rel,
             'orig_name': orig_name,
@@ -608,11 +697,11 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
             'format': fmt,
             'size': len(plain),
             'sha1': fhash,
-            '_bytes': plain,
+            'tmp': os.path.join(stage, str(len(matched))),
         })
 
     left = set(unmatched)
-    lab2, used2 = _scan_labels([(r, w) for r, w in entries if r in left], [], by_hashes, rows, any_hash=True)
+    lab2, used2 = _scan_labels([x for x in entries if x.rel in left], [], by_hashes, rows, any_hash=True)
     if used2:
         all_labels = {**lab2, **all_labels}
         unmatched = [r for r in unmatched if r not in used2]
@@ -643,10 +732,7 @@ def scan_and_import(src_path: str, mods_dir: str, rows: dict, asset_any, categor
         out_name = item['sha1'][:16] + '_' + re.sub(r'[^A-Za-z0-9_.-]', '_', os.path.basename(item['orig_name']))
         out_fp = os.path.join(files_dir, out_name)
         if not os.path.isfile(out_fp):
-            tmp = out_fp + '.tmp'
-            with open(tmp, 'wb') as f:
-                f.write(item['_bytes'])
-            os.replace(tmp, out_fp)
+            os.replace(item['tmp'], out_fp)
         rec = {
             'file': out_name,
             'orig_name': item['orig_name'],
@@ -710,9 +796,7 @@ def _save_preview(previews, out_path):
     from PIL import Image
     rel, raw = sorted(previews, key=lambda x: x[0].count('/'))[0]
     try:
-        im = Image.open(io.BytesIO(raw))
-        im.load()
-        im = im.convert('RGBA')
+        im = memuse.open_image(raw, 'RGBA', 720)
         im.thumbnail((360, 360), Image.LANCZOS)
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         try:
@@ -782,6 +866,10 @@ def load_mod(mods_dir: str, mod_id: str):
             return json.load(fp)
     except Exception:
         return None
+
+
+def has_mod_asset(mods_dir: str, mod_id: str, rec: dict):
+    return os.path.isfile(os.path.join(mods_dir, norm_mod_id(mod_id), 'files', rec['file']))
 
 
 def read_mod_asset(mods_dir: str, mod_id: str, rec: dict):
