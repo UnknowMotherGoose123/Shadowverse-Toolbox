@@ -1197,6 +1197,16 @@ def selftest(args):
     except Exception as ex:
         lines.append(f'xxclaw/wb_fx 检查失败：{ex!r}')
     try:
+        # 2026-12-21 app.js 拆成几个脚本后：index.html 引用的脚本和样式少一个，界面就坏一半
+        wd = os.path.join(resource_dir(), 'web')
+        with open(os.path.join(wd, 'index.html'), encoding='utf-8') as fp:
+            page = fp.read()
+        refs = re.findall(r'<(?:script|link)\b[^>]*?\b(?:src|href)="([^"?#:]+\.(?:js|css))"', page)
+        miss = [r for r in refs if not os.path.isfile(os.path.join(wd, r))]
+        lines.append(f'web={len(refs)} 个脚本和样式' + (f'，缺少 {miss}' if miss else '，都在'))
+    except Exception as ex:
+        lines.append(f'web 检查失败：{ex!r}')
+    try:
         game = args.game or Backend(data_dir)._load_cfg().get('game_dir') or (detect_game_dirs() or [''])[0]
         lines.append(f'game={game}')
         sw = SkinSwapper(game, data_dir)

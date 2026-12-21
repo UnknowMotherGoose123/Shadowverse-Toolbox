@@ -1342,7 +1342,17 @@
   <div class="toasts" id="toasts" aria-live="polite"></div>
 </div>
 
+<!-- 2026-12-21 原来的 app.js 按原顺序拆成下面几个普通脚本（共用全局函数），顺序不能乱 -->
 <script src="app.js"></script>
+<script src="app-skin.js"></script>
+<script src="app-flow.js"></script>
+<script src="app-cards.js"></script>
+<script src="app-ui.js"></script>
+<script src="app-classic.js"></script>
+<script src="app-pages.js"></script>
+<script src="app-system.js"></script>
+<script src="app-events.js"></script>
+<script src="app-park.js"></script>
 <script src="cinema.js"></script>
 <script src="mobile.js"></script>
 </body>

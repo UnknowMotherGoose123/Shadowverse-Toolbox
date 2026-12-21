@@ -167,8 +167,15 @@ def main():
     with open(os.path.join(ROOT, 'android', 'app', 'build.gradle.kts'), encoding='utf-8') as fp:
         gradle = fp.read()
     check('手机 App 打包递归收 .py', 'include("**/*.py")' in gradle)
-    web = sorted(f for f in os.listdir(os.path.join(PKG, 'web')))
-    check('更新包带上了 web/ 下所有文件', all(f'web/{f}' in in_patch for f in web))
+    web = sorted(os.path.relpath(os.path.join(dp, f), PKG).replace(os.sep, '/')
+                 for dp, dn, fn in os.walk(os.path.join(PKG, 'web')) for f in fn)
+    check('更新包带上了 web/ 下所有文件', all(f in in_patch for f in web), ' '.join(f for f in web if f not in in_patch)[:200])
+    import re as _re
+    with open(os.path.join(PKG, 'web', 'index.html'), encoding='utf-8') as fp:
+        page = fp.read()
+    refs = _re.findall(r'<(?:script|link)\b[^>]*?\b(?:src|href)="([^"?#:]+\.(?:js|css))"', page)
+    miss = [r for r in refs if not os.path.isfile(os.path.join(PKG, 'web', r))]
+    check(f'index.html 引用的 {len(refs)} 个脚本和样式都在', refs and not miss, ' '.join(miss))
 
     # 3. 对外接口一个不少
     with open(SNAP, encoding='utf-8') as fp:
