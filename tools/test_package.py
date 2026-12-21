@@ -9,6 +9,8 @@
      （core.SkinSwapper 的方法、classic.ALGO_VER、server.main……）。tools/api_snapshot.json 是拆分前记下的名字，
      拆成子包后要在包的 __init__.py 里原样导出
   4. 从 server / core 启动时 memuse 在 numpy 之前导入（不然 OpenBLAS 线程数限制不生效）
+  5. 手机外壳（svapp.py，旧版 APK 里也是这样）会改写 server.game_running、server.detect_game_dirs、core.MIRROR、
+     core.game_running：拆出去的模块里按名字用到它们的地方，必须照样看到改写（server_hooks 转接）
 
 --snapshot：按当前代码重新生成 api_snapshot.json（只在确实要增删对外名字时用，并在提交说明里写清楚）。
 """
@@ -189,6 +191,50 @@ def main():
         order = (r.stdout.strip().splitlines() or [''])[-1]
         check(f'从 {entry.split(".")[-1]} 启动时 memuse 先于 numpy', order.startswith('svwb_skinswap.memuse'),
               order or (r.stderr.strip().splitlines() or ['?'])[-1][:160])
+
+    # 5. 外壳改写的名字：拆出去的模块里按全局名字用到的，要么在原模块里，要么是 server_hooks 的转接
+    import dis
+    import types as _types
+    hooked = {'server': ('game_running', 'detect_game_dirs'), 'core': ('MIRROR', 'game_running')}
+    wrong = []
+    for key, mod in list(sys.modules.items()):
+        fam = next((f for f in hooked if key == f'svwb_skinswap.{f}' or key.startswith(f'svwb_skinswap.{f}_')), None)
+        if not fam or key.endswith('_hooks') or not mod:
+            continue
+        codes = []
+        for obj in list(vars(mod).values()):
+            if isinstance(obj, _types.FunctionType) and obj.__module__ == key:
+                codes.append((obj.__qualname__, obj.__code__, obj.__globals__))
+            elif isinstance(obj, type) and obj.__module__ == key:
+                for v in vars(obj).values():
+                    f = getattr(v, '__func__', v)
+                    if isinstance(v, property):
+                        f = v.fget
+                    if isinstance(f, _types.FunctionType):
+                        codes.append((f.__qualname__, f.__code__, f.__globals__))
+        for qn, co, g in codes:
+            stack = [co]
+            while stack:
+                c = stack.pop()
+                stack += [k for k in c.co_consts if isinstance(k, _types.CodeType)]
+                for ins in dis.get_instructions(c):
+                    if ins.opname in ('LOAD_GLOBAL', 'LOAD_NAME') and ins.argval in hooked[fam]:
+                        if key == f'svwb_skinswap.{fam}':
+                            continue                     # 就在被改写的模块里：直接看得到
+                        got = g.get(ins.argval)
+                        if getattr(got, '__module__', '') != 'svwb_skinswap.server_hooks':
+                            wrong.append(f'{key}.{qn} 用 {ins.argval}')
+    check('外壳改写的名字在拆出的模块里照样生效（静态）', not wrong, '；'.join(sorted(set(wrong))[:6]))
+    from svwb_skinswap import server, server_hooks
+    keep = server.game_running, server.detect_game_dirs
+    try:
+        server.game_running, server.detect_game_dirs = (lambda *a, **k: '改写的'), (lambda *a, **k: ['改写的目录'])
+        mods = [m for k, m in sys.modules.items() if k.startswith('svwb_skinswap.server_') and m and k != 'svwb_skinswap.server_base']
+        got = {(getattr(m, 'game_running', server_hooks.game_running)(), tuple(getattr(m, 'detect_game_dirs', server_hooks.detect_game_dirs)()))
+               for m in mods}
+        check('外壳改写 server.game_running 后，混入模块调到的是改写的（动态）', got == {('改写的', ('改写的目录',))}, str(got))
+    finally:
+        server.game_running, server.detect_game_dirs = keep
 
     print('问题', bad, '个')
     return bad

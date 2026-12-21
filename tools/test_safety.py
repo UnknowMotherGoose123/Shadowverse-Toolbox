@@ -39,6 +39,15 @@ def write(p, b):
 
 
 # ==================================================================== 备份和还原
+def srv_set(**kv):
+    """2026-12-21 server.py 拆开后，类定义前的变量和函数在 server_base 里，server 上是导出的副本：两处一起改。"""
+    from svwb_skinswap import server, server_base
+    for k, v in kv.items():
+        for m in (server, server_base):
+            if k in vars(m):
+                setattr(m, k, v)
+
+
 def fake_sw(tmp, n=3, intl=False, online=True):
     """只有文件记录和备份的 SkinSwapper，游戏里放 n 个假资源。返回 (sw, [(h, 原版)])。"""
     from svwb_skinswap import core
@@ -262,8 +271,8 @@ def test_revert_plan(new_dir):
         b.sw = types.SimpleNamespace(state={'files': {}, 'applied': []}, revert_all=revert_all, last_unreverted=left, is_intl=lambda: False)
         return b
     kept = lambda b: len(b.cfg['swaps']) == 1 and b.cfg['names'] and b.cfg['custom_cards'] and os.path.exists(pic)      # noqa: E731
-    stamp, server._EXE_STAMP = (server._EXE_STAMP, server._exe_stamp), (1, 1)
-    server._exe_stamp = lambda: (2, 2)
+    stamp = (server._EXE_STAMP, server._exe_stamp)
+    srv_set(_EXE_STAMP=(1, 1), _exe_stamp=lambda: (2, 2))
     try:
         b = fresh(lambda: (1, 0))
         try:
@@ -273,7 +282,7 @@ def test_revert_plan(new_dir):
             e = str(ex)
         ok('exe 换成新版后点「全部还原」：报错，方案和图片都还在', e and kept(b), (e, b.cfg))
     finally:
-        server._EXE_STAMP, server._exe_stamp = stamp
+        srv_set(_EXE_STAMP=stamp[0], _exe_stamp=stamp[1])
 
     def boom():
         raise OSError('磁盘拔了')
@@ -362,17 +371,18 @@ def test_takeover(new_dir):
             return b'{}'
     try:
         server._ping, server.urllib.request.urlopen = (lambda p: up[0]), Resp
-        server._EXE_STAMP = (100, 5.0)
+        srv_set(_EXE_STAMP=(100, 5.0))
         mine = server.build_id()
         server._ping_info = lambda p: {'app': server.APP_ID, 'build': mine, 'code': '1'}
         ok('后台和自己是同一份：不打断它', server._replace_old_instance(1) is False and not asked)
         server._ping_info = lambda p: {'app': server.APP_ID, 'build': mine}
         ok('老版本后台报的标识和自己一样也不信，让它退出', server._replace_old_instance(1) is True and 'quit' in asked)
-        server._EXE_STAMP = (200, 6.0)
+        srv_set(_EXE_STAMP=(200, 6.0))
         ok('重新打包的 exe 标识不一样', server.build_id() != mine)
         ok('没有 WebView2 时返回空，调用方改用 Edge', _no_runtime(webwin, new_dir()))
     finally:
-        server._ping_info, server._ping, server.urllib.request.urlopen, server._EXE_STAMP = keep
+        server._ping_info, server._ping, server.urllib.request.urlopen, _stamp = keep
+        srv_set(_EXE_STAMP=_stamp)
 
 
 def _no_runtime(webwin, d):

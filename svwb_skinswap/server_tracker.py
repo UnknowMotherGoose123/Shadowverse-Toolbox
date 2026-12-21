@@ -1,0 +1,456 @@
+"""Backend（界面后台）的一部分：记牌器小窗、120 帧开关、国际服口令。
+
+2026-12-21 从 server.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 server_base 取；
+手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
+from .server_base import (_SEED_LOCK, ApiError, cardtracker, clean_env, find_browser, find_launcher, fps, fps_intl,
+    game_kind, hotfix, launcher_token, LAUNCHER_VER, MASTER_NAME, memtracker, os, start_browser, subprocess,
+    threading, time, traceback, trackerwin, VERSION, webwin)
+from .server_hooks import (game_running)
+
+
+class TrackerMixin:
+    # ------------------------------------------------------------ 记牌器小窗（2026-12-18）
+    def _tracker_cfg(self):
+        c = self.cfg.get('tracker') or {}
+        return {'top': c.get('top', True) is not False, 'alpha': max(40, min(100, int(c.get('alpha') or 100)))}
+
+    def _tracker_live(self):
+        """跟着游戏日志读的记牌器；换了游戏目录或主数据更新了就重建。"""
+        sw = self.sw
+        mrow = sw._rows().get(MASTER_NAME) or {}
+        key = (sw.data_dir, mrow.get('h'))
+        if not self._trk or self._trk[0] != key:
+            by_hash, base, info = sw.tracker_cards()
+            self._trk = (key, cardtracker.Live(by_hash.get, base), info)
+        return self._trk[1], self._trk[2]
+
+    def _tracker_installed(self):
+        """记牌器补丁在不在游戏里。看一遍代码要读几个大文件，结果按文件时间记着。"""
+        sw = self.sw
+        key = (sw.data_dir, tuple((p, os.stat(p).st_mtime_ns, os.path.getsize(p)) for p in hotfix.copies(sw.data_dir)))
+        if not self._trk_in or self._trk_in[0] != key:
+            self._trk_in = (key, bool(sw.tracker_applied()), sw.tracker_partial())
+        return self._trk_in[1]
+
+    def _tracker_rect(self):
+        """每隔几秒看一眼小窗的大小和位置，变了就记下来，下次开在原处。"""
+        now = time.time()
+        if now - self._trk_rect_at < 2:
+            return
+        self._trk_rect_at = now
+        try:
+            h = trackerwin.find()
+            r = trackerwin.rect(h) if h else None
+        except Exception:
+            return
+        # 连着两次一样才记：刚开出来还没摆好、正在拖的时候不记
+        if r and r == self._trk_rect and r != (self.cfg.get('tracker') or {}).get('rect'):
+            with self.lock:
+                self.cfg['tracker'] = dict(self.cfg.get('tracker') or {}, rect=r)
+                self._save_cfg()
+        self._trk_rect = r
+
+    def tracker(self):
+        """小窗轮询的内容。stage：unsupported 用不了 / nogame 没选游戏 / install 还没装进游戏 / ready。"""
+        self._tracker_rect()
+        t, p = self.task, self.pending
+        res = {'win': self._tracker_cfg(), 'running': bool(self.running), 'version': VERSION,
+               'task': {'label': t['label'], 'done': t['done'], 'total': t['total'], 'text': t['text']} if t else None,
+               'waiting': bool(p and p['kind'] == 'apply'), 'wanted': bool(self.cfg.get('card_tracker'))}
+        if not self.sw or self.demo:
+            return dict(res, stage='nogame')
+        if os.name != 'nt':
+            return dict(res, stage='unsupported')
+        if self.sw.is_intl():
+            return self._tracker_intl(res)
+        if not t and not self._tracker_installed():
+            return dict(res, stage='install')
+        with self._trk_lock:
+            live, info = self._tracker_live()
+            path = self.sw.game_log_path()
+            if path:
+                live.poll(path)
+            return dict(res, stage='ready', partial=bool(self._trk_in and self._trk_in[2]), **self._tracker_view(live, info))
+
+    def _tracker_view(self, live, info):
+        """小窗要显示的内容；live 是 cardtracker.Live（国服读日志）或 memtracker.Live（国际服读内存）。"""
+        card = lambda c: {'id': c, **(info.get(c) or {'name': f'#{c}', 'cost': 0, 'type': 0, 'rarity': 0})}   # noqa: E731
+        b, d = live.battle, live.deck
+        if live.new_deck or not b:
+            total = d['cards'] if d else {}
+            out = {'battle': None, 'left': dict(total), 'count': sum(total.values()), 'exact': True, 'unseen': 0, 'plays': []}
+        else:
+            total = b.deck
+            left = b.remaining()
+            out = {'battle': {'turn': b.turn, 'first': b.first, 'mulligan': not b.ended}, 'left': left,
+                   'count': b.count if b.count is not None else sum(left.values()), 'exact': b.exact(), 'unseen': b.unseen,
+                   'plays': [dict(card(c), token=bool(total) and c not in total) for c in b.plays]}
+        left = out.pop('left')
+        # 效果塞进牌库的牌不在卡组里，也列出来（n=0）
+        out['cards'] = sorted((dict(card(c), n=total.get(c, 0), left=left.get(c, 0)) for c in set(total) | {c for c, n in left.items() if n > 0}),
+                              key=lambda x: (x['cost'], x['id']))
+        out['total'] = sum(total.values())
+        out['deck'] = {'code': d['code'], 'url': d['url'], 'cls': cardtracker.CLASS_NAMES.get(d['cls'], ''),
+                       'unknown': d['unknown']} if d else None
+        return out
+
+    def _tracker_intl(self, res):
+        """国际服：不改游戏、不用安装，小窗开着时只读游戏内存（memtracker，2026-12-19）。"""
+        sw = self.sw
+        with self._trk_lock:
+            key = (sw.data_dir, (sw._rows().get(MASTER_NAME) or {}).get('h'))
+            if not self._trk_mem or self._trk_mem[0] != key:
+                if self._trk_mem:
+                    self._trk_mem[1].close()
+                by_hash, base, info = sw.tracker_cards()
+                self._trk_mem = (key, memtracker.Live({c: h for h, c in by_hash.items()}, base,
+                                                      store=os.path.join(self.data_dir, 'tracker_decks.json')), info)
+            _key, live, info = self._trk_mem
+        live.touch()
+        with live.lock:
+            out = self._tracker_view(live, info)
+            return dict(res, stage='ready', intl=True, mem=live.stage, memError=live.error if live.stage == 'error' else '',
+                        choices=[{'key': k, 'name': live.decks[k]['name'] or '没起名的卡组',
+                                  'cls': cardtracker.CLASS_NAMES.get(live.decks[k]['cls'], '')} for k in live.choices],
+                        picked=bool(live.chosen), **out)
+
+    def tracker_stop(self):
+        """小窗关了：国际服马上停止读游戏内存，不用等它自己发现没人要数据。"""
+        if self._trk_mem:
+            self._trk_mem[1].stop()
+        return {'ok': True}
+
+    def tracker_deck(self, key):
+        """国际服：有几副卡组都对得上时，用户在小窗里点选；key 为空 = 点错了，重新选。"""
+        if self._trk_mem:
+            self._trk_mem[1].choose(str(key))
+        return self.tracker()
+
+    def tracker_open(self):
+        """点侧栏「记牌器」：开着就叫到前面，没开就开一个。"""
+        if os.name != 'nt':
+            raise ApiError('记牌器只支持电脑版')
+        h = trackerwin.find()
+        if h:
+            trackerwin.show(h)
+            return {'ok': True}
+        url = f'http://127.0.0.1:{self.port}/tracker.html'
+        c = self._tracker_cfg()
+        w = webwin.open_window(url, self.data_dir, 'tracker', lambda t: self.log(t.replace('主窗口', '记牌器'), 'debug'),
+                               tracker={'rect': (self.cfg.get('tracker') or {}).get('rect'), 'top': c['top'], 'alpha': c['alpha']})
+        if w:
+            self._trk_window = w                # 留着引用，窗口进程结束时好收尾
+            return {'ok': True}
+        exe = find_browser()
+        if not exe:
+            import webbrowser
+            webbrowser.open(url)
+            return {'ok': True}
+        start_browser(exe, url, self.data_dir, trackerwin.SIZE)
+
+        def settle():
+            for _ in range(150):
+                time.sleep(0.1)
+                w = trackerwin.find()
+                if w:
+                    trackerwin.place(w, (self.cfg.get('tracker') or {}).get('rect'))
+                    # 刚开出来浏览器还在自己摆窗口，会把置顶冲掉：过一会儿再设两次（2026-12-18 实测）
+                    for wait in (0, 0.6, 1.4):
+                        time.sleep(wait)
+                        c = self._tracker_cfg()
+                        trackerwin.apply(w, c['top'], c['alpha'])
+                    return
+        threading.Thread(target=settle, daemon=True).start()
+        return {'ok': True}
+
+    def tracker_win(self, body):
+        """小窗自己的设置：置顶、透明度。"""
+        with self.lock:
+            c = self._tracker_cfg()
+            if 'top' in body:
+                c['top'] = bool(body['top'])
+            if 'alpha' in body:
+                try:
+                    c['alpha'] = max(40, min(100, int(body['alpha'])))
+                except (TypeError, ValueError):
+                    raise ApiError('透明度要是数字')
+            self.cfg['tracker'] = dict(self.cfg.get('tracker') or {}, **c)
+            self._save_cfg()
+        h = trackerwin.find()
+        if h:
+            trackerwin.apply(h, c['top'], c['alpha'])
+        return c
+
+    def tracker_install(self, on):
+        """把记牌器装进游戏 / 从游戏里卸下：改设置，再走一遍一键替换；游戏开着就等它关掉后自动开始。"""
+        self._require_game()
+        if on and (os.name != 'nt' or self.sw.is_intl()):
+            raise ApiError('记牌器只支持电脑版' if os.name != 'nt' else '国际服的记牌器不用安装，打开小窗就能用')
+        with self.lock:
+            self.cfg['card_tracker'] = bool(on)
+            self._save_cfg()
+            self.sw.card_tracker = bool(on)
+        if self._game_busy():
+            self.when_closed('wait', 'apply')
+        else:
+            self.apply()
+        return self.tracker()
+
+    # ------------------------------------------------------------ 120 帧
+    def _intl_game(self):
+        """现在选中的是不是国际服（手机版按包名判断，避免 os.path.isfile 访问受限的 Android/data 误判为国服）。"""
+        sw = self.sw
+        if sw:
+            return bool(sw.is_intl())
+        g = self.cfg.get('game_dir') or ''
+        return bool(g and game_kind(g) == 'intl')
+
+    def refresh_fps(self):
+        """重新读热更新代码的帧率状态（几份副本 × 2 个文件，零点几秒；载入目录、切换、游戏退出时调用）。"""
+        g = self.cfg.get('game_dir') or ''
+        info = None
+        intl_game = self._intl_game()
+        if g and not self.demo:
+            try:
+                if intl_game:
+                    # 国际服没有 Hotfix 程序集，帧率函数编译在电脑版 GameAssembly.dll / 安卓版安装包 libil2cpp.so 里
+                    st = fps_intl.status(g)
+                else:
+                    st = fps.status(g)
+                info = {'state': st['state'], 'version': st['version'], 'error': st['error'],
+                        'canOn': st['can_on'], 'canOff': st['can_off'], 'intl': intl_game,
+                        'phone': bool(st.get('phone')) or self.is_phone(), 'needCap': bool(st.get('need_cap'))}
+            except Exception as ex:
+                info = {'state': 'unknown', 'version': '', 'error': str(ex), 'canOn': False, 'canOff': False,
+                        'intl': intl_game, 'phone': self.is_phone()}
+            info['hz'] = fps.refresh_rate()
+        with self.lock:
+            self.fps = info
+            if info and self.cfg.get('fps120') is None and info['state'] in ('120', '60'):
+                # 第一次见到时以游戏文件为准（之前可能用独立的帧率工具开过）
+                self.cfg['fps120'] = info['state'] == '120'
+                self._save_cfg()
+        return info
+
+    def _fix_phone_stale_code(self, sw, force=False):
+        """手机版：游戏更新了安装包，旧版游戏代码还留在 files/Hotfix/Android/Release，且可能被旧版工具抬过版本号
+        （游戏会去加载这份旧代码，一进游戏就闪退）。打开工具时换成新安装包自带的；补丁随之没了，
+        状态检查会提示重新替换（开着自动重新替换就自动补上）。游戏开着不动。（2026-12-15）
+        2026-12-17：打开工具时游戏正开着（在后台）就跳过了，之后只换皮又不会再查，旧代码一直留着。
+        现在游戏退出后（_check_after_exit）和每次一键替换前（force=True，替换本来就在游戏没开时才做）都再查一遍。
+        返回 True 表示换过了。"""
+        if getattr(self, 'demo', False) or not hasattr(sw, '_phone_dir'):
+            return False
+        if not force and self.running:
+            return False
+        try:
+            d = sw._phone_dir()
+            if not d:
+                return False
+            if not fps.android_stale(d):
+                if fps.is_android(d) and fps.apk_hotfix_version(d) is None and not getattr(self, '_apk_warned', False):
+                    self._apk_warned = True
+                    self.log('读不到游戏安装包里的代码版本，没法检查手机上是不是游戏更新前留下的旧代码。'
+                             '如果替换后进游戏闪退，请先装最新的完整版工具 App（不是只打更新包），'
+                             '再点右上角「⋮」→「诊断」把报告发给作者', 'warn')
+                return False
+            if not force and game_running():
+                # 游戏开着：等它退出后再换（_check_after_exit）
+                self.log('手机上的游戏代码是游戏更新安装包之前留下的旧版，游戏正开着先不动，退出游戏后自动换成新版', 'warn')
+                return False
+            if not _SEED_LOCK.acquire(blocking=force):
+                return False                               # 别处正在换（替换任务里会再查一遍）
+            try:
+                if not fps.android_stale(d):               # 等锁期间别处已经换好了
+                    return False
+                lines = []
+                done = fps.android_seed(d, log=lines.append)
+            finally:
+                _SEED_LOCK.release()
+            for x in lines:
+                self.log(x, 'ok')
+            if done and force:
+                self._fps_after_task = True                # 120 帧补丁随旧代码一起没了：任务结束后 keep_fps 补上
+            return bool(done)
+        except Exception as ex:
+            self.log(f'检查手机上的游戏代码时出错：{ex}', 'warn')
+            return False
+
+    def keep_fps(self, allow=True):
+        """开关开着，但游戏下载新的热更新代码时把补丁盖掉了：自动重新开启（游戏下次启动才加载新代码）。"""
+        try:
+            info = self.refresh_fps()
+        except Exception as ex:
+            self.log(f'读取帧率状态失败：{ex}', 'debug')
+            return
+        if info and self.cfg.get('fps120') and info['state'] == '120' and info.get('needCap') and allow \
+                and not self.task and not self.running and not fps.game_running(self.cfg.get('game_dir')):
+            # 手机版：旧版工具开的 120 帧没有限制分辨率，补上（降低发热，帧率不变）
+            try:
+                lines = []
+                fps.enable_120(self.cfg.get('game_dir'), log=lines.append)
+                for x in lines:
+                    self.log(x, 'debug')
+                self.log('120 帧降发热：已把最高渲染分辨率限制在 894（游戏设置里「相机分辨率」100% 档原来是手机原生分辨率），帧率仍是 120', 'ok')
+            except Exception as ex:
+                self.log(f'120 帧降发热没能打上：{ex}', 'warn')
+            self.refresh_fps()
+            return
+        if not info or not self.cfg.get('fps120') or info['state'] == '120':
+            return
+        if not info['canOn']:
+            if not (self.is_phone() and info.get('intl')):
+                self.log(f'120 帧补丁被游戏更新覆盖了，但这一版游戏代码认不出来，暂时开不了（{info["error"] or "格式变了"}）', 'warn')
+            return
+        if not allow or not self.cfg.get('auto_rescan', True):
+            self.log('游戏更新覆盖了 120 帧补丁，到「设置」里打开「120 帧」开关即可重新开启', 'warn')
+            return
+        if self.running or fps.game_running(self.cfg.get('game_dir')):
+            self.log('游戏更新覆盖了 120 帧补丁，退出游戏后会自动重新开启', 'warn')
+            return
+        try:
+            self._fps_switch(True, auto=True)
+        except ApiError as ex:
+            self.log(str(ex), 'warn')
+
+    def launch_game(self):
+        """不经过 MuMu 模拟器，直接用合作版启动器启动影之诗高清版（做法同桌面的「影之诗高清版（免模拟器）」快捷方式）。"""
+        if os.name != 'nt' or self.demo:
+            raise ApiError('只有电脑版能直接启动游戏')
+        exe = find_launcher(self.cfg.get('launcher_path'))
+        self.launcher = exe
+        if not exe:
+            raise ApiError('没找到影之诗高清版的启动器（MuMuGamePartnership\\Shadowverse\\launcher.exe），'
+                           '请确认装过「MuMu模拟器x影之诗高清版」')
+        if self.task:
+            raise ApiError('正在替换或还原，等它完成后再启动游戏')
+        run = game_running()
+        if run:
+            raise ApiError(f'游戏已经在运行了（{run}）')
+        ver = self.cfg.get('launcher_ver') or LAUNCHER_VER
+        arg = f'authToken=Shadowverse_{ver}_{launcher_token()}'
+        try:
+            subprocess.Popen([exe, arg], cwd=os.path.dirname(exe), env=clean_env(),
+                             creationflags=0x00000008 | 0x00000200, close_fds=True,      # 独立进程，工具关了游戏照常
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as ex:
+            raise ApiError(f'启动失败：{ex}')
+        self.log(f'已启动游戏（免模拟器）：{exe}', 'ok')
+        return self.state()
+
+    def set_fps(self, on):
+        g = self.cfg.get('game_dir') or ''
+        if self.demo:
+            raise ApiError('演示模式不能切换帧率')
+        if not g:
+            raise ApiError('请先选择影之诗的安装目录')
+        if self.is_phone() and self._intl_game():
+            raise ApiError('手机版国际服暂不支持 120 帧（帧率代码编译在游戏安装包内，免 Root 无法修改）')
+        if self._game_busy() or fps.game_running(g):
+            raise ApiError('游戏正在运行，请先完全退出游戏再切换帧率', 409)
+        self._fps_switch(bool(on))
+        return self.state()
+
+    def _fps_switch(self, on, auto=False):
+        label = '开启 120 帧' if on else '恢复原版 60 帧'
+        with self.lock:
+            if self.task:
+                raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
+            # 占住任务位，免得和“一键替换”（卡面异画也改 View.bytes）同时写文件
+            self.task = {'kind': 'fps', 'label': label, 'done': 0, 'total': 0, 'text': '', 'started': time.time()}
+        lines = []
+        intl_game = self._intl_game()
+        try:
+            mod = fps_intl if intl_game else fps
+            (mod.enable_120 if on else mod.restore_60)(self.cfg.get('game_dir'), log=lines.append)
+        except Exception as ex:
+            for x in lines:
+                self.log(x, 'debug')
+            self.log(f'{label}失败：{ex}', 'error')
+            self.log(traceback.format_exc(), 'debug')
+            raise ApiError(f'{label}失败：{ex}', 500)
+        finally:
+            with self.lock:
+                self.task = None
+            self.refresh_fps()
+        for x in lines:
+            self.log(x, 'debug')
+        with self.lock:
+            self.cfg['fps120'] = on
+            self._save_cfg()
+        if on:
+            if intl_game:
+                self.log(('帧率补丁被游戏更新覆盖了，已自动重新开启' if auto else '已开启 120 帧')
+                         + '。重新打开游戏，游戏设置里选「60」那一档实际就是 120 帧（国际服的档位文字改不了，界面上仍显示 60 / 30）', 'ok')
+            else:
+                self.log(('游戏更新覆盖了 120 帧补丁，已自动重新开启' if auto else '已开启 120 帧')
+                         + '。重新打开游戏，在游戏设置里把「帧率」选成 120 即可', 'ok')
+            if not intl_game and fps.is_android(self.cfg.get('game_dir')):
+                self.log('为了降低发热，最高渲染分辨率限制在 894（游戏设置里「相机分辨率」100% 档原来是手机原生分辨率），帧率仍是 120', 'info')
+            self.log('注意：游戏提示有版本更新时，请先关闭「120 帧」开关，更新完成后再开启', 'warn')
+        else:
+            self.log('已恢复原版 60 帧，重新打开游戏生效（游戏设置里的帧率回到 60 / 30 两档）', 'ok')
+
+    # ------------------------------------------------------------ 国际服口令（动态解密）
+    def intl_info(self):
+        """国际服 meta 的口令状态（国服/手机版返回 encrypted=False，界面上不显示这一块）。"""
+        from . import intl
+        info = {'encrypted': False, 'keyFile': False, 'builtin': True, 'canAuto': False}
+        sw = self.sw
+        if not sw or self.demo:
+            return info
+        meta = getattr(sw, 'meta', None)
+        if self.is_phone():
+            info['encrypted'] = bool(sw.is_intl())
+        else:
+            if not meta or not os.path.isfile(meta):
+                return info
+            try:
+                info['encrypted'] = intl.is_encrypted(meta)
+            except Exception:
+                return info
+        if not info['encrypted']:
+            return info
+        try:
+            info['keyFile'] = os.path.isfile(os.path.join(self.data_dir, intl.KEY_FILE))
+            info['builtin'] = intl.read_key(self.data_dir) == intl.BUILTIN_KEY
+            info['canAuto'] = (not self.is_phone()) and bool(meta and intl.libnative_path(meta)) and os.name == 'nt'
+        except Exception:
+            info['canAuto'] = False
+        return info
+
+    def capture_intl_key(self):
+        """国际服口令过期/失效：让游戏自己启动一次，从 libnative!sqlite3_key_v2 读出 44 字节口令。
+
+        做法见 metakey 模块：只在启动瞬间下一次性断点，读到口令后恢复断点、立刻脱离调试并关掉游戏。"""
+        if self.demo:
+            raise ApiError('演示模式不能自动获取口令')
+        if os.name != 'nt':
+            raise ApiError('自动获取口令只支持 Windows 电脑版')
+        self._require_game()
+        from . import intl
+        meta = getattr(self.sw, 'meta', None)
+        if not meta or not intl.is_encrypted(meta):
+            raise ApiError('当前用的不是加密的国际服 meta，不需要获取口令')
+        if not intl.libnative_path(meta):
+            raise ApiError('找不到游戏自带的 libnative.dll（应在 …_Data\\Plugins\\x86_64 下）')
+        if self.task:
+            raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
+        if self._game_busy() or game_running():
+            raise ApiError('游戏正在运行，请先完全退出游戏再自动获取口令', 409)
+        dat = os.path.join(os.path.dirname(meta), 'dat')
+        if not os.path.isdir(dat):
+            raise ApiError('找不到国际服的缓存目录：' + dat)
+        sw = self.sw
+
+        def fn():
+            self.log('自动获取国际服口令：会启动游戏一次（通常半分钟内），拿到口令后自动关掉游戏', 'warn')
+            key = intl.capture_key(dat, self.data_dir, timeout=90.0, restart=False,
+                                   log=lambda m: self.log(m, 'info'))
+            self.refresh_meta()
+            self.log('国际服口令已更新，现在可以正常读取资源索引了', 'ok')
+            if sw is self.sw:
+                self._start_catalogue(auto_check=False)     # 用新口令重新读一遍皮肤列表
+            return '已获取国际服口令（%d 字节）' % len(key), {}
+
+        return self._start_task('intlkey', '获取国际服口令', fn)
