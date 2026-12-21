@@ -30,8 +30,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: 检查能否导入
-        run: python -c "import svwb_skinswap.server, svwb_skinswap.usm, svwb_skinswap.spine; print('ok')"
+      # 2026-12-21：原来只导入 server / usm / spine 三个模块；拆出子包后要查全：所有模块能导入、
+      # 更新包 / exe / 手机 App 都收全了 .py、对外名字一个不少、手机外壳改写的名字照样生效（不过就不打包）
+      - name: 打包清单和对外接口
+        run: python tools/test_package.py
 
       - name: 打包
         run: python tools/build_exe.py
