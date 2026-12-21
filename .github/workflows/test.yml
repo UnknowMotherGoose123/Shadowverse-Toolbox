@@ -1,0 +1,62 @@
+# 日常提交的自动检查（2026-12-21）：推送到 main、提 PR 时跑离线自测，不打包、不发布。
+#   - 需要真实游戏文件的检查（test_tracker_patch.py 要游戏的 View.bytes、tools/check_apply.py 完整替换检查）
+#     这里跑不了，只在本机的 tools/release.py check 里跑（发版前一定会跑）
+#   - 和打包用同一个环境：Windows + Python 3.13（build.yml）
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'              # 输出里有中文
+      PYTHONIOENCODING: utf-8
+      PYTHONHASHSEED: '0'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 打包清单和对外接口（模块都能导入、更新包 / exe / 手机 App 都收全了 .py、拆分前的对外名字都在）
+        run: python tools/test_package.py
+
+      - name: 离线自测
+        shell: pwsh
+        run: |
+          $bad = @()
+          foreach ($t in Get-ChildItem tools -Filter 'test_*.py' | Sort-Object Name) {
+            if ($t.Name -in @('test_package.py', 'test_tracker_patch.py')) { continue }   # 后者要游戏文件
+            Write-Host "::group::$($t.Name)"
+            python $t.FullName
+            $code = $LASTEXITCODE
+            Write-Host '::endgroup::'
+            if ($code -ne 0) { $bad += $t.Name; Write-Host "::error::$($t.Name) 退出码 $code" }
+          }
+          if ($bad.Count) { Write-Host "没通过：$($bad -join '、')"; exit 1 }
+          Write-Host '全部通过'
+
+      - name: 网页脚本语法
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem svwb_skinswap/web -Filter '*.js') {
+            node --check $f.FullName
+            if ($LASTEXITCODE -ne 0) { $bad++ }
+          }
+          if ($bad) { exit 1 }
