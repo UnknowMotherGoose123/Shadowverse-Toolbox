@@ -117,18 +117,26 @@ def check_export():
         src = os.path.join(tmp, 'src')
         git('checkout-index', '-a', f'--prefix={src}/')
         pkg = os.path.join(src, 'svwb_skinswap')
-        have = {os.path.splitext(f)[0] for f in os.listdir(pkg)} | {'_build'}        # _build.py 是打包时生成的
+        # 2026-12-21 拆出 classic/、hotfix/ 子包后：递归查，按导入的层级（. 或 ..）找目标文件，子包和子包里的模块也导入
         miss = set()
-        for f in glob.glob(os.path.join(pkg, '*.py')):
+        mods = []
+        for f in sorted(glob.glob(os.path.join(pkg, '**', '*.py'), recursive=True)):
+            rel = os.path.relpath(f, pkg).replace(os.sep, '/')
+            parts = rel[:-3].split('/')
+            mods.append('.'.join(['svwb_skinswap'] + (parts[:-1] if parts[-1] == '__init__' else parts)))
             with open(f, encoding='utf-8') as fp:
                 tree = ast.parse(fp.read())
             for n in ast.walk(tree):
-                if isinstance(n, ast.ImportFrom) and n.level == 1:
+                if isinstance(n, ast.ImportFrom) and n.level >= 1:
+                    d = os.path.dirname(f)
+                    for _ in range(n.level - 1):
+                        d = os.path.dirname(d)
                     for m in ([n.module.split('.')[0]] if n.module else [a.name for a in n.names]):
-                        if m not in have:
-                            miss.add(f'{os.path.basename(f)} 用到 {m}.py')
+                        if m != '_build' and not (os.path.isfile(os.path.join(d, m + '.py'))
+                                                  or os.path.isfile(os.path.join(d, m, '__init__.py'))):
+                            miss.add(f'{rel} 用到 {m}')
         ok('用到的模块都加进来了', not miss, '、'.join(sorted(miss)))
-        mods = [f'svwb_skinswap.{m}' for m in sorted(have) if os.path.isfile(os.path.join(pkg, m + '.py')) and not m.startswith('__')]
+        mods = [m for m in mods if not m.endswith('.__main__')]
         r = subprocess.run([sys.executable, '-c', 'import importlib,sys\nfor m in sys.argv[1:]: importlib.import_module(m)', *mods],
                            cwd=src, capture_output=True, timeout=180, env=dict(os.environ, PYTHONIOENCODING='utf-8'))
         ok(f'干净副本里 {len(mods)} 个模块都能导入', r.returncode == 0, r.stderr.decode('utf-8', 'replace').strip()[-300:])
