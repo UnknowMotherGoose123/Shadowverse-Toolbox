@@ -146,11 +146,14 @@ def test_parallel(new_dir):
     from svwb_skinswap import core
     from svwb_skinswap.contentmemo import by_content
     nt = os.name
+    # 2026-12-21 core.py 拆成 core_base + 几个混入模块后，用到 os、IO_WORKERS 的代码分在不同模块里：每个都要换
+    fam = [m for k, m in list(sys.modules.items()) if m and (k == 'svwb_skinswap.core' or k.startswith('svwb_skinswap.core_'))]
     for how in ('同时', '逐个'):
-        core.IO_WORKERS, keep = (6 if how == '同时' else 1), core.IO_WORKERS
         fake = types.SimpleNamespace(**{k: getattr(os, k) for k in dir(os) if not k.startswith('__')})
         fake.name = nt if how == '同时' else 'posix'
-        real_os, core.os = core.os, fake
+        saved = [(m, k, m.__dict__[k]) for m in fam for k in ('os', 'IO_WORKERS') if k in m.__dict__]
+        for m, k, _v in saved:
+            setattr(m, k, fake if k == 'os' else (6 if how == '同时' else 1))
         try:
             sw, fs = fake_sw(new_dir(), n=40)
             mods = [put_mod(sw, i, h) for i, (h, _r) in enumerate(fs)]
@@ -192,7 +195,8 @@ def test_parallel(new_dir):
                and all(d in (None, i * i) for i, d in enumerate(done)) and done[-1] is None, done)
             ok(f'{how}处理：顺序不变', core._each(lambda x: x + 1, range(50)) == list(range(1, 51)) and core._each(job, []) == [])
         finally:
-            core.os, core.IO_WORKERS = real_os, keep
+            for m, k, v in saved:
+                setattr(m, k, v)
     n, most, lock = [0], [0], threading.Lock()
     sw, fs = fake_sw(new_dir(), n=12)
     for i, (h, _r) in enumerate(fs):
