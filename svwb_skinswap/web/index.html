@@ -202,6 +202,14 @@
     <button class="icon-btn banner-x" id="bannerCheckupX" type="button" aria-label="收起提示" title="收起：这次的提示不再弹出，下次游戏再出错时会重新提示"><svg class="ico"><use href="#i-close"/></svg></button>
   </div>
   <!-- 2026-12-14：工具升级后要重做替换的几条原因合并成一条：修了什么、影响哪些设置、不重做会怎样、大约多久 -->
+  <!-- 2026-12-21：上次替换没有正常完成（中途关掉工具、断电、出错），游戏里可能一半新一半旧 -->
+  <div class="banner banner-warn" id="bannerInterrupted" hidden>
+    <svg class="ico"><use href="#i-warn"/></svg>
+    <span id="interruptedText"></span>
+    <button class="btn btn-sm btn-gold" id="interruptedRedo" type="button" title="按全部设置整套重做一次替换">重新替换</button>
+    <button class="btn btn-sm btn-outline" id="interruptedRevert" type="button" title="把改过的游戏文件全部恢复成原版">全部还原</button>
+    <button class="icon-btn banner-x" id="interruptedX" type="button" aria-label="先不处理" title="先不处理（顶栏会留一个小标记；之后点「一键替换」也会整套重做）"><svg class="ico"><use href="#i-close"/></svg></button>
+  </div>
   <div class="banner banner-warn" id="bannerUpgrade" hidden>
     <svg class="ico"><use href="#i-warn"/></svg>
     <span id="upgradeText"></span>
@@ -578,6 +586,7 @@
       <div class="task-text" id="taskText"></div>
       <div class="task-foot">
         <button class="linkish" id="taskLog" type="button">查看日志</button>
+        <button class="btn btn-ghost btn-sm" id="taskCancel" type="button" hidden title="还没开始写游戏文件时可以取消，游戏里什么都不会改">取消替换</button>
         <button class="btn btn-outline btn-sm" id="taskBg" type="button">在后台继续</button>
       </div>
     </div>

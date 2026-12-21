@@ -86,6 +86,7 @@ class _WriteBuffer:
 
     def __init__(self, base, match):
         self._base, self._match, self._buf = base, match, {}
+        self.passed = 0         # 没攒、直接写进游戏的次数（2026-12-21：一次都没有时替换还能安全取消，见 core._cancel_guard）
 
     def __getattr__(self, name):
         return getattr(self._base, name)
@@ -130,6 +131,7 @@ class _WriteBuffer:
     def write_atomic(self, p, data):
         k = self._k(p)
         if k is None:
+            self.passed += 1
             return self._base.write_atomic(p, data)
         self._buf[k] = (str(p), bytes(data))
 
@@ -145,6 +147,7 @@ class _WriteBuffer:
     def copy_in(self, src, dst):
         k = self._k(dst)
         if k is None:
+            self.passed += 1
             return self._base.copy_in(src, dst)
         with open(src, 'rb') as fp:
             self._buf[k] = (str(dst), fp.read())
@@ -152,8 +155,13 @@ class _WriteBuffer:
     def remove(self, p):
         k = self._k(p)
         if k is None:
+            self.passed += 1
             return self._base.remove(p)
         self._buf[k] = (str(p), None)
+
+    def discard(self):
+        """攒着的全部丢掉（替换在写游戏文件之前被取消：游戏代码保持原样）。"""
+        self._buf.clear()
 
     def flush(self):
         """攒着的写回游戏目录：内容和现在游戏里的一样就不写。返回实际写了几个。"""

@@ -1,5 +1,5 @@
 """几处「出错时会弄丢东西」的自测（2026-12-19 审查复现过的）：半截备份、备份丢了、还原没成功却清了方案、
-工具开着时再双击 exe、只设了登录界面、手机上别的 App 冒充界面。
+工具开着时再双击 exe、只设了登录界面、手机上别的 App 冒充界面、替换中途取消（2026-12-21）。
 
 python tools/test_safety.py
 全部通过最后打印 ALL_SAFETY_TESTS_OK。只用假的游戏文件，在系统临时目录下 svwb_ 开头的目录里读写，用完删掉。
@@ -433,6 +433,83 @@ def test_phone_key(new_dir):
         del sys.modules['java']
 
 
+def test_cancel(new_dir):
+    """替换中途取消（2026-12-21）：还没直接写游戏时能取消，攒着的游戏代码写入丢掉、状态退回开始前；
+    直接写过游戏文件、过了写入前的检查点、嵌在别人的缓冲里都不能取消；不是用户发起的 Cancelled 原样抛出。"""
+    from svwb_skinswap import core, gamefs
+    from svwb_skinswap.usm import Cancelled
+    tmp = new_dir()
+    sw, files = fake_sw(tmp)
+    sw._cancel_lock, sw._apply_cancel, sw._apply_wb = threading.Lock(), None, None
+    code = os.path.join(tmp, 'game', 'View.bytes')
+    write(code, b'ORIG')
+    with gamefs.buffered() as wb:
+        gamefs.FS.write_atomic(code, b'NEW')
+        ok('取消：游戏代码的写入攒在缓冲里，不算直接写', wb.passed == 0 and read(code) == b'ORIG')
+        wb.discard()
+    ok('取消：缓冲丢掉后不写回', read(code) == b'ORIG')
+
+    def run(action):
+        """模拟一次替换（和 SkinSwapper.apply 的结构一样）；返回抛出的异常，正常结束返回 None。"""
+        try:
+            with sw._cancel_scope() as ev:
+                buf = gamefs.buffered()
+                with buf as wb, sw._cancel_guard(buf, wb, ev):
+                    action()
+        except BaseException as ex:
+            return ex
+        return None
+
+    start = {'files': {}, 'applied': [], 'x': 1}
+    sw.state = json.loads(json.dumps(start))
+
+    def gen_then_cancel():
+        sw.state['inc_dirty'] = True
+        sw.state['x'] = 2
+        gamefs.FS.write_atomic(code, b'PATCHED')            # 先还原/打代码补丁（攒着）
+        ok('取消：生成途中能取消', sw.cancellable() and sw.request_cancel())
+        sw._cancel_point()
+    ex = run(gen_then_cancel)
+    ok('取消：报「已取消」', isinstance(ex, core.ApplyCancelled), repr(ex))
+    ok('取消：游戏代码文件没变', read(code) == b'ORIG')
+    ok('取消：状态记录退回开始前', sw.state == start, str(sw.state))
+    ok('取消：结束后不能再取消', not sw.cancellable() and not sw.request_cancel())
+
+    def wrote_then():
+        gamefs.FS.write_atomic(os.path.join(tmp, 'game', files[0][0]), b'X' * 10)
+        ok('取消：直接写过游戏文件后拒绝取消', not sw.cancellable() and not sw.request_cancel())
+    ok('取消：（直接写过）照常做完', run(wrote_then) is None)
+
+    def closed():
+        sw._cancel_close()
+        ok('取消：过了写入前的检查点后拒绝取消', not sw.cancellable() and not sw.request_cancel())
+    ok('取消：（过了检查点）照常做完', run(closed) is None)
+
+    def req_then_close():
+        sw.request_cancel()
+        sw._cancel_close()
+    ok('取消：写入前的检查点发现取消就停下', isinstance(run(req_then_close), core.ApplyCancelled))
+
+    try:
+        with sw._cancel_scope():
+            sw.request_cancel()
+            sw._cancel_point()
+        ex = None
+    except BaseException as e:
+        ex = e
+    ok('取消：等后台预计算时也能取消', isinstance(ex, core.ApplyCancelled), repr(ex))
+
+    def bg_cancel():
+        raise Cancelled()
+    ex = run(bg_cancel)
+    ok('取消：不是用户发起的 Cancelled 原样抛出', type(ex) is Cancelled, repr(ex))
+
+    with gamefs.buffered():
+        def nested():
+            ok('取消：嵌在别人的缓冲里不能取消', not sw.cancellable() and not sw.request_cancel())
+        ok('取消：（嵌套）照常做完', run(nested) is None)
+
+
 if __name__ == '__main__':
     top = tempfile.mkdtemp(prefix='svwb_safety_')
     made = []
@@ -442,7 +519,8 @@ if __name__ == '__main__':
         os.makedirs(made[-1])
         return made[-1]
     try:
-        for t in (test_backup, test_parallel, test_revert_plan, test_title_only, test_double_click, test_takeover, test_phone_key):
+        for t in (test_backup, test_parallel, test_revert_plan, test_title_only, test_double_click, test_takeover, test_phone_key,
+                  test_cancel):
             t(new_dir)
     finally:
         shutil.rmtree(top, ignore_errors=True)

@@ -7,6 +7,7 @@
 """
 from . import memuse        # 要在 numpy / UnityPy 之前（见 memuse.py）
 import base64
+import contextlib
 import functools
 import glob
 import hashlib
@@ -913,6 +914,13 @@ class NeedFull(Exception):
     """增量替换途中发现不能只重做一部分（共享输出冲突、自校验没过）：退回整套重新替换。"""
 
 
+class ApplyCancelled(Exception):
+    """替换/还原在写游戏文件之前被用户取消：游戏文件和状态记录都和开始前一样（2026-12-21）。"""
+
+    def __init__(self, msg='已取消：还没开始写游戏文件，游戏里什么都没改'):
+        super().__init__(msg)
+
+
 def _inc_guard():
     return os.environ.get(INC_NO_GUARD_ENV) != '1'
 
@@ -1526,6 +1534,11 @@ class SkinSwapper:
         self.cache_dir = os.path.join(state_dir, 'fitcache')
         _texfit.set_encode_cache(os.path.join(state_dir, 'texcache'))   # 贴图编码结果按内容缓存（和生成算法版本无关）
         self._io_lock = threading.RLock()      # 读写游戏文件互斥：替换/还原 与 后台预计算 不能同时进行
+        # 替换中途取消（2026-12-21）：_apply_cancel 是这次替换的取消标记（None = 现在不能取消），
+        # _apply_wb 是这次的写入缓冲（None = 还在等后台预计算；False = 嵌在别人的缓冲里，不能取消）
+        self._cancel_lock = threading.Lock()
+        self._apply_cancel = None
+        self._apply_wb = None
         self._meta_cache_lock = threading.Lock()
         self._pre_lock = threading.Lock()
         self._pre = None
@@ -3315,6 +3328,72 @@ class SkinSwapper:
             t['groups'] = per
         self.state['timing'] = t
 
+    # ------------------------------------------------------------ 中途取消（2026-12-21）
+    # 只在「还没有任何文件直接写进游戏」时能取消：游戏代码文件的写入攒在 gamefs 的缓冲里，取消时丢掉；
+    # 状态记录退回开始前。写资源文件（或「只替换选中的」先还原选中组的文件）之后就不能取消了，界面上按钮会消失。
+    def cancellable(self):
+        with self._cancel_lock:
+            wb = self._apply_wb
+            return self._apply_cancel is not None and wb is not False and not (wb is not None and wb.passed)
+
+    def request_cancel(self):
+        """界面点了「取消」：能取消就打上标记（生成循环会尽快停下）返回 True；已经开始写游戏文件返回 False。"""
+        with self._cancel_lock:
+            ev, wb = self._apply_cancel, self._apply_wb
+            if ev is None or wb is False or (wb is not None and wb.passed):
+                return False
+            ev.set()
+            return True
+
+    def _cancel_point(self):
+        """生成途中的检查点：用户要取消就抛 Cancelled（由 _cancel_guard / _cancel_scope 收尾）。"""
+        ev = self._apply_cancel
+        if ev is not None and ev.is_set():
+            raise Cancelled()
+
+    def _cancel_close(self):
+        """马上要直接写游戏文件了：最后查一次，之后不再接受取消（和 request_cancel 同一把锁，没有空档）。"""
+        with self._cancel_lock:
+            ev = self._apply_cancel
+            if ev is not None and ev.is_set():
+                raise Cancelled()
+            self._apply_cancel = None
+
+    @contextlib.contextmanager
+    def _cancel_scope(self):
+        """一次替换/还原的取消窗口：从等后台预计算开始，到写游戏文件之前（_cancel_close）或结束。"""
+        ev = threading.Event()
+        with self._cancel_lock:
+            self._apply_cancel, self._apply_wb = ev, None
+        try:
+            yield ev
+        except Cancelled:
+            if ev.is_set() and self._apply_wb is None:
+                raise ApplyCancelled() from None      # 还在等后台预计算就取消了：什么都没动过
+            raise
+        finally:
+            with self._cancel_lock:
+                self._apply_cancel = self._apply_wb = None
+
+    @contextlib.contextmanager
+    def _cancel_guard(self, buf, wb, ev):
+        """在 io 锁和 gamefs.buffered 里面：取消时丢掉攒着的游戏代码写入、状态退回开始前。
+        buf.wb is None 说明嵌在别人的缓冲里（丢不掉别人的），这种情况不能取消。"""
+        prev = json.loads(json.dumps(self.state or {}))
+        with self._cancel_lock:
+            self._apply_wb = wb if buf.wb is not None and isinstance(wb, gamefs._WriteBuffer) else False
+        try:
+            yield
+        except Cancelled:
+            own = self._apply_wb
+            if ev.is_set() and own is not False and own is not None and not own.passed:
+                own.discard()
+                self.state = prev
+                self._save_state()
+                self.log('替换已取消：还没开始写游戏文件，游戏里什么都没改', 'info')
+                raise ApplyCancelled() from None
+            raise
+
     def apply_auto(self, swaps, progress=None, full=False, on_plan=None):
         """「一键替换」：只重做有变化的组（full=True 或不能安全增量时整套）。
         on_plan(组集合 或 None=整套, 原因)：算出这次要改哪些后回调（界面显示项目和预计用时）。
@@ -3327,13 +3406,15 @@ class SkinSwapper:
                 except Exception:
                     pass
         swaps = self._norm_swaps(swaps)
-        self._wait_precompute(swaps, progress)
-        with self._io_lock, gamefs.buffered():
-            self._cat_memo = {}
-            try:
-                return self._apply_auto_locked(swaps, progress, full, tell)
-            finally:
-                self._cat_memo = None
+        with self._cancel_scope() as ev:
+            self._wait_precompute(swaps, progress)
+            buf = gamefs.buffered()
+            with self._io_lock, buf as wb, self._cancel_guard(buf, wb, ev):
+                self._cat_memo = {}
+                try:
+                    return self._apply_auto_locked(swaps, progress, full, tell)
+                finally:
+                    self._cat_memo = None
 
     def _apply_auto_locked(self, swaps, progress, full, tell):
         t_plan = time.time()
@@ -3384,18 +3465,24 @@ class SkinSwapper:
         """swaps: [(目标A, 来源B)]。先还原旧改动，再按当前资源重新生成。
         only：只替换这些组（{'skin:A', 'home:A', 'cards'}），其它组的文件原样不动（见 _apply_locked）。"""
         swaps = self._norm_swaps(swaps)
-        self._wait_precompute(swaps, progress)
-        with self._io_lock, gamefs.buffered():      # 游戏代码文件先还原再分几步打补丁：攒到最后，内容变了才写一次
-            if only is None:
-                return self._apply_locked(swaps, progress, None)
-            try:
-                return self._apply_locked(swaps, progress, set(only))
-            except NeedFull as ex:
-                # 2026-12-14 复核：发现冲突时选中组的文件、主数据、游戏代码补丁已经还原了，停在这里游戏就是半套。
-                # 同一把锁里直接按全部设置整套重做（结果和一键替换「全部重新替换」一样），报告里写明
-                self.log(f'只替换选中的项：{ex}，改成按全部设置整套重新替换', 'warn')
-                changed, report = self._apply_locked(swaps, progress, None)
-                return changed, [f'只替换选中的项时发现{ex}；为了不漏改，已按全部设置整套重新替换'] + list(report)
+        with self._cancel_scope() as ev:
+            self._wait_precompute(swaps, progress)
+            buf = gamefs.buffered()      # 游戏代码文件先还原再分几步打补丁：攒到最后，内容变了才写一次
+            with self._io_lock, buf as wb, self._cancel_guard(buf, wb, ev):
+                return self._apply_locked_or_full(swaps, progress, only)
+
+    def _apply_locked_or_full(self, swaps, progress, only):
+        """apply 在锁里的部分：only 为 None 整套；只替换选中的组时发现不能只做一部分，改成整套。"""
+        if only is None:
+            return self._apply_locked(swaps, progress, None)
+        try:
+            return self._apply_locked(swaps, progress, set(only))
+        except NeedFull as ex:
+            # 2026-12-14 复核：发现冲突时选中组的文件、主数据、游戏代码补丁已经还原了，停在这里游戏就是半套。
+            # 同一把锁里直接按全部设置整套重做（结果和一键替换「全部重新替换」一样），报告里写明
+            self.log(f'只替换选中的项：{ex}，改成按全部设置整套重新替换', 'warn')
+            changed, report = self._apply_locked(swaps, progress, None)
+            return changed, [f'只替换选中的项时发现{ex}；为了不漏改，已按全部设置整套重新替换'] + list(report)
 
     @staticmethod
     def group_of(a, parts):
@@ -3649,6 +3736,7 @@ class SkinSwapper:
         self._inc_skip = set()
         self._inc_contrib = {}
         self.state['inc_dirty'] = True          # 正常写完才清掉；中途出错下次整套重做
+        self.state['inc_started'] = time.time()  # 界面「上次替换没有正常完成」按它认是不是同一次（2026-12-21）
         self.state.pop('fp', None)              # 7. 界面的「设置没变就跳过」指纹作废（server._do_apply 写完才重新记）
         self._save_state()
         self._inc_only = set(only) if only is not None else None
@@ -3741,6 +3829,16 @@ class SkinSwapper:
                         self._inc_skip.add(g)
             temp = {k: getattr(self, k) for k in saved}     # 这次临时设的对象（结束时只恢复还是它们的）
             # 只还原选中组的文件 + 主数据（所有组共用，每次按完整方案重算）+ 游戏代码补丁
+            # 下面要直接改游戏里的文件了：之后不能再取消（2026-12-21）。在这之前取消，临时设置靠外层 finally 恢复
+            try:
+                self._cancel_close()
+            except Cancelled:
+                for k, v in saved.items():
+                    if getattr(self, k) is temp.get(k):
+                        setattr(self, k, v)
+                self._eff_custom_cards = self._eff_stages = None
+                self._inc_only = None
+                raise
             files = self.state.get('files', {})
             drop = []
             for h, rec in files.items():
@@ -3818,7 +3916,8 @@ class SkinSwapper:
         sel_donors = donors if only is None else [d for d in donors if f'skin:{d[0]}' in only]
         self._plan_groups = []
         self._classic_pool = self._classic_prewarm(only)
-        plan, results, total = self._compute(sel + sel_donors, rows, stats, progress)
+        plan, results, total = self._compute(sel + sel_donors, rows, stats, progress, self._apply_cancel)
+        self._cancel_point()
         plan_groups = getattr(self, '_plan_groups', [])
         groups = _GroupLog()            # 哈希 → 组（写进状态记录，下次可以只替换某一组）；contrib 记下所有写过它的组
 
@@ -3855,6 +3954,7 @@ class SkinSwapper:
         frame_slots = self._classic_frame_slots(rows, user_targets, swaps)
         kept = []
         before_classic = dict(files)
+        self._cancel_point()
         if only is None:
             classic_done = self._classic_files(rows, user_targets, files, stats, report, progress, total,
                                                donor_models, frame_slots, frame_groups)
@@ -3900,6 +4000,7 @@ class SkinSwapper:
         # 主数据：字幕/名字 + 让原皮肤按来源的豪华进化方式演出（BaseSkinId/SkinType），保持文件大小不变
         mrow = rows.get(MASTER_NAME)
         self._vsown_ids = []
+        self._cancel_point()
         if progress:
             progress(max(0, total - 1), total, '改写主数据（名字、字幕、演出设置）…')
         if mrow:
@@ -3972,7 +4073,8 @@ class SkinSwapper:
             if clash or extra:
                 raise NeedFull('这次要改的文件也属于没改的项（' + '、'.join((clash + extra)[:4]) + '），只重做一部分会漏改')
 
-        # 写入：先备份原文件，再原子替换
+        # 写入：先备份原文件，再原子替换。之后不能再取消（2026-12-21）
+        self._cancel_close()
         if progress:
             progress(total - 1, total, '写入游戏文件…')
         inc_target = getattr(self, '_inc_target', None) or {}
@@ -4675,6 +4777,7 @@ class SkinSwapper:
         if job['swaps'] != swaps:
             job['cancel'].set()
         while not job['done'].wait(0.3):
+            self._cancel_point()
             if progress and job['progress'] and not job['cancel'].is_set():
                 k, n, t = job['progress']
                 progress(k, n, t)
@@ -5576,6 +5679,7 @@ class SkinSwapper:
             try:
                 return finish(job, procwatch.result(proc, proc.submit(_classic_job, task(job, True, pack))), True)
             except Exception as ex:
+                self._cancel_point()            # 用户取消了：池子是被关掉的，别再改在本进程里重做
                 if bg is not None:              # 后台的不在本进程里补做（会拖慢界面），留给替换时做；失败的结果不进缓存
                     _check(bg)
                     if isinstance(ex, (procwatch.PoolStuck, BrokenExecutor)) or getattr(proc, '_svwb_dead', False):
@@ -5640,6 +5744,7 @@ class SkinSwapper:
                 if proc is not None:
                     bc7_each[0] = _encode_workers(min(len(child), heavy))
                 def timed(i):
+                    self._cancel_point()
                     with memuse.gate.room(_classic_gb(jobs[i])):        # 内存不够时等前面的做完
                         running[i] = time.time()
                         try:
@@ -5655,6 +5760,13 @@ class SkinSwapper:
                     left = set(futs)
                     while left:
                         ok, left = wait_futures(left, timeout=1, return_when=FIRST_COMPLETED)
+                        if self._apply_cancel is not None and self._apply_cancel.is_set():
+                            # 用户取消（2026-12-21）：排队的撤掉、子进程池关掉，正在做的很快会出错退出
+                            for f in left:
+                                f.cancel()
+                            if proc is not None:
+                                procwatch.kill(proc)       # 连正在算的子进程一起结束（只在算、没写游戏），不用等它做完
+                            self._cancel_point()
                         for fut in ok:
                             i = futs[fut]
                             res = fut.result()

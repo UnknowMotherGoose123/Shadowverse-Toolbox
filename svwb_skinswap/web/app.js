@@ -195,7 +195,8 @@ function onState(st) {
       const r = st.result;
       const nm = { revert: '还原', restore: '恢复', import: '导入', apply: '替换', update: '更新', intlkey: '获取口令', xstyles: '下载联动风格数据包' }[r.kind] || '操作';
       if (r.ok && r.kind === 'xstyles') reloadStyleCards();
-      if (r.ok && r.kind === 'update' && r.restart) showRestarting(r.version);
+      if (r.ok && r.cancelled) toast('info', '替换已取消', r.summary, 7000);      // 2026-12-21 取消替换
+      else if (r.ok && r.kind === 'update' && r.restart) showRestarting(r.version);
       else if (r.ok && r.kind === 'apply' && r.xstyleMissing > 0) {
         // 复核 2026-12-11：有联动风格卡没换上时别再弹绿色的「替换完成」7 秒就消失、缺包那句还埋在资源统计后面，
         // 用户只看到「成功」。改成警告：标题直接说没换上，正文先说原因和去哪下载，统计放后面，停久一点（点一下可关）
@@ -363,16 +364,29 @@ function renderBanners(st) {
   const needH = !!(h && h.need && planCounts(st).plan && (!st.dirty || h.game) && !st.task);
   S.banMuted.health = needH && banIsOff('health', h.reason || '');
   // 2026-12-14：工具升级后要重做（几条原因合并成一条）。自动重做了的（auto）不再弹，日志里有记录
+  // 2026-12-21：上次替换没有正常完成。和下面两条要做的是同一件事（整套重做），显示它时那两条不再弹
+  const it = st.interrupted;
+  const iKey = it ? String(it.since || 0) : '';
+  const needI = !!it && !st.task;
+  S.banMuted.interrupted = needI && banIsOff('interrupted', iKey);
+  const showI = needI && !S.banMuted.interrupted;
+  $('#bannerInterrupted').hidden = !showI;
+  if (showI) {
+    $('#interruptedText').textContent = '上次替换没有正常完成（可能是中途关掉了工具、电脑断电或出错），游戏里可能一半是新的、一半是旧的。'
+      + '点「重新替换」整套重做一次，或「全部还原」恢复原版。';
+    $('#interruptedRedo').disabled = !!run && !(st.game && st.game.canWait);
+    $('#interruptedRevert').disabled = !!run && !(st.game && st.game.canWait);
+  }
   const un = st.upgradeNotice;
   // 方案已经清空时不提示（这时「现在重做」等于全部还原，走主按钮的确认框）
-  const showU = !!(un && !un.auto && !st.task && !S.upgradeLater && planCounts(st).plan);
+  const showU = !!(un && !un.auto && !st.task && !S.upgradeLater && planCounts(st).plan) && !showI;
   $('#bannerUpgrade').hidden = !showU;
   if (showU) {
     $('#upgradeText').textContent = `工具升级后要重做一次替换（${un.items.length} 项）。${un.text}。`;
     $('#upgradeText').title = un.items.map((x, i) => `${i + 1}. ${x.fix || x.text}${x.affects ? `\n   影响：${x.affects}` : ''}${x.risk ? `\n   不重做：${x.risk}` : ''}`).join('\n');
     $('#upgradeNow').disabled = !!run && !(st.game && st.game.canWait);
   }
-  const showH = needH && !S.banMuted.health && !showU;      // 升级提示里已经说了，同一件事不再弹第二条
+  const showH = needH && !S.banMuted.health && !showU && !showI;      // 升级提示里已经说了，同一件事不再弹第二条
   $('#bannerHealth').hidden = !showH;
   if (showH) $('#healthText').textContent = `替换需要更新：${h.reason}。`;
   // 游戏开着也能点：会弹「游戏关闭后自动替换 / 现在关闭游戏」（runOrWait）；不能等待的（演示模式）才灰掉
@@ -1485,6 +1499,13 @@ function renderTask(task) {
   $('#taskPct').textContent = `${pct}%`;
   $('#taskLabel').textContent = `正在${task.label}`;
   const isApply = task.kind === 'apply';
+  // 取消替换（2026-12-21）：还没开始写游戏文件时才显示；点了之后显示「正在取消…」
+  const cb = $('#taskCancel');
+  if (cb) {
+    cb.hidden = !(isApply && (task.cancellable || task.cancelling));
+    cb.disabled = !!task.cancelling;
+    cb.textContent = task.cancelling ? '正在取消…' : '取消替换';
+  }
   const eta = isApply && task.eta != null ? (task.eta > 0 ? `预计还要约 ${fmtSecs(task.eta)}。` : '马上就好。') : '';
   $('#taskSub').textContent = isApply ? `${eta}替换期间请不要启动游戏。完成后这里会提示你。`
     : task.kind === 'revert' ? '还原期间请不要启动游戏。完成后这里会提示你。' : '请稍候，完成后这里会提示你。';
@@ -5179,6 +5200,16 @@ function bind() {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-skin]')) { e.preventDefault(); e.target.click(); }
   });
   $('#taskBg').addEventListener('click', () => { S.taskBg = true; renderTask(S.state && S.state.task); });
+  $('#taskCancel').addEventListener('click', async () => {
+    const b = $('#taskCancel');
+    b.disabled = true;
+    try {
+      onState(await api('/api/apply/cancel', {}));
+    } catch (e) {
+      toast('warn', '不能取消', e.message, 7000);
+      b.disabled = false;
+    }
+  });
   $('#taskLog').addEventListener('click', () => { S.taskBg = true; renderTask(S.state && S.state.task); toggleLog(true); });
   $('#bannerHealthX').addEventListener('click', () => {
     const h = S.state && S.state.health;
@@ -5267,6 +5298,17 @@ function bind() {
     api('/api/upgrade_notice/ack', {}).then(onState).catch(() => {});
   });
   $('#btnRevert').addEventListener('click', openConfirm);
+  $('#interruptedRedo').addEventListener('click', () => {
+    const c = S.state ? planCounts(S.state) : { plan: 1, applied: 0 };
+    if (!c.plan && c.applied) { openConfirm(); return; }       // 方案清空了：重做就是全部还原，先确认
+    runOrWait('apply', { full: true });
+  });
+  $('#interruptedRevert').addEventListener('click', openConfirm);
+  $('#interruptedX').addEventListener('click', () => {
+    const it = S.state && S.state.interrupted;
+    banSetOff('interrupted', String((it && it.since) || 0));
+    if (S.state) renderBanners(S.state);
+  });
   $('#newsOk').addEventListener('click', closeWhatsNew);
   $('#updLater').addEventListener('click', closeUpdate);
   $('#updPage').addEventListener('click', () => {

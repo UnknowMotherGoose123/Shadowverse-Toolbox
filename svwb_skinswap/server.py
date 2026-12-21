@@ -58,7 +58,7 @@ from .core import (
     SkinSwapper, detect_game_dirs, find_persistent, game_running, is_game_proc_name, played_game_dirs, same_dir,
     norm_faces, norm_styles, norm_parts, norm_custom_cards, custom_cards_sig, norm_foil_scenes, xstyles_missing_pack,
     FOIL_SCENE_LABELS, swap_list, swap_record, PART_KEYS, SLEEVE_PARTS, MASTER_NAME,
-    NeedFull, reason_kind, upgrade_info,
+    NeedFull, ApplyCancelled, reason_kind, upgrade_info,
 )
 
 APP_ID = 'svwb-skinswap'
@@ -1349,7 +1349,8 @@ class Backend:
                 'modPlan': [{'target': a, 'modId': mid, 'parts': list(p) if p else None} for a, mid, p in self._mods_plan()],
                 'modApplied': self._mods_applied(),
                 'skins': {'ver': self.skins_ver, 'loading': self.loading, 'count': len(self.skins)},
-                'task': dict(self.task) if self.task else None,
+                'task': self._task_view(),
+                'interrupted': self._interrupted_view(),
                 'result': self.result,
                 'logSeq': self.log_seq,
                 'prewarm': dict(self.prewarm),
@@ -4366,6 +4367,44 @@ class Backend:
         if self.task:
             raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
 
+    def _interrupted_view(self):
+        """上次替换没有正常完成（中途关掉工具、电脑断电、出错）：状态记录里还留着「未收尾」标记，
+        游戏里也确实有替换过的东西（全部还原过就不提示）。界面顶部给「重新替换」「全部还原」（2026-12-21）。"""
+        if self.demo or self.sw is None or self.task:
+            return None
+        st = self.sw.state or {}
+        if not st.get('inc_dirty'):
+            return None
+        if not (st.get('files') or st.get('hotfix') or st.get('applied') or st.get('classic')):
+            return None
+        return {'since': st.get('inc_started') or st.get('time') or 0}
+
+    def _task_view(self):
+        """给界面的任务状态：替换还没开始写游戏文件时带 cancellable（界面显示「取消替换」，2026-12-21）。"""
+        if not self.task:
+            return None
+        t = dict(self.task)
+        if t.get('kind') == 'apply' and self.sw is not None and not self.demo and not t.get('cancelling'):
+            try:
+                t['cancellable'] = bool(self.sw.cancellable())
+            except Exception:
+                t['cancellable'] = False
+        return t
+
+    def cancel_apply(self):
+        """界面点了「取消替换」：还没开始写游戏文件才能取消，生成会在几秒内停下，游戏里什么都不改。"""
+        with self.lock:
+            t = self.task
+            if not t or t.get('kind') != 'apply':
+                raise ApiError('现在没有在替换', 409)
+            if t.get('cancelling'):
+                return self.state()
+            if self.sw is None or self.demo or not self.sw.request_cancel():
+                raise ApiError('已经开始写游戏文件，不能取消了；等它做完后可以点「全部还原」', 409)
+            t.update(cancelling=True, text='正在取消…')
+        self.log('收到取消替换：生成会尽快停下，游戏文件不会被改动', 'info')
+        return self.state()
+
     def _start_task(self, kind, label, fn, user=False):
         if exe_replaced():
             raise ApiError(EXE_REPLACED_MSG, 409)
@@ -4389,6 +4428,10 @@ class Backend:
                 summary, extra = fn()
                 if kind in ('apply', 'revert'):
                     self._set_health(False, '替换已是最新' if kind == 'apply' else '已还原')
+            except ApplyCancelled as ex:
+                # 用户取消（2026-12-21）：游戏文件和状态都和开始前一样，不算失败
+                ok, summary, extra = True, str(ex), {'cancelled': True}
+                self.log(summary, 'info')
             except BaseException as ex:
                 ok, summary = False, memuse.TOO_MUCH if isinstance(ex, MemoryError) else str(ex)
                 if exe_replaced():
@@ -6497,6 +6540,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.set_foil_scenes(body.get('scenes')))
             if path == '/api/apply':
                 return self._json(b.apply(body.get('groups'), full=bool(body.get('full'))))
+            if path == '/api/apply/cancel':
+                return self._json(b.cancel_apply())
             if path == '/api/upgrade_notice/ack':
                 return self._json(b.ack_upgrade_notice())
             if path == '/api/revert':

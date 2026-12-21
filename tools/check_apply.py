@@ -14,10 +14,14 @@
   8. 增量替换（一键替换只重做有变化的项）和整套替换结果不一样 —— 2026-12-14 加增量替换时补：在虚拟游戏目录里
      从同一起点分别做增量和整套，游戏里的全部文件逐字节比、状态记录比（组合见 inc_equivalence）
 
+  9. 替换中途取消后游戏文件或状态记录被改了 —— 2026-12-21 加「取消替换」时补：整套替换生成到一半时取消，
+     要一个游戏文件都没写、状态记录和开始前一样
+
 用法：
-    python tools/check_apply.py <游戏目录> [工具数据目录] [--no-inc | --inc-only] [--no-guard]
+    python tools/check_apply.py <游戏目录> [工具数据目录] [--no-inc | --inc-only] [--no-guard] [--no-cancel]
 工具数据目录默认 %LOCALAPPDATA%\\SVWBSkinSwap（读里面的 config.json）。有问题时退出码为 1。
---no-inc 只跑 1～7；--inc-only 只跑 8；--no-guard 去掉增量替换的防漏改机制做对照（应该报出不一致）。
+--no-inc 只跑 1～7（和 9）；--inc-only 只跑 8；--no-guard 去掉增量替换的防漏改机制做对照（应该报出不一致）；
+--no-cancel 不跑 9。
 新出了问题、修好以后，把它的检查加到这里（check_bundle 里加一项），下次改动前跑一遍。
 """
 import os
@@ -965,6 +969,8 @@ def main():
         bad = 0
         if '--inc-only' not in flags:
             bad += _run(tmp)
+            if '--no-cancel' not in flags:
+                bad += cancel_check(tmp)
         if '--no-inc' not in flags:
             game = args[0]
             data_dir = args[1] if len(args) > 1 else os.path.join(os.environ.get('LOCALAPPDATA', '.'), 'SVWBSkinSwap')
@@ -978,6 +984,60 @@ def main():
         sys.exit(1 if bad else 0)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cancel_check(tmp):
+    """9. 整套替换生成到第 3 项时点「取消替换」：要报「已取消」、一个游戏文件都没写、状态记录和开始前一样。
+    用一个空的状态目录（没有缓存，生成真的在跑）。返回有问题的个数。"""
+    import json as _j
+    from svwb_skinswap.core import ApplyCancelled
+    game = sys.argv[1]
+    data_dir = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.environ.get('LOCALAPPDATA', '.'), 'SVWBSkinSwap')
+    tmpc = os.path.join(tmp, 'cancel')
+    os.makedirs(tmpc, exist_ok=True)
+    wrote = sandbox(game)
+    t0 = time.time()
+    try:
+        sw = SkinSwapper(game, tmpc, log=lambda m, level='info': None)
+        sw._settle_files = lambda: set()
+        use_user_backups(sw, data_dir)
+        b = backend_for(data_dir)
+        b._sync_sw(sw)
+        swaps = b._engine_swaps()
+        before = _j.dumps(sw.state or {}, sort_keys=True, default=str)
+        asked = []
+
+        def prog(k, n, text):
+            if k >= 3 and not asked:
+                asked.append(sw.request_cancel())
+        try:
+            sw.apply(swaps, progress=prog)
+            res = '做完了（没来得及取消）'
+        except ApplyCancelled:
+            res = '已取消'
+        except Exception as ex:
+            res = f'出错：{ex!r}'[:200]
+        after = _j.dumps(sw.state or {}, sort_keys=True, default=str)
+        direct = [(op, os.path.basename(path)) for op, path, _d in wrote if op != 'makedirs']
+        probs = []
+        if asked and not asked[0]:
+            probs.append('生成途中点取消被拒绝了（还没开始写游戏文件，应该能取消）')
+        if asked and res != '已取消':
+            probs.append(f'点了取消，结果是：{res}')
+        if res == '已取消' and direct:
+            probs.append(f'取消了却写了 {len(direct)} 次游戏文件：{direct[:5]}')
+        if res == '已取消' and after != before:
+            probs.append('取消后状态记录和开始前不一样')
+        if not asked:
+            print('（取消检查：方案太小，生成不到第 3 项就做完了，没有检查）', flush=True)
+        for p in probs:
+            print(f'✗ 取消：{p}', flush=True)
+        print(f'取消检查：{res}，写游戏文件 {len(direct)} 次，状态记录{"没变" if after == before else "变了"}，'
+              f'用时 {time.time() - t0:.0f} 秒', flush=True)
+        return len(probs)
+    finally:
+        for k in ('write_atomic', 'copy_in', 'remove', 'makedirs'):
+            gamefs.FS.__dict__.pop(k, None)
 
 
 def _run(tmp):
