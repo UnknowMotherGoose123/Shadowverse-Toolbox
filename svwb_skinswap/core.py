@@ -975,9 +975,11 @@ def _code_fp():
         parts.append('hotpatch?')
     if not getattr(_sys, 'frozen', False):
         here = os.path.dirname(os.path.abspath(__file__))
-        for fn in sorted(os.listdir(here)):
-            if fn.endswith('.py'):
-                parts.append(':'.join(map(str, _fstat(os.path.join(here, fn)))))
+        for dp, dn, fns in os.walk(here):          # 递归：子包（classic/、hotfix/ 等，2026-12-21 拆分）里的也算
+            dn[:] = sorted(d for d in dn if d not in ('__pycache__', 'data', 'native', 'web'))
+            for fn in sorted(fns):
+                if fn.endswith('.py'):
+                    parts.append(':'.join(map(str, _fstat(os.path.join(dp, fn)))))
     else:
         # 2026-12-14 复核：打包版原来只看版本号 + 构建号，同一个提交带着没提交的改动打出来的 exe 分不出来。
         # 打包时把源码和数据包的内容哈希写进 _build.py（tools/build_exe.py）；在用更新包时再加上更新包里源码的哈希

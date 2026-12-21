@@ -46,6 +46,33 @@ def sha256(p):
     return h.hexdigest()
 
 
+def wanted(rel):
+    """包里的这个文件（相对 svwb_skinswap 的路径，用 /）要不要放进更新包。
+    .py 不管在哪一层都要（2026-12-21 拆分 classic/、hotfix/ 等子包后，原来只收顶层 .py 会漏掉子包，
+    装了更新包就打不开）；另外是网页和数据；native/ 下的原生组件随外壳。"""
+    f = rel.rsplit('/', 1)[-1]
+    if rel in BIG or rel in SKIP_FILES or f.endswith(('.pyc', '.pyo')):
+        return False
+    parts = rel.split('/')
+    if any(p in SKIP_DIRS for p in parts[:-1]):
+        return False
+    if parts[0] == 'native':
+        return False
+    return rel.endswith('.py') or parts[0] in ('web', 'data')
+
+
+def collect(pkg=PKG):
+    """要放进更新包的文件，按路径排好：[相对路径]。"""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(pkg):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        for f in sorted(filenames):
+            rel = os.path.relpath(os.path.join(dirpath, f), pkg).replace(os.sep, '/')
+            if wanted(rel):
+                out.append(rel)
+    return out
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     plat = 'android' if '--android' in sys.argv[1:] else 'windows'
@@ -64,18 +91,10 @@ def main():
     # 先列出要放进包的文件，把每个的 SHA-256 写进 patch.json 的 files（2026-12-08：更新包可以直接拖进工具窗口安装，
     # 本地文件没有 GitHub 给的整包 SHA-256，安装前靠这份清单逐个核对；旧外壳不认 files，会忽略）
     items = []
-    for dirpath, dirnames, filenames in os.walk(PKG):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
-        for f in sorted(filenames):
-            p = os.path.join(dirpath, f)
-            rel = os.path.relpath(p, PKG).replace(os.sep, '/')
-            if rel in BIG or rel in SKIP_FILES or f.endswith(('.pyc', '.pyo')):
-                continue
-            top = rel.split('/')[0]
-            if not (rel.endswith('.py') and '/' not in rel) and top not in ('web', 'data'):
-                continue                        # 只要包里的 .py、网页和数据（native/ 下的原生组件随外壳）
-            with open(p, 'rb') as fp:           # 读一次：算哈希和写进包的是同一份内容
-                items.append((zipfile.ZipInfo.from_file(p, 'svwb_skinswap/' + rel), fp.read()))
+    for rel in collect():
+        p = os.path.join(PKG, rel)
+        with open(p, 'rb') as fp:               # 读一次：算哈希和写进包的是同一份内容
+            items.append((zipfile.ZipInfo.from_file(p, 'svwb_skinswap/' + rel), fp.read()))
     man = {'version': VERSION, 'runtime': SHELL_RUNTIME, 'platform': plat, 'build': build_number(), 'data': data,
            'files': {zi.filename: hashlib.sha256(b).hexdigest() for zi, b in items}}
     n = len(items)

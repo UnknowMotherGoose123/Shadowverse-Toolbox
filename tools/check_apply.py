@@ -1050,6 +1050,16 @@ def _run(tmp):
         print(f'（名字检查出错：{ex!r}）')
     print(f'检查了 {n_ok + n_bad} 个资源包：{n_bad} 个有问题；另有 {n_skip} 个不是资源包的文件没查。'
           f'用时 {time.time() - t0:.0f} 秒', flush=True)
+    # 2026-12-21 重构时加：SVWB_CHECK_DUMP=<文件> 把「要写进游戏的每个文件」的内容哈希写成清单，
+    # 拆分代码前后各跑一次（固定 PYTHONHASHSEED=0）逐行比，证明输出逐字节没变
+    dump = os.environ.get('SVWB_CHECK_DUMP')
+    if dump:
+        import hashlib
+        lines = sorted(f'{op}\t{os.path.basename(path)}\t'
+                       f'{hashlib.sha256(data).hexdigest() if data is not None else "-"}' for op, path, data in wrote)
+        with open(dump, 'w', encoding='utf-8', newline='\n') as fp:
+            fp.write('\n'.join(lines) + '\n')
+        print(f'输出清单（{len(lines)} 项）写到 {dump}', flush=True)
     for k in ('write_atomic', 'copy_in', 'remove', 'makedirs'):      # 撤掉拦截（后面的增量检查换成虚拟游戏目录）
         gamefs.FS.__dict__.pop(k, None)
     return n_bad

@@ -87,7 +87,9 @@ android {
 // 电脑版的处理代码（svwb_skinswap）原样带进 App，和 src/main/python 一起打包
 val syncPcCode by tasks.registering(Sync::class) {
     from("../../svwb_skinswap") {
-        include("*.py")
+        include("**/*.py")                      // 子包（classic/、hotfix/ 等，2026-12-21 拆分）里的也要
+        exclude("**/__pycache__/**")
+        exclude("native/**")
         include("web/**")
         include("data/classic_bg.zip")
         include("data/classic_pfx.zip")
