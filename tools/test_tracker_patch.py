@@ -216,12 +216,16 @@ def main(path):
     so = h._evo_state(h._Asm(bytearray(old)))
     ck(old != new and so.get('tracker') is False and so.get('tracker_old') and not h._evo_state(a).get('tracker_old'), '旧补丁认得出来（会提示重新替换一次）')
     # v2.6.5～2.6.7 的补丁（没有 2026-12-20 加的几处）：照常能用，提示重新替换，重新装后是新的
-    keep = h.TRK_DECKS, h._tracker_extra
-    h.TRK_DECKS, h._tracker_extra = h.TRK_DECKS[:5], lambda a, build=True: []
+    # 2026-12-21 hotfix 拆成子包后，用到这两个名字的代码在子模块里：包和子模块一起换
+    fam = [h] + [m for k, m in list(sys.modules.items()) if k.startswith(h.__name__ + '.') and m]
+    keep = [(m, k, vars(m)[k]) for m in fam for k in ('TRK_DECKS', '_tracker_extra') if k in vars(m)]
+    for m, k, v in keep:
+        setattr(m, k, v[:5] if k == 'TRK_DECKS' else (lambda a, build=True: []))
     try:
         v267, _c = h._evo_apply_raw(plain, (), tracker=True)
     finally:
-        h.TRK_DECKS, h._tracker_extra = keep
+        for m, k, v in keep:
+            setattr(m, k, v)
     sp = h._evo_state(h._Asm(bytearray(v267)))
     up, ch = h._evo_apply_raw(v267, (), tracker=True)
     ck(sp['tracker'] and sp['tracker_part'] and not sp['tracker_old'] and ch and up == new and h._evo_unpatch_raw(v267)[0] == plain
