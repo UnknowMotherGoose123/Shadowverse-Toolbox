@@ -1,5 +1,6 @@
 """core.py 拆出来的公共部分（2026-12-21）：常量、资源包改写和定长、增量替换签名、一代主战者的子进程任务等，
 原来是 core.py 里 SkinSwapper 类定义之前的全部内容，一字未改。core.py 会把这里的名字全部导出。"""
+from . import errlog
 from . import memuse        # 要在 numpy / UnityPy 之前（见 memuse.py）
 import base64
 import contextlib
@@ -27,7 +28,6 @@ from .crypto import xor_file, checksum  # noqa: E402
 from .texfit import repaint_bundle, repaint_bundle_image, shrink_bundle, merge_cabs, has_textures, can_resize, has_bg_texture, shutdown_pool  # noqa: E402
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait as wait_futures, FIRST_COMPLETED  # noqa: E402
 from concurrent.futures import BrokenExecutor  # noqa: E402  （手机版没有多进程模块，别在开头导入 futures.process）
-import threading  # noqa: E402
 from .texfit import estimate_lzma_size  # noqa: E402
 from . import texfit as _texfit  # noqa: E402
 from . import procwatch  # noqa: E402  进程池看门狗
@@ -430,7 +430,7 @@ def is_game_proc_name(name, own=''):
             or 'export' in low or 'dump' in low):
         # 「影之诗数据导出-模拟器版.exe」也一样（2026-12-10 排查工具日志：开着它时提示「检测到游戏正在运行」）
         # 「影之诗Mod制作器.exe」等配套小工具（2026-12-08：开着 Mod 制作器时被当成游戏在运行，
-        # 120 帧开关、替换、还原全被拦住，用户以为「PC 的 120 帧功能失效了」）
+        # 120 帧开关、替换、还原全被拦住，看着像 120 帧功能失效了）
         return False
     if low.startswith(('unitycrashhandler', 'unicrashreporter', 'crashhunter', 'crashpad', 'werfault')):
         return False          # Unity 崩溃报告/错误上报进程，游戏退出后可能还挂一会儿
@@ -475,7 +475,7 @@ def game_running():
             own = os.path.basename(sys.executable).lower()
             return next((n for n in _proc_names() if is_game_proc_name(n, own)), None)
         except Exception:
-            pass                                                # 退回用 tasklist
+            errlog.note()                                                # 退回用 tasklist
     try:
         import subprocess
         import sys
@@ -489,7 +489,7 @@ def game_running():
             if is_game_proc_name(name, own):
                 return name
     except Exception:
-        pass
+        errlog.note()
     return None
 
 
@@ -499,7 +499,7 @@ _LOADING_RE = re.compile(r'Loading player data from (.+?)[\\/][^\\/]+_Data[\\/]d
 def played_game_dirs():
     """游戏最近实际运行的安装目录 [(时间, 目录, 'cn'|'intl')]，新的在前。
     读 LocalLow 里游戏自己的 Player.log / Player-prev.log 开头那句「Loading player data from …/xxx_Data/data.unity3d」。
-    2026-12-16 用户朋友：装了两份国服（D:\\影之诗 和 D:\\szb\\Shadowverse），启动器打开的是后一份，工具扫不到它、
+    2026-12-16：装了两份国服（D:\\影之诗 和 D:\\szb\\Shadowverse），启动器打开的是后一份，工具扫不到它、
     一直改的是前一份，替换全部没效果。只读，手机版返回 []。"""
     if os.name != 'nt':
         return []
@@ -583,12 +583,13 @@ def _launcher_game_dirs():
                     with open(os.path.join(mani, f), encoding='utf-8') as fp:
                         j = json.load(fp)
                 except Exception:
+                    errlog.note()
                     continue
                 name = f"{j.get('DisplayName', '')} {j.get('AppName', '')} {j.get('InstallLocation', '')}".lower()
                 if 'shadowverse' in name and j.get('InstallLocation'):
                     out.append(os.path.normpath(j['InstallLocation']))
     except Exception:
-        pass
+        errlog.note()
     import string
     for letter in string.ascii_uppercase[2:]:
         for sub in (r'Program Files (x86)\Steam', 'SteamLibrary', 'Steam'):
@@ -745,7 +746,7 @@ def rewrite_bundle(data: bytes, b, a, cab_map, keep_voice=False) -> bytes:
                         if fitted is not None:
                             new_script = fitted
                     except Exception:
-                        pass
+                        errlog.note()
                     # 来源是只在剧情/地城出现的主战者时，骨骼里缺玩家进化、表情、结算用的动作，
                     # 游戏找不到动作时模型直接消失 → 用最接近的已有动作补上同名动作
                     try:
@@ -753,7 +754,7 @@ def rewrite_bundle(data: bytes, b, a, cab_map, keep_voice=False) -> bytes:
                         if filled is not None:
                             new_script = filled
                     except Exception:
-                        pass
+                        errlog.note()
                 if new_script != script:
                     obj.set_raw_data(_join_textasset(name, new_script, rest))
     raw = f.save(packer='none')
@@ -820,7 +821,7 @@ def rewrite_pck(data_b: bytes, name_b, name_a, b, a, data_a=None):
         if bk['id'] == old_bank_id or len(pk.banks) == 1:
             bk['id'] = new_bank_id
         bk['payload'] = wwise.rewrite_bank(bk['payload'], bk['id'], aliases)
-    # 按用户要求：语音一句都不删。放不下时由调用方完整写入（允许比原文件大）。
+    # 语音一句都不删。放不下时由调用方完整写入（允许比原文件大）。
     return pk.build(), stats
 
 
@@ -1191,7 +1192,7 @@ def fit_bundle(out, size, name, report, allow_grow, progress=None, k=0, total=1,
                 return cand_bg + b'\x00' * (size - len(cand_bg))
             base = min(base, len(cand_bg))
         except Exception:
-            pass
+            errlog.note()
     scale = min(0.96, math.sqrt(size * (1.02 if has_bg else 0.93) / max(1, base)))
     for attempt in range(6):
         if scale < 0.2:
@@ -1219,7 +1220,7 @@ def fit_bundle(out, size, name, report, allow_grow, progress=None, k=0, total=1,
                         if len(up_cand) <= size:
                             scale, bg_s, cand = up_s, up_bgs, up_cand
                     except Exception:
-                        pass
+                        errlog.note()
             if bg_s is not None:
                 report.append(f'{short(name)}：来源比原文件大，主体保留 {scale:.0%} 分辨率（背景压缩到 {bg_s:.0%}）')
             else:
@@ -1279,7 +1280,7 @@ def _classic_bg_child():
         k.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
         k.SetPriorityClass(k.GetCurrentProcess(), 0x4000)          # BELOW_NORMAL_PRIORITY_CLASS
     except Exception:
-        pass
+        pass  # 调低进程优先级，失败了照常运行
     import multiprocessing
     parent = multiprocessing.parent_process()
     if parent is None:

@@ -1,5 +1,6 @@
 """server.py 拆出来的公共部分（2026-12-21）：原来 Backend 类定义之前的全部内容，加上 Backend 要用、原来定义在类后面的
 几个函数（LAUNCHER_SUB、LAUNCHER_VER、PHONE_COOKIE、_phone_key、build_id、clean_env、code_id、find_browser、find_launcher、game_kind、launch_exe、launcher_token、restart_args、start_browser），一字未改。server.py 会把这里的名字全部导出。"""
+from . import errlog
 from . import memuse        # 要在 numpy 之前（见 memuse.py）
 import argparse
 import json
@@ -165,7 +166,7 @@ def note_known_dir(path, data_dir, game='', key=''):
             json.dump(items[:30], fp, ensure_ascii=False, indent=1)
         os.replace(tmp, path)
     except Exception:
-        pass
+        errlog.note()
 
 
 def other_data_dirs(path, data_dir, phone=False):
@@ -240,7 +241,7 @@ LOW_SPACE_GB = 2.0          # 临时目录 / 数据目录所在盘剩余空间�
 
 def check_components():
     """真正调用一次用到的原生组件。单文件 exe 每次启动都把它们解压到临时目录，C 盘满了会解压不全，
-    之后替换时一堆「No module named 'etcpak._etcpak_none'」（2026-12-04 用户朋友的日志：87 项全部失败）。
+    之后替换时一堆「No module named 'etcpak._etcpak_none'」（2026-12-04 出现过：87 项全部失败）。
     返回有问题的组件说明列表。"""
     bad = []
     try:
@@ -321,7 +322,7 @@ def game_kind(path):
             from . import intl
             return 'intl' if intl.is_encrypted(os.path.join(per, 'meta')) else 'cn'
     except Exception:
-        pass
+        errlog.note()
     return None
 
 
@@ -344,10 +345,11 @@ def find_browser():
 def start_browser(exe, url, data_dir, size):
     """用应用模式开一个窗口。
     msImplicitSignin：电脑登录了微软账号时，Edge 会把新的浏览器配置也自动登录、同步，并弹「我们现在正在你的所有设备上同步你的
-    浏览数据」盖住界面（2026-12-18 用户：「这个能不能彻底移除」；逐项试过，关掉这一项就不登录也不弹）。
+    浏览数据」盖住界面（2026-12-18 逐项试过，关掉这一项就不登录也不弹）。
     --disable-sync：以前已经被自动登录过的配置也不再同步书签、密码。都只对工具自己的窗口生效。"""
     args = [exe, f'--app={url}', f'--user-data-dir={os.path.join(data_dir, "window")}', '--no-first-run', '--no-default-browser-check',
             '--disable-features=Translate,msEdgeSidebarV2,msHubApps,msImplicitSignin', '--disable-sync', '--disable-background-mode',
+            '--disk-cache-size=52428800',         # 界面都是本机的文件，浏览器自己的缓存留 50 MB 就够
             f'--window-size={size[0]},{size[1]}']
     return subprocess.Popen(args, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 

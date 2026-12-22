@@ -2,6 +2,7 @@
 
 2026-12-21 从 server.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 server_base 取；
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
+from . import errlog
 from .server_base import (_drive_of, _free_gb, _is_classic_patch, ApiError, app_dir, check_components, classic,
     CLASSIC_ENABLED, exe_replaced, EXE_REPLACED_MSG, find_persistent, LOW_SPACE_GB, MASTER_NAME, memuse,
     norm_custom_cards, norm_faces, norm_foil_scenes, norm_styles, os, re, SkinSwapper, sleeve1, stagemod,
@@ -411,6 +412,10 @@ class ContentMixin:
     def _foil_scenes(self):
         return norm_foil_scenes(self.cfg.get('foil_scenes'))
 
+    def _foil_scenes_eff(self):
+        """真的会生效的场景：手机国际服改不了游戏代码，设了也没用，不能一直显示「有改动没替换」。"""
+        return self._foil_scenes() if not self.sw or self.demo or self.sw._can_foil() else []
+
     def _foil_scenes_applied(self):
         return norm_foil_scenes(self.sw.state.get('foil_scenes')) if self.sw and not self.demo else []
 
@@ -661,7 +666,7 @@ class ContentMixin:
                 try:
                     extra_rows.append(SkinSwapper(d, self.data_dir)._rows())
                 except Exception:
-                    pass
+                    errlog.note()
             mf = thirdmod.scan_and_import(src_path, self._mods_dir(), rows, ASSET_ANY, categorize,
                                           name=name, extra_rows=extra_rows, game_dirs=[p for p in pers if p])
         except ValueError as ex:
@@ -864,7 +869,7 @@ class ContentMixin:
                 if f'CN_{cid_s}' in labels:
                     return str(labels[f'CN_{cid_s}'])
             except Exception:
-                pass
+                errlog.note()
         return cid_s
 
     def custom_card_file(self, name):
@@ -1275,7 +1280,7 @@ class ContentMixin:
         return []
 
     def _classic_adjust(self):
-        """一代主战者位置调整 {一代 ID: {'class'/'vs': {'x','y','s'}}}，只含调过的（2026-12-08 用户要「位置调整」分页）。"""
+        """一代主战者位置调整 {一代 ID: {'class'/'vs': {'x','y','s'}}}，只含调过的（2026-12-08 加了「位置调整」分页）。"""
         out = {}
         for cid, one in (self.cfg.get('classic_adjust') or {}).items():
             if not isinstance(one, dict):
@@ -1582,7 +1587,7 @@ class ContentMixin:
 
     def _copy_pack(self, path, dst, label):
         """导入数据包：复制到工具的数据目录，返回最终要用的路径。目标盘空间不够、或复制到一半写满了，
-        就不复制，直接用原位置的文件（2026-12-04 用户朋友 C 盘满，2.6 GB 的高清数据包导入失败 4 次）。"""
+        就不复制，直接用原位置的文件（2026-12-04 出现过 C 盘满，2.6 GB 的高清数据包导入失败 4 次）。"""
         import errno
         total = os.path.getsize(path)
         free = _free_gb(os.path.dirname(dst))
@@ -1664,7 +1669,7 @@ class ContentMixin:
                                 same = str(epk.meta.get('patch_id') or '') == pid
                                 epk.close()
                             except Exception:
-                                pass
+                                errlog.note()
                         if not same:
                             kept_p.append(ep)
                     kept_p.append(dp)

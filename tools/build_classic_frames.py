@@ -11,7 +11,7 @@ import sys
 import zipfile
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_ZIP = os.path.join(ROOT, 'svwb_skinswap', 'data', 'classic_frames.zip')

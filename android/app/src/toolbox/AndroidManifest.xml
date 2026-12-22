@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 只有工具箱有的部分：记牌器小窗（「影之诗数据导出」不需要这些权限，所以不放在 main 里） -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 小窗盖在游戏上，用户要在系统设置里允许 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 小窗开着时是前台服务：打游戏时工具在后台，没有它会被系统冻住，牌就不更新了 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+        <service
+            android:name=".TrackerOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Shows a small floating deck tracker over the game at the user's request; reads only the user's own deck on this device." />
+        </service>
+    </application>
+</manifest>

@@ -2,6 +2,7 @@
 
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
+from . import errlog
 from .core_base import (_META_LOCAL_LOCK, _META_SNAP_LOCK, APPLY_LOGIC, ASSET_ANY, BACKUP_DIRNAME, BASE_ID_ASSET,
     CATEGORIES, categorize, checksum, CLASS_NAMES, CLASSIC_RETURN_HOME, content_name, fit_size, FRAME_ASSET,
     frame_native, gamefs, HOME_ASSET, HOME_BANK, HOME_LABEL, HOME_PREFAB, hotfix, hotfix_intl, IMAGE_KINDS,
@@ -563,7 +564,7 @@ class MetaMixin:
 
     def _read_orig(self, row):
         """读取资源「替换前」的内容（解密后）：本工具没改过的按游戏里现有的那份，改过的按备份。
-        别的 Mod 改过的文件就按 Mod 的版本用（2026-12-07 用户要求：扫描到 Mod 主战就显示 Mod 主战，
+        别的 Mod 改过的文件就按 Mod 的版本用（2026-12-07 扫描到 Mod 主战就显示 Mod 主战，
         想要原版点顶部「一键还原原版」，见 restore_foreign）；大小和索引对不上的只要内容完整也照用。
         文件不完整（没下载完、坏了）时才去取官方原版（工具缓存 / 自带主数据 / 官方服务器）。拿不到返回 None。"""
         h = row['h']
@@ -630,7 +631,7 @@ class MetaMixin:
             if self.meta_status().get('broken'):
                 tips = '资源索引处于被重置的状态，可以先点顶部的「一键恢复」；不行的话' + tips
         except Exception:
-            pass
+            errlog.note()
         raise RuntimeError(f'{why}。{tips}')
 
     # 兼容旧接口
@@ -947,7 +948,7 @@ class MetaMixin:
             if features.check('webp'):
                 return 'webp', 'WEBP', {'quality': 88, 'method': 2}
         except Exception:
-            pass
+            errlog.note()
         return 'png', 'PNG', {'compress_level': 3}
 
     def export_image(self, kind, sid, cache_dir):
@@ -1048,7 +1049,7 @@ class MetaMixin:
                     if st['healthy']:
                         out.append((os.path.getmtime(p), p, st))
                 except Exception:
-                    pass
+                    errlog.note()
         return [(p, st) for _, p, st in sorted(out, reverse=True)]
 
     def _meta_snapshot(self):

@@ -44,7 +44,7 @@ if __name__ == '__main__':
             if os.environ.get('SVWB_PATCH_VERSION'):
                 hotpatch.activate(_hotpatch_root(), count=False)
         except Exception:
-            pass
+            pass  # 子进程没有更新包可用时，用自带的代码
         multiprocessing.freeze_support()
         sys.exit(0)
     multiprocessing.freeze_support()

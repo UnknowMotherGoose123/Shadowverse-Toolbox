@@ -82,7 +82,7 @@ class SleevePack:
         try:
             self._zf.close()
         except Exception:
-            pass
+            pass  # 关文件失败没有影响
 
 
 def paint(bundle, target_id, img, template_id=None):
@@ -108,7 +108,7 @@ def paint(bundle, target_id, img, template_id=None):
 # 移动方式 1 固定 2 滚动 3 旋转 4 极坐标），二代多了颜色类型（1 = 默认，一代就是这种）和隐藏的 _Flag* 参数
 # （= 对应设置值 − 2，开关原样）。遮罩通道一样：R = Back、G = Front、B = 扭曲、A = Middle，二代 1-2 层用 _MaskTex，
 # 3-4 层用 _MaskTexSub。一代层的开关看关键字（USE_BACK1…），闪烁、扭曲也各有成组开关。没用到的层贴图置空（默认黑 = 没有）。
-# 2026-12-02 用户：「一代的卡背是有动态效果的」。
+# 2026-12-02 一代的卡背是有动态效果的。
 FX_LAYERS = {'Back1': 'Back1', 'Back2': 'Back2', 'Front1': 'Front1', 'Front2': 'Front2', 'Middle1': 'Middle', 'Distortion1': 'Distortion'}
 WB_LAYERS = [f'{g}{i}' for g in ('Back', 'Front', 'Middle') for i in (1, 2, 3, 4)] + ['Distortion1', 'Distortion2']
 

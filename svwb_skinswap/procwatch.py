@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """进程池看门狗：等子进程的结果，但不无限期地等（2026-12-18）。
 
-用户转来的截图：一键替换一直停在「生成替换内容 95%」。子进程没起来或卡住时（常见的是内存不够：导入到一半报 MemoryError、
+出现过的问题：一键替换一直停在「生成替换内容 95%」。子进程没起来或卡住时（常见的是内存不够：导入到一半报 MemoryError、
 系统一直换页），`future.result()` 会永远等下去——进程还在、没报错，池子也就不算坏。这里隔一会儿看一眼池子里的子进程有没有
 在用 CPU：有事没做完、却连着 idle 秒一点没动，就当卡死，把它们结束掉并抛 PoolStuck，调用的地方改在本进程里做。
 只看有没有动静，不限总时长：慢的电脑照样能等到做完。
@@ -79,7 +79,7 @@ def kill(pool):
     try:
         pool.shutdown(wait=False, cancel_futures=True)
     except Exception:
-        pass
+        pass  # 进程可能已经退出
     for p in ps:
         try:
             if os.name == 'nt':
@@ -88,7 +88,7 @@ def kill(pool):
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
             p.kill()
         except Exception:
-            pass
+            pass  # 进程可能已经退出
 
 
 def close(pool, timeout=10):
@@ -104,7 +104,7 @@ def close(pool, timeout=10):
             if p.is_alive():
                 p.kill()
         except Exception:
-            pass
+            pass  # 进程可能已经退出
 
 
 def result(pool, fut, idle=IDLE):

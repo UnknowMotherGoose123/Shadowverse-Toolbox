@@ -45,7 +45,7 @@ function renderVersion(st) {
 
 async function onVersionClick() {
   const u = (S.state && S.state.appUpdate) || {};
-  // 2026-12-11 用户：手机上点更新没反应。检查还没结束时以前直接忽略这次点击，连 GitHub 慢的人就像按钮坏了
+  // 2026-12-11：手机上点更新没反应。检查还没结束时以前直接忽略这次点击，连 GitHub 慢的人就像按钮坏了
   if (u.checking) { S.verManual = true; toast('info', '正在检查新版本…', '连 GitHub 比较慢时要等十几秒，查完会提示结果。'); return; }
   if (S.state && S.state.task && S.state.task.kind === 'update') { S.taskBg = false; renderTask(S.state.task); return; }
   try {
@@ -81,7 +81,7 @@ async function doInstall() {
 }
 
 /* ------------------------------------------------------------------ 从本地文件安装更新包
-   2026-12-08 用户：「以后你出的更新包要可以直接从文件夹拖到工具窗口范围内，拖进来之后直接加载更新」。
+   2026-12-08 更新包可以直接从文件夹拖进工具窗口，拖进来就加载。
    拖进窗口或点「从文件安装更新包」→ 把 zip 原样 POST 给后台（server.install_patch_file 检查版本/完整性），
    装好后和在线更新一样由任务结果触发 showRestarting，等新版本起来自动刷新。 */
 const PATCH_MAX = 64 * 1048576;          // 和 server.Handler.UPLOAD_MAX 一致
@@ -219,7 +219,7 @@ function initPatchDrop() {
   const pick = () => $('#patchFile').click();
   $('#btnPatchFile').addEventListener('click', pick);
   $('#btnPatchFilePhone').addEventListener('click', pick);
-  // 设置页里单独一个（2026-12-08 用户：「手机版拖不进去，所以得在设置里加一个单独的导入更新包按钮」）
+  // 设置页里单独一个（2026-12-08 手机版拖不进来，所以在设置里单独放一个导入按钮）
   $('#btnPatchFileSet').addEventListener('click', pick);
   $('#patchFile').addEventListener('change', (e) => {
     const f = e.target.files && e.target.files[0]; e.target.value = '';
@@ -523,6 +523,16 @@ function toggleLog(force) {
   if (open) { S.unread = 0; renderLogBadge(); renderLogs(); const box = $('#logList'); box.scrollTop = box.scrollHeight; }
 }
 
+async function loadCacheSize() {
+  try {
+    const r = await api('/api/cache');
+    $('#cacheSize').textContent = `。现在占 ${r.bytes >= 104857600 ? `${(r.bytes / 1073741824).toFixed(1)} GB` : `${Math.round(r.bytes / 1048576)} MB`}`;
+  } catch (e) { $('#cacheSize').textContent = ''; }
+}
+async function clearCache() {
+  try { onState(await api('/api/cache/clear', {})); } catch (e) { fail(e); }
+}
+
 async function exportRecentLogs() {
   const btn = $('#btnLogExport');
   if (btn) btn.disabled = true;
@@ -638,7 +648,7 @@ async function exportCheckup() {
     document.body.appendChild(a);
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-    toast('ok', '已导出体检报告', `文件名：${fname}（体检结果、工具日志、最近几份游戏日志），发给作者即可`, 7000);
+    toast('ok', '已导出体检报告', `文件名：${fname}（体检结果、工具日志、最近几份游戏日志），用户名、玩家编号和昵称已经遮掉，发给作者即可`, 7000);
   } catch (e) {
     fail(e);
   } finally {

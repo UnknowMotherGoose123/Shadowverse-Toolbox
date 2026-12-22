@@ -26,7 +26,7 @@ function renderClassicBar(st) {
   if (!pk) sum.textContent = '把怀旧服（初代）的主战者放进二代使用（先导入数据包）';
   else if (!sel.length && !done.length) sum.textContent = `数据包里有 ${pk.count} 个一代主战者`;
   else if (pairKey(sel) === pairKey(done) && !classicAdjSame(st)) sum.innerHTML = `<span class="on">${sel.length} 个</span> · 位置调整有改动，点「一键替换」生效`;
-  else if (pairKey(sel) === pairKey(done)) sum.innerHTML = `<span class="on">${sel.length} 个已生效</span>`;
+  else if (pairKey(sel) === pairKey(done)) sum.innerHTML = doneText(st, 'classic', sel.length, '个');
   else if (!sel.length) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原样';
   else sum.innerHTML = `<span class="on">已选 ${sel.length} 个</span> · 点「一键替换」生效`;
   $('#btnClassic').disabled = !st.game.ok || !!st.task;
@@ -188,8 +188,8 @@ async function saveClassic() {
   try { onState(await api('/api/classic/plan', { pairs: S.classicSel })); } catch (e) { fail(e); }
 }
 
-/* ---- 一代主战者「位置调整」分页（2026-12-08 用户：「在一代主战者的那个页面加一个分页面，可以自己调主战者的入场立绘和
-   主战者头像在框内位置，并且要提供预览图」）。每位一代主战者、战斗头像框 / 入场立绘各一套：左右、上下（单位 = 头高，
+/* ---- 一代主战者「位置调整」分页（2026-12-08：自己调主战者的入场立绘和
+   主战者头像在框内的位置，带预览图）。每位一代主战者、战斗头像框 / 入场立绘各一套：左右、上下（单位 = 头高，
    上为正）、大小（倍数，以头为中心）。后端 classic.place_params 按同样的数值摆骨骼，预览图 /api/classic/preview 现画。 */
 const ADJ_KINDS = [
   { k: 'class', name: '战斗头像框', sub: '对战里的主战者头像（黄圈内能看到；低画质时的静态头像也按这里的值调）' },
@@ -245,7 +245,7 @@ function renderClassicAdjGrid() {
   const q = $('#classicAdjSearch').value.trim();
   const onlyUsed = $('#classicAdjUsed').checked;
   const used = new Set((S.classicSel || []).map((p) => p.source));
-  // 已经替换进游戏的排最前、标「已替换」，可以直接点选（2026-12-08 用户：「位置调整要能主动选择已经替换的主战者」）
+  // 已经替换进游戏的排最前、标「已替换」，可以直接点选（2026-12-08 能直接选已经替换的主战者）
   const onSkin = {};
   for (const p of (((S.state || {}).classic || {}).applied || [])) (onSkin[p.source] = onSkin[p.source] || []).push(p.target);
   const done = (id) => !!onSkin[id];
@@ -352,7 +352,7 @@ function classicAdjSync(kind) {
   ADJ_PVS[kind].forEach((pv) => adjLive(pv));
 }
 
-/* ---- 在预览图上拖动 / 缩放（2026-12-14 用户要「按住拖动改位置、滚轮和双指缩放」）
+/* ---- 在预览图上拖动 / 缩放（2026-12-14 按住拖动改位置，滚轮和双指缩放）
    像素 ↔ 调整值：后端 /api/classic/adjust_geom 给出每张预览图的像素大小 w×h、一个头高 = unit 像素、不调整时头部中心
    head=[u,v]（classic.preview_geom / vslow_geom，和出图同一套算式）。拖动 Δ 屏幕像素 → Δ 图像素 = Δ × w / 显示宽度，
    x += Δu / unit，y −= Δv / unit（图里 y 向下、调整值 y 向上为正）。缩放只改 s，中心固定在头部中心（place_params 的原点；

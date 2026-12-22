@@ -280,7 +280,7 @@ function initMex() {
 }
 
 /* ------------------------------------------------------------------ 只替换选中的 */
-const PICK_ST = { done: '已生效', new: '待应用', changed: '有改动', remove: '待取消' };
+const PICK_ST = { done: '已生效', failed: '没换成', new: '待应用', changed: '有改动', remove: '待取消' };
 const PICK_KIND = { stage: '战场背景', stageswap: '场景互换', skin: '换皮', classic: '一代主战者', home: '主页插画', cards: '卡面', sleeve: '卡背', customcard: '自定义卡面', mod: '第三方 Mod', avatar: '乐园小人' };
 async function openPick() {
   const st = S.state;
@@ -303,6 +303,7 @@ function renderPick() {
         <input type="checkbox" data-key="${esc(g.key)}"${S.pickSel.has(g.key) ? ' checked' : ''}>
         <div class="pick-main">
           <div class="pick-label" title="${esc(g.label)}">${esc(g.label)}</div>
+          ${g.why ? `<div class="pick-was" title="${esc(g.why)}">原因：${esc(g.why)}</div>` : ''}
           ${g.was ? `<div class="pick-was" title="${esc(g.was)}">游戏里现在：${esc(g.was)}</div>` : ''}
         </div>
         <span class="pick-kind">${esc(PICK_KIND[g.kind] || '')}</span>

@@ -2,6 +2,7 @@
 
 2026-12-21 从 server.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 server_base 取；
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
+from . import errlog, privacy
 from .server_base import (ApiError, APP_ID, APP_NAME, CLS_RANK, deque, find_persistent, game_kind, gamefs, hotfix,
     hotfix_intl, json, known_dirs_file, MASTER_NAME, norm_custom_cards, norm_faces, norm_foil_scenes, norm_styles,
     note_known_dir, os, other_data_dirs, played_game_dirs, re, same_dir, SkinSwapper, stagemod, swap_list,
@@ -16,8 +17,10 @@ class ConfigMixin:
         try:
             with open(self.cfg_path, encoding='utf-8') as fp:
                 cfg.update(json.load(fp))
+        except FileNotFoundError:
+            pass  # 第一次运行，还没有配置文件
         except Exception:
-            pass
+            errlog.note()
         if not cfg.get('parts_home'):
             for x in cfg.get('swaps', []):
                 if len(x) > 2 and isinstance(x[2], list) and 'other' in x[2] and 'home' not in x[2]:
@@ -25,7 +28,7 @@ class ConfigMixin:
             cfg['parts_home'] = 1
         cfg['swaps'] = [swap_record(*x) for x in swap_list(cfg.get('swaps', []))]
         # 2026-12-07 暗金卡框从总开关改成逐张选（frame_gold_cards）：旧开关作废、不自动全选
-        # （总开关就是全选，没装风格的原版卡面也带暗金框，用户：「暗金框应该是每张卡区分」）
+        # （总开关就是全选，没装风格的原版卡面也带暗金框，暗金框应该是每张卡区分）
         cfg.pop('frame_gold', None)
         return cfg
 
@@ -60,10 +63,12 @@ class ConfigMixin:
         try:
             print(f'[{level}] {text}', flush=True)
         except Exception:
-            pass
+            pass  # 写日志本身失败
 
     def _tracker_report(self):
         """导出日志里的记牌器状态：排查「用记牌器时卡顿」用。只写数量，不写卡组和牌的内容。"""
+        if self.is_phone() and self.sw and not self.demo:
+            return self._tracker_report_phone()
         if os.name != 'nt' or not self.sw or self.demo:
             return []
         if self.sw.is_intl():                   # 国际服：读内存的情况（类找到没有、缺哪个字段、扫描用时），不含牌
@@ -93,6 +98,15 @@ class ConfigMixin:
             return out
         except Exception as ex:
             return [f'记牌器: 状态读不出来（{ex!r}）']
+
+    def _tracker_report_phone(self):
+        try:
+            why, sw = self._tracker_phone_no(), self.sw
+            return ['手机记牌器: ' + (why or f'开关 {"开" if self.cfg.get("card_tracker") else "关"} / 游戏里 '
+                    + {True: '有补丁', False: '没装'}.get(sw.tracker_applied(), '看不出来')
+                    + (' / ' + self._trk_tail.report() if self._trk_tail else ' / 这次没打开过小窗'))]
+        except Exception as ex:
+            return [f'手机记牌器: 状态读不出来（{ex!r}）']
 
     def export_logs(self):
         """导出最近日志文本（包含环境摘要、当前会话内存日志与磁盘历史日志尾部）。"""
@@ -143,7 +157,7 @@ class ConfigMixin:
                 try:
                     gamefs._ensure_android_fs()
                 except Exception:
-                    pass
+                    errlog.note()
             name = None if self.demo else game_running()
             with self.lock:
                 exited = False
@@ -162,7 +176,7 @@ class ConfigMixin:
                         try:
                             self._check_played_dir()        # 游戏刚写了新日志：看它这次跑的是不是工具选的那一份
                         except Exception:
-                            pass
+                            errlog.note()
                 if name:
                     self.gone_rounds, self.gone_since = 0, None
                 else:
@@ -213,7 +227,7 @@ class ConfigMixin:
     def _backup_game_logs(self):
         """游戏只留最近两次启动的日志（Player.log / Player-prev.log），被踢回标题后重开两次就没了。
         游戏退出时和工具启动时各存一份到 数据目录/gamelogs，文件名是日志最后写入的时间，同一份不重复存。
-        2026-12-04 用户：「匹配到人了突然报错然后就被踢到标题」，出事那局的日志已经被覆盖，查不到原因。"""
+        2026-12-04 匹配到人后突然报错、被踢回标题，出事那局的日志已经被覆盖，查不到原因。"""
         if self.demo or sys.platform != 'win32':
             return []
         import shutil
@@ -526,7 +540,7 @@ class ConfigMixin:
             try:
                 sw.hold_meta = bool(game_running())
             except Exception:
-                pass
+                errlog.note()
         self._sync_sw(sw)
         with self.lock:
             self.sw = sw
@@ -576,7 +590,7 @@ class ConfigMixin:
         sw.card_style_voice = self.cfg.get('card_style_voice', True) is not False
         sw.frame_gold_cards = self._frame_gold()
         sw.card_setfx = self._card_setfx()
-        sw.set_allow_grow(True)        # 2026-12-06 用户实测游戏不核对文件大小：放不下时一律直接写入更大的文件，不再提供开关
+        sw.set_allow_grow(True)        # 2026-12-06 实测游戏不核对文件大小：放不下时一律直接写入更大的文件，不再提供开关
         sw.foil_scenes = norm_foil_scenes(self.cfg.get('foil_scenes'))
         sw.diag_battle = bool(self.cfg.get('diag_battle', False))
         sw.card_tracker = bool(self.cfg.get('card_tracker', False))
@@ -875,7 +889,7 @@ class ConfigMixin:
                     self.loading = False
             self.refresh_meta()
             # 2026-12-16 挪到皮肤列表之后：手机上换旧版游戏代码要经 Shizuku 复制几十 MB，以前排在列表前面，
-            # 这段时间主页一直是灰色占位块（用户截图「手机版主页不显示主战头像」）
+            # 这段时间主页一直是灰色占位块（现象：手机版主页不显示主战头像）
             if sw is self.sw:
                 self._fix_phone_stale_code(sw)       # 先于 120 帧和自动重新替换：它们都要在新代码上打补丁
                 self.keep_fps(allow=auto_check)      # 先于自动重新替换，免得两边同时写 View.bytes
@@ -923,7 +937,7 @@ class ConfigMixin:
                 try:
                     self.image(kind, sid)
                 except Exception:
-                    pass
+                    errlog.note()
             with self.lock:
                 self.prewarm['done'] += 1
 
@@ -991,12 +1005,17 @@ class ConfigMixin:
         try:
             from . import phonedirs
             r['text'] += '\n' + phonedirs.report(phonedirs.scan())
+        except Exception as ex:
+            r['text'] += f'\n（数据位置这一节出错：{ex!r}）'
+        r['text'] += '\n\n' + '\n'.join(self._tracker_report())
+        r['text'] = privacy.scrub(r['text'])         # 报告要发给别人，已经存进下载文件夹的那份也一起换掉
+        try:
             if str(r.get('path') or '').startswith('/'):
                 from svmobile import gopen
                 with gopen(r['path'], 'wb') as fp:
                     fp.write(r['text'].encode('utf-8'))
         except Exception as ex:
-            r['text'] += f'\n（数据位置这一节出错：{ex!r}）'
+            r['text'] += f'\n（没能更新下载文件夹里的那份，发出去前请先看一眼里面有没有个人信息：{ex!r}）'
         return r
 
     def detect(self):

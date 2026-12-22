@@ -2,6 +2,9 @@
 
 2026-12-21 从 server.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 server_base 取；
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
+import re
+
+from . import errlog, privacy
 from .server_base import (_writable, ApiError, APP_NAME, checkupmod, exe_replaced, FOIL_SCENE_LABELS, game_kind,
     gamefs, hotfix, hotpatch, launch_exe, norm_foil_scenes, os, restart_args, sys, threading, time, updates,
     VERSION, webwin, xstyle, xstyles_missing_pack)
@@ -212,8 +215,10 @@ class SystemMixin:
         with self._checkup_lock:
             return self._checkup()
 
+    HELD = '游戏运行中，退出后再检查'
+    HELD_TIP = '游戏开着时工具不读资源索引：正好碰上游戏整理索引的话，游戏下次启动会要求重新下载约 30 GB'
+
     def _checkup(self):
-        ck = self._ck
         demo, phone = self.demo, self.is_phone()
         sw = None if demo else self.sw
         # 体检只读进程状态：不能用 _game_busy()（它会改写 self.running，游戏刚退出时点体检，监视线程就漏掉这次退出的收尾）
@@ -225,10 +230,27 @@ class SystemMixin:
         meta_ok = bool(sw) and not name and not getattr(sw, 'hold_meta', False)
         res = {'time': time.time(), 'version': VERSION, 'demo': demo, 'phone': phone, 'running': name,
                'sections': []}
-        held = '游戏运行中，退出后再检查'
-        held_tip = '游戏开着时工具不读资源索引：正好碰上游戏整理索引的话，游戏下次启动会要求重新下载约 30 GB'
+        res['sections'].append({'key': 'game', 'title': '游戏', 'items': self._ck_game(sw, name, meta_ok)})
+        items, res['diagOn'] = self._ck_tool(sw, meta_ok)
+        res['sections'].append({'key': 'tool', 'title': '工具的改动', 'items': items})
+        res['sections'].append({'key': 'mods', 'title': '别的 Mod', 'items': self._ck_mods(sw)})
+        res['sections'].append({'key': 'games', 'title': '最近的游戏', 'items': self._ck_games()})
 
-        # 1. 游戏
+        n_bad = sum(1 for sec in res['sections'] for it in sec['items'] if it['status'] == 'bad')
+        n_warn = sum(1 for sec in res['sections'] for it in sec['items'] if it['status'] == 'warn')
+        res['level'] = 'bad' if n_bad else 'warn' if n_warn else 'ok'
+        res['summary'] = (f'发现 {n_bad} 个问题' + (f'、{n_warn} 处要注意' if n_warn else '') if n_bad else
+                          f'{n_warn} 处要注意' if n_warn else '没有发现问题')
+        res['canRevert'] = bool(not demo and sw and (self._applied_all() or self._classic_applied())) or bool(
+            demo and self.demo_applied)
+        res['alert'] = dict(self.checkup_alert) if self.checkup_alert else None
+        res['text'] = checkupmod.render_text(res, APP_NAME)
+        return res
+
+    # 体检的四栏。sw：SkinSwapper（没选游戏目录或演示模式时是 None）；meta_ok：现在能不能打开资源索引
+    def _ck_game(self, sw, name, meta_ok):
+        """第 1 栏「游戏」。name：正在运行的游戏进程名。"""
+        ck, demo, phone = self._ck, self.demo, self.is_phone()
         items = []
         gdir = self.cfg.get('game_dir') or ''
         if demo:
@@ -250,42 +272,52 @@ class SystemMixin:
                     items.append(ck('游戏实际运行的目录', 'ok', '和工具选的一致'))
             items.append(ck('游戏进程', 'warn' if name else 'ok', f'正在运行（{name}）' if name else '没在运行',
                             '替换、还原要等游戏关闭后进行' if name else ''))
-            if not sw:
-                items.append(ck('资源索引', 'off', '没有选游戏目录'))
-            elif not meta_ok:
-                items.append(ck('资源索引', 'warn', held if name else '游戏刚退出，几秒后点「重新检查」', held_tip))
-            else:
-                self.refresh_meta()
-                m = dict(self.meta_info or {})
-                if m.get('unreadable'):
-                    items.append(ck('资源索引', 'bad', '读不出来',
-                                    f'{m.get("error") or "原因不明"}。先完全退出游戏再点「重新检查」；还不行就导出体检报告发给作者'))
-                elif m.get('broken'):
-                    gb = m.get('needGb', 0)
-                    tip = (f'下次启动游戏会要求重新下载约 {gb} GB。'
-                           + ('没有找到可用的索引备份，只能在游戏里重新下载。' if not m.get('canRestore') else
-                              '缓存文件都还在。游戏上次登录时同步资源清单失败了，现在恢复会被游戏再次清掉：先启动一次游戏，'
-                              '出现下载提示时直接关掉（不要下载），再回工具点顶部的「一键恢复」。' if m.get('syncFailed') else
-                              '缓存文件都还在，点顶部的「一键恢复」就行，不用重新下载。'))
-                    items.append(ck('资源索引', 'bad', '被游戏清空了', tip))
-                else:
-                    gb = m.get('needGb', 0) or 0
-                    items.append(ck('资源索引', 'ok', '正常' + (f'（游戏里还有约 {gb} GB 资源没下载）' if gb >= 1 else '')))
+            items += self._ck_meta(sw, name, meta_ok)
             if sw and not phone:
-                try:
-                    sf = sw.last_sync_failed()          # 读游戏自己的 Player.log（只读）
-                except Exception:
-                    sf = None
-                if sf:
-                    items.append(ck('上次登录的资源同步', 'bad', '失败了',
-                                    '游戏上次登录时同步资源清单失败、之后没进过主页。这种情况下次启动游戏会把资源索引清空，'
-                                    '要求重新下载约 30 GB。先别重新下载：启动一次游戏，出现下载提示时直接关掉，'
-                                    '再回工具看顶部有没有「一键恢复」'))
-                elif sf is False:
-                    items.append(ck('上次登录的资源同步', 'ok', '正常'))
-        res['sections'].append({'key': 'game', 'title': '游戏', 'items': items})
+                items += self._ck_sync(sw)
+        return items
 
-        # 2. 工具的改动
+    def _ck_meta(self, sw, name, meta_ok):
+        """资源索引是不是正常。"""
+        ck = self._ck
+        if not sw:
+            return [ck('资源索引', 'off', '没有选游戏目录')]
+        if not meta_ok:
+            return [ck('资源索引', 'warn', self.HELD if name else '游戏刚退出，几秒后点「重新检查」', self.HELD_TIP)]
+        self.refresh_meta()
+        m = dict(self.meta_info or {})
+        if m.get('unreadable'):
+            return [ck('资源索引', 'bad', '读不出来',
+                       f'{m.get("error") or "原因不明"}。先完全退出游戏再点「重新检查」；还不行就导出体检报告发给作者')]
+        gb = m.get('needGb', 0) or 0
+        if m.get('broken'):
+            tip = (f'下次启动游戏会要求重新下载约 {gb} GB。'
+                   + ('没有找到可用的索引备份，只能在游戏里重新下载。' if not m.get('canRestore') else
+                      '缓存文件都还在。游戏上次登录时同步资源清单失败了，现在恢复会被游戏再次清掉：先启动一次游戏，'
+                      '出现下载提示时直接关掉（不要下载），再回工具点顶部的「一键恢复」。' if m.get('syncFailed') else
+                      '缓存文件都还在，点顶部的「一键恢复」就行，不用重新下载。'))
+            return [ck('资源索引', 'bad', '被游戏清空了', tip)]
+        return [ck('资源索引', 'ok', '正常' + (f'（游戏里还有约 {gb} GB 资源没下载）' if gb >= 1 else ''))]
+
+    def _ck_sync(self, sw):
+        """游戏上次登录时资源同步成没成功（读游戏自己的 Player.log，只读）。"""
+        ck = self._ck
+        try:
+            sf = sw.last_sync_failed()          # 读游戏自己的 Player.log（只读）
+        except Exception:
+            sf = None
+        if sf:
+            return [ck('上次登录的资源同步', 'bad', '失败了',
+                       '游戏上次登录时同步资源清单失败、之后没进过主页。这种情况下次启动游戏会把资源索引清空，'
+                       '要求重新下载约 30 GB。先别重新下载：启动一次游戏，出现下载提示时直接关掉，'
+                       '再回工具看顶部有没有「一键恢复」')]
+        if sf is False:
+            return [ck('上次登录的资源同步', 'ok', '正常')]
+        return []
+
+    def _ck_tool(self, sw, meta_ok):
+        """第 2 栏「工具的改动」。返回 (各项, 诊断补丁开没开)。"""
+        ck, demo = self._ck, self.demo
         items = []
         plan = self._checkup_plan_counts()
         items.append(ck('生效的方案', 'info' if plan else 'off',
@@ -299,27 +331,49 @@ class SystemMixin:
         if demo:
             items.append(ck('写进游戏的文件', 'info', '演示模式下不检查'))
         elif sw:
-            rows = None
-            if meta_ok:
-                try:
-                    rows = sw._rows()
-                except Exception:
-                    rows = None
+            items += self._ck_files(sw, meta_ok)
+        items += self._ck_fresh(sw, meta_ok)
+        diag_on = bool(self.cfg.get('diag_battle'))
+        if demo:
+            items.append(ck('游戏代码补丁', 'info', '演示模式下不检查', '卡面异画补丁、120 帧补丁、诊断补丁'))
+        elif sw:
             try:
-                total, kept, lost, grown = self._checkup_files(sw, rows)
+                rows_p, diag_on = self._ck_code_patches(sw)
+                items += rows_p
             except Exception as ex:
-                total, kept, lost, grown = -1, 0, [], 0
-                items.append(ck('写进游戏的文件', 'bad', '检查出错', str(ex)))
-            if total == 0:
-                items.append(ck('写进游戏的文件', 'off', '没有'))
-            elif total > 0:
-                txt = f'共 {total} 个：还在 {kept} 个，被游戏换回 {len(lost)} 个'
-                tip = (f'其中 {grown} 个比原文件大。' if grown else '') + (
-                    '游戏更新会把替换过的文件换回原版，点「一键替换」重新替换' if lost else '')
-                if rows is None and meta_ok is False:
-                    tip += ('；' if tip else '') + '游戏开着，没看资源索引，只核对了文件内容'
-                items.append(ck('写进游戏的文件', 'warn' if lost else 'ok', txt, tip,
-                                lost[:12] + ([f'…等 {len(lost)} 个'] if len(lost) > 12 else [])))
+                items.append(ck('游戏代码补丁', 'bad', '检查出错', str(ex)))
+            items.append(self._ck_fps())
+        return items, diag_on
+
+    def _ck_files(self, sw, meta_ok):
+        """写进游戏的文件还在不在。"""
+        ck, items = self._ck, []
+        rows = None
+        if meta_ok:
+            try:
+                rows = sw._rows()
+            except Exception:
+                rows = None
+        try:
+            total, kept, lost, grown = self._checkup_files(sw, rows)
+        except Exception as ex:
+            total, kept, lost, grown = -1, 0, [], 0
+            items.append(ck('写进游戏的文件', 'bad', '检查出错', str(ex)))
+        if total == 0:
+            items.append(ck('写进游戏的文件', 'off', '没有'))
+        elif total > 0:
+            txt = f'共 {total} 个：还在 {kept} 个，被游戏换回 {len(lost)} 个'
+            tip = (f'其中 {grown} 个比原文件大。' if grown else '') + (
+                '游戏更新会把替换过的文件换回原版，点「一键替换」重新替换' if lost else '')
+            if rows is None and meta_ok is False:
+                tip += ('；' if tip else '') + '游戏开着，没看资源索引，只核对了文件内容'
+            items.append(ck('写进游戏的文件', 'warn' if lost else 'ok', txt, tip,
+                            lost[:12] + ([f'…等 {len(lost)} 个'] if len(lost) > 12 else [])))
+        return items
+
+    def _ck_fresh(self, sw, meta_ok):
+        """替换是不是最新的。"""
+        ck, demo, items = self._ck, self.demo, []
         # 替换是否最新（游戏开着时只给上次检查的结果，免得打开资源索引）
         if demo or meta_ok:
             try:
@@ -342,23 +396,14 @@ class SystemMixin:
             if h:
                 items.append(ck('替换是否最新', 'warn' if h.get('need') else 'ok',
                                 ('需要重新替换' if h.get('need') else '最新') + f'（{checkupmod.fmt_time(h.get("time"))} 检查的）',
-                                (h.get('reason') or '') + '。' + held if h.get('need') else held))
+                                (h.get('reason') or '') + '。' + self.HELD if h.get('need') else self.HELD))
             else:
-                items.append(ck('替换是否最新', 'warn', held, held_tip))
-        diag_on = bool(self.cfg.get('diag_battle'))
-        if demo:
-            items.append(ck('游戏代码补丁', 'info', '演示模式下不检查', '卡面异画补丁、120 帧补丁、诊断补丁'))
-        elif sw:
-            try:
-                rows_p, diag_on = self._ck_code_patches(sw)
-                items += rows_p
-            except Exception as ex:
-                items.append(ck('游戏代码补丁', 'bad', '检查出错', str(ex)))
-            items.append(self._ck_fps())
-        res['diagOn'] = diag_on
-        res['sections'].append({'key': 'tool', 'title': '工具的改动', 'items': items})
+                items.append(ck('替换是否最新', 'warn', self.HELD, self.HELD_TIP))
+        return items
 
-        # 3. 别的 Mod
+    def _ck_mods(self, sw):
+        """第 3 栏「别的 Mod」。"""
+        ck, demo = self._ck, self.demo
         items = []
         if demo:
             items.append(ck('别的 Mod', 'info', '演示模式下不检查'))
@@ -381,9 +426,11 @@ class SystemMixin:
                 who = list(ew.get('skins') or []) + (['游戏主数据'] if ew.get('master') else [])
                 items.append(ck('之前替换的文件', 'warn', f'{ew.get("n", 0)} 个文件是本工具之前替换的',
                                 f'记录在「{ew.get("dir")}」，当前数据目录里没有。点顶部的「导入之前的替换记录」后就能照常还原和替换', who))
-        res['sections'].append({'key': 'mods', 'title': '别的 Mod', 'items': items})
+        return items
 
-        # 4. 最近的游戏
+    def _ck_games(self):
+        """第 4 栏「最近的游戏」。"""
+        ck, demo, phone = self._ck, self.demo, self.is_phone()
         items = []
         if demo:
             items.append(ck('游戏日志', 'info', '演示模式下不检查'))
@@ -420,18 +467,7 @@ class SystemMixin:
                     shown += 1
                     if shown >= 12:
                         break
-        res['sections'].append({'key': 'games', 'title': '最近的游戏', 'items': items})
-
-        n_bad = sum(1 for sec in res['sections'] for it in sec['items'] if it['status'] == 'bad')
-        n_warn = sum(1 for sec in res['sections'] for it in sec['items'] if it['status'] == 'warn')
-        res['level'] = 'bad' if n_bad else 'warn' if n_warn else 'ok'
-        res['summary'] = (f'发现 {n_bad} 个问题' + (f'、{n_warn} 处要注意' if n_warn else '') if n_bad else
-                          f'{n_warn} 处要注意' if n_warn else '没有发现问题')
-        res['canRevert'] = bool(not demo and sw and (self._applied_all() or self._classic_applied())) or bool(
-            demo and self.demo_applied)
-        res['alert'] = dict(self.checkup_alert) if self.checkup_alert else None
-        res['text'] = checkupmod.render_text(res, APP_NAME)
-        return res
+        return items
 
     def checkup_zip(self):
         """导出体检报告：体检结果 + 工具最近日志 + 最近几份游戏日志，打成一个 zip。返回 (zip 字节, 文件名, 体检结果)。"""
@@ -446,7 +482,11 @@ class SystemMixin:
             logs += [(f, os.path.join(d, f)) for f in names]
             for p, tag in self._player_logs():             # 游戏自己的日志（可能还没备份的这一次），只读
                 logs.append((f'当前_{tag}_{os.path.basename(p)}', p))
-        data = checkupmod.build_zip(res['text'], self.export_logs(), logs)
+        ignored = errlog.summary()
+        tool_log = self.export_logs()
+        if ignored:                    # 照样继续运行、但出过错的地方（errlog.note）
+            tool_log += '\n\n=== 这次运行里被忽略的错误 ===\n' + '\n'.join(ignored) + '\n'
+        data = checkupmod.build_zip(res['text'], tool_log, logs)
         name = f'影之诗工具箱体检-{time.strftime("%Y%m%d-%H%M%S")}.zip'
         return data, name, res
 
@@ -467,7 +507,47 @@ class SystemMixin:
             raise ApiError('电脑版请用「导出体检报告」下载')
         if path:
             self.log(f'已导出体检报告：{path}', 'ok')
-        return {'path': path, 'text': res['text']}
+        return {'path': path, 'text': privacy.scrub(res['text'])}
+
+    # ------------------------------------------------------------ 缓存（2026-12-21）
+    CACHE_DIRS = ('fitcache', 'texcache', 'cache')       # 都能重新生成；备份、数据包、Mod、日志不在里面
+
+    def _cache_files(self):
+        for d in self.CACHE_DIRS:
+            for base, _dirs, names in os.walk(os.path.join(self.data_dir, d)):
+                for n in names:
+                    if d == 'fitcache' and not re.search(r'\.(bin|json)(\.|$)', n):
+                        continue                         # 资源索引的副本：正在用，很小，删了马上又要重做
+                    p = os.path.join(base, n)
+                    try:
+                        yield p, os.path.getsize(p)
+                    except OSError:
+                        continue                         # 刚被别的线程删掉
+
+    def cache_info(self):
+        return {'bytes': sum(n for _p, n in self._cache_files())}
+
+    def cache_clear(self):
+        if self.loading:
+            raise ApiError('正在读取皮肤列表，请稍候再清理', 409)
+
+        def fn():
+            freed = left = 0
+            if self.sw:
+                self.sw.stop_classic_bg(wait=5)          # 后台正在提前生成一代主战者：停下，清完重新安排
+                self.sw._classic_bg_ready = None
+            for p, n in list(self._cache_files()):
+                try:
+                    os.remove(p)
+                    freed += n
+                except OSError:
+                    left += 1                            # 正在用的删不掉，下次再清
+            text = f'清出 {freed / (1 << 30):.1f} GB' if freed >= 100 << 20 else f'清出 {freed / (1 << 20):.0f} MB'
+            text += f'，{left} 个正在用的没删' if left else ''
+            self.log(f'清理缓存：{text}', 'ok')
+            return text, {}
+        self._require_idle()
+        return self._start_task('cache', '清理缓存', fn)
 
     # ------------------------------------------------------------ 工具新版本
     def check_app_update(self, auto=False):
@@ -483,7 +563,7 @@ class SystemMixin:
                                      platform='android' if self.is_phone() else 'windows')
                 info['time'] = time.time()
                 if info['newer']:
-                    self.log(f'发现新版本 v{info["latest"]}（当前 v{VERSION}），点左上角的版本号即可自动更新', 'warn')
+                    self.log(f'发现新版本 v{info["latest"]}（当前 v{VERSION}），点界面上的版本号即可自动更新', 'warn')
                 elif not auto:
                     self.log(f'已是最新版本（v{VERSION}）', 'ok')
             except Exception as ex:
@@ -502,8 +582,8 @@ class SystemMixin:
 
     def bar_pad(self):
         """手机版顶部要给状态栏让出的高度（网页像素）。
-        2026-12-10 用户：手机版顶栏被状态栏压住。当时按「外壳有没有 fitBars」猜：旧外壳才由网页让位。
-        2026-12-11 用户：2.5.3（外壳有 fitBars）还是被压住——外壳换成网页界面时新容器挂上窗口前就请求了留边，
+        2026-12-10：手机版顶栏被状态栏压住。当时按「外壳有没有 fitBars」猜：旧外壳才由网页让位。
+        2026-12-11：2.5.3（外壳有 fitBars）还是被压住——外壳换成网页界面时新容器挂上窗口前就请求了留边，
         系统不一定再把状态栏高度发给它，边距就是 0。所以不再猜，直接量：网页控件顶端在屏幕上的位置比状态栏低多少，
         被压住多少就让多少；外壳自己留好了边时量出来是 0，不会让两遍。量的结果每 2 秒更新一次。"""
         if not self.is_phone():
@@ -541,7 +621,7 @@ class SystemMixin:
                         if ins is not None:
                             sb = max(sb, ins.getInsets(T.statusBars() | T.displayCutout()).top)
                     except Exception:
-                        pass
+                        errlog.note()
                 over = sb - int(loc[1])
                 if over > 2:
                     pad = int(round(over / res.getDisplayMetrics().density))
@@ -718,7 +798,7 @@ class SystemMixin:
     def _finish_patch(self, tmp, ver, local=False):
         """装更新包并重启（在线下载的和本地拖进来的共用，在任务线程里调用；tmp 装完删掉）。"""
         try:
-            hotpatch.install(tmp)
+            hotpatch.install(tmp, need_sign=local)
         except hotpatch.NeedFullUpdate as ex:
             with self.lock:
                 self._patch_need_full = ver
@@ -730,14 +810,14 @@ class SystemMixin:
                 os.remove(tmp)
             except OSError:
                 pass
-        self.log(f'已{"从本地文件" if local else ""}安装 v{ver} 的更新包（校验通过），正在重新打开工具…', 'ok')
+        self.log(f'已{"从本地文件" if local else ""}安装 v{ver} 的更新包（{"作者签名" if local else "校验"}通过），正在重新打开工具…', 'ok')
         threading.Thread(target=self._restart_for_patch, daemon=True).start()
         return f'已更新到 v{ver}，正在重新打开…', {'restart': True, 'version': ver}
 
     def install_patch_file(self, data, name=''):
         """从本地文件安装更新包（把 zip 拖进工具窗口 / 点「从文件安装更新包」）。
-        2026-12-08 用户：「以后你出的更新包要可以直接从文件夹拖到工具窗口范围内，拖进来之后直接加载更新」。
-        先检查（是不是更新包、有没有损坏、版本是不是比现在的新、外壳的运行环境够不够），
+        2026-12-08 更新包可以直接从文件夹拖进工具窗口，拖进来就加载。
+        先检查（是不是作者签过名的更新包、有没有损坏、版本是不是比现在的新、外壳的运行环境够不够），
         不行就直接报中文原因；行就和在线更新一样走 _finish_patch（hotpatch.install + 重启）。"""
         root = hotpatch.root_dir()
         if not root:
@@ -753,7 +833,7 @@ class SystemMixin:
         started = False
         try:
             try:
-                man = hotpatch.inspect(tmp)
+                man = hotpatch.inspect(tmp, need_sign=True)
             except Exception as ex:
                 raise ApiError(f'{shown}不是能用的更新包：{ex}')
             ver = str(man['version'])
@@ -785,7 +865,7 @@ class SystemMixin:
                     pass
 
     def restart_replaced(self):
-        """exe 在工具开着时被换成了新版（2026-12-09 用户：替换时弹「工具文件已经换成了新版本…」）：界面顶部的
+        """exe 在工具开着时被换成了新版（2026-12-09：替换时弹「工具文件已经换成了新版本…」）：界面顶部的
         「重新打开」按钮调这里，按自动更新的方式打开同一路径下的新版 exe 再退出。用到的函数和模块启动时都已经载入，
         旧窗口里不会再去 exe 文件里读模块（读出来是错位的数据）。"""
         if not exe_replaced():
@@ -810,7 +890,7 @@ class SystemMixin:
                 self.httpd.shutdown()
                 self.httpd.server_close()
         except Exception:
-            pass
+            errlog.note()
         if isinstance(getattr(self, 'win_proc', None), webwin.Window):
             self.win_proc.close()                # 窗口进程用的是旧程序的文件，新版会自己开新的
         try:

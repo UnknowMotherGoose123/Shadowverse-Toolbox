@@ -2,6 +2,7 @@
 
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
+from . import errlog
 from .core_base import (_AnySet, _check, _free_mem_gb, _texfit, can_resize, Cancelled, classic, CLASSIC_BG_FREE_GB,
     CLASSIC_PROCS, FIT_CACHE_LIMIT, FIT_CACHE_VER, fit_size, forge_pck, has_textures, hashlib, IMAGE_PREFIXES,
     json, merge_cabs, os, pck_grow_len, pck_room, pck_slow, re, repaint_bundle, rewrite_bundle, rewrite_pck, sha1,
@@ -71,7 +72,7 @@ class ComputeMixin:
         except Cancelled:
             pass
         except Exception:
-            pass
+            errlog.note()
         finally:
             job['done'].set()
 
@@ -214,7 +215,7 @@ class ComputeMixin:
                 grow = self.allow_grow and (room is None or len(out) > room)
                 if not grow and room is not None and len(out) > room:
                     # 比原文件大：把来源的 Vorbis 语音解码，降采样率重编成 ADPCM 放进去（音质略降，一句不删）
-                    # （2026-12-01 用户：「可以稍微压一点音质，一定要让语音替换成功」）
+                    # （2026-12-01 宁可稍微压一点音质，也要让语音替换成功）
                     small = None
                     try:
                         from . import wwvorbis
@@ -279,7 +280,7 @@ class ComputeMixin:
         游戏里有这个皮肤、且不是替换目标本身时返回它的 ID，否则 None。
         Mod 只带了部分文件（常见的只有模型和立绘、没有语音包），直接覆盖底子皮肤时，没带的语音、名字、字幕、
         进化演出都还是底子皮肤的；套到别的皮肤上也要一样，所以按「从底子皮肤换皮」处理，Mod 带的文件用 Mod 的
-        （2026-12-06 用户反馈：第三方 Mod 套上后语音、人物名字、语音字幕都不对）。"""
+        （2026-12-06 现象：第三方 Mod 套上后语音、人物名字、语音字幕都不对）。"""
         if not str(b).startswith(thirdmod.MOD_PREFIX):
             return None
         mf = thirdmod.load_mod(self.mods_dir, b)

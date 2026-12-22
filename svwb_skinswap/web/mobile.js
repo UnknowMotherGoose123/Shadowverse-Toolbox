@@ -6,13 +6,13 @@
   const GROUPS = [
     ['leaders', '主战者', ['skin', 'classic', 'avatar', 'mods']],
     ['cards', '卡牌定制', ['art', 'face', 'customcard', 'style', 'name', 'sleeve']],
-    ['scenes', '场景扩展', ['home', 'stage', 'title']],
+    ['scenes', '场景扩展', ['home', 'stage', 'title', 'tracker']],
     ['system', '系统设置', ['plan', 'checkup', 'settings']],
   ];
   const LABEL = {
     skin: '二代换皮', classic: '一代怀旧', avatar: '乐园小人', mods: '第三方 Mod',
     art: '卡面异画', face: '卡面互换', customcard: '自定义卡面', style: '卡牌风格', name: '卡牌改名', sleeve: '卡背',
-    home: '主页插画', stage: '战场背景', title: '登录界面',
+    home: '主页插画', stage: '战场背景', title: '登录界面', tracker: '记牌器',
     plan: '替换方案', checkup: '系统体检', settings: '设置',
   };
 
@@ -135,13 +135,16 @@
     const t = S.tab || 'skin';
     const g = GROUPS.find((x) => x[2].includes(t));
     if (!g) { subBar.innerHTML = ''; return; }
-    subBar.innerHTML = g[2].map((k) => {
+    subBar.innerHTML = g[2].filter((k) => k !== 'tracker' || !q('#tabTracker').hidden).map((k) => {
       const cnt = k === 'plan' && S.state ? S.state.plan.length : 0;
       const badge = cnt ? `<span class="m-sub-n">${cnt}</span>` : '';
       return `<button type="button" class="m-subtab${k === t ? ' on' : ''}" data-mt="${k}">${LABEL[k] || k}${badge}</button>`;
     }).join('');
     qa('.m-subtab', subBar).forEach((b) => {
-      b.addEventListener('click', () => { setTab(b.dataset.mt); window.scrollTo(0, 0); });
+      b.addEventListener('click', () => {
+        if (b.dataset.mt === 'tracker') { openTracker(); return; }      // 不是页面，是小窗
+        setTab(b.dataset.mt); window.scrollTo(0, 0);
+      });
     });
     const active = q('.m-subtab.on', subBar);
     if (active && isMob()) active.scrollIntoView({ inline: 'center', block: 'nearest' });

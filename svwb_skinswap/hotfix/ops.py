@@ -5,12 +5,13 @@
 import os
 import re
 import struct
+from .. import errlog
 from ..contentmemo import by_content
 from .. import gamefs
 
 
 # ------------------------------------------------------------------ 开场 VS 立绘按皮肤自己的编号加载（2026-12-13）
-# 用户反馈（一代主战者、普通换皮都有）：对战开场的 VS 画面显示原版立绘，局内点暂停菜单看到的却是替换后的。
+# 现象（一代主战者、普通换皮都有）：对战开场的 VS 画面显示原版立绘，局内点暂停菜单看到的却是替换后的。
 # 反编译：暂停菜单等界面加载 Prefabs/LeaderSkin/vs_{皮肤编号}；开场过场 BattleStartCutin.LoadAsync 却传
 # BattleViewUserData.LeaderSkinBaseId（主数据 LeaderSkinMaster 的 BaseSkinId，0 时是自己）——加载 vs_{底子编号}，
 # 低画质时 GetLeaderSkinLowPath 也先换成底子编号。工具为了让目标皮肤用来源的进化演出/专属边框，会把目标的 BaseSkinId
@@ -207,7 +208,7 @@ OPP_EVO_NEW = b'\x17\x00\x00\x00\x00\x00'                 # ldc.i4.1; nop ×5
 
 
 def _opp_evo_point(a):
-    """（2026-12-07 试过后用户要求改回原版，core 已不再打这个补丁；保留定位，用来识别和还原打过的。）
+    """（2026-12-07 试过后改回了原版，core 已不再打这个补丁；保留定位，用来识别和还原打过的。）
     对手进化也全屏：EvolveVfx.Run 里 `_leader.PlayEvolveMotionAsync(this.IsAlly, …)` 的 isAlly 恒为 true。
     原版对手进化时主战者不出框（BattleLeaderView.EvolutionMotionAsync 里 isAlly 为假就不调 OutFrame/IntoFrame），
     动作也换成对手版（10_extra_b*），只在头像框里播；我方是出框、全屏播 10_extra_a*。
@@ -284,6 +285,7 @@ def repair(data_dir):
             if edits or repaired is not None or evo_fixed:
                 fixed.append(p)
         except Exception:
+            errlog.note()
             continue
     return fixed
 
@@ -385,8 +387,10 @@ def copies(data_dir, name='View.bytes'):
         if company and product:
             cands.append(os.path.join(os.path.expanduser('~'), 'AppData', 'LocalLow', company, product,
                                       'Hotfix', 'Windows', 'Release'))
+    except FileNotFoundError:
+        pass                                  # 手机版没有 app.info，也没有 LocalLow 那份
     except Exception:
-        pass
+        errlog.note()
     return [os.path.normpath(os.path.join(p, name)) for p in cands
             if gamefs.FS.isfile(os.path.join(p, name))]
 
@@ -397,6 +401,7 @@ def _copy_ver(d):
         try:
             txt = gamefs.FS.read(os.path.join(d, nm)).decode('utf-8', 'replace').strip()
         except Exception:
+            errlog.note()
             continue
         nums = re.findall(r'\d+', txt)
         if nums:
@@ -419,6 +424,28 @@ def _active_copy(paths):
         if v and (not bestv or v > bestv):
             best, bestv = p0, v
     return best
+
+
+def live_copies(sts):
+    """status() 的结果里只留游戏会加载的副本：版本号不低于当前生效那份的。读不出版本号的也留着（宁可多提示，不能漏报）。"""
+    act = _active_copy([st['path'] for st in sts])
+    ver = _copy_ver(os.path.dirname(act)) if act else None
+    if not ver:
+        return list(sts)
+    out = []
+    for st in sts:
+        v = ver if st['path'] == act else _copy_ver(os.path.dirname(st['path']))
+        if not v or v >= ver:
+            out.append(st)
+    return out
+
+
+def _note_miss(p, stale, why, bad, skipped):
+    """这份代码没打上补丁：游戏不会加载的旧副本只记一笔，不当失败报给用户。"""
+    if stale:
+        skipped.append((p, _copy_ver(os.path.dirname(p)), why))
+    else:
+        bad.append((p, why))
 
 
 def _write_at(path, edits):
@@ -532,7 +559,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                     if norm_foil:
                         items.append({'foil': list(norm_foil)})
                 except HotfixError as ex:
-                    bad.append((p, str(ex)))
+                    _note_miss(p, stale, f'普卡显示为闪卡没打上：{ex}', bad, skipped)
         if norm_evo or diag or zevo or norm_vs or tracker:
             ids_now = norm_evo
             if norm_evo and st.get('evo') == 'unknown':
@@ -615,7 +642,7 @@ def revert(rec):
                     raw = bytearray(stripped)
                     evo_n = 1
             except Exception:
-                pass
+                errlog.note()
             # 高级异画判断按当前生效的元数据还原（开过 120 帧时元数据被搬走了，记录里的入口偏移是旧位置）
             try:
                 pre = _premium_fix_edits(_Asm(_plain(bytes(raw))), unpatch=True)

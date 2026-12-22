@@ -17,7 +17,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
 
-from svwb_skinswap import checkup  # noqa: E402
+from svwb_skinswap import checkup, privacy  # noqa: E402
 
 TMP_ROOT = 'C:\\Temp' if os.name == 'nt' else tempfile.gettempdir()
 FAILS = []
@@ -49,6 +49,67 @@ DIAG = (b'System.NullReferenceException: Object reference not set to an instance
 SYNC = (b'[Wizard2AssetDownloader::SetNtDownloadErrorInfo] error code:0;url:https://example.invalid/manifests/Windows/develop/\n'
         b'UnityEngine.Logger:Log(LogType, Object)\nUnityEngine.Debug:LogError(Object)\n'
         b'Wizard2.Application.Wizard2AssetDownloader:SetNtDownloadErrorInfo(String, Int32)\n')
+
+
+def test_privacy(tmp):
+    print('[导出时遮掉个人信息]')
+    log = ('SetUserInfo - server:dev,uid:123456789012,userName:小明同学\n----------- RoleName 小明同学\n'
+           'enter room 123456789012 小明同学 build 1234567890123\n{"token": "abcdef123456", "viewer_id":"987654321"}\n'
+           'Loading C:/Users/Zhang San/AppData/LocalLow/x host MYPC-2026 bundle sleeve_704541010\n'
+           "PermissionError: 'C:\\\\Users\\\\Zhang San\\\\AppData' D:\\Users\\lisi\\a.txt C:\\Users\\Public\\b me@example.com\n"
+           'E:\\Shadowverse\\MuMuLauncher.exe v2.6.8 皮肤 4104 → 5104\n')
+    s = privacy.Scrubber(home='C:\\Users\\Zhang San', host='MYPC-2026')
+    s.learn(log)
+    out = s.clean(log)
+    left = [w for w in ('123456789012 ', 'uid:1', '小明', 'abcdef', '987654321', 'Zhang', 'San', 'lisi', 'MYPC', 'example.com') if w in out]
+    check(not left, '编号、昵称、凭证、用户名（带空格的也算）、电脑名、邮箱都遮掉' + (f'，漏了 {left}' if left else ''))
+    keep = ('1234567890123', 'sleeve_704541010', 'C:\\Users\\Public\\b', 'E:\\Shadowverse\\MuMuLauncher.exe v2.6.8 皮肤 4104 → 5104', 'AppData/LocalLow/x')
+    check(all(k in out for k in keep), '游戏目录、版本号、皮肤和卡牌编号这些查问题要用的都留着')
+    check(out.count('\n') == log.count('\n') and s.clean(out) == out, '行数不变，再遮一遍也不会变')
+    s = privacy.Scrubber(home='C:\\Users\\u', host='')
+    s.learn('userName:Bat\nuserName:null\n')
+    check(s.clean('ChangeScene:Battle Bat null') == 'ChangeScene:Battle <昵称> null', '英文昵称要整个词对上才遮')
+    check(s.clean('----------- RoleName 后来的人\n') == '----------- RoleName <昵称>\n', '日志只剩半截、没学到昵称时，RoleName 这行也遮')
+    for nick in ('小明&小红', "It's me", 'a,b"c'):
+        s = privacy.Scrubber(home='C:\\Users\\u', host='')
+        line = f'SetUserInfo - server:dev,uid:123456789012,userName:{nick}\nRoleName {nick}\nIt is ok {nick} end\n'
+        s.learn(line)
+        check(s.clean(line) == 'SetUserInfo - server:dev,uid:<玩家编号>,userName:<昵称>\nRoleName <昵称>\nIt is ok <昵称> end\n',
+              f'昵称里有标点也整个遮掉，不误遮别的词：{nick}')
+    s = privacy.Scrubber(home='C:\\Users\\u', host='')
+    s.learn('SetUserInfo - uid:123456789012,userName:12\n')
+    check(s.clean('[2026-12-21 10:12:00] 皮肤 12') == '[2026-12-21 10:12:00] 皮肤 12', '昵称是很短的数字时，不改日志里的时间和编号')
+    check(s.clean('账号me@example.com登录失败 a@163.com或b@qq.com') == '账号<邮箱>登录失败 <邮箱>或<邮箱>', '邮箱紧挨着中文也遮')
+    nested = s.clean(r'body={\"uid\":\"123456789012\",\"userName\":\"小明同学\",\"token\":\"abcdef123456\"}')
+    check(nested == r'body={\"uid\":\"<玩家编号>\",\"userName\":\"<昵称>\",\"token\":\"<已遮掉>\"}', 'JSON 里再套一层 JSON 也遮')
+    t0 = time.time()
+    for x in ('aB3' * 400000, 'a.' * 300000, 'x@' + 'a.' * 300000 + '1', 'userName' + ' ' * 500000, 'C:' + '\\\\' * 300000, 'token' * 100000,
+              '/' * 300000, '/\\' * 150000, 'uid' + '\\' * 300000, 'SetUserInfo' * 50000):
+        s.learn(x)
+        s.clean(x)
+    check(time.time() - t0 < 15, f'上百万字没有换行的一行也不会卡住（{time.time() - t0:.1f} 秒）')
+    a, b = os.path.join(tmp, 'a.log'), os.path.join(tmp, 'b.log')
+    with open(a, 'wb') as fp:
+        fp.write('进房 小明同学 '.encode() + b'\xff\xfe\n')
+    with open(b, 'wb') as fp:
+        fp.write(log.encode())
+    z = zipfile.ZipFile(__import__('io').BytesIO(checkup.build_zip('报告 123456789012', '日志 小明同学', [('a.log', a), ('b.log', b), ('没有.log', a + 'x')])))
+    text = b''.join(z.read(n) for n in z.namelist())
+    check('小明'.encode() not in text and b'123456789012 ' not in text and '报告 <玩家编号>'.encode() in text, '压缩包里：一份日志里学到的昵称和编号，别的文件里也遮掉')
+    check(b'\xff\xfe\n' in z.read('游戏日志/a.log') and len(z.namelist()) == 4, '不是 UTF-8 的字节原样保留，读不到的日志跳过')
+    with open(b, 'rb') as fp:
+        check(fp.read() == log.encode(), '电脑上的日志没有改动')
+    old, checkup.LOG_MAX = checkup.LOG_MAX, 4000
+    try:
+        tail = '进房 123456789012 小明同学\n'.encode()
+        cut = b'C:\\Users\\lisi\\AppData\\x\n'
+        with open(a, 'wb') as fp:           # 切口正好落在「C:\\Us」后面
+            fp.write(log.encode() + b'filler\n' * 2000 + cut + b'z' * (4000 - len(cut) + 5 - len(tail) - 1) + b'\n' + tail)
+        z = zipfile.ZipFile(__import__('io').BytesIO(checkup.build_zip('', '', [('a.log', a)])))
+        text = z.read('游戏日志/a.log').decode()
+        check('lisi' not in text and '<玩家编号> <昵称>' in text, '日志太大只带后半段时：开头写的编号和昵称照样遮，切断的半行不带')
+    finally:
+        checkup.LOG_MAX = old
 
 
 def test_scan():
@@ -245,6 +306,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix='svwb_checkup_test_', dir=TMP_ROOT)
     try:
         test_scan()
+        test_privacy(tmp)
         test_sessions(tmp)
         test_backend(tmp)
         test_demo(tmp)

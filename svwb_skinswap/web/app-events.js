@@ -272,6 +272,11 @@ function bind() {
   $('#confirmSave').addEventListener('click', saveThenRevert);
   $('#confirmNo').addEventListener('click', closeConfirm);
   $('#confirmYes').addEventListener('click', doRevert);
+  $('#trkPermNo').addEventListener('click', () => { $('#trkPermOverlay').hidden = true; });
+  $('#trkPermYes').addEventListener('click', () => {
+    $('#trkPermOverlay').hidden = true;
+    try { window.SvApp.trackerPerm(); } catch (e) { toast('err', '打不开系统设置', '请自己到系统设置 → 应用 → 影之诗工具箱里允许悬浮窗'); }
+  });
   $('#waitYes').addEventListener('click', () => doWait('wait'));
   $('#waitKill').addEventListener('click', () => waitStep(2));
   $('#waitBack').addEventListener('click', () => waitStep(1));
@@ -282,7 +287,7 @@ function bind() {
     const b = e.target.closest('.tab');
     if (!b) return;
     const was = S.tab;
-    if (b.dataset.tab === 'tracker') { openTracker(); return; }      // 记牌器不是页面：点一下直接弹出小窗
+    if (b.dataset.tab === 'tracker') { if (isPhone()) setMSheet(false); openTracker(); return; }      // 记牌器不是页面：点一下直接弹出小窗
     setTab(b.dataset.tab);
     if (isPhone()) { setMSheet(false); if (was !== S.tab) window.scrollTo(0, 0); }
   });
@@ -996,6 +1001,7 @@ function bind() {
   $('#logClose').addEventListener('click', () => toggleLog(false));
   $('#showDebug').addEventListener('change', renderLogs);
   $('#btnLogExport').addEventListener('click', exportRecentLogs);
+  $('#btnCacheClear').addEventListener('click', clearCache);
   $('#btnCheckup').addEventListener('click', () => { setTab('checkup'); window.scrollTo(0, 0); });
   $('#checkupBanBtn').addEventListener('click', () => { setTab('checkup'); window.scrollTo(0, 0); });
   $('#bannerCheckupX').addEventListener('click', ckMarkSeen);

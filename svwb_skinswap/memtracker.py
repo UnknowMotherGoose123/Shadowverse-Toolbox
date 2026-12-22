@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""国际服记牌器：只读游戏进程的内存，拿自己这边的手牌、场上、牌库张数和打出过的牌（2026-12-19 用户：「尝试做一个国际服的记牌器」）。
+"""国际服记牌器：只读游戏进程的内存，拿自己这边的手牌、场上、牌库张数和打出过的牌（2026-12-19 加的）。
 
 国服靠改热更新代码让游戏写日志（hotfix._tracker_bodies）；国际服的逻辑编译在 GameAssembly.dll 里，没有能这样改的代码。
 这里不改游戏文件、不往游戏里写任何东西，只用 ReadProcessMemory 读：
@@ -507,7 +507,7 @@ class Live:
             k.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
             k.SetThreadPriority(k.GetCurrentThread(), -2)          # 最低：别和游戏抢
         except Exception:
-            pass
+            pass  # 调低线程优先级，失败了照常运行
         while not self._stopped():
             pid = self.fixed_pid or find_pid()
             if not pid:

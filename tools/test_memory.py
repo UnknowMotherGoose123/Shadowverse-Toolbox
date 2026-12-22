@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""内存占用的自测（2026-12-20：用户反馈工具占满 50 GB 内存，原因是导入 Mod 时把整个文件夹读进内存）。
+"""内存占用的自测（2026-12-20：出现过占满 50 GB 内存，原因是导入 Mod 时把整个文件夹读进内存）。
 
 python tools/test_memory.py
 不读游戏文件；只在系统临时目录下 svwb_ 开头的文件夹里读写，用完删掉。有问题时退出码为 1。
@@ -12,7 +12,6 @@ import sys
 import tempfile
 import threading
 import time
-import types
 import urllib.parse
 import zipfile
 

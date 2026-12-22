@@ -49,6 +49,10 @@ public class MainActivity extends Activity {
     private TextView log;
     private Button actionBtn;
     private WebView web;
+    private int port;
+    private boolean waitOverlay;          // 用户去系统设置里开悬浮窗权限了，回来时接着开小窗
+    private boolean resumed;              // 界面正显示着（下拉通知栏、分屏时没有焦点也算）
+    private boolean reopenWeb;            // 界面的网页进程被系统结束了，回到前台时重建
     private volatile boolean starting;
 
     private final Shizuku.OnRequestPermissionResultListener permListener = (code, result) -> {
@@ -129,12 +133,31 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (waitOverlay) {
+            waitOverlay = false;
+            // 有的系统刚从设置页回来时还查不到新权限，稍等一下再看
+            ui.postDelayed(() -> {
+                if (android.provider.Settings.canDrawOverlays(this)) openTracker();
+            }, 400);
+        }
+        if (reopenWeb && web == null) {
+            reopenWeb = false;
+            showWeb(port);
+            return;
+        }
         if (web == null) {
             refresh();
         } else if (!GameFs.ready() && GameFs.shizukuGranted()) {
             // 进网页后切到后台再切回时，如 `:fs` 子服务被系统回收则静默重连
             new Thread(() -> GameFs.bind(5000)).start();
         }
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        super.onPause();
     }
 
     @Override
@@ -252,6 +275,7 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- 界面（和电脑版同一套网页）
     @SuppressLint("SetJavaScriptEnabled")
     private void showWeb(int port) {
+        this.port = port;
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(18, 20, 28));
         WebSettings s = web.getSettings();
@@ -263,6 +287,19 @@ public class MainActivity extends Activity {
         s.setTextZoom(100);                   // 不跟系统字体大小走，免得排版挤乱
         final String home = "http://127.0.0.1:" + port + "/";
         web.setWebViewClient(new WebViewClient() {
+            /** 打游戏时内存紧张，系统可能先结束网页的渲染进程；不处理的话整个 App（Python、记牌器小窗）会跟着被结束。 */
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail d) {
+                if (web == view) {
+                    if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
+                    view.destroy();
+                    web = null;
+                    if (resumed) showWeb(MainActivity.this.port);      // 正看着界面：马上重建
+                    else reopenWeb = true;
+                }
+                return true;
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
@@ -305,6 +342,7 @@ public class MainActivity extends Activity {
     }
 
     private static final int REQ_FILE = 4711;
+    private static final int REQ_NOTE = 4712;
     private android.webkit.ValueCallback<Uri[]> fileCallback;
 
     @Override
@@ -345,6 +383,29 @@ public class MainActivity extends Activity {
             }
         }
 
+        /** 打开记牌器小窗。返回 ""=开了，"perm"=没有悬浮窗权限（网页先说明，再调 trackerPerm），其它=开不了的原因。 */
+        @android.webkit.JavascriptInterface
+        public String tracker() {
+            return openTracker();
+        }
+
+        @android.webkit.JavascriptInterface
+        public void trackerPerm() {
+            runOnUiThread(() -> {
+                Uri me = Uri.parse("package:" + getPackageName());
+                waitOverlay = true;
+                for (String a : new String[]{android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS}) {      // 个别系统没有第一个页面
+                    try {
+                        startActivity(new Intent(a, me));
+                        return;
+                    } catch (Exception ignored) {
+                    }
+                }
+                waitOverlay = false;
+            });
+        }
+
         @android.webkit.JavascriptInterface
         public void share(String text) {
             runOnUiThread(() -> {
@@ -360,10 +421,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 开记牌器小窗；安卓 13 起第一次开时顺便申请通知权限（小窗开着时有一条通知，点「关闭小窗」能关；不给也能用）。 */
+    private String openTracker() {
+        String r = TrackerOverlayService.open(this, port);
+        if (r.isEmpty() && android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("askedNote", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("askedNote", true).apply();
+            runOnUiThread(() -> requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTE));
+        }
+        return r;
+    }
+
     // ---------------------------------------------------------------- 工具
     /**
      * 新版安卓（目标 SDK 35 起）强制界面铺满全屏，内容会画到状态栏和底部手势条下面
-     * （2026-12-08 用户截图：顶栏被状态栏盖住）。套一层容器，按系统给的状态栏 / 导航栏 / 刘海 / 输入法高度留出边距，
+     * （2026-12-08 现象：顶栏被状态栏盖住）。套一层容器，按系统给的状态栏 / 导航栏 / 刘海 / 输入法高度留出边距，
      * 空出来的地方用和界面一样的深色。旧版安卓系统自己会让开，这里拿到的边距是 0，不受影响。
      */
     private View fitBars(View content) {
@@ -404,7 +477,7 @@ public class MainActivity extends Activity {
             return insets;
         });
         box.requestApplyInsets();
-        // 2026-12-11 用户：2.5.3 还是被状态栏压住。换成网页界面时 setContentView 换上新容器，上面这次请求发生在
+        // 2026-12-11：2.5.3 还是被状态栏压住。换成网页界面时 setContentView 换上新容器，上面这次请求发生在
         // 挂上窗口之前，系统不一定再把状态栏高度发给新容器（边距一直是 0）。挂上窗口后再请求一次
         box.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override

@@ -230,7 +230,7 @@ def convert_skeleton(d, extra_skins=('JP', 'US')):
             skins.append({'name': n, 'attachments': _jcopy(face.get('attachments', {})) if face else {}})
     if face and extra_skins:
         # default 里也放一份：游戏对编号带 10000 的怀旧皮肤和 1105、100012 用 SetSkin("default")（spine.leader_skin_mode），
-        # 只补 JP/US 时放在这些皮肤上的一代主战者没有脸（2026-12-08 用户：「伊莉丝的 1P 脸都没了」，一代伊莉丝 7 的脸只在 skin_01）。
+        # 只补 JP/US 时放在这些皮肤上的一代主战者没有脸（2026-12-08 伊莉丝的 1P 脸都没了，一代伊莉丝 7 的脸只在 skin_01）。
         # 同一插槽同名的以 skin_01 为准，和 JP 皮肤（先找 JP、找不到再找 default）显示的一样
         dflt = next((s for s in skins if s['name'] == 'default'), None)
         if dflt is None:
@@ -286,7 +286,7 @@ def trim_region_names(sv1, atlas_text):
     """去掉图集区域名和附件 path 两端的空格，返回 (骨骼, 图集文本)（骨骼原地改）。
     一代有区域名末尾多一个空格的（洛拉米亚 2808 的 ex_waist_acc_L_2、ex_waistweapon_L_1，光辉妖精 3201 的 fx_light_yellow）：
     一代的 3.8 运行时连空格一起比对，能对上；二代的 4.2 读图集时去掉了空格，骨骼里的 path 还带着，就找不到区域，
-    整个骨骼加载失败（开局立绘、战斗模型、进化都不显示，2026-12-08 用户截图）。我们重打包图集时也是按去空格的名字
+    整个骨骼加载失败（开局立绘、战斗模型、进化都不显示，2026-12-08 出现过）。我们重打包图集时也是按去空格的名字
     判断用没用到，会把这几块当成没用的丢掉。附件名（动作里引用的键）不动，只补一个去掉空格的 path。"""
     for sk in sv1.get('skins') or []:
         atts = sk.get('attachments') if isinstance(sk, dict) and 'attachments' in sk else (sk if isinstance(sk, dict) else {})
@@ -346,7 +346,7 @@ def _flatten_single_atlas_page(atlas_text):
 def rename_atlas_page(atlas_text, new_page, size=None):
     """把 atlas 里唯一一页的图片名换成 new_page（二代按材质贴图名对页；若原图集带冗余同名页头则一并合并成单页）。
     size=(w, h)：同时把 size: 行改成实际贴图尺寸——经典包里有声明 8192 但贴图只有 4096 的旧包，
-    声明与实际不一致时运行时按声明算 UV/绑定，会出紫块或错位（2026-12-03 用户反馈「放大变成一片紫色」）。"""
+    声明与实际不一致时运行时按声明算 UV/绑定，会出紫块或错位（2026-12-03 现象：放大变成一片紫色）。"""
     lines = _flatten_single_atlas_page(atlas_text).replace('\r\n', '\n').split('\n')
     for i, ln in enumerate(lines):
         if ln.strip():
@@ -432,8 +432,8 @@ def anim_source(wb_name, have, emote=None):
     return 'idle' if 'idle' in have else (next(iter(have), None))
 
 
-# 用户手动微调摆放（2026-12-08 用户：「在一代主战者的那个页面加一个分页面，可以自己调主战者的入场立绘和主战者头像
-# 在框内位置，并且要提供预览图」）。每位一代主战者、class / vs 各一套：x、y 是偏移（单位 = 该界面的标准头高
+# 用户手动微调摆放（2026-12-08，界面上的「位置调整」分页：入场立绘和主战者头像
+# 在框内的位置，带预览图）。每位一代主战者、class / vs 各一套：x、y 是偏移（单位 = 该界面的标准头高
 # FRAMES[kind][1]，y 向上为正），s 是缩放倍数（以自动摆好后的头部中心为原点）。默认值 = 不调整，生成结果和以前逐字节一样。
 ADJ_KEYS = ('x', 'y', 's')
 ADJ_LIMITS = {'x': (-3.0, 3.0), 'y': (-3.0, 3.0), 's': (0.3, 3.0)}
@@ -481,8 +481,8 @@ def place_params(head, kind, body=None, max_top=None, adjust=None):
     return s, ox, oy
 
 
-# 一代「进化后立绘」（2026-12-08 用户：「圣辉女剑士在一代里有两套立绘，进化后头盔面罩是抬起来的；
-# 现在换进二代后，进化后还是进化前的样子」）。一代 is_evolve_skin=1 的主战者（数据包里只有 3917）骨骼里另有一整套
+# 一代「进化后立绘」（2026-12-08 圣辉女剑士在一代里有两套立绘，进化后头盔面罩是抬起来的；
+# 现在换进二代后，进化后还是进化前的样子）。一代 is_evolve_skin=1 的主战者（数据包里只有 3917）骨骼里另有一整套
 # 进化后动作 z_idle、z_damage……，一代客户端进化后改播 z_ 那套。二代游戏没有「进化后换动作/换皮肤」的机制
 # （LeaderSkinSpineObject 写死播 00_idle 等名字，只在加载时按语言 SetSkin），而 Spine 切动作时上一个动作关键帧过的插槽
 # 会回到初始姿势，靠「插槽保持上一个状态」也留不住。做法：
@@ -589,7 +589,7 @@ def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None
         out[n] = src[a] if a else {}
         if a and a != 'idle' and n.lower().endswith('_loop'):
             # 结算的 12_result_lose_loop 二代是循环播放的；一代的失败动作是一段完整的表演，循环起来就是一遍遍重做
-            # （2026-12-01 用户反馈「结算会循环播放战败动画」）→ 播一遍，之后在最后的姿势上叠加待机动作
+            # （2026-12-01 现象：结算会循环播放战败动画）→ 播一遍，之后在最后的姿势上叠加待机动作
             # （2026-12-10：只停在最后一帧，结算界面里人物不动，用户觉得卡住了）
             out[n] = lose_then_idle(src[a], src.get('idle'), d['bones'][0]['name'])
     if kind == 'class':
@@ -615,8 +615,8 @@ def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None
 # 对手进化（10_extra_b*）在对手头像框里播放（游戏原版：对手主战者不出框）。一代豪华皮肤的进化动作（extra_1_a/b/c）
 # 是一代全屏进化演出，最外层几根骨骼带「运镜」：整个人往上推上千、甩到画面外、放大两倍（露米欧儿 ALL 平移
 # (4079, 1096)、ALL_body_rotate 放大 2.1 倍）。自己进化出框全屏没问题，放在对手头像框里就只剩一截身体或空框
-# （2026-12-07 用户截图：「对手的进化动画看不到人像」）。对手那几个动作里把头部往上、带着几乎整个人的骨骼换成
-# 待机动作的时间轴，头部就一直在待机时框中心的位置（用户：「以头部为正中心播放」），手臂、头发、表情照常播进化动作。
+# （2026-12-07 现象：对手的进化动画看不到人像）。对手那几个动作里把头部往上、带着几乎整个人的骨骼换成
+# 待机动作的时间轴，头部就一直在待机时框中心的位置（以头部为正中心播放），手臂、头发、表情照常播进化动作。
 OPP_EVO_LOCK_SHARE = 0.95       # 带着人物根下几乎全部插槽的头部上级骨骼才算「整体运镜」，躯干、脖子这类局部骨骼不锁
 SWAP_WINDOW = 0.034             # 藏起和显示相差 1 帧（30 帧/秒）以内算同一时刻
 SWAP_SHARE = 0.5                # 同时显示出来的人物部件 ≥ 藏起来的一半 → 换身体，不是特写
@@ -665,7 +665,7 @@ def _bridge_body_hidden(asl, body_slots, setup_att, dur, idle_vis=None, person_e
             if att:
                 out.add(sn)
         return out
-    # 2026-12-08 用户：「进化动画被错误的播放了两层」（卡缇亚 3906：0.1 秒普通身体换成 ex_ 进化身体、1.3 秒换回，
+    # 2026-12-08 进化动画被错误的播放了两层（卡缇亚 3906：0.1 秒普通身体换成 ex_ 进化身体、1.3 秒换回，
     # 以前把这种「换一套身体」也当特写，藏起来的那套一直保持显示，和换上的那套叠成两个人；全量排查 71 位一代主战者有这个问题）。
     # 现在按实际显示状态判断：
     # ① 特写（藏起来以后人物部件剩不到一半）：保持藏起来的那套，显示的部件一恢复到一半以上就停，不会一直叠到动作结束；
@@ -681,7 +681,7 @@ def _bridge_body_hidden(asl, body_slots, setup_att, dur, idle_vis=None, person_e
             continue
         after = shown(t0 + SWAP_WINDOW)
         # 段内又换上一批新部件（佩可莉姆 1002：1.0 秒换成画面外的一套、1.53 秒再换成画面里的一套）→ 人物回到画面了，
-        # 保持到这里为止，之后照原动作播（2026-12-08 用户核验：「1002、2605、3328 还有两层」）
+        # 保持到这里为止，之后照原动作播（2026-12-08 核验：1002、2605、3328 还有两层）
         t_new = next((t for t in times if t > t0 + SWAP_WINDOW and len(shown(t) - after) >= REAPPEAR_SHARE * len(was)),
                      float('inf'))
         suppress = set()
@@ -694,7 +694,7 @@ def _bridge_body_hidden(asl, body_slots, setup_att, dur, idle_vis=None, person_e
                 continue      # 头没换、接着用在新身体上（巴妮 2602）：保留普通身体头会跟着新身体走开 → 错位，照原动作播
             suppress = new_in
             # 只保持普通身体（待机里显示的部件）：藏起来的那批里还夹着前一段用的另一套进化部件（巴妮 2602 的 ex01_*、
-            # 贞德 3307 的 EX1_*），一起保持就是普通身体 + 进化部件叠在一起（2026-12-08 用户核验：「2602 头部错位」「3307」）
+            # 贞德 3307 的 EX1_*），一起保持就是普通身体 + 进化部件叠在一起（2026-12-08 核验：2602 头部错位「3307」）
             hidden = hidden & idle_vis
             # 普通身体回来一半以上 → 保持到这里为止
             t1 = next((t for t in times if t > t0 + SWAP_WINDOW
@@ -832,7 +832,7 @@ def steady_opponent_evolve(d, anims, idle):
                if not (body_roots & set(chain(s.get('bone'))))
                and not _BG_RE.search(s['name']) and not _BG_RE.search(s.get('bone') or '')
                and not idle_visible(s)]
-    # 2026-12-08 用户核验「2602 头部错位」：以前人物根外面的这些一律藏掉，巴妮进化时换上的那套身体也被藏了，
+    # 2026-12-08 核验：2602 头部错位：以前人物根外面的这些一律藏掉，巴妮进化时换上的那套身体也被藏了，
     # 只剩共用的头跟着那套身体的姿势动，和保持住的普通身体错开。和头一起显示过的不藏，按原动作播
     body_extra = {s['name'] for s in outside if with_head(s['name'])}
     hide = sorted(s['name'] for s in outside if s['name'] not in body_extra)
@@ -866,7 +866,7 @@ def steady_opponent_evolve(d, anims, idle):
     return sorted(lock), hide
 
 
-# 对手进化（10_extra_b*）播完「卡一下」（2026-12-07 用户：所有一代主战者都有，对手进化时）。
+# 对手进化（10_extra_b*）播完「卡一下」（2026-12-07：所有一代主战者都有，对手进化时）。
 # 游戏的对手进化（反编译 View.bytes：BattleLeaderView.EvolutionMotionAsync）：播 10_extra_b*（不循环）→ 固定等 2.5 秒
 # （皮肤的 EvolveStagingParam 没开 UseAnimationFrameEnd 时）→ 等这个动作整段播完 → PlayIdleMotion(0)：混合时间 0，
 # 直接切回待机。一代的进化动作做完以后，整段动作还被并进来的二代进化特效、一代粒子、台词事件拉长（雪华 3301：人 3.33 秒
@@ -1176,7 +1176,6 @@ def _slot_color_default(s, kind):
 
 def settle_opponent_evolve(skel):
     """对手进化动作结尾接上待机（见上面的说明）。原地修改，返回处理的动作数。build_skeleton 记的 _opp_tail 用完就删。"""
-    import math
     info = skel.pop('_opp_tail', None)
     anims = skel.get('animations') or {}
     # 有「进化后立绘」的（2026-12-08）：对手进化完游戏切去播的是进化后待机（hotfix._zevo_bodies），结尾就接它
@@ -1217,7 +1216,7 @@ def settle_opponent_evolve(skel):
         # 骨骼：过渡到待机首帧；只带着淡出（或一直看不见）部件的骨骼原地不动，
         # 不然部件会一边淡出一边甩回它在待机里的停放位置（雪华的狐狸形态部件停在一百多单位外）
         keep_moving = _bones_used(skel, shown, _active_constraints(skel, a, idle, t0))
-        # 一代动作结尾已经回到待机首帧的姿势、也没有要淡入淡出的部件时不留过渡（2026-12-09 用户：对手的萝拉进化完
+        # 一代动作结尾已经回到待机首帧的姿势、也没有要淡入淡出的部件时不留过渡（2026-12-09：对手的萝拉进化完
         # 「顿一下」——萝拉的对手进化本来就收在待机姿势，0.4 秒的过渡什么都不用变，人物原地定住 12 帧）。
         # 只比较看得见的部件用到的骨骼：进化形态专用部件（EX_*）、特效骨骼停在哪里都看不见
         gap = 2 if fades else _pose_gap(a, idle, body_b & keep_moving, shown, t0, {k: v.get('attachment') for k, v in slot_of.items()})
@@ -1337,12 +1336,11 @@ _MUL_TL = {'scale': ('x', 'y'), 'scalex': ('value',), 'scaley': ('value',)}
 
 def lose_then_idle(neg, idle, root_bone, total=LOSE_IDLE_SECONDS):
     """结算失败循环（12_result_lose_loop）：一代的失败表演原样播一遍，之后停在最后的姿势上、叠加待机动作的骨骼变化
-    （呼吸、头发、衣摆），重复到 total 秒左右才循环。2026-12-10 用户：「一代的主战还是有卡结算后的结算动画的问题」——
+    （呼吸、头发、衣摆），重复到 total 秒左右才循环。2026-12-10 一代主战者的结算动画仍会卡住——
     以前用 hold_end 停在最后一帧，结算界面里人物一动不动，像卡住了；二代原版这里是 6～13 秒一轮、一直在动的循环。
     叠加：旋转/位移/错切 = 失败末值 + (待机(t) − 待机(0))，缩放按比例；曲线控制点的时间跟着平移、数值同样换算。
     插槽（眨眼换图、颜色）、网格形变、绘制顺序、约束不叠加，保持失败表演最后的样子（表情不被待机的眼睛盖掉）。
     待机太短/没有、或表演本身已经很长时，退回 hold_end。neg、idle 都不改（可能和别的动作名共用同一个 dict）。"""
-    import math
     tn = _anim_duration(neg)
     ti = _anim_duration(idle) if idle else 0.0
     if not idle or ti < 0.5 or tn >= total - ti:
@@ -1442,8 +1440,8 @@ def _first0(keys):
 
 
 def bridge_to_idle(anim, idle, slots, d=RESULT_BRIDGE_SECONDS):
-    """结算动作（11_result_win、12_result_lose_loop）首尾接上待机第一帧的姿势（2026-12-10 用户：「让一代的主战结算
-    跟二代主战一样，不要有卡动画的问题」）。游戏切结算动作是硬切（PlayResultMotion/PlayWinLoopMotion 过渡时间传 0）：
+    """结算动作（11_result_win、12_result_lose_loop）首尾接上待机第一帧的姿势（2026-12-10：一代主战者的结算
+    要和二代一样连贯，不卡动画）。游戏切结算动作是硬切（PlayResultMotion/PlayWinLoopMotion 过渡时间传 0）：
     二代的结算动作首尾本来就是待机姿势，切换看不出来；一代的胜利/失败表演首尾和待机对不上，切进结算、胜利表演播完
     切到胜利循环（= 待机）时人物会跳一下（12-09 采样：骨骼差 26～32 像素、表情图直接换掉）。
     做法：整个动作往后挪 d 秒，开头 d 秒从待机第一帧过渡到表演第一帧，结尾再用 d 秒过渡回待机第一帧。
@@ -1583,7 +1581,7 @@ def scale_skeleton(d, s):
     # 同一个对象只乘一次：一代一个动作常对应好几个二代动作（受伤 01_damage_1～5、00_idle 和 11_result_win_loop……），
     # 生成时这些名字指向同一个动作对象（进化后版本、动作表也会共用附件和关键帧）。按名字逐个乘会把共用的动作乘好几遍
     # ——只在骨骼要二次换算（refit_to_chain，比如放在怀旧巴巴洛丝 100012 上，×1.875）时才露出来：受伤动作被乘了 5 遍，
-    # 2.5D 转脸的眼睛、帽子、头发各自跑开（2026-12-08 用户：「一代巴巴洛丝受击时会扭曲」）
+    # 2.5D 转脸的眼睛、帽子、头发各自跑开（2026-12-08 一代巴巴洛丝受击时会扭曲）
     seen = set()
 
     def once(o):

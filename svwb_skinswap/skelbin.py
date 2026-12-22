@@ -125,48 +125,52 @@ def _getv(m, k, d):
     return d if v is None else v
 
 
-def json_to_skel(d, version=VERSION):
-    """Spine 4.2 JSON（已解析成 dict）→ 二进制 .skel 字节。认不出的数据抛 SkelBinError。"""
-    w = _W()
-    bones = d.get('bones') or []
-    slots = d.get('slots') or []
-    iks = d.get('ik') or []
-    tcs = d.get('transform') or []
-    pcs = d.get('path') or []
-    phs = d.get('physics') or []
-    skins = d.get('skins') or []
-    if isinstance(skins, dict):                     # 3.x 写法 {皮肤名: 附件}
-        skins = [{'name': k, 'attachments': v} for k, v in skins.items()]
-    events = d.get('events') or {}
-    anims = d.get('animations') or {}
+class _Doc:
+    """解析好的骨骼 JSON：各种清单，和「名字 → 序号」对照表（二进制里互相引用都写序号）。"""
 
-    bone_i = {b['name']: i for i, b in enumerate(bones)}
-    slot_i = {s['name']: i for i, s in enumerate(slots)}
-    ik_i = {c['name']: i for i, c in enumerate(iks)}
-    tc_i = {c['name']: i for i, c in enumerate(tcs)}
-    pc_i = {c['name']: i for i, c in enumerate(pcs)}
-    ph_i = {c['name']: i for i, c in enumerate(phs)}
-    ev_names = list(events)
-    ev_i = {n: i for i, n in enumerate(ev_names)}
+    def __init__(self, d):
+        self.d = d
+        self.bones = d.get('bones') or []
+        self.slots = d.get('slots') or []
+        self.iks = d.get('ik') or []
+        self.tcs = d.get('transform') or []
+        self.pcs = d.get('path') or []
+        self.phs = d.get('physics') or []
+        self.skins = d.get('skins') or []
+        if isinstance(self.skins, dict):                     # 3.x 写法 {皮肤名: 附件}
+            self.skins = [{'name': k, 'attachments': v} for k, v in self.skins.items()]
+        self.events = d.get('events') or {}
+        self.anims = d.get('animations') or {}
 
-    # 皮肤顺序：二进制里默认皮肤（default）写在最前面、不能带骨骼和约束；没有附件的默认皮肤不写
-    default = next((s for s in skins if s.get('name') == 'default'), None)
-    others = [s for s in skins if s is not default]
-    if default is not None and any(default.get(k) for k in ('bones', 'ik', 'transform', 'path', 'physics')):
-        raise SkelBinError('默认皮肤带了骨骼或约束，二进制里放不下')
-    has_default = bool(default and any((default.get('attachments') or {}).values()))
-    skin_order = ([default] if has_default else []) + others
-    skin_i = {s['name']: i for i, s in enumerate(skin_order)}
+        self.bone_i = {b['name']: i for i, b in enumerate(self.bones)}
+        self.slot_i = {s['name']: i for i, s in enumerate(self.slots)}
+        self.ik_i = {c['name']: i for i, c in enumerate(self.iks)}
+        self.tc_i = {c['name']: i for i, c in enumerate(self.tcs)}
+        self.pc_i = {c['name']: i for i, c in enumerate(self.pcs)}
+        self.ph_i = {c['name']: i for i, c in enumerate(self.phs)}
+        self.ev_names = list(self.events)
+        self.ev_i = {n: i for i, n in enumerate(self.ev_names)}
 
-    # ---- 字符串表：所有按引用写的字符串
+        # 皮肤顺序：二进制里默认皮肤（default）写在最前面、不能带骨骼和约束；没有附件的默认皮肤不写
+        default = self.default = next((s for s in self.skins if s.get('name') == 'default'), None)
+        self.others = [s for s in self.skins if s is not default]
+        if default is not None and any(default.get(k) for k in ('bones', 'ik', 'transform', 'path', 'physics')):
+            raise SkelBinError('默认皮肤带了骨骼或约束，二进制里放不下')
+        self.has_default = bool(default and any((default.get('attachments') or {}).values()))
+        self.skin_order = ([default] if self.has_default else []) + self.others
+        self.skin_i = {s['name']: i for i, s in enumerate(self.skin_order)}
+
+
+def _write_strings_index(w, doc):
+    """登记字符串表：所有按引用写的字符串。"""
     refs = []
 
     def need(s):
         if s is not None and s != '':
             refs.append(str(s))
-    for s in slots:
+    for s in doc.slots:
         need(s.get('attachment'))
-    for sk in skins:
+    for sk in doc.skins:
         for slot_name, atts in (sk.get('attachments') or {}).items():
             for key, a in atts.items():
                 need(key)
@@ -177,7 +181,7 @@ def json_to_skel(d, version=VERSION):
                     need(_getv(a, 'path', nm))
                 if t == 'linkedmesh':
                     need(a.get('parent'))
-    for an in anims.values():
+    for an in doc.anims.values():
         for sm in (an.get('slots') or {}).values():
             for k in sm.get('attachment') or []:
                 need(k.get('name'))
@@ -190,8 +194,9 @@ def json_to_skel(d, version=VERSION):
             w.string_index[s] = len(w.strings)
             w.strings.append(s)
 
-    # ---- 文件头
-    sk = d.get('skeleton') or {}
+
+def _write_head(w, doc, version):
+    sk = doc.d.get('skeleton') or {}
     w.int32(0)                                        # 哈希（低位、高位）都写 0 = 没有
     w.int32(0)
     w.string(version)
@@ -203,18 +208,20 @@ def json_to_skel(d, version=VERSION):
     for s in w.strings:
         w.string(s)
 
-    # ---- 骨骼
-    w.varint(len(bones))
-    for i, b in enumerate(bones):
+
+def _write_bones(w, doc):
+    """骨骼。"""
+    w.varint(len(doc.bones))
+    for i, b in enumerate(doc.bones):
         w.string(b['name'])
         if i == 0:
             if b.get('parent'):
                 raise SkelBinError('第一根骨骼必须是根骨骼')
         else:
             p = b.get('parent')
-            if p not in bone_i or bone_i[p] >= i:
+            if p not in doc.bone_i or doc.bone_i[p] >= i:
                 raise SkelBinError(f'骨骼 {b["name"]} 的父骨骼 {p!r} 不在它前面（二进制只能有一根根骨骼）')
-            w.varint(bone_i[p])
+            w.varint(doc.bone_i[p])
         w.float(_getv(b, 'rotation', 0))
         w.float(_getv(b, 'x', 0))
         w.float(_getv(b, 'y', 0))
@@ -226,28 +233,32 @@ def json_to_skel(d, version=VERSION):
         w.ubyte(_enum(INHERIT, b.get('inherit', b.get('transform')), 'normal'))
         w.boolean(_getv(b, 'skin', False))
 
-    # ---- 插槽
-    w.varint(len(slots))
-    for s in slots:
+
+def _write_slots(w, doc):
+    """插槽。"""
+    w.varint(len(doc.slots))
+    for s in doc.slots:
         w.string(s['name'])
-        if s.get('bone') not in bone_i:
+        if s.get('bone') not in doc.bone_i:
             raise SkelBinError(f'插槽 {s["name"]} 的骨骼不存在')
-        w.varint(bone_i[s['bone']])
+        w.varint(doc.bone_i[s['bone']])
         w.int32(_rgba(s.get('color')))
         dark = s.get('dark')
         w.int32(int(dark.strip().lstrip('#')[:6], 16) if dark else -1)
         w.ref(s.get('attachment'))
         w.varint(_enum(BLEND, s.get('blend'), 'normal'))
 
-    # ---- IK 约束
-    w.varint(len(iks))
-    for c in iks:
+
+def _write_ik(w, doc):
+    """IK 约束。"""
+    w.varint(len(doc.iks))
+    for c in doc.iks:
         w.string(c['name'])
         w.varint(_getv(c, 'order', 0))
         w.varint(len(c['bones']))
         for bn in c['bones']:
-            w.varint(bone_i[bn])
-        w.varint(bone_i[c['target']])
+            w.varint(doc.bone_i[bn])
+        w.varint(doc.bone_i[c['target']])
         mix, soft = float(_getv(c, 'mix', 1)), float(_getv(c, 'softness', 0))
         flags = 0
         if _getv(c, 'skin', False):
@@ -272,15 +283,17 @@ def json_to_skel(d, version=VERSION):
         if flags & 128:
             w.float(soft)
 
-    # ---- 变换约束（数值全部显式写出：不写的项运行库按 0，而 JSON 的默认是 1）
-    w.varint(len(tcs))
-    for c in tcs:
+
+def _write_transforms(w, doc):
+    """变换约束（数值全部显式写出：不写的项运行库按 0，而 JSON 的默认是 1）。"""
+    w.varint(len(doc.tcs))
+    for c in doc.tcs:
         w.string(c['name'])
         w.varint(_getv(c, 'order', 0))
         w.varint(len(c['bones']))
         for bn in c['bones']:
-            w.varint(bone_i[bn])
-        w.varint(bone_i[c['target']])
+            w.varint(doc.bone_i[bn])
+        w.varint(doc.bone_i[c['target']])
         f1 = (1 if _getv(c, 'skin', False) else 0) | (2 if _getv(c, 'local', False) else 0) \
             | (4 if _getv(c, 'relative', False) else 0) | 8 | 16 | 32 | 64 | 128
         w.ubyte(f1)
@@ -300,16 +313,18 @@ def json_to_skel(d, version=VERSION):
         w.float(_getv(c, 'mixScaleY', mix_sx))
         w.float(_getv(c, 'mixShearY', 1))
 
-    # ---- 路径约束
-    w.varint(len(pcs))
-    for c in pcs:
+
+def _write_paths(w, doc):
+    """路径约束。"""
+    w.varint(len(doc.pcs))
+    for c in doc.pcs:
         w.string(c['name'])
         w.varint(_getv(c, 'order', 0))
         w.boolean(_getv(c, 'skin', False))
         w.varint(len(c['bones']))
         for bn in c['bones']:
-            w.varint(bone_i[bn])
-        w.varint(slot_i[c['target']])
+            w.varint(doc.bone_i[bn])
+        w.varint(doc.slot_i[c['target']])
         pm = _enum(POSITION_MODE, c.get('positionMode'), 'percent')
         sm = _enum(SPACING_MODE, c.get('spacingMode'), 'length')
         rm = _enum(ROTATE_MODE, c.get('rotateMode'), 'tangent')
@@ -322,12 +337,14 @@ def json_to_skel(d, version=VERSION):
         w.float(mix_x)
         w.float(_getv(c, 'mixY', mix_x))
 
-    # ---- 物理约束
-    w.varint(len(phs))
-    for c in phs:
+
+def _write_physics(w, doc):
+    """物理约束。"""
+    w.varint(len(doc.phs))
+    for c in doc.phs:
         w.string(c['name'])
         w.varint(_getv(c, 'order', 0))
-        w.varint(bone_i[c['bone']])
+        w.varint(doc.bone_i[c['bone']])
         flags = (1 if _getv(c, 'skin', False) else 0) | 2 | 4 | 8 | 16 | 32 | 64 | 128
         w.ubyte(flags)
         for k in ('x', 'y', 'rotate', 'scaleX', 'shearX'):
@@ -351,189 +368,223 @@ def json_to_skel(d, version=VERSION):
         w.ubyte(f2 | 128)
         w.float(_getv(c, 'mix', 1))
 
-    # ---- 皮肤
-    def write_vertices(a, vertex_count):
-        vs = a.get('vertices') or []
-        weighted = len(vs) != vertex_count * 2
-        w.varint(vertex_count)
-        if not weighted:
-            for v in vs:
-                w.float(v)
-            return False
-        i = 0
-        for _ in range(vertex_count):
-            n = int(vs[i])
-            i += 1
-            w.varint(n)
-            for _ in range(n):
-                w.varint(int(vs[i]))
-                w.float(vs[i + 1])
-                w.float(vs[i + 2])
-                w.float(vs[i + 3])
-                i += 4
-        if i != len(vs):
-            raise SkelBinError('加权顶点数据长度不对')
-        return True
 
-    def write_sequence(sq):
-        w.varint(_getv(sq, 'count', 0))
-        w.varint(_getv(sq, 'start', 1))
-        w.varint(_getv(sq, 'digits', 0))
-        w.varint(_getv(sq, 'setup', 0))
+def _write_vertices(w, a, vertex_count):
+    vs = a.get('vertices') or []
+    weighted = len(vs) != vertex_count * 2
+    w.varint(vertex_count)
+    if not weighted:
+        for v in vs:
+            w.float(v)
+        return False
+    i = 0
+    for _ in range(vertex_count):
+        n = int(vs[i])
+        i += 1
+        w.varint(n)
+        for _ in range(n):
+            w.varint(int(vs[i]))
+            w.float(vs[i + 1])
+            w.float(vs[i + 2])
+            w.float(vs[i + 3])
+            i += 4
+    if i != len(vs):
+        raise SkelBinError('加权顶点数据长度不对')
+    return True
 
-    def write_attachment(key, a):
-        nm = _getv(a, 'name', key)
-        t = _getv(a, 'type', 'region')
-        flags = 8 if nm != key else 0
-        if t == 'region':
-            path = _getv(a, 'path', nm)
-            color = _rgba(a.get('color'))
-            sq = a.get('sequence')
-            rot = _getv(a, 'rotation', 0)
-            flags |= 0 | (16 if path != nm else 0) | (32 if color != 0xFFFFFFFF else 0) | (64 if sq else 0) | (128 if rot != 0 else 0)
-            w.ubyte(flags)
-            if flags & 8:
-                w.ref(nm)
-            if flags & 16:
-                w.ref(path)
-            if flags & 32:
-                w.int32(color)
-            if flags & 64:
-                write_sequence(sq)
-            if flags & 128:
-                w.float(rot)
-            w.float(_getv(a, 'x', 0))
-            w.float(_getv(a, 'y', 0))
-            w.float(_getv(a, 'scaleX', 1))
-            w.float(_getv(a, 'scaleY', 1))
-            w.float(a['width'])
-            w.float(a['height'])
-        elif t == 'boundingbox':
-            vc = int(a['vertexCount'])
-            weighted = len(a.get('vertices') or []) != vc * 2
-            flags |= 1 | (16 if weighted else 0)
-            w.ubyte(flags)
-            if flags & 8:
-                w.ref(nm)
-            write_vertices(a, vc)
-        elif t == 'mesh':
-            path = _getv(a, 'path', nm)
-            color = _rgba(a.get('color'))
-            sq = a.get('sequence')
-            uvs = a.get('uvs') or []
-            vc = len(uvs) // 2
-            weighted = len(a.get('vertices') or []) != vc * 2
-            flags |= 2 | (16 if path != nm else 0) | (32 if color != 0xFFFFFFFF else 0) | (64 if sq else 0) | (128 if weighted else 0)
-            w.ubyte(flags)
-            if flags & 8:
-                w.ref(nm)
-            if flags & 16:
-                w.ref(path)
-            if flags & 32:
-                w.int32(color)
-            if flags & 64:
-                write_sequence(sq)
-            tris = a.get('triangles') or []
-            # 二进制不单独存三角形个数，按「2×顶点数 − 外轮廓点数 − 2」算：外轮廓点数只影响编辑器，按三角形个数反推
-            hull = int(_getv(a, 'hull', 0))
-            if (vc * 2 - hull - 2) * 3 != len(tris):
-                hull = vc * 2 - 2 - len(tris) // 3
-                if hull < 0 or len(tris) % 3:
-                    raise SkelBinError(f'网格 {nm} 的三角形个数（{len(tris)}）二进制写不下')
-            w.varint(hull)
-            write_vertices(a, vc)
-            for v in uvs:
-                w.float(v)
-            for t_ in tris:
-                w.varint(int(t_))
-        elif t == 'linkedmesh':
-            path = _getv(a, 'path', nm)
-            color = _rgba(a.get('color'))
-            sq = a.get('sequence')
-            flags |= 3 | (16 if path != nm else 0) | (32 if color != 0xFFFFFFFF else 0) | (64 if sq else 0) \
-                | (128 if _getv(a, 'timelines', True) else 0)
-            w.ubyte(flags)
-            if flags & 8:
-                w.ref(nm)
-            if flags & 16:
-                w.ref(path)
-            if flags & 32:
-                w.int32(color)
-            if flags & 64:
-                write_sequence(sq)
-            sn = a.get('skin')
-            w.varint(skin_i[sn] if sn else skin_i.get('default', 0))
-            w.ref(a['parent'])
-        elif t == 'path':
-            vc = int(a['vertexCount'])
-            weighted = len(a.get('vertices') or []) != vc * 2
-            flags |= 4 | (16 if _getv(a, 'closed', False) else 0) | (32 if _getv(a, 'constantSpeed', True) else 0) \
-                | (64 if weighted else 0)
-            w.ubyte(flags)
-            if flags & 8:
-                w.ref(nm)
-            write_vertices(a, vc)
-            lengths = a.get('lengths') or []
-            n_len = vc // 3
-            for i in range(n_len):
-                w.float(lengths[i] if i < len(lengths) else 0)
-        elif t == 'point':
-            w.ubyte(flags | 5)
-            if flags & 8:
-                w.ref(nm)
-            w.float(_getv(a, 'rotation', 0))
-            w.float(_getv(a, 'x', 0))
-            w.float(_getv(a, 'y', 0))
-        elif t == 'clipping':
-            vc = int(a['vertexCount'])
-            weighted = len(a.get('vertices') or []) != vc * 2
-            flags |= 6 | (16 if weighted else 0)
-            w.ubyte(flags)
-            if flags & 8:
-                w.ref(nm)
-            end = a.get('end')
-            # JSON 没写结束插槽时运行库是 null；二进制必须给一个序号，用 0 号插槽之前……只能指向某个插槽，写最后一个
-            w.varint(slot_i[end] if end in slot_i else len(slots) - 1)
-            write_vertices(a, vc)
-        else:
-            raise SkelBinError(f'不认识的附件类型 {t!r}')
 
-    def write_skin_attachments(sk):
-        atts = sk.get('attachments') or {}
-        items = [(s, m) for s, m in atts.items() if m]
-        w.varint(len(items))
-        for slot_name, m in items:
-            if slot_name not in slot_i:
-                raise SkelBinError(f'皮肤 {sk.get("name")} 里的插槽 {slot_name} 不存在')
-            w.varint(slot_i[slot_name])
-            w.varint(len(m))
-            for key, a in m.items():
-                w.ref(key)
-                write_attachment(key, a)
+def _write_sequence(w, sq):
+    w.varint(_getv(sq, 'count', 0))
+    w.varint(_getv(sq, 'start', 1))
+    w.varint(_getv(sq, 'digits', 0))
+    w.varint(_getv(sq, 'setup', 0))
 
-    if has_default:
-        write_skin_attachments(default)
+
+def _att_region(w, doc, a, nm, flags):
+    """图片附件。"""
+    path = _getv(a, 'path', nm)
+    color = _rgba(a.get('color'))
+    sq = a.get('sequence')
+    rot = _getv(a, 'rotation', 0)
+    flags |= 0 | (16 if path != nm else 0) | (32 if color != 0xFFFFFFFF else 0) | (64 if sq else 0) | (128 if rot != 0 else 0)
+    w.ubyte(flags)
+    if flags & 8:
+        w.ref(nm)
+    if flags & 16:
+        w.ref(path)
+    if flags & 32:
+        w.int32(color)
+    if flags & 64:
+        _write_sequence(w, sq)
+    if flags & 128:
+        w.float(rot)
+    w.float(_getv(a, 'x', 0))
+    w.float(_getv(a, 'y', 0))
+    w.float(_getv(a, 'scaleX', 1))
+    w.float(_getv(a, 'scaleY', 1))
+    w.float(a['width'])
+    w.float(a['height'])
+
+
+def _att_boundingbox(w, doc, a, nm, flags):
+    """包围盒附件。"""
+    vc = int(a['vertexCount'])
+    weighted = len(a.get('vertices') or []) != vc * 2
+    flags |= 1 | (16 if weighted else 0)
+    w.ubyte(flags)
+    if flags & 8:
+        w.ref(nm)
+    _write_vertices(w, a, vc)
+
+
+def _att_mesh(w, doc, a, nm, flags):
+    """网格附件。"""
+    path = _getv(a, 'path', nm)
+    color = _rgba(a.get('color'))
+    sq = a.get('sequence')
+    uvs = a.get('uvs') or []
+    vc = len(uvs) // 2
+    weighted = len(a.get('vertices') or []) != vc * 2
+    flags |= 2 | (16 if path != nm else 0) | (32 if color != 0xFFFFFFFF else 0) | (64 if sq else 0) | (128 if weighted else 0)
+    w.ubyte(flags)
+    if flags & 8:
+        w.ref(nm)
+    if flags & 16:
+        w.ref(path)
+    if flags & 32:
+        w.int32(color)
+    if flags & 64:
+        _write_sequence(w, sq)
+    tris = a.get('triangles') or []
+    # 二进制不单独存三角形个数，按「2×顶点数 − 外轮廓点数 − 2」算：外轮廓点数只影响编辑器，按三角形个数反推
+    hull = int(_getv(a, 'hull', 0))
+    if (vc * 2 - hull - 2) * 3 != len(tris):
+        hull = vc * 2 - 2 - len(tris) // 3
+        if hull < 0 or len(tris) % 3:
+            raise SkelBinError(f'网格 {nm} 的三角形个数（{len(tris)}）二进制写不下')
+    w.varint(hull)
+    _write_vertices(w, a, vc)
+    for v in uvs:
+        w.float(v)
+    for t_ in tris:
+        w.varint(int(t_))
+
+
+def _att_linkedmesh(w, doc, a, nm, flags):
+    """共用网格附件。"""
+    path = _getv(a, 'path', nm)
+    color = _rgba(a.get('color'))
+    sq = a.get('sequence')
+    flags |= 3 | (16 if path != nm else 0) | (32 if color != 0xFFFFFFFF else 0) | (64 if sq else 0) \
+        | (128 if _getv(a, 'timelines', True) else 0)
+    w.ubyte(flags)
+    if flags & 8:
+        w.ref(nm)
+    if flags & 16:
+        w.ref(path)
+    if flags & 32:
+        w.int32(color)
+    if flags & 64:
+        _write_sequence(w, sq)
+    sn = a.get('skin')
+    w.varint(doc.skin_i[sn] if sn else doc.skin_i.get('default', 0))
+    w.ref(a['parent'])
+
+
+def _att_path(w, doc, a, nm, flags):
+    """路径附件。"""
+    vc = int(a['vertexCount'])
+    weighted = len(a.get('vertices') or []) != vc * 2
+    flags |= 4 | (16 if _getv(a, 'closed', False) else 0) | (32 if _getv(a, 'constantSpeed', True) else 0) \
+        | (64 if weighted else 0)
+    w.ubyte(flags)
+    if flags & 8:
+        w.ref(nm)
+    _write_vertices(w, a, vc)
+    lengths = a.get('lengths') or []
+    n_len = vc // 3
+    for i in range(n_len):
+        w.float(lengths[i] if i < len(lengths) else 0)
+
+
+def _att_point(w, doc, a, nm, flags):
+    """点附件。"""
+    w.ubyte(flags | 5)
+    if flags & 8:
+        w.ref(nm)
+    w.float(_getv(a, 'rotation', 0))
+    w.float(_getv(a, 'x', 0))
+    w.float(_getv(a, 'y', 0))
+
+
+def _att_clipping(w, doc, a, nm, flags):
+    """裁剪附件。"""
+    vc = int(a['vertexCount'])
+    weighted = len(a.get('vertices') or []) != vc * 2
+    flags |= 6 | (16 if weighted else 0)
+    w.ubyte(flags)
+    if flags & 8:
+        w.ref(nm)
+    end = a.get('end')
+    # JSON 没写结束插槽时运行库是 null；二进制必须给一个序号，用 0 号插槽之前……只能指向某个插槽，写最后一个
+    w.varint(doc.slot_i[end] if end in doc.slot_i else len(doc.slots) - 1)
+    _write_vertices(w, a, vc)
+
+
+ATTACHMENTS = {'region': _att_region, 'boundingbox': _att_boundingbox, 'mesh': _att_mesh, 'linkedmesh': _att_linkedmesh,
+               'path': _att_path, 'point': _att_point, 'clipping': _att_clipping}
+
+
+def _write_attachment(w, doc, key, a):
+    """一个附件。各类型开头都一样：类型和标志一个字节（8 = 名字和键不同，要另外写名字）。"""
+    nm = _getv(a, 'name', key)
+    t = _getv(a, 'type', 'region')
+    if t not in ATTACHMENTS:
+        raise SkelBinError(f'不认识的附件类型 {t!r}')
+    ATTACHMENTS[t](w, doc, a, nm, 8 if nm != key else 0)
+
+
+def _write_skin_attachments(w, doc, sk):
+    atts = sk.get('attachments') or {}
+    items = [(s, m) for s, m in atts.items() if m]
+    w.varint(len(items))
+    for slot_name, m in items:
+        if slot_name not in doc.slot_i:
+            raise SkelBinError(f'皮肤 {sk.get("name")} 里的插槽 {slot_name} 不存在')
+        w.varint(doc.slot_i[slot_name])
+        w.varint(len(m))
+        for key, a in m.items():
+            w.ref(key)
+            _write_attachment(w, doc, key, a)
+
+
+def _write_skins(w, doc):
+    """皮肤：默认皮肤在最前。"""
+    if doc.has_default:
+        _write_skin_attachments(w, doc, doc.default)
     else:
         w.varint(0)
-    w.varint(len(others))
-    for sk in others:
+    w.varint(len(doc.others))
+    for sk in doc.others:
         w.string(sk['name'])
-        for k, idx in (('bones', bone_i),):
+        for k, idx in (('bones', doc.bone_i),):
             lst = sk.get(k) or []
             w.varint(len(lst))
             for x in lst:
                 w.varint(idx[x])
-        for k, idx in (('ik', ik_i), ('transform', tc_i), ('path', pc_i), ('physics', ph_i)):
+        for k, idx in (('ik', doc.ik_i), ('transform', doc.tc_i), ('path', doc.pc_i), ('physics', doc.ph_i)):
             lst = sk.get(k) or []
             w.varint(len(lst))
             for x in lst:
                 w.varint(idx[x])
-        write_skin_attachments(sk)
+        _write_skin_attachments(w, doc, sk)
 
-    # ---- 事件定义
-    w.varint(len(ev_names))
-    for n in ev_names:
-        e = events[n] or {}
+
+def _write_events(w, doc):
+    """事件定义。"""
+    w.varint(len(doc.ev_names))
+    for n in doc.ev_names:
+        e = doc.events[n] or {}
         w.string(n)
         w.varint(_getv(e, 'int', 0), False)
         w.float(_getv(e, 'float', 0))
@@ -543,13 +594,6 @@ def json_to_skel(d, version=VERSION):
         if audio:
             w.float(_getv(e, 'volume', 1))
             w.float(_getv(e, 'balance', 0))
-
-    # ---- 动作
-    w.varint(len(anims))
-    for an_name, an in anims.items():
-        w.string(an_name)
-        _write_animation(w, an, d, bone_i, slot_i, ik_i, tc_i, pc_i, ph_i, skin_i, ev_i, events, skins, has_default)
-    return bytes(w.b)
 
 
 def _curve(w, key, channels):
@@ -595,42 +639,39 @@ def _write_value_timeline(w, keys, names, default):
         _curve(w, k, len(names))
 
 
-def _write_animation(w, an, d, bone_i, slot_i, ik_i, tc_i, pc_i, ph_i, skin_i, ev_i, events, skins, has_default):
-    body = _W()
-    body.strings, body.string_index = w.strings, w.string_index
+def _tl_slots(w, doc, an):
+    """插槽时间轴：换附件、颜色、透明度。返回写了几条时间轴。"""
     n_tl = 0
-
-    # 插槽
     slots_map = {s: m for s, m in (an.get('slots') or {}).items() if m}
     items = []
     for sn, sm in slots_map.items():
         tls = [(k, v) for k, v in sm.items() if v and k in SLOT_TL]
         if tls:
             items.append((sn, tls))
-    body.varint(len(items))
+    w.varint(len(items))
     for sn, tls in items:
-        body.varint(slot_i[sn])
-        body.varint(len(tls))
+        w.varint(doc.slot_i[sn])
+        w.varint(len(tls))
         for tn, keys in tls:
             n_tl += 1
-            body.ubyte(SLOT_TL[tn])
-            body.varint(len(keys))
+            w.ubyte(SLOT_TL[tn])
+            w.varint(len(keys))
             if tn == 'attachment':
                 for k in keys:
-                    body.float(_t(k))
-                    body.ref(k.get('name'))
+                    w.float(_t(k))
+                    w.ref(k.get('name'))
                 continue
             if tn == 'alpha':
-                body.varint(_count_bezier(keys, 1))
-                body.float(_t(keys[0]))
-                body.ubyte(round(_getv(keys[0], 'value', 0) * 255))
+                w.varint(_count_bezier(keys, 1))
+                w.float(_t(keys[0]))
+                w.ubyte(round(_getv(keys[0], 'value', 0) * 255))
                 for f in range(len(keys) - 1):
-                    body.float(_t(keys[f + 1]))
-                    body.ubyte(round(_getv(keys[f + 1], 'value', 0) * 255))
-                    _curve(body, keys[f], 1)
+                    w.float(_t(keys[f + 1]))
+                    w.ubyte(round(_getv(keys[f + 1], 'value', 0) * 255))
+                    _curve(w, keys[f], 1)
                 continue
             nch = {'rgba': 4, 'rgb': 3, 'rgba2': 7, 'rgb2': 6}[tn]
-            body.varint(_count_bezier(keys, nch))
+            w.varint(_count_bezier(keys, nch))
 
             def col(k):
                 if tn == 'rgba':
@@ -640,47 +681,55 @@ def _write_animation(w, an, d, bone_i, slot_i, ik_i, tc_i, pc_i, ph_i, skin_i, e
                 if tn == 'rgba2':
                     return _color_bytes(k.get('light'), 4) + _color_bytes(k.get('dark'), 3)
                 return _color_bytes(k.get('light'), 3) + _color_bytes(k.get('dark'), 3)
-            body.float(_t(keys[0]))
-            body.b += col(keys[0])
+            w.float(_t(keys[0]))
+            w.b += col(keys[0])
             for f in range(len(keys) - 1):
-                body.float(_t(keys[f + 1]))
-                body.b += col(keys[f + 1])
-                _curve(body, keys[f], nch)
+                w.float(_t(keys[f + 1]))
+                w.b += col(keys[f + 1])
+                _curve(w, keys[f], nch)
+    return n_tl
 
-    # 骨骼
+
+def _tl_bones(w, doc, an):
+    """骨骼时间轴。返回写了几条时间轴。"""
+    n_tl = 0
     bones_map = {b: m for b, m in (an.get('bones') or {}).items() if m}
     items = []
     for bn, bm in bones_map.items():
         tls = [(k, v) for k, v in bm.items() if v and (k in BONE_TL or k == 'inherit')]
         if tls:
             items.append((bn, tls))
-    body.varint(len(items))
+    w.varint(len(items))
     for bn, tls in items:
-        body.varint(bone_i[bn])
-        body.varint(len(tls))
+        w.varint(doc.bone_i[bn])
+        w.varint(len(tls))
         for tn, keys in tls:
             n_tl += 1
             if tn == 'inherit':
-                body.ubyte(BONE_INHERIT)
-                body.varint(len(keys))
+                w.ubyte(BONE_INHERIT)
+                w.varint(len(keys))
                 for k in keys:
-                    body.float(_t(k))
-                    body.ubyte(_enum(INHERIT, k.get('inherit'), 'normal'))
+                    w.float(_t(k))
+                    w.ubyte(_enum(INHERIT, k.get('inherit'), 'normal'))
                 continue
             typ, names, default = BONE_TL[tn]
-            body.ubyte(typ)
-            body.varint(len(keys))
-            body.varint(_count_bezier(keys, len(names)))
-            _write_value_timeline(body, keys, names, default)
+            w.ubyte(typ)
+            w.varint(len(keys))
+            w.varint(_count_bezier(keys, len(names)))
+            _write_value_timeline(w, keys, names, default)
+    return n_tl
 
-    # IK
+
+def _tl_ik(w, doc, an):
+    """IK 约束时间轴。返回写了几条时间轴。"""
+    n_tl = 0
     ik_map = {c: m for c, m in (an.get('ik') or {}).items() if m}
-    body.varint(len(ik_map))
+    w.varint(len(ik_map))
     for cn, keys in ik_map.items():
         n_tl += 1
-        body.varint(ik_i[cn])
-        body.varint(len(keys))
-        body.varint(_count_bezier(keys, 2))
+        w.varint(doc.ik_i[cn])
+        w.varint(len(keys))
+        w.varint(_count_bezier(keys, 2))
 
         def ik_flags(k, prev):
             mix, soft = float(_getv(k, 'mix', 1)), float(_getv(k, 'softness', 0))
@@ -706,178 +755,224 @@ def _write_animation(w, an, d, bone_i, slot_i, ik_i, tc_i, pc_i, ph_i, skin_i, e
             return fl, mix, soft
         for f, k in enumerate(keys):
             fl, mix, soft = ik_flags(k, keys[f - 1] if f else None)
-            body.ubyte(fl)
-            body.float(_t(k))
+            w.ubyte(fl)
+            w.float(_t(k))
             if fl & 2:
-                body.float(mix)
+                w.float(mix)
             if fl & 4:
-                body.float(soft)
+                w.float(soft)
             if f and fl & 128:
                 c = keys[f - 1]['curve']
                 if len(c) < 8:
                     raise SkelBinError('IK 曲线数据不够')
                 for i in range(8):
-                    body.float(c[i])
+                    w.float(c[i])
+    return n_tl
 
-    # 变换约束
+
+def _tl_transforms(w, doc, an):
+    """变换约束时间轴。返回写了几条时间轴。"""
+    n_tl = 0
     tc_map = {c: m for c, m in (an.get('transform') or {}).items() if m}
-    body.varint(len(tc_map))
+    w.varint(len(tc_map))
     for cn, keys in tc_map.items():
         n_tl += 1
-        body.varint(tc_i[cn])
-        body.varint(len(keys))
-        body.varint(_count_bezier(keys, 6))
+        w.varint(doc.tc_i[cn])
+        w.varint(len(keys))
+        w.varint(_count_bezier(keys, 6))
 
         def tvals(k):
             mx, msx = _getv(k, 'mixX', 1), _getv(k, 'mixScaleX', 1)
             return (_getv(k, 'mixRotate', 1), mx, _getv(k, 'mixY', mx), msx, _getv(k, 'mixScaleY', msx), _getv(k, 'mixShearY', 1))
-        body.float(_t(keys[0]))
+        w.float(_t(keys[0]))
         for v in tvals(keys[0]):
-            body.float(v)
+            w.float(v)
         for f in range(len(keys) - 1):
-            body.float(_t(keys[f + 1]))
+            w.float(_t(keys[f + 1]))
             for v in tvals(keys[f + 1]):
-                body.float(v)
-            _curve(body, keys[f], 6)
+                w.float(v)
+            _curve(w, keys[f], 6)
+    return n_tl
 
-    # 路径约束
+
+def _tl_paths(w, doc, an):
+    """路径约束时间轴。返回写了几条时间轴。"""
+    n_tl = 0
     pc_map = {c: m for c, m in (an.get('path') or {}).items() if m}
-    body.varint(len(pc_map))
+    w.varint(len(pc_map))
     for cn, pm in pc_map.items():
         tls = [(k, v) for k, v in pm.items() if v and k in ('position', 'spacing', 'mix')]
-        body.varint(pc_i[cn])
-        body.varint(len(tls))
+        w.varint(doc.pc_i[cn])
+        w.varint(len(tls))
         for tn, keys in tls:
             n_tl += 1
             if tn == 'mix':
-                body.ubyte(2)
-                body.varint(len(keys))
-                body.varint(_count_bezier(keys, 3))
+                w.ubyte(2)
+                w.varint(len(keys))
+                w.varint(_count_bezier(keys, 3))
 
                 def pvals(k):
                     mx = _getv(k, 'mixX', 1)
                     return (_getv(k, 'mixRotate', 1), mx, _getv(k, 'mixY', mx))
-                body.float(_t(keys[0]))
+                w.float(_t(keys[0]))
                 for v in pvals(keys[0]):
-                    body.float(v)
+                    w.float(v)
                 for f in range(len(keys) - 1):
-                    body.float(_t(keys[f + 1]))
+                    w.float(_t(keys[f + 1]))
                     for v in pvals(keys[f + 1]):
-                        body.float(v)
-                    _curve(body, keys[f], 3)
+                        w.float(v)
+                    _curve(w, keys[f], 3)
             else:
-                body.ubyte(0 if tn == 'position' else 1)
-                body.varint(len(keys))
-                body.varint(_count_bezier(keys, 1))
-                _write_value_timeline(body, keys, ('value',), 0)
+                w.ubyte(0 if tn == 'position' else 1)
+                w.varint(len(keys))
+                w.varint(_count_bezier(keys, 1))
+                _write_value_timeline(w, keys, ('value',), 0)
+    return n_tl
 
-    # 物理约束（序号 + 1；名字为空 = 全部，写 0）
+
+def _tl_physics(w, doc, an):
+    """物理约束时间轴（序号 + 1；名字为空 = 全部，写 0）。返回写了几条时间轴。"""
+    n_tl = 0
     ph_map = {c: m for c, m in (an.get('physics') or {}).items() if m}
-    body.varint(len(ph_map))
+    w.varint(len(ph_map))
     for cn, pm in ph_map.items():
         tls = [(k, v) for k, v in pm.items() if v and (k in PHYSICS_TL or k == 'reset')]
-        body.varint(ph_i[cn] + 1 if cn else 0)
-        body.varint(len(tls))
+        w.varint(doc.ph_i[cn] + 1 if cn else 0)
+        w.varint(len(tls))
         for tn, keys in tls:
             n_tl += 1
             if tn == 'reset':
-                body.ubyte(PHYSICS_RESET)
-                body.varint(len(keys))
+                w.ubyte(PHYSICS_RESET)
+                w.varint(len(keys))
                 for k in keys:
-                    body.float(_t(k))
+                    w.float(_t(k))
                 continue
-            body.ubyte(PHYSICS_TL[tn])
-            body.varint(len(keys))
-            body.varint(_count_bezier(keys, 1))
-            _write_value_timeline(body, keys, ('value',), 0)
+            w.ubyte(PHYSICS_TL[tn])
+            w.varint(len(keys))
+            w.varint(_count_bezier(keys, 1))
+            _write_value_timeline(w, keys, ('value',), 0)
+    return n_tl
 
-    # 附件时间轴（网格形变、序列帧）
+
+def _tl_attachments(w, doc, an):
+    """附件时间轴（网格形变、序列帧）。返回写了几条时间轴。"""
+    n_tl = 0
     att_map = an.get('attachments') or an.get('deform') or {}
-    skin_by_name = {s['name']: s for s in skins}
     sk_items = [(sn, m) for sn, m in att_map.items() if m]
-    body.varint(len(sk_items))
+    w.varint(len(sk_items))
     for skn, sm in sk_items:
-        if skn not in skin_i:
+        if skn not in doc.skin_i:
             raise SkelBinError(f'动作里的皮肤 {skn} 不存在（或是空的默认皮肤）')
-        body.varint(skin_i[skn])
+        w.varint(doc.skin_i[skn])
         sl_items = [(s, m) for s, m in sm.items() if m]
-        body.varint(len(sl_items))
+        w.varint(len(sl_items))
         for sln, am in sl_items:
-            body.varint(slot_i[sln])
+            w.varint(doc.slot_i[sln])
             a_items = []
             for an_, tm in am.items():
                 tm = tm if isinstance(tm, dict) and ('deform' in tm or 'sequence' in tm) else {'deform': tm}
                 for tn, keys in tm.items():
                     if keys:
                         a_items.append((an_, tn, keys))
-            body.varint(len(a_items))
+            w.varint(len(a_items))
             for an_, tn, keys in a_items:
                 n_tl += 1
-                body.ref(an_)
+                w.ref(an_)
                 if tn == 'deform':
-                    body.ubyte(0)
-                    body.varint(len(keys))
-                    body.varint(_count_bezier(keys, 1))
-                    body.float(_t(keys[0]))
+                    w.ubyte(0)
+                    w.varint(len(keys))
+                    w.varint(_count_bezier(keys, 1))
+                    w.float(_t(keys[0]))
                     for f, k in enumerate(keys):
                         vs = k.get('vertices')
                         if not vs:
-                            body.varint(0)
+                            w.varint(0)
                         else:
-                            body.varint(len(vs))
-                            body.varint(_getv(k, 'offset', 0))
+                            w.varint(len(vs))
+                            w.varint(_getv(k, 'offset', 0))
                             for v in vs:
-                                body.float(v)
+                                w.float(v)
                         if f == len(keys) - 1:
                             break
-                        body.float(_t(keys[f + 1]))
-                        _curve(body, k, 1)
+                        w.float(_t(keys[f + 1]))
+                        _curve(w, k, 1)
                 elif tn == 'sequence':
-                    body.ubyte(1)
-                    body.varint(len(keys))
+                    w.ubyte(1)
+                    w.varint(len(keys))
                     last_delay = 0
                     for k in keys:
                         delay = _getv(k, 'delay', last_delay)
                         mode = _enum(SEQUENCE_MODE, k.get('mode'), 'hold')
-                        body.float(_t(k))
-                        body.int32(mode | (int(_getv(k, 'index', 0)) << 4))
-                        body.float(delay)
+                        w.float(_t(k))
+                        w.int32(mode | (int(_getv(k, 'index', 0)) << 4))
+                        w.float(delay)
                         last_delay = delay
                 else:
                     raise SkelBinError(f'不认识的附件时间轴 {tn}')
+    return n_tl
 
-    # 绘制顺序
+
+def _tl_draw_order(w, doc, an):
+    """绘制顺序。返回写了几条时间轴。"""
+    n_tl = 0
     dos = an.get('drawOrder') or an.get('draworder') or []
     if dos:
         n_tl += 1
-    body.varint(len(dos))
+    w.varint(len(dos))
     for k in dos:
-        body.float(_t(k))
+        w.float(_t(k))
         offs = k.get('offsets') or []
-        offs = sorted(offs, key=lambda o: slot_i[o['slot']])
-        body.varint(len(offs))
+        offs = sorted(offs, key=lambda o: doc.slot_i[o['slot']])
+        w.varint(len(offs))
         for o in offs:
-            body.varint(slot_i[o['slot']])
-            body.varint(int(o['offset']))
+            w.varint(doc.slot_i[o['slot']])
+            w.varint(int(o['offset']))
+    return n_tl
 
-    # 事件
+
+def _tl_events(w, doc, an):
+    """事件。返回写了几条时间轴。"""
+    n_tl = 0
     evs = an.get('events') or []
     if evs:
         n_tl += 1
-    body.varint(len(evs))
+    w.varint(len(evs))
     for k in evs:
         nm = k['name']
-        if nm not in ev_i:
+        if nm not in doc.ev_i:
             raise SkelBinError(f'事件 {nm} 没有定义')
-        e = events[nm] or {}
-        body.float(_t(k))
-        body.varint(ev_i[nm])
-        body.varint(_getv(k, 'int', _getv(e, 'int', 0)), False)
-        body.float(_getv(k, 'float', _getv(e, 'float', 0)))
-        body.string(k.get('string') if 'string' in k else None)
+        e = doc.events[nm] or {}
+        w.float(_t(k))
+        w.varint(doc.ev_i[nm])
+        w.varint(_getv(k, 'int', _getv(e, 'int', 0)), False)
+        w.float(_getv(k, 'float', _getv(e, 'float', 0)))
+        w.string(k.get('string') if 'string' in k else None)
         if e.get('audio'):
-            body.float(_getv(k, 'volume', 1))
-            body.float(_getv(k, 'balance', 0))
+            w.float(_getv(k, 'volume', 1))
+            w.float(_getv(k, 'balance', 0))
+    return n_tl
 
+
+def _write_animation(w, doc, an):
+    """一个动作。时间轴条数写在最前面，要写完才知道，所以先写进另一个缓冲区。"""
+    body = _W()
+    body.strings, body.string_index = w.strings, w.string_index
+    n_tl = sum(write(body, doc, an) for write in (
+        _tl_slots, _tl_bones, _tl_ik, _tl_transforms, _tl_paths, _tl_physics, _tl_attachments, _tl_draw_order, _tl_events))
     w.varint(n_tl)
     w.b += body.b
+
+
+def json_to_skel(d, version=VERSION):
+    """Spine 4.2 JSON（已解析成 dict）→ 二进制 .skel 字节。认不出的数据抛 SkelBinError。"""
+    w, doc = _W(), _Doc(d)
+    _write_strings_index(w, doc)
+    _write_head(w, doc, version)
+    for write in (_write_bones, _write_slots, _write_ik, _write_transforms, _write_paths, _write_physics, _write_skins,
+                  _write_events):
+        write(w, doc)
+    w.varint(len(doc.anims))
+    for name, an in doc.anims.items():
+        w.string(name)
+        _write_animation(w, doc, an)
+    return bytes(w.b)

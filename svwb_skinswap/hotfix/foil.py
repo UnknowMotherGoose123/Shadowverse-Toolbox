@@ -8,10 +8,10 @@ import struct
 # ------------------------------------------------------------------ 普卡显示为闪卡（按场景生效）
 FOIL_SCENES = ('battle', 'deck', 'collection')
 # 第 2 版（2026-12-08）补了两个漏掉的地方，认到第 1 版就重打：
-#  1) 战斗：用户反馈「当使用天斧深渊复制随从的时候，复制出来的随从卡卡面是动态的但是卡名不是金色的」。
+#  1) 战斗：用天斧深渊复制随从时，复制出来的卡面是动态的，但卡名不是金色的。
 #     手牌数值变化（复制出来的卡改了费用/攻防）时 SetStatusHandVfx.Run 会先 HandCardView.SetName（把卡名颜色重置成普通白字），
 #     再 SetPremium(卡的原 ID) —— 普通卡就是白字；卡面贴图不重载所以还是动态的。补：这里的 SetPremium 前也换成闪卡 ID。
-#  2) 牌组：用户反馈「启用官方全闪卡的功能勾选查看和编辑卡组的那个选项的时候实际上没效果」。
+#  2) 牌组：打开官方的全闪卡功能后，查看和编辑卡组时没有效果。
 #     游戏更新后牌组编辑 / 牌组列表 / 查看牌组 / 卡牌一览都改用 2D 卡（Card2DView，经 DeckEditCard2DHolderCreator 或
 #     Card2DCreator 创建），旧的 3D 牌组卡（DeckEditCardHolder）已经没人调用，DeckEditCardCreator 只剩奖励图标在用。
 #     2D 卡的卡面由 Card2DView.SetTextureAsync 按传入的卡 ID 加载，第 1 版没补；卡名金字在 DeckEditCard2DHolderCreator 里补了，

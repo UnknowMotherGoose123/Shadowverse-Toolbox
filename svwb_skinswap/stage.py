@@ -4,13 +4,12 @@
 - 游戏对战时加载的场景是 `Scenes/BGb{场地:05}{_FullBake 或空}{_Reduction}`。游戏代码 BattleViewUtil.GetFieldSceneName
   里 GetReductionSceneSuffix() 不带参数时永远返回 `_Reduction`，`_FullBake` 看设置「全烘焙背景」，
   所以只要改 `_Reduction` 和 `_FullBake_Reduction` 两个场景。
-- 场景的 RenderSettings 指向本包里的天空盒材质。把它的着色器换成 shader 包里的 Skybox/Cubemap
-  （场景的外部引用里本来就有 shader 包），贴图换成新建的立方体贴图，再把场景里所有渲染器关掉，
-  屏幕上就只剩天空盒——也就是这张图。
-- 立方体贴图六个面按战场相机（Work/FieldTest/BattleViewCameraSetting/BattleView_BGb{场地}
-  里 BattleFieldCamera 的朝向）把图片投影上去，从相机看过去正好铺满屏幕。
+- 把场景里所有渲染器关掉，在战场相机四周放六块面片围成盒子，按相机的视角把图片投影到六个面上，
+  从相机看过去正好铺满屏幕；镜头晃动、转动也不会露边。
+- 2026-12-21 以前是换天空盒（Skybox/Cubemap），会全黑：国服改过的渲染器 CustomRenderer.Setup 里，服务器开关
+  IS_RENDERER_FIX（响应头 channel_switch 第 23 位）打开时不画天空盒，底色是黑的。所以不能再靠天空盒。
 - 低画质时游戏直接显示 2D 图 Battle/Textures/FieldLow|FieldSuperLow/Field{场地:02}，也一起换成这张图。
-新文件比原文件大（立方体贴图 12～48 MB），要打开「允许写入比原文件大的文件」。"""
+新文件可能比原文件大，要打开「允许写入比原文件大的文件」。"""
 import copy
 import io
 import math
@@ -18,17 +17,25 @@ import math
 import numpy as np
 from PIL import Image
 import UnityPy
+from . import errlog
 
-VER = 'stage-2026.12.13-1'      # 12-13：相机按场景给的实际位置算；新增「中间一块」
+VER = 'stage-2026.12.21-2'      # 12-21：铺满改用面片盒子（不靠天空盒）、关掉场景的调色和雾、国际服能用
 COVER = 'UI/BattleStage/utx_pict_stage_{}'
 SCENES = ('Scenes/BGb{:05d}_Reduction', 'Scenes/BGb{:05d}_FullBake_Reduction')
 FLATS = ('Battle/Textures/FieldLow/Field{:02d}', 'Battle/Textures/FieldSuperLow/Field{:02d}')
 CAMERA = 'Work/FieldTest/BattleViewCameraSetting/BattleView_BGb{:05d}'
 SHADER = 'shader'
-BACKDROP = 'CraftStageBackdrop'
+BOX = 'CraftStageBox'
 FOV = 60.0                       # 战场相机的竖直视角（读不到相机时用）
 RENDERERS = ('MeshRenderer', 'SkinnedMeshRenderer', 'ParticleSystemRenderer', 'TrailRenderer', 'LineRenderer',
              'Terrain', 'BillboardRenderer')
+# 场景自带的后处理调色（2026-12-21）：战场相机会对整个画面做一遍。4 号场地是曝光 -2、对比度 +30，
+# 按公式中灰 118 只剩 21、白色也只有 122，稍暗的图看上去就是全黑，所以铺满时关掉。泛光不关（游戏会自己重新打开）
+GRADING = frozenset(('ColorAdjustments', 'Tonemapping', 'LiftGammaGain', 'WhiteBalance', 'DepthOfField', 'Vignette',
+                     'ShadowsMidtonesHighlights', 'SplitToning', 'ColorCurves', 'ChannelMixer', 'ChromaticAberration'))
+FOG_OWNERS = ('LightEnvironment', 'SceneEnvironment')
+FOG_FAR = (9000.0, 10000.0)
+MESH_SWITCHER = 'Wizard2BattleMeshSwitcher'      # 按画质设置把一部分网格重新显示出来的组件
 
 
 def stage_ids(rows):
@@ -144,37 +151,6 @@ def _quat(q):
                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
 
-def camera(plain, override=None):
-    """战场相机的朝向（3×3，相机坐标 → 世界坐标）和竖直视角。
-    override = field_override(场景)：按游戏运行时的实际相机算（2026-12-13 起；芙莉莲 502 等场地和预制体不一样）。"""
-    if override:
-        m, fov, _ = camera_world(plain, override)
-        return _rot_only(m), fov
-    env = UnityPy.load(plain)
-    tr, fov = None, None
-    for o in env.objects:
-        if o.type.name == 'Transform':
-            t = o.read()
-            try:
-                if t.m_GameObject.read().m_Name == 'BattleFieldCamera':
-                    tr = t
-            except Exception:
-                pass
-    for o in env.objects:
-        if o.type.name == 'Camera':
-            try:
-                c = o.read()
-                if c.m_GameObject.read().m_Name == 'BattleFieldCamera':
-                    fov = float(c.field_of_view)
-            except Exception:
-                pass
-    basis = np.eye(3)
-    while tr is not None:
-        basis = _quat(tr.m_LocalRotation) @ basis
-        tr = tr.m_Father.read() if tr.m_Father.m_PathID else None
-    return basis, (fov if fov and 10 < fov < 120 else FOV)
-
-
 def find_shader(plain, name):
     """shader 包里某个着色器的位置：(包内文件名 CAB-…, path_id)。"""
     env = UnityPy.load(plain)
@@ -184,20 +160,15 @@ def find_shader(plain, name):
                 if o.read().m_ParsedForm.m_Name == name:
                     return o.assets_file.name, o.path_id
             except Exception:
-                pass
+                errlog.note()
     raise ValueError(f'shader 包里没有着色器 {name}')
-
-
-def sky_shader(plain):
-    """shader 包里 Skybox/Cubemap 着色器的位置：(包内文件名 CAB-…, path_id)。"""
-    return find_shader(plain, 'Skybox/Cubemap')
 
 
 # ------------------------------------------------------------ 战场相机的实际位置（2026-12-13）
 # 游戏对战时 BattleView.SetFieldCameraPosRotFromField 调 FieldBase.SetFieldCamera(战场相机的父物体 CameraRoot)：
 # CameraRoot 的局部位置/角度换成场景里 FieldBase 组件（Field01、Field00502…）的 _cameraPosition/_cameraRotation
 # （_bgCameraAspectSettings 按屏幕宽高比另给位置，场景里一般是空的）。预制体 BattleView_BGb{场地} 里的 CameraRoot
-# 只是编辑时的值：1～7 号和场景里一样，芙莉莲 502 等不一样（以前的天空盒按预制体算，这些场地角度会偏）。
+# 只是编辑时的值：1～7 号和场景里一样，芙莉莲 502 等不一样。
 # 预制体根节点缩放 0.002，所以相机世界坐标 = 0.002 ×（Field 节点 × 场景给的 CameraRoot）——
 # 用场景网格投影核对过：1 号 421 个网格 400 个在相机前方，502 号 154 个全在前方。
 def _euler(e):
@@ -230,6 +201,7 @@ def field_component(env):
             sc = o.read().m_Script
             name = sc.read().m_ClassName if sc.m_PathID else ''
         except Exception:
+            errlog.note()
             continue
         if name.startswith('Field') and name[5:].isdigit():
             try:
@@ -264,7 +236,7 @@ def camera_world(plain, override=None):
                         if t.type.name == 'Transform' and t.read().m_GameObject.m_PathID == c.m_GameObject.m_PathID:
                             tr = t.read()
             except Exception:
-                pass
+                errlog.note()
     chain = []
     while tr is not None:
         chain.append(tr)
@@ -278,6 +250,16 @@ def camera_world(plain, override=None):
         else:
             m = m @ _tr_local(t)
     return m, (fov if fov and 10 < fov < 120 else FOV), near
+
+
+def camera_fixed(override):
+    """没有相机预设时（国际服）用的战场相机，返回值和 camera_world 一样。固定部分是国服 13 个场地的预制体里读出来的
+    （全都相同，也和两服 Scenes/Battle 场景里的一致），场地之间的差别只在 override = field_override(场景)。"""
+    if not override:
+        raise ValueError('读不到这个场地的镜头位置')
+    m = (_trs((0, 0, 0), np.eye(3), [1 / 512] * 3) @ _trs((0, -200, -950), _euler((-10, 0, 0)), [1, 1, 1])
+         @ _trs(override[0], _euler(override[1]), [1, 1, 1]))
+    return m, FOV, 0.3
 
 
 def _rot_only(m):
@@ -303,7 +285,7 @@ def _mat_quat(r):
 
 
 # ------------------------------------------------------------ 中间一块（2026-12-13）
-# 用户：「自定义背景加个选择项，做成一张图在正中心只覆盖对战一部分场地」。
+# 自定义背景的一种选项：一张图放在正中心，只盖住对战场地的一部分。
 # 原场景不动（机关、互动照旧），在场景里加一个根物体：第 8 层（战场相机只画这一层，场景渲染器都在这层），
 # 网格用引擎内置 Quad（unity default resources 的 10210，场景本来就引用这个文件），材质用 shader 包里的
 # Mobile/Particles/Alpha Blended（无光照、按贴图透明度混合），贴图是带渐隐边缘的这张图。
@@ -355,6 +337,7 @@ def _panel_depth(env, cam, near):
             if z > 0:
                 depths.append(max(z - ext, 0.0))
         except Exception:
+            errlog.note()
             continue
     if not depths:
         return near * 6
@@ -363,41 +346,121 @@ def _panel_depth(env, cam, near):
     return max(d, near * 1.5)
 
 
+def _ref(fid, pid):
+    return {'m_FileID': fid, 'm_PathID': pid}
+
+
+class _Quads:
+    """往场景里加贴图面片：内置 Quad 网格 + 无光照透明材质，物体放在战场相机画的第 8 层。
+    照着场景里现成的物体复制一份再改；贴图、材质放在 sharedAssets（和场景其它资源一起），物体放在场景文件。"""
+
+    def __init__(self, env, shader_ref):
+        rend = next((o for o in env.objects if o.type.name == 'MeshRenderer'), None)
+        self.mat_tpl = next((o for o in env.objects if o.type.name == 'Material'), None)
+        if rend is None or self.mat_tpl is None:
+            raise ValueError('场景里没有可以参照的渲染物体')
+        self.scene, self.shared = rend.assets_file, self.mat_tpl.assets_file
+        self.tex_tpl = next((o for o in self.shared.objects.values() if o.type.name == 'Texture2D'), None)
+        if self.tex_tpl is None:
+            raise ValueError('场景里没有可以参照的贴图')
+        self.tpl = {k: next((o for o in self.scene.objects.values() if o.type.name == k), None)
+                    for k in ('GameObject', 'Transform', 'MeshFilter', 'MeshRenderer')}
+        if not all(self.tpl.values()):
+            raise ValueError('场景里缺少可以参照的物体')
+        cab, self.shader_pid = shader_ref
+        self.i_shared = _ext_index(self.scene, self.shared.name) if self.scene is not self.shared else 0
+        self.i_default = _ext_index(self.scene, 'unity default resources')
+        self.i_shader = _ext_index(self.shared, cab)
+        if self.i_shared is None or self.i_default is None or self.i_shader is None:
+            raise ValueError('场景没有引用需要的资源文件（内置网格或 shader 包），这个场地不能用自定义背景图')
+        if any(o.type.name == 'GameObject' and o.read().m_Name.startswith((PANEL, BOX)) for o in self.scene.objects.values()):
+            raise ValueError('场景里已经有自定义背景面片了（读到的不是原版场景）')
+        self.mobile = int(getattr(self.scene, 'target_platform', 0) or 0) == 13
+
+    @staticmethod
+    def _new(af, template, tree):
+        o = copy.copy(template)
+        o.path_id = max(af.objects) + 1
+        af.objects[o.path_id] = o
+        o.save_typetree(tree)
+        return o.path_id
+
+    def add(self, name, data, w, h, fmt, center, rot, sx, sy, queue):
+        """data：编码好的贴图；center/rot：面片中心和朝向（世界坐标）；sx/sy：宽高；queue：渲染队列。"""
+        t = self.tex_tpl.read_typetree()
+        t.update({'m_Name': name, 'm_ForcedFallbackFormat': 4, 'm_DownscaleFallback': False,
+                  'm_IsAlphaChannelOptional': False, 'm_Width': w, 'm_Height': h, 'm_CompleteImageSize': len(data),
+                  'm_MipsStripped': 0, 'm_TextureFormat': fmt, 'm_MipCount': 1, 'm_IsReadable': False,
+                  'm_StreamingMipmaps': False, 'm_ImageCount': 1, 'm_TextureDimension': 2, 'm_LightmapFormat': 0,
+                  'm_ColorSpace': 1, 'image data': data, 'm_StreamData': {'offset': 0, 'size': 0, 'path': ''}})
+        t['m_TextureSettings'] = dict(t['m_TextureSettings'], m_FilterMode=1, m_Aniso=1, m_MipBias=0.0,
+                                      m_WrapU=1, m_WrapV=1, m_WrapW=1)
+        if 'm_PlatformBlob' in t:
+            t['m_PlatformBlob'] = b'' if isinstance(t['m_PlatformBlob'], (bytes, bytearray)) else []
+        tex_id = self._new(self.shared, self.tex_tpl, t)
+
+        m = self.mat_tpl.read_typetree()
+        m.update({'m_Name': name, 'm_Shader': _ref(self.i_shader, self.shader_pid), 'm_ValidKeywords': [],
+                  'm_InvalidKeywords': [], 'm_LightmapFlags': 4, 'm_EnableInstancingVariants': False,
+                  'm_DoubleSidedGI': False, 'm_CustomRenderQueue': queue, 'stringTagMap': [], 'disabledShaderPasses': []})
+        props = m['m_SavedProperties']
+        props['m_TexEnvs'] = [('_MainTex', {'m_Texture': _ref(0, tex_id), 'm_Scale': {'x': 1.0, 'y': 1.0},
+                                            'm_Offset': {'x': 0.0, 'y': 0.0}})]
+        for key in ('m_Ints', 'm_Floats', 'm_Colors'):
+            if key in props:
+                props[key] = []
+        if 'm_BuildTextureStacks' in m:
+            m['m_BuildTextureStacks'] = []
+        mat_id = self._new(self.shared, self.mat_tpl, m)
+
+        base = max(self.scene.objects) + 1
+        go_id, tr_id, mf_id, mr_id = base, base + 1, base + 2, base + 3
+        g = self.tpl['GameObject'].read_typetree()
+        g.update({'m_Component': [{'component': _ref(0, x)} for x in (tr_id, mf_id, mr_id)], 'm_Layer': 8,
+                  'm_Name': name, 'm_Tag': 0, 'm_IsActive': True})
+        tt = self.tpl['Transform'].read_typetree()
+        tt.update({'m_GameObject': _ref(0, go_id),
+                   'm_LocalRotation': dict(zip('xyzw', (float(x) for x in _mat_quat(rot)))),
+                   'm_LocalPosition': dict(zip('xyz', (float(x) for x in center))),
+                   'm_LocalScale': {'x': float(sx), 'y': float(sy), 'z': 1.0},
+                   'm_Children': [], 'm_Father': _ref(0, 0)})
+        f = self.tpl['MeshFilter'].read_typetree()
+        f.update({'m_GameObject': _ref(0, go_id), 'm_Mesh': _ref(self.i_default, QUAD_PID)})
+        rr = self.tpl['MeshRenderer'].read_typetree()
+        rr.update({'m_GameObject': _ref(0, go_id), 'm_Enabled': True, 'm_CastShadows': 0, 'm_ReceiveShadows': 0,
+                   'm_DynamicOccludee': 0, 'm_StaticShadowCaster': 0, 'm_LightProbeUsage': 0,
+                   'm_ReflectionProbeUsage': 0, 'm_LightmapIndex': 65535, 'm_LightmapIndexDynamic': 65535,
+                   'm_StaticBatchInfo': {'firstSubMesh': 0, 'subMeshCount': 0}, 'm_StaticBatchRoot': _ref(0, 0),
+                   'm_ProbeAnchor': _ref(0, 0), 'm_LightProbeVolumeOverride': _ref(0, 0), 'm_SortingOrder': 0,
+                   'm_Materials': [_ref(self.i_shared, mat_id)]})
+        for key in ('m_AdditionalVertexStreams', 'm_EnlightenVertexStream'):
+            if key in rr:
+                rr[key] = _ref(0, 0)
+        for k, tree in (('GameObject', g), ('Transform', tt), ('MeshFilter', f), ('MeshRenderer', rr)):
+            self._new(self.scene, self.tpl[k], tree)
+
+
+def _save_checked(env, name, count):
+    """存成新的场景包（LZ4），重新读一遍确认面片都在。"""
+    out = env.file.save(packer='lz4')
+    if sum(o.type.name == 'GameObject' and o.read().m_Name.startswith(name) for o in UnityPy.load(out).objects) != count:
+        raise RuntimeError('改写后的场景里没有找到新加的面片')
+    return out
+
+
 def add_panel(plain, img, cam, fov, near, shader_ref, recipe, cancel=None):
     """在战场场景里加「中间一块」：img 是原图（RGB/RGBA），按 recipe 的 size/px/py/feather/opacity 摆放。
     cam = camera_world 的结果。返回新的场景包（LZ4）。"""
     from .texfit import encode_image
     env = UnityPy.load(plain)
-    rend = [o for o in env.objects if o.type.name == 'MeshRenderer']
-    mats = [o for o in env.objects if o.type.name == 'Material']
-    if not rend or not mats:
-        raise ValueError('场景里没有可以参照的渲染物体')
-    scene_af = rend[0].assets_file
-    shared_af = mats[0].assets_file
-    tex_tpl = next((o for o in shared_af.objects.values() if o.type.name == 'Texture2D'), None)
-    if tex_tpl is None:
-        raise ValueError('场景里没有可以参照的贴图')
-    tpl = {k: next((o for o in scene_af.objects.values() if o.type.name == k), None)
-           for k in ('GameObject', 'Transform', 'MeshFilter', 'MeshRenderer')}
-    if not all(tpl.values()):
-        raise ValueError('场景里缺少可以参照的物体')
-    i_shared = _ext_index(scene_af, shared_af.name) if scene_af is not shared_af else 0
-    i_default = _ext_index(scene_af, 'unity default resources')
-    cab, shader_pid = shader_ref
-    i_shader = _ext_index(shared_af, cab)
-    if i_shared is None or i_default is None or i_shader is None:
-        raise ValueError('场景没有引用需要的资源文件（内置网格或 shader 包），这个场地不能用「中间一块」')
-    if any(o.type.name == 'GameObject' and o.read().m_Name == PANEL for o in scene_af.objects.values()):
-        raise ValueError('场景里已经有自定义背景面片了（读到的不是原版场景）')
-
+    quads = _Quads(env, shader_ref)
     # 贴图：渐隐边缘的图，最长边不超过 2048，宽高取 4 的倍数（块压缩）
     src = panel_source(img, recipe)
     k = min(1.0, PANEL_MAX / max(src.size))
     w = max(4, int(round(src.width * k / 4)) * 4)
     h = max(4, int(round(src.height * k / 4)) * 4)
     piece = src.resize((w, h), Image.LANCZOS)
-    tp = int(getattr(scene_af, 'target_platform', 0) or 0)
-    fmt = 47 if tp in (13,) else 12              # 手机 ETC2_RGBA8，电脑 DXT5
+    fmt = 47 if quads.mobile else 12             # 手机 ETC2_RGBA8，电脑 DXT5
     if cancel is not None and cancel.is_set():
         from .usm import Cancelled
         raise Cancelled()
@@ -405,84 +468,14 @@ def add_panel(plain, img, cam, fov, near, shader_ref, recipe, cancel=None):
 
     # 摆放：相机前方 d 处，正对相机；高度 = 画面高 × size%，中心按 px/py 偏移
     r_cam = _rot_only(cam)
-    pos_cam = cam[:3, 3]
     d = _panel_depth(env, cam, near)
     view_h = 2 * d * math.tan(math.radians(fov) / 2)
     view_w = view_h * 16 / 9
     left, top, pw, ph = panel_rect(view_w, view_h, w / h, recipe)
     ox = left + pw / 2 - view_w / 2
     oy = view_h / 2 - (top + ph / 2)
-    center = pos_cam + r_cam @ np.array([ox, oy, d])
-    quat = _mat_quat(r_cam)
-
-    def new(af, template, tree):
-        o = copy.copy(template)
-        o.path_id = max(af.objects) + 1
-        af.objects[o.path_id] = o
-        o.save_typetree(tree)
-        return o.path_id
-
-    def ref(fid, pid):
-        return {'m_FileID': fid, 'm_PathID': pid}
-
-    # 贴图、材质放在 sharedAssets（和场景其它资源一起），物体放在场景文件
-    t = tex_tpl.read_typetree()
-    t.update({'m_Name': PANEL, 'm_ForcedFallbackFormat': 4, 'm_DownscaleFallback': False,
-              'm_IsAlphaChannelOptional': False, 'm_Width': w, 'm_Height': h, 'm_CompleteImageSize': len(data),
-              'm_MipsStripped': 0, 'm_TextureFormat': fmt, 'm_MipCount': 1, 'm_IsReadable': False,
-              'm_StreamingMipmaps': False, 'm_ImageCount': 1, 'm_TextureDimension': 2, 'm_LightmapFormat': 0,
-              'm_ColorSpace': 1, 'image data': data, 'm_StreamData': {'offset': 0, 'size': 0, 'path': ''}})
-    t['m_TextureSettings'] = dict(t['m_TextureSettings'], m_FilterMode=1, m_Aniso=1, m_MipBias=0.0,
-                                  m_WrapU=1, m_WrapV=1, m_WrapW=1)
-    if 'm_PlatformBlob' in t:
-        t['m_PlatformBlob'] = b'' if isinstance(t['m_PlatformBlob'], (bytes, bytearray)) else []
-    tex_id = new(shared_af, tex_tpl, t)
-
-    m = mats[0].read_typetree()
-    m.update({'m_Name': PANEL, 'm_Shader': ref(i_shader, shader_pid), 'm_ValidKeywords': [],
-              'm_InvalidKeywords': [], 'm_LightmapFlags': 4, 'm_EnableInstancingVariants': False,
-              'm_DoubleSidedGI': False, 'm_CustomRenderQueue': 3100, 'stringTagMap': [], 'disabledShaderPasses': []})
-    props = m['m_SavedProperties']
-    props['m_TexEnvs'] = [('_MainTex', {'m_Texture': ref(0, tex_id), 'm_Scale': {'x': 1.0, 'y': 1.0},
-                                        'm_Offset': {'x': 0.0, 'y': 0.0}})]
-    for key in ('m_Ints', 'm_Floats', 'm_Colors'):
-        if key in props:
-            props[key] = []
-    if 'm_BuildTextureStacks' in m:
-        m['m_BuildTextureStacks'] = []
-    mat_id = new(shared_af, mats[0], m)
-
-    base = max(scene_af.objects) + 1
-    go_id, tr_id, mf_id, mr_id = base, base + 1, base + 2, base + 3
-    g = tpl['GameObject'].read_typetree()
-    g.update({'m_Component': [{'component': ref(0, x)} for x in (tr_id, mf_id, mr_id)], 'm_Layer': 8,
-              'm_Name': PANEL, 'm_Tag': 0, 'm_IsActive': True})
-    tt = tpl['Transform'].read_typetree()
-    tt.update({'m_GameObject': ref(0, go_id),
-               'm_LocalRotation': dict(zip('xyzw', (float(x) for x in quat))),
-               'm_LocalPosition': dict(zip('xyz', (float(x) for x in center))),
-               'm_LocalScale': {'x': float(pw), 'y': float(ph), 'z': 1.0},
-               'm_Children': [], 'm_Father': ref(0, 0)})
-    f = tpl['MeshFilter'].read_typetree()
-    f.update({'m_GameObject': ref(0, go_id), 'm_Mesh': ref(i_default, QUAD_PID)})
-    rr = tpl['MeshRenderer'].read_typetree()
-    rr.update({'m_GameObject': ref(0, go_id), 'm_Enabled': True, 'm_CastShadows': 0, 'm_ReceiveShadows': 0,
-               'm_DynamicOccludee': 0, 'm_StaticShadowCaster': 0, 'm_LightProbeUsage': 0,
-               'm_ReflectionProbeUsage': 0, 'm_LightmapIndex': 65535, 'm_LightmapIndexDynamic': 65535,
-               'm_StaticBatchInfo': {'firstSubMesh': 0, 'subMeshCount': 0}, 'm_StaticBatchRoot': ref(0, 0),
-               'm_ProbeAnchor': ref(0, 0), 'm_LightProbeVolumeOverride': ref(0, 0), 'm_SortingOrder': 0,
-               'm_Materials': [ref(i_shared, mat_id)]})
-    for key in ('m_AdditionalVertexStreams', 'm_EnlightenVertexStream'):
-        if key in rr:
-            rr[key] = ref(0, 0)
-    for template, tree in ((tpl['GameObject'], g), (tpl['Transform'], tt), (tpl['MeshFilter'], f),
-                           (tpl['MeshRenderer'], rr)):
-        new(scene_af, template, tree)
-    out = env.file.save(packer='lz4')
-    check = UnityPy.load(out)
-    if not any(o.type.name == 'GameObject' and o.read().m_Name == PANEL for o in check.objects):
-        raise RuntimeError('改写后的场景里没有找到新加的面片')
-    return out
+    quads.add(PANEL, data, w, h, fmt, cam[:3, 3] + r_cam @ np.array([ox, oy, d]), r_cam, pw, ph, 3100)
+    return _save_checked(env, PANEL, 1)
 
 
 def _sample(rgb, mx, my):
@@ -493,7 +486,7 @@ def _sample(rgb, mx, my):
         pass
     # 没有 OpenCV（手机版，以及电脑 exe：打包时排除了 OpenCV）：双线性插值。
     # 2026-12-13 提速：以前每 128 行就把整张原图转一次浮点（2730×1535 的图每次 67 MB，6 个面 192 次），
-    # 一个场地 4096 天空盒要 23 秒；现在只取用到的四个邻点再转浮点，公式和运算顺序不变，结果逐字节一样
+    # 一个场地 4096 的图要 23 秒；现在只取用到的四个邻点再转浮点，公式和运算顺序不变，结果逐字节一样
     h, w = rgb.shape[:2]
     x0 = np.floor(mx).astype(np.int32)
     y0 = np.floor(my).astype(np.int32)
@@ -509,14 +502,14 @@ def _sample(rgb, mx, my):
     return np.clip(top * (1 - fy) + bot * fy + 0.5, 0, 255).astype(np.uint8)
 
 
-def project_faces(img, basis, fov, size, fmt, cancel=None):
-    """把图片按相机投影到立方体贴图的六个面，按贴图格式 fmt 编码后拼在一起。"""
+def project_faces(img, fov, size, fmt, only=range(6), cancel=None):
+    """把图片按相机的视角投影到盒子的六个面（相机坐标，顺序同 BOX_FACES），返回 {面: 按贴图格式 fmt 编码的数据}。
+    图片以外的方向用图片边缘的颜色延伸。"""
     from .texfit import encode_image
     rgb = np.ascontiguousarray(np.asarray(img if img.mode == 'RGBA' else img.convert('RGBA')))
     h, w = rgb.shape[:2]
     axis = (np.arange(size, dtype=np.float32) + 0.5) * 2 / size - 1
     tan = math.tan(math.radians(fov) / 2)
-    basis = basis.astype(np.float32)
     faces = [None] * 6
 
     def strip(job):
@@ -527,111 +520,108 @@ def project_faces(img, basis, fov, size, fmt, cancel=None):
         u, v = np.meshgrid(axis, axis[row:row + 128])
         one = np.ones_like(u)
         xyz = [(one, -v, -u), (-one, -v, u), (u, one, v), (u, -one, -v), (u, -v, one), (-u, -v, -one)][face]
-        d = np.stack(xyz, -1) @ basis
+        d = np.stack(xyz, -1)
         depth = np.maximum(d[..., 2], 1e-4) * tan
         mx = np.clip((0.5 + d[..., 0] / (2 * depth * w / h)) * w, 0, w - 1).astype(np.float32)
         my = np.clip((0.5 - d[..., 1] / (2 * depth)) * h, 0, h - 1).astype(np.float32)
         faces[face][row:row + 128] = _sample(rgb, mx, my)
 
     def encode(face):
-        # encode_image 按 2D 贴图的习惯会上下翻转（Unity 2D 贴图从最下一行存起）；立方体贴图的面要从最上一行存起
-        # （和 Atelier 直接用 etcpak 编码一致），先翻一次抵消
-        return encode_image(Image.fromarray(faces[face], 'RGBA').transpose(Image.FLIP_TOP_BOTTOM), fmt)
+        return encode_image(Image.fromarray(faces[face], 'RGBA'), fmt)
     # 六个面、每面按 128 行切条，互不相关，多线程同时算（numpy/OpenCV 计算时放开 GIL；2026-12-13 提速：
-    # 4096 天空盒 23 秒 → 见提交说明）。手机内存小、核少，两个线程
+    # 4096 的图 23 秒 → 见提交说明）。手机内存小、核少，两个线程
     import os
     from concurrent.futures import ThreadPoolExecutor
     n = max(2, min(16, (os.cpu_count() or 2) - 2)) if os.name == 'nt' else 2
     with ThreadPoolExecutor(max_workers=n) as ex:
-        parts = []
-        for group in ((0, 1), (2, 3), (4, 5)):        # 两面一批：六面 4096 的图同时在内存里要 400 MB（2026-12-20）
+        out, only = {}, list(only)
+        for group in (only[:2], only[2:4], only[4:]):  # 两面一批：六面 4096 的图同时在内存里要 400 MB（2026-12-20）
             for f in group:
                 faces[f] = np.empty((size, size, 4), np.uint8)
             list(ex.map(strip, [(f, r) for f in group for r in range(0, size, 128)]))
-            parts += ex.map(encode, group)            # map 按面的顺序返回，拼起来和逐个算一样
+            out.update(zip(group, ex.map(encode, group)))
             for f in group:
                 faces[f] = None
-    return b''.join(parts)
+    return out
 
 
-def _cube_format(env):
-    """立方体贴图用的格式：电脑版 DXT1（10），手机版 ETC2_RGB（45）。按场景包的目标平台判断。"""
+def _script_name(o):
+    """MonoBehaviour 的类名；读不出来返回空字符串。"""
     try:
-        tp = int(getattr(env.objects[0].assets_file, 'target_platform', 0) or 0)
+        sc = o.read().m_Script
+        return sc.read().m_ClassName if sc.m_PathID else ''
     except Exception:
-        tp = 0
-    return 45 if tp in (13,) else 10
+        errlog.note()
+        return ''
 
 
-def rebuild_scene(plain, img, basis, fov, shader_ref, size=None, cancel=None, face_cache=None):
-    """改写一个战场场景：天空盒换成这张图，其它渲染器全关。返回新的场景包（LZ4）。
-    face_cache：同一个场地的两个场景共用投影结果（{(尺寸, 格式): 数据}）。"""
-    env = UnityPy.load(plain)
-    rs = next(o for o in env.objects if o.type.name == 'RenderSettings')
-    ptr = rs.read().m_SkyboxMaterial
-    af = rs.assets_file
-    if ptr.m_FileID:
-        # 材质在同一个包的另一个文件里（如 sharedassets）：按外部引用的文件名找
-        name = af.externals[ptr.m_FileID - 1].path.replace('\\', '/').split('/')[-1].lower()
-        af = next((o.assets_file for o in env.objects
-                   if o.assets_file.name.lower() == name and o.path_id == ptr.m_PathID), None)
-        if af is None:
-            raise ValueError('场景的天空盒材质不在场景包里')
-    src = af.objects[ptr.m_PathID]
-    cubes = [o for o in af.objects.values() if o.type.name == 'Cubemap']
-    if not cubes:
-        raise ValueError('场景里没有立方体贴图可以借用')
-    cube = next((o for o in cubes if o.read().m_Name == BACKDROP), None)
-    if cube is None:
-        cube = copy.copy(cubes[0])
-        cube.path_id = max(af.objects) + 1
-        af.objects[cube.path_id] = cube
-    tex = cube.read()
-    size = size or (4096 if img.width > 1600 else 2048)
-    fmt = _cube_format(env)
-    tex.m_Name = BACKDROP
-    tex.m_Width = tex.m_Height = size
-    tex.m_ColorSpace = 1
-    tex.m_TextureFormat = fmt
-    tex.m_MipCount = 1
-    tex.m_ImageCount = 6
-    fkey = (size, fmt)
-    if face_cache is not None and fkey in face_cache:
-        faces = face_cache[fkey]
-    else:
-        faces = project_faces(img, basis, fov, size, fmt, cancel)
-        if face_cache is not None:
-            face_cache[fkey] = faces
-    tex.image_data = faces
-    tex.m_CompleteImageSize = size * size // 2
-    tex.m_StreamData.path = ''
-    tex.m_StreamData.size = 0
-    tex.m_StreamData.offset = 0
-    tex.save()
-    cab, shader_pid = shader_ref
-    idx = next((i for i, e in enumerate(af.externals, 1) if e.path.replace('\\', '/').split('/')[-1].lower() == cab.lower()),
-               None)
-    if idx is None:
-        raise ValueError('场景没有引用 shader 包，没法换天空盒着色器')
-    tree = src.read_typetree()
-    tree['m_Shader'] = {'m_FileID': idx, 'm_PathID': shader_pid}
-    props = tree['m_SavedProperties']
-    props['m_TexEnvs'] = [('_Tex', {'m_Texture': {'m_FileID': 0, 'm_PathID': cube.path_id},
-                                    'm_Scale': {'x': 1.0, 'y': 1.0}, 'm_Offset': {'x': 0.0, 'y': 0.0}})]
-    props['m_Floats'] = [('_Exposure', 1.0), ('_Rotation', 0.0)]
-    props['m_Colors'] = [('_Tint', {'r': 0.5, 'g': 0.5, 'b': 0.5, 'a': 1.0})]
-    src.save_typetree(tree)
+def _clear_scene(env):
+    """铺满前先把场景清空：渲染器、调色、雾全关，清空会把网格重新显示出来的名单。
+    雾按组件里的参数在运行时重新设置，所以场景设置和组件两边都要关；再把起点推到很远，被别的代码重新打开也没影响。"""
     for o in env.objects:
         if o.type.name in RENDERERS:
             r = o.read()
             if getattr(r, 'm_Enabled', False):
                 r.m_Enabled = False
                 r.save()
-    out = env.file.save(packer='lz4')
-    check = UnityPy.load(out)
-    if not any(o.type.name == 'Cubemap' and o.read().m_Width == size for o in check.objects):
-        raise RuntimeError('改写后的场景里没有找到新的天空盒贴图')
-    return out
+        elif o.type.name == 'RenderSettings':
+            t = o.read_typetree()
+            t.update({'m_Fog': False, 'm_LinearFogStart': FOG_FAR[0], 'm_LinearFogEnd': FOG_FAR[1]})
+            o.save_typetree(t)
+        elif o.type.name == 'MonoBehaviour':
+            name = _script_name(o)
+            if name in FOG_OWNERS:
+                t = o.read_typetree()
+                if '_enableFog' in t:
+                    t['_enableFog'] = type(t['_enableFog'])(0)
+                    if '_fogParam' in t:
+                        t['_fogParam'] = dict(t['_fogParam'], x=FOG_FAR[0], y=FOG_FAR[1])
+                    o.save_typetree(t)
+            elif name in GRADING:
+                t = o.read_typetree()
+                if t.get('active'):
+                    t['active'] = 0
+                    o.save_typetree(t)
+            elif name == MESH_SWITCHER:
+                # 不能用停用组件代替：停用后游戏切画质时仍会直接调用它，把原来的网格全部恢复
+                t = o.read_typetree()
+                for k in ('ReductionMesh', 'HiddenOriginalMeshList', 'AnimationObjectRenderers'):
+                    if k in t:
+                        t[k] = []
+                o.save_typetree(t)
+
+
+# 盒子六个面在相机坐标里的 右/上/前（和 project_faces 的投影方向一致）；第 4 面是正前方
+BOX_FACES = (((0, 0, -1), (0, 1, 0), (1, 0, 0)), ((0, 0, 1), (0, 1, 0), (-1, 0, 0)),
+             ((1, 0, 0), (0, 0, -1), (0, 1, 0)), ((1, 0, 0), (0, 0, 1), (0, -1, 0)),
+             ((1, 0, 0), (0, 1, 0), (0, 0, 1)), ((-1, 0, 0), (0, 1, 0), (0, 0, -1)))
+BOX_HALF = 500.0                 # 半边长（世界单位）：够远，镜头平移时画面不跟着晃；相机远裁剪面是 10000
+BOX_QUEUE = 2510                 # 透明阶段里最先画，场上的特效（3000 起）盖在它上面
+
+
+def rebuild_scene(plain, img, cam, fov, shader_ref, size=None, cancel=None, face_cache=None):
+    """改写一个战场场景：原来的东西全关，换成围着战场相机的六块面片。cam = camera_world 的结果。返回新的场景包（LZ4）。
+    face_cache：同一个场地的两个场景共用投影结果（{(尺寸, 格式): 数据}）。"""
+    env = UnityPy.load(plain)
+    quads = _Quads(env, shader_ref)
+    _clear_scene(env)                                   # 先清空再加面片，不然新面片也被关掉
+    size = size or (4096 if img.width > 1600 else 2048)
+    side = min(size, 1024)                              # 画面基本都在正前方那面，其它面只有边上一窄条
+    fmt = 45 if quads.mobile else 10                    # 手机 ETC2_RGB，电脑 DXT1
+    faces = (face_cache or {}).get((size, fmt))
+    if faces is None:
+        faces = project_faces(img, fov, size, fmt, (4,), cancel)
+        faces.update(project_faces(img, fov, side, fmt, (0, 1, 2, 3, 5), cancel))
+        if face_cache is not None:
+            face_cache[(size, fmt)] = faces
+    r_cam = _rot_only(cam)
+    for k, axes in enumerate(BOX_FACES):
+        rot = r_cam @ np.array(axes, dtype=float).T
+        n = size if k == 4 else side
+        # 边长多放一点点，两面相接的地方不留缝
+        quads.add(f'{BOX}{k}', faces[k], n, n, fmt, cam[:3, 3] + rot[:, 2] * BOX_HALF, rot,
+                  BOX_HALF * 2.001, BOX_HALF * 2.001, BOX_QUEUE)
+    return _save_checked(env, BOX, 6)
 
 
 def preview(img, recipe, aspect=740 / 416, width=740):
@@ -660,6 +650,11 @@ def norm_stages(d):
     return out
 
 
+def has_sky(d):
+    """设置里有没有「铺满背景」的场地。"""
+    return any(not is_panel(v) for v in norm_stages(d).values())
+
+
 def stages_sig(d):
     """比较用：只看场地、图片摘要和构图。"""
     return [(k, v['sha1'], v['zoom'], v['x'], v['y'], v['white']) + tuple(v.get(x) for x in ('mode',) + PANEL_KEYS)
@@ -667,7 +662,7 @@ def stages_sig(d):
 
 
 # ------------------------------------------------------------ 场景互换（2026-12-12）
-# 用户：「场景间能互相替换，把场景 1 替换成芙莉莲联动场景」。
+# 场景之间能互相替换，比如把场景 1 换成芙莉莲联动场景。
 # 游戏对战时按场地编号查主数据 BattleFieldMaster（[0]场地 [1]开始 [2]结束 [3]SceneId [4]BGM），
 # 场景（Scenes/BGb{SceneId}…）、场景音效（Sound/BGb{SceneId}_Sound）、开场转场音效、低画质场景、开场演出
 # 都按 [3] SceneId 加载（View.bytes：LoadBattleField / LoadLowQualityField / BattleStartDirectionInfo /

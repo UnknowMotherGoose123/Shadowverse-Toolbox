@@ -2,6 +2,7 @@
 
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
+from . import errlog
 from .core_base import (content_name, gamefs, hotfix, json, MIRROR_STATE, os, parkpatch, re, sha1, titlescreen)
 
 
@@ -24,7 +25,7 @@ class BackupMixin:
             try:
                 gamefs.FS.remove(f'{self.mirror_dir}/{h}')
             except Exception:
-                pass
+                errlog.note()
 
     def _fill_mirror(self, names):
         """已有备份却没有「卸载保留」副本的（保留功能加上之前建的备份）补一份，免得卸载重装工具后原版丢了
@@ -54,7 +55,7 @@ class BackupMixin:
                 if st.get('engine') == 'inplace':
                     self.state = st
             except Exception:
-                pass
+                errlog.note()
         files = self.state.setdefault('files', {})
         by_h = None
         n = 0
@@ -149,7 +150,7 @@ class BackupMixin:
             try:
                 reverted += parkpatch.revert(self.data_dir)
             except Exception:
-                pass
+                errlog.note()
             self._phone_sync()
         try:
             if titlescreen.revert_custom(self.data_dir, self.title_backup_dir()):
@@ -162,7 +163,7 @@ class BackupMixin:
             for p in hotfix.repair(self.data_dir):
                 self.log(f'已修复游戏代码 {p}：判断高级异画的函数入口损坏（会导致打开牌组/手牌时卡死）')
         except Exception:
-            pass
+            errlog.note()
         self.state = {'engine': 'inplace', 'files': left, 'applied': []}
         self.last_unreverted = len(left)
         self._save_state()

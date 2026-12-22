@@ -9,16 +9,17 @@ import os
 import re
 import zipfile
 
+from .. import errlog
 from ._base import (_PKG_DIR, _jcopy)
 
 
 # ------------------------------------------------------------------ 二代进化特效移植
 # 二代每个皮肤的进化背景（全屏背景光、风、光环、魔法阵、烟雾……）都画在它自己的战斗骨骼里，换成一代骨骼后就没了
-# （2026-12-01 用户反馈「进化效果的背景也没了」）。游戏外没法跑 Spine，所以打包时用官方运行库把每个二代战斗模型
+# （2026-12-01 现象：进化效果的背景也没了）。游戏外没法跑 Spine，所以打包时用官方运行库把每个二代战斗模型
 # 进化动作里的特效层逐帧烘焙好（tools/build_classic_fx.py → data/wb_fx.zip：每帧的骨骼矩阵/顶点、颜色、显示哪张图），
 # 替换时从玩家自己游戏里的二代贴图抠出这些图，拼到一代贴图下面，特效插槽和逐帧动画加进一代骨骼。
-# 进化时要不要把被替换的二代主战者自己的特效叠到一代身上。2026-12-19 用户转来的反馈：「替换为一代主战者时候还是会有一部分
-# 原主战的特效残留」→ 关掉。叠上来的是目标（特殊皮肤则是借来的底子）的火焰、光环、魔法阵，还混着刀穗、戒指、袖子高光这些身上的零件，
+# 进化时要不要把被替换的二代主战者自己的特效叠到一代身上。2026-12-19：替换为一代主战者时候还是会有一部分
+# 原主战的特效残留→ 关掉。叠上来的是目标（特殊皮肤则是借来的底子）的火焰、光环、魔法阵，还混着刀穗、戒指、袖子高光这些身上的零件，
 # 和一代主战者对不上。一代自己的进化背景（merge_bg）和粒子（classic_pfx）不受影响。
 WB_EVO_FX = False
 FX_SCALE = 0.5            # 特效图大多是模糊的光，半分辨率放进贴图就够了（显示大小不变）
@@ -40,7 +41,7 @@ def _wb_fx_zip():
                         _WB_FX = zipfile.ZipFile(c)
                         break
                     except Exception:
-                        pass
+                        errlog.note()
     return _WB_FX or None
 
 
@@ -57,7 +58,6 @@ def wb_fx_for(skel_bytes):
 
 
 def _bone_mat(b):
-    import math
     r = math.radians(b.get('rotation', 0.0))
     shx, shy = math.radians(b.get('shearX', 0.0)), math.radians(b.get('shearY', 0.0))
     sx, sy = b.get('scaleX', 1.0), b.get('scaleY', 1.0)
@@ -67,7 +67,6 @@ def _bone_mat(b):
 
 def _decompose(a, b, c, d, x, y, prev_rot=None):
     """2x3 矩阵 → Spine 骨骼参数（旋转、缩放、Y 切变，X 切变为 0）。prev_rot：上一帧的旋转，展开成连续的角度。"""
-    import math
     sx, sy = math.hypot(a, c), math.hypot(b, d)
     r = math.degrees(math.atan2(c, a)) if sx > 1e-9 else 0.0
     shy = (math.degrees(math.atan2(d, b)) - r - 90.0) if sy > 1e-9 else 0.0
@@ -105,8 +104,6 @@ def _pack_shelves(sizes, width):
 def graft_fx(d, fx, wb_img, img, atlas_text, prefix='wbfx', max_h=8192):
     """把烘焙的二代进化特效拼进一代骨骼 d（4.2 JSON，已摆放好）。wb_img：二代原贴图（预乘透明）；img：一代贴图（不预乘）。
     返回 (新贴图, 新图集文本, 加了几个特效插槽)；d 原地修改。"""
-    import copy as _copy
-    import math
     import numpy as np
     from PIL import Image
     anims = d.get('animations') or {}
@@ -320,7 +317,7 @@ def graft_fx(d, fx, wb_img, img, atlas_text, prefix='wbfx', max_h=8192):
 # 部分豪华皮肤（3304 万花凤凰、3904、3918、4002、4601、4608）的一代模型里除了人物骨骼，还有一个背景骨骼（神殿、场景……），
 # 和人物同位置同缩放、动作同名，一代进化时一起播；一代平时靠战场上的主战者框遮罩裁掉，二代没有这个遮罩，
 # 所以只在二代的进化动作（10_extra_*）里显示。数据：data/classic_bg.zip（tools/build_classic_bg.py，数据包不用重下）。
-# 2026-12-01 用户：「万花凤凰的进化背景是这样的」（神殿）。
+# 2026-12-01 万花凤凰的进化背景是这样的（神殿）。
 BG_PREFIX = 'bg1_'
 _CLASSIC_BG = None
 
@@ -340,7 +337,7 @@ def _classic_bg_zip():
                         _CLASSIC_BG = zipfile.ZipFile(c)
                         break
                     except Exception:
-                        pass
+                        errlog.note()
     return _CLASSIC_BG or None
 
 
@@ -384,7 +381,6 @@ def merge_bg(d, bg38, s, ox, oy, src_of):
     """把一代背景骨骼（3.8 dict）并进已摆放好的人物骨骼 d（4.2 dict）：同样缩放 s、平移 (ox, oy)，
     骨骼/插槽/图片区域名字加 BG_PREFIX，插槽放在最底层、初始不显示；二代进化动作（10_extra_*）里按
     src_of[二代动作名] = 一代动作名 合并背景的同名动作，并让背景显示。返回加了几个插槽。"""
-    import math
     P = BG_PREFIX
     bg = convert_skeleton(bg38, ())
     hide_background(bg, keep_bg=True)
@@ -561,7 +557,7 @@ def merge_bg_page(img, atlas_text, bg_img, bg_atlas, max_h=8192):
 # ------------------------------------------------------------------ 一代专属进化粒子特效
 # 一代豪华皮肤进化时同时生成 effect_skn_class_<id>_1..N（Unity 粒子：羽毛、闪光、光晕……），各自用启动延迟卡点。
 # 打包时模拟 Unity 粒子烘焙成逐帧数据（tools/build_classic_pfx.py → data/classic_pfx.zip，坐标是一代骨骼单位），
-# 替换时按人物摆放（缩放 s、平移 ox/oy）换算，用 graft_fx 加进二代进化动作（10_extra_*）。2026-12-01 用户：「粒子特效也加上」。
+# 替换时按人物摆放（缩放 s、平移 ox/oy）换算，用 graft_fx 加进二代进化动作（10_extra_*）。2026-12-01 粒子特效也加上。
 _CLASSIC_PFX = None
 
 
@@ -580,7 +576,7 @@ def _classic_pfx_zip():
                         _CLASSIC_PFX = zipfile.ZipFile(c)
                         break
                     except Exception:
-                        pass
+                        errlog.note()
     return _CLASSIC_PFX or None
 
 
@@ -652,7 +648,6 @@ def inject_wb_events(skel, wb_skel, zero_evo=False, evo_keys=None):
     used = {k['name'] for ks in per.values() for k in ks}
     if not used:
         return 0
-    import copy
     n = 0
     anims = skel.get('animations') or {}
     # 几个二代动作常共用一代同一个动画对象（受伤 1～5 都借一代的受伤动画）：先记下一代语音事件的时间，再拆成各自一份

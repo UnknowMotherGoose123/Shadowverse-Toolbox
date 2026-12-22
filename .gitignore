@@ -48,3 +48,6 @@ svtoolbox_tmp/
 
 # 打包时生成的构建号（tools/build_exe.py）
 svwb_skinswap/_build.py
+
+# 更新包签名的私钥（只放在仓库外，绝不提交）
+*.key

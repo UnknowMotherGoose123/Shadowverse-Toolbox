@@ -1,0 +1,308 @@
+"""网页界面自测：迷你游戏目录（见 test_minigame.py）+ 看不见窗口的 Edge 或 Chrome，像用户一样点一遍，不需要装游戏。
+
+测试页和工具界面同源，把界面嵌在 iframe 里操作，结果发回本进程。新界面、经典界面、手机宽度各跑一遍。
+电脑上没有这两个浏览器就跳过（算通过）；在 GitHub 上没有则算没通过。
+
+用法：python tools/test_web.py        （全部通过退出码 0）
+"""
+import base64
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import warnings
+
+warnings.filterwarnings('ignore', module='UnityPy')
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, 'tools'))
+import test_minigame as mini  # noqa: E402
+from test_minigame import CARD, FAILS, TMP_ROOT, check, make_game, tree  # noqa: E402
+
+# 插在 index.html 最前面：界面脚本运行前就开始记报错
+HOOK = b"""<script>window.__errs=[];addEventListener('error',e=>__errs.push(e.message?`${e.message} @ ${e.filename}:${e.lineno}`:''));
+addEventListener('unhandledrejection',e=>__errs.push('Promise: '+(e.reason&&e.reason.message||e.reason)));</script>"""
+
+# 记牌器小窗：安装包接口和对局内容都由测试页给
+TRACKER_HOOK = b"""<script>if(parent.__sv)window.SvWin=parent.__sv;
+{const f=window.fetch;window.fetch=(u,o)=>u==='/api/tracker'&&parent.__trk?Promise.resolve(new Response(JSON.stringify(parent.__trk))):f(u,o);}</script>"""
+
+PAGE = r"""<!doctype html><meta charset="utf-8"><body style="margin:0"><script>
+const SKIN_A = '%A%', SKIN_B = '%B%';
+const out = [];
+const ok = (v, what) => out.push([!!v, what]);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, what, ms = 20000) {
+  const end = performance.now() + ms;
+  while (performance.now() < end) { try { const v = fn(); if (v) return v; } catch (e) { /* 还没载入完 */ } await sleep(50); }
+  throw new Error('等不到：' + what);
+}
+async function open(ui, w, h) {
+  localStorage.clear();
+  localStorage.setItem('svwb.uiver', ui);
+  const f = document.createElement('iframe');
+  f.style.cssText = `border:0;width:${w}px;height:${h}px`;
+  f.src = '/';
+  document.body.replaceChildren(f);
+  const win = await until(() => f.contentWindow.eval('typeof S !== "undefined" && S.state && S.skins && S.skins.length') && f.contentWindow, '界面载入');
+  return { win, d: win.document, ev: (x) => win.eval(x), $: (s) => win.document.querySelector(s) };
+}
+const shown = (e) => !!e && e.getClientRects().length > 0;
+const errs = (p) => p.win.__errs.filter(Boolean);
+const toasts = (p) => [...p.d.querySelectorAll('#toasts .toast')].map((t) => [t.className, t.textContent]);
+
+async function pages(name, ui, w, h) {
+  const p = await open(ui, w, h);
+  const bad = [];
+  for (const t of ['skin', 'classic', 'avatar', 'mods', 'art', 'face', 'customcard', 'style', 'name', 'sleeve', 'home', 'stage', 'title', 'plan', 'checkup', 'settings']) {
+    p.ev(`setTab(${JSON.stringify(t)})`);
+    await sleep(120);
+    if (!shown(t === 'skin' ? p.$('#grid') : p.$('#pane-' + t))) bad.push(t);
+  }
+  ok(!bad.length, `${name}：16 个页面都打得开${bad.length ? '，没显示的：' + bad : ''}`);
+  await sleep(300);
+  ok(!errs(p).length, `${name}：没有脚本报错${errs(p).length ? '：' + errs(p).slice(0, 3).join(' | ') : ''}`);
+  if (w < 720) ok(p.d.documentElement.scrollWidth <= w + 1, `${name}：没有左右滚动条`);
+}
+
+async function flow() {
+  const p = await open('old', 1280, 860);
+  p.ev("setTab('skin')");
+  const cards = () => [...p.d.querySelectorAll('#grid .skin')];
+  await until(() => cards().length > 5, '皮肤列表');
+  const total = cards().length;
+  const box = p.$('#search');
+  box.value = '不会有皮肤叫这个名字'; box.dispatchEvent(new p.win.Event('input', { bubbles: true }));
+  await until(() => cards().length === 0, '搜索过滤');
+  box.value = ''; box.dispatchEvent(new p.win.Event('input', { bubbles: true }));
+  await until(() => cards().length === total, '清空搜索');
+  ok(true, `搜索能过滤，清空后 ${total} 个皮肤都回来`);
+
+  ok(p.$('#pAdd').disabled || !shown(p.$('#pAdd')), '没选皮肤时点不了「加入方案」');
+  const card = (id) => p.$(`#grid [data-id="${id}"]`);
+  card(SKIN_A).click();
+  await until(() => p.ev('S.a'), '选中要换掉的皮肤');
+  (await until(() => p.$('#classBar [data-cls="all"]'), '职业栏的「全部」')).click();        // 选完第一步会自动只列同职业的
+  (await until(() => card(SKIN_B), '第二步的皮肤列表')).click();
+  await until(() => p.ev('S.b'), '选中换成的皮肤');
+  await until(() => p.ev('S.preview') && shown(p.$('#pAdd')) && !p.$('#pAdd').disabled, '「加入方案」可以点');
+  p.$('#pAdd').click();
+  await until(() => p.ev('S.state.plan.length') === 1, '方案里有一组');
+  ok(p.ev('S.state.plan[0].target') === SKIN_A && p.ev('S.state.plan[0].source') === SKIN_B, '点两个皮肤、加入方案');
+  p.$('#btnApply').click();
+  await until(() => p.ev('S.state.task') || p.ev('S.state.applied.length'), '开始替换');
+  await until(() => toasts(p).some(([c, t]) => c.includes('ok') && t.includes('替换完成')), '替换完成的提示', 60000);
+  ok(p.ev('S.state.applied.length') === 1, '一键替换，弹出「替换完成」');
+
+  // 自定义卡面的图片文件不见了：不能弹绿色的完成，也不能显示「已生效」
+  p.$('#toasts').replaceChildren();
+  await fetch('/__break', { method: 'POST', headers: { 'X-SVWB': '1' }, body: '' });
+  await until(() => Object.keys(p.ev('S.state.customCards')).length === 1, '界面读到新设的自定义卡面');
+  p.$('#btnApply').click();
+  const t = await until(() => toasts(p).find(([, x]) => x.includes('替换完成')), '第二次替换的提示', 60000);
+  ok(t[0].includes('warn') && t[1].includes('没换成') && t[1].includes('图片文件不见了'), `有失败时弹黄色提示，写明原因：${t[1].slice(0, 70)}`);
+  p.$('#btnPick').click();
+  const row = await until(() => [...p.d.querySelectorAll('#pickList .pick-item')].find((x) => x.textContent.includes('没换成')), '列表里的「没换成」');
+  ok(row.textContent.includes('图片文件不见了') && p.$('#pickList').textContent.includes('已生效'), '选择列表里：坏的标「没换成」和原因，好的仍是「已生效」');
+  p.ev('closePick()');
+  ok(p.$('#rpStat').textContent.includes('1 项需要处理') && p.$('#applyText').textContent.includes('1 项没换成'), `右侧面板和主按钮也不说「全部已生效」：${p.$('#rpStat').textContent} / ${p.$('#applyText').textContent}`);
+  p.ev("setTab('customcard')");
+  await until(() => p.$('#customCardSum').textContent.includes('1 张没换成'), '自定义卡面页写明没换成');
+
+  p.ev("setTab('settings')");
+  await until(() => p.$('#cacheSize').textContent.includes('现在占'), '显示缓存大小');
+  p.$('#btnCacheClear').click();
+  await until(() => toasts(p).some(([, x]) => x.includes('清理缓存完成')), '清理缓存的提示');
+  ok(true, '设置页显示缓存大小，点「清理缓存」有结果');
+  ok(!errs(p).length, `整个过程没有脚本报错${errs(p).length ? '：' + errs(p).slice(0, 3).join(' | ') : ''}`);
+}
+
+// 手机记牌器小窗：假的安装包接口 + 编的对局，几种大小都看一遍；电脑上的小窗不能受影响
+async function tracker() {
+  const cards = [...Array(14)].map((_, i) => ({ id: 10000010 + i * 10, name: '名字比较长的随从·第' + i + '张', cost: i % 9 + 1, type: 1, rarity: i % 4 + 1, n: 3, left: i % 4 }));
+  const base = { win: { top: true, alpha: 92 }, running: true, version: 'x', task: null, waiting: false, wanted: true, phone: true };
+  const ready = { ...base, stage: 'ready', partial: false, memError: '', battle: { turn: 12, first: false, mulligan: false }, count: 31, exact: true, unseen: 0, cards, total: 40,
+    plays: [{ ...cards[2], token: false }], deck: { code: 'CODE', url: 'x', cls: '精灵', unknown: 0 } };
+  const load = async (st, w, h, phone) => {
+    window.__trk = st; window.__calls = [];
+    const call = (n) => (...a) => { __calls.push([n, ...a]); return n === 'alpha' ? (a[0] || 92) : true; };
+    window.__sv = phone ? Object.fromEntries(['small', 'close', 'size', 'alpha', 'copy'].map((n) => [n, call(n)])) : undefined;
+    const f = document.createElement('iframe');
+    f.style.cssText = `border:0;width:${w}px;height:${h}px`;
+    f.src = '/tracker.html?win=1';
+    document.body.replaceChildren(f);
+    await until(() => f.contentWindow.eval('st'), '小窗载入');
+    await sleep(60);
+    return { win: f.contentWindow, d: f.contentDocument, $: (s) => f.contentDocument.querySelector(s) };
+  };
+  const whole = (p) => { const m = p.$('main').getBoundingClientRect(); return [...p.d.querySelectorAll('.row')].filter((r) => { const b = r.getBoundingClientRect(); return b.height && b.top >= m.top - 1 && b.bottom <= m.bottom + 1; }).length; };
+  for (const [w, h, n] of [[150, 210, 5], [176, 260, 7], [210, 330, 10]]) {
+    const p = await load(ready, w, h, true);
+    const wide = [...p.d.querySelectorAll('header *, .tabs *, footer *')].some((e) => shown(e) && e.getBoundingClientRect().right > w + 1);
+    const cut = p.$('#line1').scrollWidth > p.$('#line1').clientWidth;
+    ok(whole(p) >= n && !wide && !cut && !errs(p).length, `手机小窗 ${w}×${h}：看得到 ${whole(p)} 行，回合数「${p.$('#line1').textContent}」没被截断，没有东西超出边框`);
+  }
+  let p = await load(ready, 176, 260, true);
+  p.$('#more').click();
+  const box = p.$('#menu').getBoundingClientRect();
+  ok(shown(p.$('#mClose')) && shown(p.$('#mCopy')) && !shown(p.$('#site')) && !shown(p.$('#pin')) && box.bottom <= 260 && ![...p.d.querySelectorAll('#menu *')].some((e) => shown(e) && e.getBoundingClientRect().right > 176), '手机小窗的设置：有大小、复制、关闭，没有置顶和官网');
+  p.$('#mCopy').click(); p.$('[data-z="210,330"]').click(); p.$('#mSmall').click(); p.$('#mClose').click();
+  const a = p.$('#alpha'); a.value = 60; a.dispatchEvent(new p.win.Event('input'));
+  ok(JSON.stringify(__calls.filter((c) => c[1] !== 0)) === '[["copy","CODE"],["size",210,330],["small"],["close"],["alpha",60]]', `按钮都交给安装包：${JSON.stringify(__calls)}`);
+  p = await load(ready, 46, 46, true);
+  ok(shown(p.$('#dot')) && p.$('#dot').textContent === '31' && !shown(p.$('header')), '收成圆点：只显示剩余张数');
+  p = await load({ ...base, stage: 'install' }, 176, 260, true);
+  ok(p.$('#go').getBoundingClientRect().bottom <= 260 && p.$('main').textContent.includes('系统日志'), '没装时：说明写进系统日志，「装上记牌器」不用滚动就看得到');
+  p = await load({ ...base, stage: 'unsupported', why: '要装新版 APK' }, 176, 260, true);
+  ok(p.$('main').textContent.includes('要装新版 APK'), '用不了时写明原因');
+  p = await load({ ...ready, battle: null, deck: null, cards: [], plays: [], total: 0, count: 0, memError: '读不到游戏日志：Shizuku 停了' }, 176, 260, true);
+  ok(p.$('main').textContent.includes('Shizuku 停了'), '读不到日志时写明原因');
+  p = await load({ ...ready, phone: undefined }, 372, 760, false);
+  ok(shown(p.$('#pin')) && shown(p.$('#copy')) && shown(p.$('#site')) && !shown(p.$('#mSmall')) && !shown(p.$('#dot')) && p.$('#line1').textContent === '第 12 回合' && !p.d.documentElement.classList.contains('mini'), '电脑上的小窗和以前一样');
+  window.__trk = null;
+
+  // 主界面里的入口：旧安装包、没有权限、打开
+  p = await open('old', 390, 844);
+  p.$('#helpOverlay').hidden = true;                  // 第一次打开时的使用说明
+  p.win.SvApp = {}; p.ev('S.state.game.phone = true');
+  p.ev('openTrackerPhone()');
+  ok(toasts(p).some(([, t]) => t.includes('新版安装包')), '旧安装包点「记牌器」：提示装新版');
+  let perm = 0;
+  p.win.SvApp = { tracker: () => 'perm', trackerPerm: () => { perm += 1; } };
+  p.ev('openTrackerPhone()');
+  ok(shown(p.$('#trkPermOverlay')) && p.win.svBack() && !shown(p.$('#trkPermOverlay')), `没有悬浮窗权限：先说明，返回键能关掉`);
+  p.ev('openTrackerPhone()'); p.$('#trkPermYes').click();
+  ok(perm === 1 && !shown(p.$('#trkPermOverlay')), '点「去系统设置」才打开系统页面');
+  p.ev("setTab('home')");
+  ok([...p.d.querySelectorAll('#mSubTabs button')].some((b) => b.textContent === '记牌器'), '手机的「场景扩展」里有记牌器');
+}
+
+(async () => {
+  for (const job of [() => pages('新界面', 'new', 1280, 860), () => pages('经典界面', 'old', 1280, 860), () => pages('手机宽度', 'old', 390, 844), tracker, flow]) {
+    try { await job(); } catch (e) {
+      const d = document.querySelector('iframe').contentDocument;
+      const tip = [...d.querySelectorAll('#toasts .toast')].map((t) => t.textContent).join(' | ');
+      ok(false, `中断：${e.stack || e}\n页面上的提示：${tip || '没有'}`);
+    }
+  }
+  await fetch('/__result', { method: 'POST', headers: { 'X-SVWB': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(out) });
+})();
+</script>"""
+
+
+def wait_idle(b):
+    for _ in range(600):
+        if not b.task and not b.loading:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def close_browser(p, tmp):
+    """关掉自己开的这个浏览器。Edge 会另起进程，光关第一个不够：命令行里带着这次临时目录的才是自己的。"""
+    if os.name == 'nt':
+        subprocess.run(['powershell', '-NoProfile', '-Command',
+                        f"Get-CimInstance Win32_Process | Where-Object {{ $_.Name -in 'msedge.exe','chrome.exe' -and $_.CommandLine -like '*{os.path.basename(tmp)}*' }}"
+                        ' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    p.kill()
+    p.wait(20)
+
+
+def main_test(tmp, browser):
+    from svwb_skinswap import server, updates
+    game, data = os.path.join(tmp, 'game'), os.path.join(tmp, 'data')
+    os.makedirs(data)
+    make_game(game)
+    origin = tree(game)
+    updates._request = mini.no_network
+    server.game_running = lambda: None
+    done, got = threading.Event(), []
+
+    class Handler(server.Handler):
+        def do_GET(self):
+            if self.path == '/__test':
+                return self._send(200, PAGE.replace('%A%', mini.SKIN_A).replace('%B%', mini.SKIN_B).encode(), 'text/html; charset=utf-8')
+            return super().do_GET()
+
+        def do_POST(self):
+            if self.path == '/__result':
+                got.extend(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                self._json({})
+                return done.set()
+            if self.path == '/__break':        # 设一张自定义卡面，再把存好的图片删掉
+                b.set_custom_cards({'cid': CARD, 'fit': 'cover', 'data': base64.b64encode(png).decode()})
+                for f in os.listdir(b._custom_cards_dir()):
+                    os.remove(os.path.join(b._custom_cards_dir(), f))
+                return self._json({})
+            return super().do_POST()
+
+        def _static(self, path):
+            if path not in ('', '/', '/index.html', '/tracker.html'):
+                return super()._static(path)
+            with open(os.path.join(self.web_dir, os.path.basename(path) or 'index.html'), 'rb') as fp:
+                hook = HOOK + (TRACKER_HOOK if path == '/tracker.html' else b'')
+                return self._send(200, fp.read().replace(b'<head>', b'<head>' + hook, 1), 'text/html; charset=utf-8')
+
+    buf = io.BytesIO()
+    mini.Image.new('RGB', (300, 400), (200, 40, 40)).save(buf, 'PNG')
+    png = buf.getvalue()
+    # 和 test_backend 一样：演示模式建后台（不联网、不扫硬盘），再当成普通模式用
+    b = server.Backend(data, demo=True)
+    b.quit_event.set()
+    time.sleep(0.2)
+    b.demo, b.quit_event = False, threading.Event()
+    b._found_dirs = lambda *a, **k: {}
+    Handler.backend, Handler.web_dir = b, os.path.join(ROOT, 'svwb_skinswap', 'web')
+    httpd = server.Server(('127.0.0.1', 0), Handler)
+    b.httpd, b.port = httpd, httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    b.choose_dir(game)
+    wait_idle(b)
+    p = subprocess.Popen([browser, '--headless=new', f'--user-data-dir={os.path.join(tmp, "browser")}', '--no-first-run',
+                          '--no-default-browser-check', '--disable-gpu', '--disable-sync', '--disable-extensions', '--mute-audio',
+                          '--disable-background-networking', '--disable-features=msImplicitSignin,Translate',
+                          '--window-size=1400,900', f'http://127.0.0.1:{b.port}/__test'],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        print('[界面]')
+        if not done.wait(240):
+            check(False, '4 分钟内没有跑完')
+        for ok, what in got:
+            check(ok, what)
+        check(b.revert() and wait_idle(b) and tree(game) == origin, '全部还原后，游戏目录和一开始一样')
+        check(len(got) >= 28, f'每一项都跑到了（{len(got)} 项）')
+    finally:
+        close_browser(p, tmp)
+        b.quit_event.set()
+        httpd.shutdown()
+
+
+if __name__ == '__main__':
+    from svwb_skinswap import server_base
+    exe = server_base.find_browser()
+    if not exe:
+        print('电脑上没有 Edge 或 Chrome，跳过网页界面自测')
+        sys.exit(1 if os.environ.get('GITHUB_ACTIONS') else 0)
+    os.makedirs(TMP_ROOT, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix='svwb_web_', dir=TMP_ROOT)
+    for k in ('APPDATA', 'USERPROFILE', 'HOME'):
+        os.environ[k] = tmp
+    os.environ['SVWB_KNOWN_DIRS'] = os.path.join(tmp, 'known_dirs.json')
+    try:
+        main_test(tmp, exe)
+    finally:
+        for _ in range(20):        # 浏览器刚关，文件可能还占着一会儿
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not os.path.isdir(tmp):
+                break
+            time.sleep(0.5)
+    print()
+    print('全部通过' if not FAILS else f'{len(FAILS)} 项没通过')
+    sys.stdout.flush()
+    os._exit(1 if FAILS else 0)

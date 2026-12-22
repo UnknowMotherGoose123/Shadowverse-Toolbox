@@ -150,7 +150,7 @@ def _request_urllib(url, user_agent, accept, timeout_ms, extra=''):
         try:
             r.close()
         except Exception:
-            pass
+            pass  # 关连接失败没有影响
 
 
 def http_get(url, user_agent, accept='*/*', timeout_ms=8000, limit=2 << 20):
@@ -288,7 +288,7 @@ DL_STALL_MS = 60000                          # 连续这么久收不到数据才
 
 def _download_one(url, info, dest, user_agent, progress, limit=MAX_EXE, check_exe=True):
     """下载到 dest，校验大小、SHA-256（和 exe 文件头）。
-    2026-12-11 用户：有人反馈点更新弹失败。朋友的日志里连 GitHub 下载只有每秒十几 KB（28.9 MB 的更新包下了 26 分钟），
+    2026-12-11：有人反馈点更新弹失败。朋友的日志里连 GitHub 下载只有每秒十几 KB（28.9 MB 的更新包下了 26 分钟），
     以前只要有一次 30 秒收不到数据就整个失败、下了的全扔掉。现在断了自动重连，用 Range 从断开的位置接着下
     （服务器不支持续传就从头下），最多连 DL_TRIES 次；每次重连之间等几秒。"""
     want = int(info.get('size') or 0)

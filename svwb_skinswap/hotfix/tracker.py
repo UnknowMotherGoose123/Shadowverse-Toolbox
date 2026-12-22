@@ -6,7 +6,7 @@ import struct
 
 
 # ------------------------------------------------------------------ 记牌器（测试，2026-12-18）
-# 用户：「加一个记牌器，记录我自己打出的所有的牌，要能导出卡组和实时识别我打出了什么牌」「能不能做到开局读我的全卡组」。
+# 记牌器：开局读出自己的完整卡组，实时记下打出的牌，能导出卡组。
 # 只记自己这边的，不碰对手的信息。游戏日志里原本没有这些，所以在 View.bytes 里写两种日志（工具读 Player.log，见 cardtracker.py）：
 # ① 卡组：进对战以后服务器只给牌库剩余张数，卡组内容要在选好卡组的界面上读。这些界面的方法第一个参数就是完整的 DeckInfo，
 #    方法开头加 try { if (deck != null) Debug.LogError(PortalDeckUrlUtility.GetUrlFromDeck(deck)); } catch {}，
@@ -16,7 +16,7 @@ import struct
 # ③ 算牌库剩余用的状态：BattleViewServerData.Update(战斗状态) 每次更新都会走到，开头写一行我方的
 #    Hand <牌库张数> <回合> <先手 1/0> <换牌结束 1/0> <编号>/<卡号> … Field <编号>/<卡号> …（手牌在 Field 前，场上在后）。
 #    服务器只告诉牌库还剩几张；每张牌有自己的编号，靠它分清新出现的牌是抽上来的还是效果生成的（cardtracker.Live）。
-# 写日志用 Debug.Log，不能用 LogError（2026-12-18 用户：「用记牌器的时候游戏有卡顿」）：游戏里的网易崩溃组件
+# 写日志用 Debug.Log，不能用 LogError（2026-12-18 用记牌器的时候游戏有卡顿）：游戏里的网易崩溃组件
 #    （Hunter4CSWizard2.HandleLog）收到报错级别的日志就当场算 MD5、调 CrashHunter_PostScriptDump 生成一份错误报告交给
 #    上报组件，每次出牌、对手每动一下都卡，还会把这几行当错误报上去。普通级别（Log、LogWarning）它不管。
 #    ③ 同一份状态会连着刷新好几次：和界面手里那份（_players）是同一个对象就不写。
@@ -32,13 +32,13 @@ TRK_DECKS = ((_V, 'RandomMatchView', 'UpdateViewOnDeckData', True),          # �
              (_V, 'BattleResultLastPage', 'OnClickMatchingButton', False),   # 结算页直接再匹配
              (_V, 'PracticeBattle', 'SetDeckForUser', False),                # 练习
              (_V, 'TwoPickCardSelectView', 'UpdateDeckInfo', False),         # 2Pick 选牌
-             # 2026-12-20 用户：「记牌器在广场赛中没有正常读取牌组」。乐园里的对战、大奖赛走各自的界面
+             # 2026-12-20 记牌器在广场赛中没有正常读取牌组。乐园里的对战、大奖赛走各自的界面
              (_QP, 'RankMatchView', 'UpdateSelectedMyDeck', False),          # 乐园里的快速对战
              (_QP, 'StarterMatchView', 'UpdateSelectedMyDeck', False),
              ('Wizard2.View.Metaverse', 'UIFestivalRepresentativeMatchMenuView', 'SetSelectedDeck', False),
              (_V, 'TwoPickLobbyView', 'InitializeDeck', False),
              (_V, 'GrandprixLobbyView', 'InitializeDeck', False))
-# ④ 2026-12-20 用户：「用能把手牌洗回牌堆的牌之后被洗回牌堆的牌没有正确显示，还有手牌超出上限后爆掉的牌也没被移除」。
+# ④ 2026-12-20 用能把手牌洗回牌堆的牌之后被洗回牌堆的牌没有正确显示，还有手牌超出上限后爆掉的牌也没被移除。
 #    只看状态推断不出爆掉的是哪张，洗回几张又抽几张（张数没变）也看不出来。服务器其实会发明细，游戏拿来播动画
 #    （BattleResponseRunner.Run → BattleView 的这几个方法），开头各写一行自己这边的：
 #    Card <进手牌张数> <编号>/<卡号> …  抽牌，爆掉的排在进手牌的后面（游戏自己的对战记录也是这么认的）

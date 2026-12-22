@@ -11,6 +11,7 @@ on:
 permissions:
   contents: write
 
+# 用到的外部组件都写死到某一次提交（后面注释是版本）：标签可以被改指向别的代码，提交号不行
 jobs:
   build:
     runs-on: windows-latest
@@ -18,17 +19,25 @@ jobs:
       PYTHONUTF8: '1'              # 输出里有中文；不设的话 Windows 机器按 cp1252 输出会报错
       PYTHONIOENCODING: utf-8
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: '3.13'
           cache: pip
+          cache-dependency-path: requirements-lock.txt
 
+      # 版本和校验值都写死（tools/lock_deps.py 生成）：同一份代码什么时候打包，装到的依赖都一样
       - name: 安装依赖
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+        run: pip install --require-hashes -r requirements-lock.txt
+
+      # 发版（打标签）时没有签名私钥就停在这里：没有作者签名的更新包拖进工具装不上。
+      # 私钥放在仓库的 Settings → Secrets and variables → Actions，见 tools/patch_key.py
+      - name: 更新包的签名私钥
+        if: github.ref_type == 'tag'
+        env:
+          SVTOOLBOX_PATCH_KEY: ${{ secrets.SVTOOLBOX_PATCH_KEY }}
+        run: python tools/patch_key.py check
 
       # 2026-12-21：原来只导入 server / usm / spine 三个模块；拆出子包后要查全：所有模块能导入、
       # 更新包 / exe / 手机 App 都收全了 .py、对外名字一个不少、手机外壳改写的名字照样生效（不过就不打包）
@@ -37,6 +46,10 @@ jobs:
 
       - name: 打包
         run: python tools/build_exe.py
+
+      # 用户下载的就是这里打的 exe：真的启动一次，打不开就不发布
+      - name: 启动检查
+        run: python tools/check_exe.py dist/Shadowverse-Toolbox.exe
 
       - name: 文件名加上版本号
         shell: pwsh
@@ -48,13 +61,17 @@ jobs:
 
       # 热更新包（只含代码和网页，几 MB）：新版工具检查更新时优先下载它，不用重新下载整个 exe
       - name: 生成热更新包（电脑版）
-        run: python tools/build_patch.py dist
+        env:
+          SVTOOLBOX_PATCH_KEY: ${{ secrets.SVTOOLBOX_PATCH_KEY }}
+        run: python tools/build_patch.py dist ${{ github.ref_type == 'tag' && '--require-sign' || '' }}
 
       # 手机版更新包单独一份（2026-12-09 起分开出包，名字 …-patch-r<N>-android.zip）。
       # 打标签的那个提交的说明里写了「[手机版暂不更新]」就不出手机包：手机版这次不更新，电脑版照常
       - name: 生成热更新包（手机版）
         if: ${{ !contains(github.event.head_commit.message, '[手机版暂不更新]') }}
-        run: python tools/build_patch.py dist --android
+        env:
+          SVTOOLBOX_PATCH_KEY: ${{ secrets.SVTOOLBOX_PATCH_KEY }}
+        run: python tools/build_patch.py dist --android ${{ github.ref_type == 'tag' && '--require-sign' || '' }}
 
       # 联动风格数据包（哥斯拉、王者基多拉，26 MB）：2.5.4 起不打进 exe 和更新包，每个版本的发布页单独附一份，
       # 工具卡牌风格页点「下载联动风格数据包」才下载（xstyle.ASSET_NAME，找最近一个带它的发布）
@@ -62,7 +79,7 @@ jobs:
         shell: pwsh
         run: Copy-Item svwb_skinswap/data/xstyles.zip dist/Shadowverse-Toolbox-xstyles.zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: Shadowverse-Toolbox
           path: |
@@ -77,7 +94,7 @@ jobs:
 
       - name: 发布 Release
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2
         with:
           files: |
             dist/Shadowverse-Toolbox-*.exe

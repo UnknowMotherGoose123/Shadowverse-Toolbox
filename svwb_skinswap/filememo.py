@@ -15,6 +15,7 @@ import os
 import pickle
 import threading
 
+from . import errlog
 from . import gamefs
 from . import texfit as _texfit
 
@@ -35,7 +36,9 @@ def _code_id():
     from . import hotpatch
     parts = [VER, json.dumps(list(hotpatch.running_key()), default=str)]
     here = os.path.dirname(os.path.abspath(__file__))
-    for fn in ('hotfix.py', 'parkpatch.py', 'hotfix_intl.py', 'filememo.py', 'gamefs.py'):
+    sub = os.path.join(here, 'hotfix')          # 2026-12-21 hotfix.py 拆成了子包：里面每个文件都算
+    names = [os.path.join('hotfix', f) for f in sorted(os.listdir(sub)) if f.endswith('.py')] if os.path.isdir(sub) else []
+    for fn in names + ['parkpatch.py', 'hotfix_intl.py', 'filememo.py', 'gamefs.py']:
         p = os.path.join(here, fn)
         try:
             st = os.stat(p)
@@ -154,7 +157,7 @@ def _save(key, ents):
     try:
         _texfit.cache_put(key, '.cm', pickle.dumps(ents))
     except Exception:
-        pass
+        errlog.note()
 
 
 def call(name, fn, *args, **kw):
@@ -206,5 +209,5 @@ def call(name, fn, *args, **kw):
         ents = [ent] + [e for e in _load(key) if e['q'] != ent['q']][:_MEM_MAX - 1]
         _save(key, ents)
     except Exception:
-        pass
+        errlog.note()
     return res

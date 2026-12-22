@@ -16,7 +16,6 @@ import sys
 import time
 import zipfile
 
-from PIL import Image
 
 KIND = 'sv1-sleeves'
 

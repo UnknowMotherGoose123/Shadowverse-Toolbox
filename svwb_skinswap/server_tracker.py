@@ -6,6 +6,7 @@ from .server_base import (_SEED_LOCK, ApiError, cardtracker, clean_env, find_bro
     game_kind, hotfix, launcher_token, LAUNCHER_VER, MASTER_NAME, memtracker, os, start_browser, subprocess,
     threading, time, traceback, trackerwin, VERSION, webwin)
 from .server_hooks import (game_running)
+from . import errlog, gamefs, phonelog
 
 
 class TrackerMixin:
@@ -27,10 +28,12 @@ class TrackerMixin:
     def _tracker_installed(self):
         """记牌器补丁在不在游戏里。看一遍代码要读几个大文件，结果按文件时间记着。"""
         sw = self.sw
-        key = (sw.data_dir, tuple((p, os.stat(p).st_mtime_ns, os.path.getsize(p)) for p in hotfix.copies(sw.data_dir)))
-        if not self._trk_in or self._trk_in[0] != key:
-            self._trk_in = (key, bool(sw.tracker_applied()), sw.tracker_partial())
-        return self._trk_in[1]
+        key = (sw.data_dir, tuple((p, gamefs.FS.stat_key(p)) for p in hotfix.copies(sw.data_dir)))
+        old = self._trk_in
+        # 手机上 Shizuku 刚好断开时读不出来（None）：过一会儿再看，别一直记成没装
+        if not old or old[0] != key or (old[1] is None and self.is_phone() and time.monotonic() - old[3] > 15):
+            self._trk_in = (key, sw.tracker_applied(), sw.tracker_partial(), time.monotonic())
+        return bool(self._trk_in[1])
 
     def _tracker_rect(self):
         """每隔几秒看一眼小窗的大小和位置，变了就记下来，下次开在原处。"""
@@ -52,13 +55,16 @@ class TrackerMixin:
 
     def tracker(self):
         """小窗轮询的内容。stage：unsupported 用不了 / nogame 没选游戏 / install 还没装进游戏 / ready。"""
-        self._tracker_rect()
+        if os.name == 'nt':
+            self._tracker_rect()
         t, p = self.task, self.pending
         res = {'win': self._tracker_cfg(), 'running': bool(self.running), 'version': VERSION,
                'task': {'label': t['label'], 'done': t['done'], 'total': t['total'], 'text': t['text']} if t else None,
                'waiting': bool(p and p['kind'] == 'apply'), 'wanted': bool(self.cfg.get('card_tracker'))}
         if not self.sw or self.demo:
             return dict(res, stage='nogame')
+        if self.is_phone():
+            return self._tracker_phone(res)
         if os.name != 'nt':
             return dict(res, stage='unsupported')
         if self.sw.is_intl():
@@ -94,6 +100,39 @@ class TrackerMixin:
                        'unknown': d['unknown']} if d else None
         return out
 
+    def _tracker_phone(self, res):
+        """手机版（只有国服）：补丁和电脑版同一个，内容从系统日志里读（phonelog，2026-12-21）。"""
+        res['phone'] = True
+        why = self._tracker_phone_no()
+        if why:
+            return dict(res, stage='unsupported', why=why)
+        try:
+            if not self.task and not self._tracker_installed():
+                if self._trk_in and self._trk_in[1] is None and hotfix.copies(self.sw.data_dir):
+                    return dict(res, stage='unsupported', why='游戏代码读不出来，或这个版本还认不出。工具会自动再试；'
+                                                              '一直这样的话，重启 Shizuku，或点设置里的「诊断」把报告发给作者。')
+                return dict(res, stage='install')
+            with self._trk_lock:
+                live, info = self._tracker_live()
+                tail = self._trk_tail
+                if tail is None:
+                    tail = self._trk_tail = phonelog.Tail(os.path.join(self.data_dir, 'tracker_phone_decks.json'))
+                tail.touch()
+                tail.pump(live)
+                return dict(res, stage='ready', partial=bool(self._trk_in and self._trk_in[2]),
+                            memError=tail.trouble(res['running']), **self._tracker_view(live, info))
+        except ApiError:
+            raise
+        except Exception as ex:                 # 多半是 Shizuku 停了
+            errlog.note()
+            return dict(res, stage='unsupported', why=f'读不到游戏文件：{ex}')
+
+    def _tracker_phone_no(self):
+        """手机上用不了记牌器的原因；能用返回 ''。"""
+        if phonelog.OPEN is None:
+            return '手机记牌器要 v2.6.9 或更新的安装包（APK）。请到 GitHub 的发布页下载，直接覆盖安装，设置都会保留。'
+        return '手机国际服暂时用不了记牌器。' if self.sw and self.sw.is_intl() else ''
+
     def _tracker_intl(self, res):
         """国际服：不改游戏、不用安装，小窗开着时只读游戏内存（memtracker，2026-12-19）。"""
         sw = self.sw
@@ -115,7 +154,9 @@ class TrackerMixin:
                         picked=bool(live.chosen), **out)
 
     def tracker_stop(self):
-        """小窗关了：国际服马上停止读游戏内存，不用等它自己发现没人要数据。"""
+        """小窗关了：国际服马上停止读游戏内存，手机马上停止读系统日志，不用等它们自己发现没人要数据。"""
+        if self._trk_tail:
+            self._trk_tail.stop()
         if self._trk_mem:
             self._trk_mem[1].stop()
         return {'ok': True}
@@ -128,8 +169,8 @@ class TrackerMixin:
 
     def tracker_open(self):
         """点侧栏「记牌器」：开着就叫到前面，没开就开一个。"""
-        if os.name != 'nt':
-            raise ApiError('记牌器只支持电脑版')
+        if os.name != 'nt':                     # 手机上小窗由安装包打开（SvApp.tracker），走到这里说明安装包太旧
+            raise ApiError(self._tracker_phone_no() or '请从「记牌器」按钮打开小窗')
         h = trackerwin.find()
         if h:
             trackerwin.show(h)
@@ -176,7 +217,7 @@ class TrackerMixin:
                     raise ApiError('透明度要是数字')
             self.cfg['tracker'] = dict(self.cfg.get('tracker') or {}, **c)
             self._save_cfg()
-        h = trackerwin.find()
+        h = trackerwin.find() if os.name == 'nt' else None
         if h:
             trackerwin.apply(h, c['top'], c['alpha'])
         return c
@@ -184,8 +225,12 @@ class TrackerMixin:
     def tracker_install(self, on):
         """把记牌器装进游戏 / 从游戏里卸下：改设置，再走一遍一键替换；游戏开着就等它关掉后自动开始。"""
         self._require_game()
-        if on and (os.name != 'nt' or self.sw.is_intl()):
-            raise ApiError('记牌器只支持电脑版' if os.name != 'nt' else '国际服的记牌器不用安装，打开小窗就能用')
+        if on and self.is_phone():
+            why = self._tracker_phone_no()
+            if why:
+                raise ApiError(why)
+        elif on and self.sw.is_intl():
+            raise ApiError('国际服的记牌器不用安装，打开小窗就能用')
         with self.lock:
             self.cfg['card_tracker'] = bool(on)
             self._save_cfg()

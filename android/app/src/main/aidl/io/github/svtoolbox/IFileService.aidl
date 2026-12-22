@@ -39,4 +39,13 @@ interface IFileService {
     // "close the game now and apply". Only Shadowverse packages are accepted.
     // Returns "" when the command ran, otherwise the reason it did not.
     String forceStop(String pkg, int userId) = 11;
+
+    // Deck tracker: follow the game's own log ("logcat -s Unity:I", fixed command) from
+    // `since` (epoch seconds like 1734860498.361, empty = whatever is still buffered).
+    // Only the lines written by our tracker patch go into the pipe, plus "#<n>" = number of
+    // Unity lines seen so far (tells "no log at all" from "nothing for us yet").
+    // Only the Chinese-server packages are accepted; null if not started.
+    ParcelFileDescriptor trackerLog(String pkg, String since) = 12;
+
+    void stopTrackerLog() = 13;
 }

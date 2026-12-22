@@ -43,7 +43,6 @@ def script(t):
 
 def main(srcs):
     import UnityPy
-    from PIL import Image
     n = 0
     with zipfile.ZipFile(OUT + '.tmp', 'w', zipfile.ZIP_STORED) as zo:
         for lid, data in bundles(srcs):

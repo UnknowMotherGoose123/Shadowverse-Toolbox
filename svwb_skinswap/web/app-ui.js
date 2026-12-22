@@ -142,7 +142,22 @@ window.svBack = function () {
 };
 
 async function openTracker() {
+  if (IN_APP) { openTrackerPhone(); return; }
   try { await api('/api/tracker/open', {}); } catch (e) { fail(e); }
+}
+
+/* 手机：记牌器是盖在游戏上的悬浮窗，由安装包打开。旧安装包没有这个接口；第一次用要在系统设置里允许「显示在其他应用上层」 */
+function openTrackerPhone() {
+  if (S.state && S.state.game && S.state.game.intl) { toast('info', '手机国际服暂时用不了记牌器', '', 6000); return; }
+  if (!window.SvApp.tracker) {
+    toast('warn', '记牌器要新版安装包', '请到 GitHub 的发布页下载 v2.6.9 或更新的 APK，直接覆盖安装，设置都会保留。', 9000);
+    return;
+  }
+  let r = '';
+  try { r = String(window.SvApp.tracker() || ''); } catch (e) { r = '打不开小窗'; }
+  if (r === 'perm') $('#trkPermOverlay').hidden = false;
+  else if (r) toast('err', '记牌器打不开', r, 8000);
+  else toast('ok', '记牌器小窗开了', '按住小窗顶部可以拖动，点「–」收成圆点。现在可以打开游戏。', 6000);
 }
 
 function setTab(t) {
@@ -163,7 +178,7 @@ function setTab(t) {
   if (enterCk) { ckMarkSeen(); runCheckup(); }
   renderMNav();
   if (S.state) renderXPackBanner(S.state);    // 进出卡牌风格页时顶部联动风格提示要跟着藏/显（复核 2026-12-11）
-  if (t === 'settings') { renderSwatches(); loadProfiles(); }
+  if (t === 'settings') { renderSwatches(); loadProfiles(); loadCacheSize(); }
   S.paneInit = !!(S.state && S.state.game.ok);
   if (S.paneInit) {
     if (t === 'art') openCards();
@@ -476,7 +491,7 @@ function renderHomeBar(st) {
   const sel = st.homeSwaps || [], done = st.homeApplied || [];
   const sum = $('#homeSum');
   if (!sel.length && !done.length) sum.textContent = '把你装备的主页插画显示成其它任意一张';
-  else if (pairKey(sel) === pairKey(done)) sum.innerHTML = `<span class="on">${sel.length} 组已生效</span>`;
+  else if (pairKey(sel) === pairKey(done)) sum.innerHTML = doneText(st, 'home', sel.length, '组');
   else if (!sel.length) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原样';
   else sum.innerHTML = `<span class="on">已选 ${sel.length} 组</span> · 点「一键替换」生效`;
   $('#btnHome').disabled = !st.game.ok || !!st.task;
@@ -542,7 +557,7 @@ function renderSleeveBar(st) {
   const sel = st.sleeves || [], done = st.sleevesApplied || [];
   const sum = $('#sleeveSum');
   if (!sel.length && !done.length) sum.textContent = '把你装备的卡背显示成其它任意一个';
-  else if (pairKey(sel) === pairKey(done)) sum.innerHTML = `<span class="on">${sel.length} 组已生效</span>`;
+  else if (pairKey(sel) === pairKey(done)) sum.innerHTML = doneText(st, 'sleeve', sel.length, '组');
   else if (!sel.length) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原样';
   else sum.innerHTML = `<span class="on">已选 ${sel.length} 组</span> · 点「一键替换」生效`;
   $('#btnSleeve').disabled = !st.game.ok || !!st.task;

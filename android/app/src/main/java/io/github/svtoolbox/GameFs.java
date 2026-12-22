@@ -73,7 +73,7 @@ public final class GameFs {
         }
     };
 
-    static final int SERVICE_REV = 4;     // 1：加了只读的 diag(pkg)；2：diag 的日志过滤改了；3：加了 forceStop；4：修死绑卡死与自动重连
+    static final int SERVICE_REV = 5;     // 1：加了只读的 diag(pkg)；2：diag 的日志过滤改了；3：加了 forceStop；4：修死绑卡死与自动重连；5：加了 trackerLog（记牌器）
 
     static Shizuku.UserServiceArgs args() {
         return new Shizuku.UserServiceArgs(new ComponentName(BuildConfig.APPLICATION_ID, FileService.class.getName()))
@@ -276,6 +276,30 @@ public final class GameFs {
             }
         } catch (Exception e) {
             return "文件服务不支持关闭游戏（可能还是旧版服务，重启 Shizuku 或重新打开 App 后再试）：" + e;
+        }
+    }
+
+    /**
+     * 记牌器：跟着游戏日志读（见 FileService.trackerLog），返回可交给 Python os.fdopen 的文件描述符；开不了返回 -1。
+     */
+    public static int trackerLogFd(String pkg, String since) throws RemoteException {
+        IFileService s = need();
+        ParcelFileDescriptor pfd;
+        try {
+            pfd = s.trackerLog(pkg, since);
+        } catch (DeadObjectException e) {
+            pfd = rebindOnce(s).trackerLog(pkg, since);
+        }
+        return pfd == null ? -1 : pfd.detachFd();
+    }
+
+    /** 停止读日志。文件服务已经不在了就不用管（logcat 是它的子进程，管道断了会自己退出）。 */
+    public static void stopTrackerLog() {
+        IFileService s = svc;
+        if (s == null) return;
+        try {
+            s.stopTrackerLog();
+        } catch (Exception ignored) {
         }
     }
 

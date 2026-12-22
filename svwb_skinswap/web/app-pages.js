@@ -424,7 +424,7 @@ function renderStageEditor() {
   const done = (st.stagesApplied || {})[String(s.id)];
   $('#stName').textContent = `${s.id} 号场地`;
   $('#stMeta').textContent = !s.downloaded ? '游戏里还没下载这个场地，先进一局这个场地的对战再来'
-    : item ? (done && stKey({ a: item }) === stKey({ a: done }) ? '已生效' : '已设置 · 点「一键替换」生效')
+    : item ? (done && stKey({ a: item }) === stKey({ a: done }) ? (st.failed || {})[`stage:${s.id}`] ? `没换成：${st.failed[`stage:${s.id}`]}` : '已生效' : '已设置 · 点「一键替换」生效')
       : done ? '已取消 · 点「一键替换」恢复原样' : '';
   $('#stRemove').hidden = !item;
   renderStageSwap(s, item);
@@ -499,7 +499,8 @@ function renderStageSwap(s, item) {
   if ($('#stSwapCover').getAttribute('src') !== cov) $('#stSwapCover').setAttribute('src', cov);
   $('#stSwapOff').hidden = !cur;
   const same = cur && done && cur.scene === done.scene && (cur.bgm || '') === (done.bgm || '');
-  let msg = cur ? (same ? '已生效：对战时加载这个场景，开场演出、场景音效一起换。只改你电脑上的显示。'
+  const swapBad = same && (st.failed || {})[`stageswap:${s.id}`];
+  let msg = swapBad ? `没换成：${swapBad}` : cur ? (same ? '已生效：对战时加载这个场景，开场演出、场景音效一起换。只改你电脑上的显示。'
     : '已设置 · 点「一键替换」生效。对战时加载这个场景，开场演出、场景音效一起换。只改你电脑上的显示。')
     : done ? '已换回原场景 · 点「一键替换」恢复原样' : '';
   if (cur && item) {
@@ -604,7 +605,7 @@ function renderCustomCardBar(st) {
   const n = Object.keys(cur).length, m = Object.keys(done).length;
   const sum = $('#customCardSum');
   if (!n && !m) sum.textContent = '用自己上传的图片替换指定卡牌的原图卡面';
-  else if (ccKey(cur) === ccKey(done)) sum.innerHTML = `<span class="on">${n} 张已生效</span>`;
+  else if (ccKey(cur) === ccKey(done)) sum.innerHTML = doneText(st, 'customcard', n, '张');
   else if (!n) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原样';
   else sum.innerHTML = `<span class="on">已设置 ${n} 张</span> · 点「一键替换」生效`;
   $('#btnCustomCard').disabled = !st.game.ok || !!st.task;
@@ -747,7 +748,7 @@ function renderModsBar(st) {
   const sel = st.modPlan || [], done = st.modApplied || [];
   const sum = $('#modsSum');
   if (!sel.length && !done.length) sum.textContent = '导入外部主战者 Mod 自动扫描并指定目标主战者';
-  else if (modKey(sel) === modKey(done)) sum.innerHTML = `<span class="on">${sel.length} 组已生效</span>`;
+  else if (modKey(sel) === modKey(done)) sum.innerHTML = doneText(st, 'mods', sel.length, '组');
   else if (!sel.length) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原样';
   else sum.innerHTML = `<span class="on">已选 ${sel.length} 组</span> · 点「一键替换」生效`;
   $('#btnMods').disabled = !st.game.ok || !!st.task;

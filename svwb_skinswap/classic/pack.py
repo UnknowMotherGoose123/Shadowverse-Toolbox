@@ -112,7 +112,7 @@ class Pack:
             try:
                 zf.close()
             except Exception:
-                pass
+                pass  # 关文件失败没有影响
 
 
 def leader_name(L):
@@ -211,7 +211,7 @@ DECK_OVER_TOP = 0.184
 
 
 def adjust_box(box, hc, head_h, adjust):
-    """静态立绘的裁剪框按「位置调整」改（2026-12-13 用户：「工具里面那个移动位置也得验证一下可用性」——
+    """静态立绘的裁剪框按「位置调整」改（2026-12-13 核对「位置调整」的效果时改的——
     低画质时对战开场显示 2D 图 vs_*_left_low，以前只按脸自动裁，调了位置看不出来）。
     跟骨骼的 place_params 同一套含义：以头部中心 hc 为原点放大 s 倍，再右移 x、上移 y 个头高（head_h，原图像素）。
     box/hc 都是原图像素坐标（y 向下）；adjust 为 None（不调整）原样返回。"""
@@ -275,7 +275,6 @@ VS_CLIP_X = 600.0
 
 def add_vs_clip(d, x_max=VS_CLIP_X):
     """给 4.2 JSON 骨骼加一个从最底层到最顶层的裁剪区：只画 x ≤ x_max（世界坐标，按根骨骼的初始变换换算）。"""
-    import math
     bones = d.get('bones') or []
     if not bones:
         return False
@@ -303,7 +302,7 @@ def add_vs_clip(d, x_max=VS_CLIP_X):
         slots.append({'name': 'vs_clip_end', 'bone': root['name']})
     else:
         # 赛马娘的骨骼动画（两万多个三角形）不进裁剪区：裁剪会把每个三角形切开重建顶点，超过界面网格 65535 个顶点的上限，
-        # 编号绕回去画成满屏碎片（2026-12-02 用户截图：对战准备界面的立绘全乱了）
+        # 编号绕回去画成满屏碎片（2026-12-02 现象：对战准备界面的立绘全乱了）
         slots.insert(ui + 1, {'name': 'vs_clip_end', 'bone': root['name']})
     skins = d.setdefault('skins', [])
     default = next((s for s in skins if s.get('name') == 'default'), None)

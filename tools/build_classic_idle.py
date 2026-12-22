@@ -161,7 +161,6 @@ def write_emotes(zo, sid, edir, bottom):
 def write_evohi(zo, sid, hdir):
     """进化过场的高清人物层（uma3d/render_all.py 的 <编号>/hi/NNN.png：只有人物、2 倍分辨率、
     只留进化时屏幕看得见的高度 HI_Y）：裁到人物范围，按 EVOHI_SCALE 存进 <编号>/x/。"""
-    import numpy as np
     fs = sorted(f for f in os.listdir(hdir) if f.endswith('.png'))
     meta = json.load(open(os.path.join(os.path.dirname(hdir), 'meta.json')))
     frames = [Image.open(os.path.join(hdir, f)).convert('RGBA') for f in fs]

@@ -1,4 +1,4 @@
-"""少占内存的几个公共做法（2026-12-20：用户反馈工具占了 50 GB 内存）。要在 numpy 之前导入。
+"""少占内存的几个公共做法（2026-12-20：出现过占用 50 GB 内存）。要在 numpy 之前导入。
 
   * OpenBLAS 一加载就按 CPU 线程数给每个线程预留约 25 MB（32 线程的电脑约 800 MB），每个子进程也一样；
     工具只做很小的矩阵乘法，用不上它的多线程 → 只留一个线程。
@@ -11,6 +11,7 @@ import os
 import tempfile
 import threading
 import time
+from . import errlog
 
 os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 
@@ -109,7 +110,7 @@ def free_gb(total=False):
                 return m.ullTotalPhys / 1024 ** 3
             return min(m.ullAvailPhys, m.ullAvailPageFile) / 1024 ** 3
     except Exception:
-        pass
+        errlog.note()
     return None
 
 
@@ -232,7 +233,7 @@ class _Disk:
         try:
             os.remove(self.path)
         except Exception:
-            pass
+            pass  # 对象销毁时删临时文件，删不掉由下次清理
 
 
 def data(x):

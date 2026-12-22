@@ -20,7 +20,7 @@ import re
 import time
 import zipfile
 
-from . import memuse
+from . import memuse, privacy
 
 # 备份的游戏日志文件名：日志最后写入的时间（≈ 那次游戏退出的时间）+ 国服/国际服，见 server.Backend._backup_game_logs
 LOG_NAME_RE = re.compile(r'^(\d{8}-\d{6})_(.+)\.log$')
@@ -257,15 +257,37 @@ def render_text(res, app_name='影之诗工具箱'):
     return '\n'.join(out) + '\n'
 
 
+LOG_MAX = 16 << 20                 # 每份游戏日志最多带这么多：平时只有几百 KB，出错刷屏时能有好几 GB
+
+
 def build_zip(report_text, tool_log_text, game_logs):
-    """导出用的压缩包：体检报告.txt、工具日志.txt、游戏日志/…。game_logs：[(包里的名字, 源文件路径)]，读不到的跳过。"""
+    """导出用的压缩包：体检报告.txt、工具日志.txt、游戏日志/…。game_logs：[(包里的名字, 源文件路径)]，读不到的跳过。
+    用户名、玩家编号、昵称这些都遮掉（privacy）；先把全部内容看一遍再写，一份里学到的编号和昵称在别的文件里也遮。"""
+    def read(src):
+        b = memuse.read_tail(src, LOG_MAX)
+        head = b''
+        if len(b) >= LOG_MAX:
+            head = f'（日志很大，只留了最后 {LOG_MAX >> 20} MB）\n'.encode()
+            cut = b.find(b'\n') + 1         # 切断的半行不要：半个路径、半个「userName:」遮盖规则认不出来
+            b = b[cut or 1024:]
+        return (head + b).decode('utf-8', 'surrogateescape')
+    s = privacy.Scrubber()
+    s.learn(report_text)
+    s.learn(tool_log_text)
+    for _arc, src in game_logs:
+        try:
+            with open(src, 'rb') as fp:
+                s.learn(fp.read(4 << 20).decode('utf-8', 'replace'))      # 编号和昵称只在登录时写一次，在日志开头
+            s.learn(read(src))
+        except OSError:
+            continue
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
-        z.writestr('体检报告.txt', report_text.encode('utf-8-sig'))
-        z.writestr('工具日志.txt', tool_log_text.encode('utf-8-sig'))
+        z.writestr('体检报告.txt', s.clean(report_text).encode('utf-8-sig'))
+        z.writestr('工具日志.txt', s.clean(tool_log_text).encode('utf-8-sig'))
         for arc, src in game_logs:
             try:
-                z.writestr('游戏日志/' + arc, memuse.read_tail(src))
+                z.writestr('游戏日志/' + arc, s.clean(read(src)).encode('utf-8', 'surrogateescape'))
             except OSError:
                 continue
     return buf.getvalue()

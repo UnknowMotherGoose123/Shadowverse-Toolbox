@@ -49,7 +49,7 @@ def checksum(data: bytes) -> int:
         v = xxhash.xxh64_intdigest(data)
     except ImportError:
         # 手机版（Chaquopy）没有 xxhash 这个库：换皮语音包伪造校验值后要用它复核，原来直接报
-        # 「No module named 'xxhash'」、语音包替换失败（2026-12-05 用户手机截图）。改用 xxforge 里的纯 Python XXH64
+        # 「No module named 'xxhash'」、语音包替换失败（2026-12-05）。改用 xxforge 里的纯 Python XXH64
         from .xxforge import xxh64
         v = xxh64(bytes(data))
     return v - (1 << 64) if v >= (1 << 63) else v

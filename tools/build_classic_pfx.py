@@ -250,7 +250,6 @@ def simulate(ps, world_R, world_p, world_s, seed):
     acc = 0.0
     bursts = em.get('m_Bursts', []) if em.get('enabled', True) else []
     burst_done = {}
-    nframes = int(T_MAX * FPS) + 1
     t = 0.0
     step = 0
     while t <= T_MAX + 1e-9:

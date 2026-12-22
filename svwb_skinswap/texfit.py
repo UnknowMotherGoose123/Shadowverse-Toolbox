@@ -5,7 +5,6 @@
   * merge_cabs：把依赖包（进化时间轴、时间轴里生成的特效）的对象并进主包的主文件，随主包一起加载
 """
 import copy
-import io
 import lzma
 import math
 import os
@@ -14,12 +13,13 @@ import threading
 from collections import deque
 
 import attrs
+from . import errlog
 from . import memuse        # 要在 UnityPy（numpy）之前
 import UnityPy
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 from UnityPy.export.Texture2DConverter import image_to_texture2d
 
-# ASTC 编码档位（2026-12-09 用户：「把手机端性能优化到原来的100倍」）。手机游戏的贴图是 ASTC，替换时每张都要重新编码；
+# ASTC 编码档位（2026-12-09 手机端提速）。手机游戏的贴图是 ASTC，替换时每张都要重新编码；
 # UnityPy 默认 quality=100（穷举档），一张 1024×1024 要 12.8 秒。实测：60 档 0.54 秒（PSNR 只降 0.4 dB），
 # 10 档（FAST）0.16 秒、快 80 倍、降 1 dB（38.8 dB，肉眼看不出）。电脑版贴图是 BC7，不受影响。解码不看档位。
 ASTC_QUALITY = 10
@@ -132,7 +132,7 @@ def _install_fast_lzma():
             _CC_ORIG = C.chunk_based_compress
             C.chunk_based_compress = _chunk_compress_par
     except Exception:
-        pass
+        errlog.note()
 
 
 _install_fast_lzma()
@@ -201,7 +201,7 @@ def _bc7_parallel(img: Image.Image) -> bytes:
     return b''.join(out)
 
 
-# 贴图编码结果缓存（2026-12-10 用户：「再给我的工具优化100倍速度」）。一代主战者生成方式（classic.ALGO_VER）一改，
+# 贴图编码结果缓存（2026-12-10 提速）。一代主战者生成方式（classic.ALGO_VER）一改，
 # 整套结果缓存失效，几百张贴图要全部重新编码（冷生成 172 秒里编码占 77 秒），可这些图大多一个像素都没变。
 # 这里按「编码器版本 + 格式 + 尺寸 + 像素」做键缓存编码结果，和生成算法版本无关；同一张图下次直接取。
 # 改了编码方式（etcpak / BC7 / ASTC 的参数）要把 ENC_CACHE_VER 加一。
@@ -732,6 +732,7 @@ def _compact_resS(env, bufs, texs):
         try:
             tt = o.read_typetree()
         except Exception:
+            errlog.note()
             continue
         sd = tt.get('m_StreamData') if isinstance(tt, dict) else None
         if not isinstance(sd, dict) or not sd.get('size'):
@@ -785,6 +786,7 @@ def shrink_bundle(data: bytes, scale: float, bg_scale: float = None, sharpen: bo
         try:
             tt = o.read_typetree()
         except Exception:
+            errlog.note()
             continue
         sd = tt.get('m_StreamData') if isinstance(tt, dict) else None
         if not sd or not sd.get('size'):

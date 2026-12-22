@@ -1,0 +1,39 @@
+name: 报告问题
+description: 工具出错、替换后效果不对、游戏异常
+labels: [bug]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 哪个版本的游戏
+      options: [电脑版国服, 电脑版国际服（Steam / Epic）, 安卓国服, 安卓国际服, 不确定]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 工具版本号
+      description: 在「设置」里能看到
+      placeholder: 例如 2.6.8
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 做了哪几步、看到了什么、本来应该是什么样。有截图或录屏最好
+    validations:
+      required: true
+  - type: checkboxes
+    id: tried
+    attributes:
+      label: 试过这些没有
+      options:
+        - label: 点「全部还原」后重新替换，问题还在
+        - label: 在游戏里也出现（不只是工具的预览图）
+        - label: 没有同时使用别的 Mod 工具
+  - type: textarea
+    id: report
+    attributes:
+      label: 体检报告
+      description: 到「设置 → 体检」点「导出体检报告」，把压缩包拖进来；手机版扫描不到游戏时点「诊断」。里面有日志，Windows 用户名、玩家编号和昵称已自动遮掉（2.6.8 和更早的版本没有遮），游戏目录会留着，上传前可以先看一眼

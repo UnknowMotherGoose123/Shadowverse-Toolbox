@@ -17,6 +17,7 @@ import struct
 import threading
 import time
 import zipfile
+from . import errlog
 
 PLAIN_HEAD = b'SQLite format 3\x00'
 CIPHER_ID = 3                      # sqlite3mc_config(db, "cipher", 3)：游戏用的加密方案
@@ -110,13 +111,13 @@ def android_libnative(src_meta, cache_dir):
             if r:
                 return r
     except Exception:
-        pass
+        errlog.note()
     # 2. 安装包里（不解压本地库的安装方式；从商店装的常在架构分包 split_config.arm64_v8a.apk 里）
     apks = [str(info.sourceDir)]
     try:
         apks += [str(x) for x in (info.splitSourceDirs or [])]
     except Exception:
-        pass
+        errlog.note()
     for abi in _android_abis():
         for apk in apks:
             try:
@@ -127,6 +128,7 @@ def android_libnative(src_meta, cache_dir):
                         if r:
                             return r
             except Exception:
+                errlog.note()
                 continue
     return None
 

@@ -221,7 +221,7 @@ def run_all(device_info=''):
         GameFs.mkdirs(REPORT_DIR)
         with gopen(f'{REPORT_DIR}/测试报告.txt', 'wb') as fp:
             fp.write(text.encode('utf-8'))
-        text += f'\n报告已保存到「下载/影之诗测试报告/测试报告.txt」，把这个文件发给开发者即可。'
+        text += '\n报告已保存到「下载/影之诗测试报告/测试报告.txt」，把这个文件发给开发者即可。'
     else:
         text += '\n（Shizuku 没授权，报告没能存到下载目录，请截图这一页发给开发者）'
     return text

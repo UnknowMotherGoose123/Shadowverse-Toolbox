@@ -17,6 +17,7 @@
 手机外壳会改写 server.game_running、server.detect_game_dirs（svapp.py）：混入模块经 server_hooks 每次都来这里取，
 这个文件里的代码直接用这里的名字，所以改写照样生效。
 """
+from . import errlog, privacy, smoke
 from . import memuse  # noqa: F401  要在 numpy 之前（见 memuse.py）
 from . import server_base as _server_base
 
@@ -25,11 +26,11 @@ globals().update({_k: _v for _k, _v in vars(_server_base).items() if not _k.star
 
 # 这个文件里的代码自己用到的（显式写出来，读代码和检查工具都看得到出处）
 from .server_base import (_free_gb, _phone_key, _writable, ApiError, app_dir, APP_ID, APP_NAME, argparse, build_id,
-    check_components, checkupmod, clean_env, code_id, custom_cards_sig, deque, detect_game_dirs, exe_replaced,
-    find_browser, find_launcher, find_persistent, fps, fps_intl, hotpatch, json, memuse, mimetypes, norm_parts, os,
+    BaseHTTPRequestHandler, check_components, checkupmod, clean_env, code_id, custom_cards_sig, deque, detect_game_dirs, exe_replaced,
+    find_browser, find_launcher, find_persistent, fps, fps_intl, hotpatch, json, mimetypes, norm_parts, os,
     PART_KEYS, PHONE_COOKIE, pick_data_dir, played_game_dirs, PREFERRED_PORT, re, resource_dir, same_dir,
     SkinSwapper, SLEEVE_PARTS, stagemod, start_browser, STATIC_TYPES, subprocess, swap_list, swap_record, sys,
-    thirdmod, threading, time, traceback, trackerwin, updates, urllib, VERSION, webwin, xstyle)  # noqa: E402,F811
+    thirdmod, threading, ThreadingHTTPServer, time, traceback, trackerwin, updates, urllib, VERSION, webwin, xstyle)  # noqa: E402,F811
 from .server_config import ConfigMixin  # noqa: E402
 from .server_content import ContentMixin  # noqa: E402
 from .server_tasks import TasksMixin  # noqa: E402
@@ -81,7 +82,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
         self.prewarm = {'done': 0, 'total': 0}
         self.demo_applied = []
         self.health = None          # 最近一次检查：{'need': bool, 'reason': str, 'time': ts, 'game': 原因是游戏覆盖了文件}
-        # 2026-12-11 用户：「游戏更新了文件，替换失效了」——游戏开着时下载了新主数据，工具只在打开时检查，
+        # 2026-12-11 游戏更新了文件，替换失效了——游戏开着时下载了新主数据，工具只在打开时检查，
         # 一直显示「替换已是最新」。现在游戏开着时每 20 秒看一眼资源索引（只比修改时间，变了才读），游戏退出后再完整查一次
         self._probe_at = 0.0
         self._probe_meta = None
@@ -101,6 +102,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
         self._trk_mem = None                    # 国际服记牌器：(同下, memtracker.Live, 卡牌资料)
         self._trk = None                        # 记牌器：(游戏目录+主数据, cardtracker.Live, 卡牌资料)
         self._trk_in = None                     # 记牌器补丁在不在游戏里：(代码文件时间, 结果)
+        self._trk_tail = None                   # 手机记牌器：phonelog.Tail
         self._trk_lock = threading.Lock()
         self._trk_rect, self._trk_rect_at = None, 0     # 小窗上次看到的大小和位置
         self.quit_event = threading.Event()
@@ -335,7 +337,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                           or self._card_style() != self._card_style_applied()
                           or self._frame_gold() != self._frame_gold_applied()
                           or self._card_setfx_eff() != self._card_setfx_applied()
-                          or self._foil_scenes() != self._foil_scenes_applied()
+                          or self._foil_scenes_eff() != self._foil_scenes_applied()
                           or self._names() != self._names_applied()
                           or self._avatar() != self._avatar_applied()
                           or self._card_quiet() != self._card_quiet_applied()
@@ -388,6 +390,8 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                 'customCards': self._custom_cards_state(),
                 'stages': self._stages_state(),
                 'stagesApplied': self._stages_state(self._stages_applied()),
+                # {组: 原因}：上次替换时没换成的（界面不能显示成「已生效」）
+                'failed': dict(self.sw.state.get('failed') or {}) if self.sw and not self.demo else {},
                 'stageSwaps': self._stage_swaps(),
                 'stageSwapsApplied': self._stage_swaps_applied(),
                 'customCardsApplied': self._custom_cards_state(self._custom_cards_applied()),
@@ -521,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _phone_ok(self, strict=False):
         """手机版：请求带没带这次启动的口令（电脑版不用，直接通过）。界面第一次带着口令来以后，不带的一律不收；
-        界面还没带着口令来过时照旧放行（万一某台手机的网页存不了 Cookie，工具还能用），但 strict 的接口（能装代码）不放行。"""
+        界面还没带着口令来过时照旧放行（万一某台手机的网页存不了 Cookie，工具还能用），但 strict 的接口（能装代码、记牌器）不放行。"""
         b = self.backend
         if not b.is_phone():
             return True
@@ -618,6 +622,50 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    # 不带参数、直接返回 JSON 的接口：地址 → Backend 的方法名
+    GET_PLAIN = {
+        '/api/state': 'state',
+        '/api/skins': 'skins_payload',
+        '/api/homes': 'homes_payload',
+        '/api/sleeve_list': 'sleeves_payload',
+        '/api/stage_list': 'stage_list',
+        '/api/stage_swap_list': 'stage_swap_list',
+        '/api/card_styles': 'card_styles_payload',
+        '/api/names': 'names_payload',
+        '/api/avatar': 'avatar_payload',
+        '/api/card_faces': 'card_faces_payload',
+        '/api/tracker': 'tracker',
+        '/api/cards': 'cards_payload',
+        '/api/checkup': 'checkup',
+        '/api/profiles': 'profiles',
+        '/api/groups': 'apply_groups',
+        '/api/classic': 'classic_payload',
+        '/api/mods': 'mods_payload',
+        '/api/cache': 'cache_info',
+    }
+    POST_PLAIN = {
+        '/api/browse': 'browse_dir',
+        '/api/intl_key': 'capture_intl_key',
+        '/api/launch': 'launch_game',
+        '/api/tracker/open': 'tracker_open',
+        '/api/tracker/stop': 'tracker_stop',
+        '/api/xstyles_download': 'download_xstyles',
+        '/api/apply/cancel': 'cancel_apply',
+        '/api/upgrade_notice/ack': 'ack_upgrade_notice',
+        '/api/check': 'check',
+        '/api/app_update': 'check_app_update',
+        '/api/restart_replaced': 'restart_replaced',
+        '/api/app_update/install': 'install_update',
+        '/api/whats_new/ack': 'ack_whats_new',
+        '/api/diag': 'diag_report',
+        '/api/checkup/save': 'checkup_save',
+        '/api/restore_meta': 'restore_meta',
+        '/api/restore_foreign': 'restore_foreign',
+        '/api/foreign_mods': 'foreign_mods',
+        '/api/import_elsewhere': 'import_elsewhere',
+        '/api/cache/clear': 'cache_clear',
+    }
+
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
         path = urllib.parse.unquote(url.path)
@@ -627,53 +675,29 @@ class Handler(BaseHTTPRequestHandler):
             if not self._from_local():
                 raise ApiError('只接受工具自己窗口发来的请求', 403)
             if path.startswith('/api/'):           # 图片、网页文件不核对口令：诊断（svdiag）自己也要读图片
-                if not self._phone_ok():
+                if not self._phone_ok(strict=path == '/api/tracker'):      # 自己的卡组和手牌：没口令一律不给
                     raise ApiError('只接受工具自己窗口发来的请求', 403)
                 self._touch()
                 if path == '/api/ping':
                     return self._json({'app': APP_ID, 'version': VERSION, 'build': build_id(), 'code': code_id()})
-                if path == '/api/state':
-                    return self._json(b.state())
-                if path == '/api/skins':
-                    return self._json(b.skins_payload())
-                if path == '/api/homes':
-                    return self._json(b.homes_payload())
-                if path == '/api/sleeve_list':
-                    return self._json(b.sleeves_payload())
-                if path == '/api/stage_list':
-                    return self._json(b.stage_list())
-                if path == '/api/stage_swap_list':
-                    return self._json(b.stage_swap_list())
-                if path == '/api/card_styles':
-                    return self._json(b.card_styles_payload())
-                if path == '/api/names':
-                    return self._json(b.names_payload())
+                if path in self.GET_PLAIN:
+                    return self._json(getattr(b, self.GET_PLAIN[path])())
                 if path == '/api/avatar_thumb':
                     nm = (qs.get('name') or [''])[0]
                     return self._send(200, b.avatar_thumb_bytes(nm), 'image/webp', {'Cache-Control': 'no-store'})
                 if path == '/api/avatar_icon':
                     return self._send(200, b.avatar_icon_bytes((qs.get('kind') or [''])[0], (qs.get('id') or [''])[0]),
                                       'image/png', {'Cache-Control': 'max-age=86400'})
-                if path == '/api/avatar':
-                    return self._json(b.avatar_payload())
 
-                if path == '/api/card_faces':
-                    return self._json(b.card_faces_payload())
-                if path == '/api/tracker':
-                    return self._json(b.tracker())
-                if path == '/api/cards':
-                    return self._json(b.cards_payload())
                 if path == '/api/log':
                     return self._json(b.logs_after(int((qs.get('after') or ['0'])[0] or 0)))
                 if path == '/api/log/export':
-                    txt = b.export_logs().encode('utf-8-sig')
+                    txt = privacy.scrub(b.export_logs()).encode('utf-8-sig')
                     fname = f'svwb-toolbox-log-{time.strftime("%Y%m%d-%H%M%S")}.txt'
                     return self._send(200, txt, 'text/plain; charset=utf-8', {
                         'Cache-Control': 'no-store',
                         'Content-Disposition': f'attachment; filename="{fname}"',
                     })
-                if path == '/api/checkup':
-                    return self._json(b.checkup())
                 if path == '/api/checkup/export':
                     # 体检报告压缩包（2026-12-14）：电脑版浏览器下载；手机版走 POST /api/checkup/save 存到「下载」文件夹
                     data, fname, _res = b.checkup_zip()
@@ -683,14 +707,8 @@ class Handler(BaseHTTPRequestHandler):
                     })
                 if path == '/api/preview':
                     return self._json(b.preview((qs.get('target') or [''])[0], (qs.get('source') or [''])[0]))
-                if path == '/api/profiles':
-                    return self._json(b.profiles())
-                if path == '/api/groups':
-                    return self._json(b.apply_groups())
                 if path == '/api/detect':
                     return self._json({'dirs': b.detect()})
-                if path == '/api/classic':
-                    return self._json(b.classic_payload())
                 if path == '/api/classic/preview':
                     # 位置调整预览（2026-12-08）：?id=一代ID&kind=class|vs&x=&y=&s=，界面拖滑块时防抖请求
                     q1 = lambda k, d='': (qs.get(k) or [d])[0]
@@ -716,8 +734,6 @@ class Handler(BaseHTTPRequestHandler):
                     if data is None:
                         return self._send(404, b'', ctype, {'Cache-Control': 'no-store'})
                     return self._send(200, data, ctype, {'Cache-Control': 'max-age=3600'})
-                if path == '/api/mods':
-                    return self._json(b.mods_payload())
                 raise ApiError('未知接口', 404)
             m = re.fullmatch(r'/img/mod/(m_[A-Za-z0-9_-]+)', path)
             if m:
@@ -772,7 +788,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self._json({'error': memuse.TOO_MUCH if isinstance(ex, MemoryError) else f'内部错误：{ex}'}, 500)
             except Exception:
-                pass
+                pass  # 界面已经断开，回不了话
 
     def _image(self, kind, sid):
         p = self.backend.image(kind, sid)
@@ -811,7 +827,7 @@ class Handler(BaseHTTPRequestHandler):
             # 2026-12-15 安全修复：以前 JSON 接口不看来源，任何网页都能跨站发 text/plain 请求（不用预检）
             # 改方案、开始替换、还原、换目录、退出工具
             if (not self._from_local() or self.headers.get(self.API_HEADER) != '1'
-                    or not self._phone_ok(strict=path == '/api/app_update/install_file')):
+                    or not self._phone_ok(strict=path == '/api/app_update/install_file' or path.startswith('/api/tracker'))):
                 self.close_connection = True     # 请求体没读，这个连接不能再复用
                 raise ApiError('只接受工具自己窗口发来的请求', 403)
             self._touch()
@@ -828,22 +844,12 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body(self.MOD_JSON_MAX if path == '/api/mods/import' else None)
             if path == '/api/dir':
                 return self._json(b.choose_dir(body.get('path', '')))
-            if path == '/api/browse':
-                return self._json(b.browse_dir())
             if path == '/api/plan':
                 return self._json(b.set_plan(body.get('plan')))
             if path == '/api/fps':
                 return self._json(b.set_fps(bool(body.get('on'))))
-            if path == '/api/intl_key':
-                return self._json(b.capture_intl_key())
-            if path == '/api/launch':
-                return self._json(b.launch_game())
-            if path == '/api/tracker/open':
-                return self._json(b.tracker_open())
             if path == '/api/tracker/deck':
                 return self._json(b.tracker_deck(body.get('key', '')))
-            if path == '/api/tracker/stop':
-                return self._json(b.tracker_stop())
             if path == '/api/tracker/win':
                 return self._json(b.tracker_win(body))
             if path == '/api/tracker/install':
@@ -895,8 +901,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.set_mods_plan(body.get('items')))
             if path == '/api/mods/act':
                 return self._json(b.mod_action(body))
-            if path == '/api/xstyles_download':
-                return self._json(b.download_xstyles())
             if path == '/api/card_style':
                 return self._json(b.set_card_style(body.get('styles'), body.get('keepVoice'), body.get('voice'),
                                                    body.get('goldCards')))
@@ -912,41 +916,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.set_foil_scenes(body.get('scenes')))
             if path == '/api/apply':
                 return self._json(b.apply(body.get('groups'), full=bool(body.get('full'))))
-            if path == '/api/apply/cancel':
-                return self._json(b.cancel_apply())
-            if path == '/api/upgrade_notice/ack':
-                return self._json(b.ack_upgrade_notice())
             if path == '/api/revert':
                 return self._json(b.revert(clear_plan=body.get('clearPlan', True)))
             if path == '/api/when_closed':
                 return self._json(b.when_closed(body.get('action'), body.get('kind'), body.get('groups'),
                                                 body.get('clearPlan', True), bool(body.get('full'))))
-            if path == '/api/check':
-                return self._json(b.check())
-            if path == '/api/app_update':
-                return self._json(b.check_app_update())
-            if path == '/api/restart_replaced':
-                return self._json(b.restart_replaced())
-            if path == '/api/app_update/install':
-                return self._json(b.install_update())
-            if path == '/api/whats_new/ack':
-                return self._json(b.ack_whats_new())
-            if path == '/api/diag':
-                return self._json(b.diag_report())
-            if path == '/api/checkup/save':
-                return self._json(b.checkup_save())
-            if path == '/api/restore_meta':
-                return self._json(b.restore_meta())
-            if path == '/api/restore_foreign':
-                return self._json(b.restore_foreign())
-            if path == '/api/foreign_mods':
-                return self._json(b.foreign_mods())
             if path == '/api/foreign_mods/export':
                 return self._json(b.export_foreign_mod(body))
-            if path == '/api/import_elsewhere':
-                return self._json(b.import_elsewhere())
             if path == '/api/open':
                 return self._json(b.open_path(body.get('what')))
+            if path in self.POST_PLAIN:
+                return self._json(getattr(b, self.POST_PLAIN[path])())
             if path == '/api/quit':
                 b.quit_event.set()
                 return self._json({'ok': True})
@@ -960,7 +940,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self._json({'error': memuse.TOO_MUCH if isinstance(ex, MemoryError) else f'内部错误：{ex}'}, 500)
             except Exception:
-                pass
+                pass  # 界面已经断开，回不了话
 
 
 class Server(ThreadingHTTPServer):
@@ -969,7 +949,7 @@ class Server(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         # 页面刷新/关闭时浏览器会直接掐断正在处理的请求（10053/10054），
-        # 这是正常现象，别把 traceback 写进日志刷屏（2026-12-03 用户报每次替换都有一堆）。
+        # 这是正常现象，别把 traceback 写进日志刷屏（2026-12-03 以前每次替换都有一堆）。
         ex = sys.exc_info()[1]
         if isinstance(ex, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
             return
@@ -1014,7 +994,7 @@ def close_window(proc):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
         return
     except Exception:
-        pass
+        pass  # 窗口可能已经关了
     try:
         proc.terminate()
     except OSError:
@@ -1197,13 +1177,7 @@ def selftest(args):
     except Exception as ex:
         lines.append(f'xxclaw/wb_fx 检查失败：{ex!r}')
     try:
-        # 2026-12-21 app.js 拆成几个脚本后：index.html 引用的脚本和样式少一个，界面就坏一半
-        wd = os.path.join(resource_dir(), 'web')
-        with open(os.path.join(wd, 'index.html'), encoding='utf-8') as fp:
-            page = fp.read()
-        refs = re.findall(r'<(?:script|link)\b[^>]*?\b(?:src|href)="([^"?#:]+\.(?:js|css))"', page)
-        miss = [r for r in refs if not os.path.isfile(os.path.join(wd, r))]
-        lines.append(f'web={len(refs)} 个脚本和样式' + (f'，缺少 {miss}' if miss else '，都在'))
+        lines.append(smoke.web_files(resource_dir())[0])
     except Exception as ex:
         lines.append(f'web 检查失败：{ex!r}')
     try:
@@ -1315,6 +1289,7 @@ def selftest(args):
                 try:
                     ch = usm.parse(sw._read_row_file(r))
                 except Exception:
+                    errlog.note()
                     continue
                 ht = usm.UtfTable(usm._section(ch, b'@SFV', 1, b'VIDEO_HDRINFO').body)
                 info = {c[0]: ht.get(c[0]) for c in ht.cols}
@@ -1331,17 +1306,7 @@ def selftest(args):
                 got += len(cc.encode(None))
                 lines.append(f'usm={n} codec={info[b"mpeg_codec"]} {info[b"width"]}x{info[b"height"]} vp9_packets={got}')
                 break
-        # 多进程 BC7 编码：结果必须和单进程逐字节一致
-        from . import texfit
-        from UnityPy.export.Texture2DConverter import image_to_texture2d
-        from PIL import Image
-        probe = Image.frombytes('RGBA', (2048, 2048), bytes((i * 37) & 0xFF for i in range(2048 * 2048 * 4)))
-        t0 = time.time()
-        par = texfit.encode_image(probe, 25)
-        t1 = time.time()
-        single, _ = image_to_texture2d(probe, 25)
-        texfit.shutdown_pool()
-        lines.append(f'bc7_parallel={"identical" if par == single else "MISMATCH"} {t1 - t0:.1f}s')
+        lines.append(smoke.bc7()[0])
         lines.append('OK')
     except Exception:
         lines.append(traceback.format_exc())
@@ -1360,7 +1325,7 @@ def _safe_stdio():
         try:
             s.reconfigure(errors='backslashreplace')
         except Exception:
-            pass
+            pass  # 没有控制台时改不了，不影响
 
 
 def main(argv=None):
@@ -1373,7 +1338,13 @@ def main(argv=None):
     ap.add_argument('--demo', action='store_true')
     ap.add_argument('--no-browser', action='store_true')
     ap.add_argument('--selftest', action='store_true', help='自检：读取皮肤并导出图片，结果写入 data/selftest.txt')
+    ap.add_argument('--smoke', action='store_true', help='检查打包有没有打全（不需要游戏），结果写入 data/smoke.txt')
     args, _unknown = ap.parse_known_args(argv)     # 不认识的参数忽略（自动更新时新旧版本互相启动）
+    if args.smoke:
+        hotpatch.boot_ok()                        # 不然每跑一次都记成「没能启动」，两次就把装着的更新包停用了
+        data_dir = args.data_dir or pick_data_dir()
+        os.makedirs(data_dir, exist_ok=True)
+        sys.exit(smoke.run(os.path.join(data_dir, 'smoke.txt'), resource_dir()))
     if args.selftest:
         hotpatch.boot_ok()
         return selftest(args)
@@ -1488,7 +1459,7 @@ def main(argv=None):
             # Edge/Chrome 用 --app 打开时会把手上的活交给已经存在的浏览器进程，
             # 我们 spawn 的进程马上退出，proc.poll() 却会在窗口好好开着时报“已退出”。
             # 旧逻辑据此 10 秒没心跳就自杀，用户最小化/切走一会儿后台就没了
-            # （2026-12-03 01:33 用户：替换完窗口还在，但工具提示连不上后台）。
+            # （2026-12-03 出现过：替换完窗口还在，但工具提示连不上后台）。
             bye_idle = 15
             live_idle = 600        # 页面被 Edge 压到后台时轮询会被降频，阈值放宽到 10 分钟
             if backend.bye_at and idle > bye_idle:

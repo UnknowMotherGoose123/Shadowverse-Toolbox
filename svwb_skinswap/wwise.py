@@ -45,7 +45,6 @@ class Pck:
         bank_sz = lut_size(self.banks, 4)
         snd_sz = lut_size(self.sounds, 4)
         ext_sz = lut_size(self.exts, 8)
-        has_ext = True
         head_len = 28 + len(lang) + bank_sz + snd_sz + ext_sz
         # lay out payloads
         cur = head_len

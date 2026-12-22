@@ -479,7 +479,7 @@ def fix_dual(pack_path, srcs, emotetext_bundle):
 
 def evo_voice_zip(out_zip, pack_path, srcs, emotetext_bundle=None):
     """双形态语音的进化形态 → svwb_skinswap/data/classic_evo_voice.zip（随工具分发，classic.evo_voices 读）。
-    2026-12-08 用户：「圣辉的女剑士应该是双形态语音，切换立绘后是使用另一个版本的语音」。台词表写成「普通:进化」的主战者
+    2026-12-08 圣辉女剑士是双形态语音，切换立绘后用另一个版本的语音。台词表写成「普通:进化」的主战者
     （全部 281 位里只有 3917），数据包只收了普通形态；这里把进化那半（vo_<编号>_evo.acb）从一代导出 zip / wizard1_d 目录里取出来。
     zip 里：<主战者 ID>/<表情编号>.acb + index.json {主战者 ID: {'voices': {表情编号: {'voice_id', 'file'}}, 'text': {表情编号: {chs, cht, jpn, eng}}}}。
     只收普通形态也在数据包里的（进化 1～3 本来就只有进化形态，已经在数据包里）。字幕游戏用不上（按表情类型查，和进化无关），记着备查。"""

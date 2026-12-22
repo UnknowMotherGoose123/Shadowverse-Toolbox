@@ -7,7 +7,6 @@
 """
 import functools
 import hashlib
-import io
 import json
 import os
 import re
@@ -16,6 +15,7 @@ import tempfile
 import time
 import zipfile
 
+from . import errlog
 from . import memuse        # 要在 UnityPy（numpy）之前
 import UnityPy
 
@@ -47,7 +47,7 @@ LABEL_RE = re.compile(r'^(ET_[A-Za-z0-9]+_|ET_[A-Za-z0-9]+_[A-Za-z0-9]+_|LSPT_[N
 MASTER_LOGIC = 'Master/mastermemory.bytes'
 LABEL_TEXT_EXTS = ('.txt', '.json', '.csv', '.tsv')
 
-# 2026-12-20 用户反馈工具占 50 GB 内存：以前把选中的文件夹里每个文件（含所有子文件夹）都读进内存再识别，
+# 2026-12-20 出现过占用 50 GB 内存：以前把选中的文件夹里每个文件（含所有子文件夹）都读进内存再识别，
 # 选到游戏目录（约 30 GB）这类大文件夹就把内存占满。现在先只看文件头，要用的才一个一个读、识别完立刻写盘。
 MAX_FILES = 200_000             # 文件比这还多，多半选错了地方（比如整个硬盘）
 MAX_TOTAL = 6 << 30             # 像游戏资源的文件加起来最多这么大
@@ -142,7 +142,7 @@ def _labels_from_text(raw: bytes):
             txt = raw.decode(enc)
             break
         except Exception:
-            continue
+            continue  # 逐个试编码 / 格式，不对就试下一个
     if not txt:
         return {}
     out = {}
@@ -156,7 +156,7 @@ def _labels_from_text(raw: bytes):
                 out[str(k)] = v
         return out
     except Exception:
-        pass
+        pass  # 逐个试编码 / 格式，不对就试下一个
     for line in txt.splitlines():
         line = line.strip()
         for sep in ('\t', '=', ','):
@@ -346,7 +346,7 @@ def _probe_unityfs(raw: bytes, rows: dict, rows_low: dict, asset_any, tok_fn, ca
                     elif isinstance(item, dict) and item.get('first'):
                         cands.append(str(item['first']))
             except Exception:
-                pass
+                errlog.note()
         elif t in ('TextAsset', 'Texture2D', 'GameObject'):
             try:
                 d = o.read()
@@ -354,7 +354,7 @@ def _probe_unityfs(raw: bytes, rows: dict, rows_low: dict, asset_any, tok_fn, ca
                 if nm:
                     obj_names.append((t, str(nm)))
             except Exception:
-                pass
+                errlog.note()
 
     # 1) 优先用容器内虚拟路径与 AssetBundleName 精准命中 rows
     for c in ab_names + cands:
@@ -492,6 +492,7 @@ def _extract_thumb(assets: list, cache_assets_dir: str, out_path: str):
                 im.save(png_path, 'PNG', compress_level=4)
                 return os.path.basename(png_path)
         except Exception:
+            errlog.note()
             continue
     return ''
 
@@ -541,7 +542,172 @@ def scan_and_import(*args, **kw):
             try:
                 fn()
             except Exception:
-                pass
+                errlog.note()
+
+
+class _Found:
+    """从 Mod 文件夹或压缩包里收集到的东西。"""
+
+    def __init__(self):
+        self.entries = []       # 可能是游戏资源的文件（_Entry，用到时才读）
+        self.texts = []         # 文字文件 [(相对路径, 内容)]：名字/字幕、清单 mod.json
+        self.previews = []      # Mod 制作器导出的 preview.png（扫描时 .png 不当资源）
+
+    def add(self, rel, size, opener):
+        """收下一个文件；返回是不是当成了可能的游戏资源。opener()：打开它，返回可读的文件对象。"""
+        if rel.lower().startswith('__macosx/') or size <= 0:
+            return False
+        fn = os.path.basename(rel)
+        ext = os.path.splitext(fn.lower())[1]
+
+        def read():
+            with opener() as f:
+                return f.read()
+        if fn.lower() == modformat.PREVIEW and size <= 8 << 20:
+            self.previews.append((rel, read()))
+        if ext in LABEL_TEXT_EXTS:
+            if size <= 4 << 20:
+                self.texts.append((rel, read()))
+            return False
+        if '.' in fn and ext in SKIP_EXTS and not HASH_NAME_RE.fullmatch(fn.upper()):
+            return False
+        self.entries.append(_Entry(rel, size, opener))
+        return True
+
+
+def _collect(cleanup, src_path):
+    """列出 Mod 文件夹或压缩包里的文件。返回 (_Found, 默认名字)。"""
+    found, root = _Found(), src_path
+    archive_name = os.path.splitext(os.path.basename(src_path))[0] or '第三方Mod'
+    default_name = archive_name
+    if os.path.isdir(src_path):
+        default_name = os.path.basename(src_path.rstrip('\\/')) or '第三方Mod'
+    elif not zipfile.is_zipfile(src_path):
+        ext_dir, ext_tmp = _collect_archive_dir(src_path)
+        if ext_dir:
+            root = ext_dir
+            cleanup.append(lambda: shutil.rmtree(ext_tmp, ignore_errors=True))
+    if os.path.isdir(root):
+        for dp, _, fns in os.walk(root):
+            for fn in fns:
+                fp = os.path.join(dp, fn)
+                rel = os.path.relpath(fp, root).replace('\\', '/')
+                if found.add(rel, os.path.getsize(fp), functools.partial(open, fp, 'rb')) and len(found.entries) > MAX_FILES:
+                    raise ValueError(f'选中的文件夹里文件太多（超过 {MAX_FILES} 个），不像是 Mod。请选 Mod 解压出来的那个文件夹')
+    elif zipfile.is_zipfile(root):
+        zf = zipfile.ZipFile(root, 'r')
+        cleanup.append(zf.close)
+        for zi in zf.infolist():
+            if not zi.is_dir():
+                found.add(zi.filename.replace('\\', '/').lstrip('/'), zi.file_size, functools.partial(zf.open, zi.filename))
+    else:
+        raise ValueError('请选择第三方 Mod 的文件夹或 .zip / .7z / .rar 压缩包')
+    if not found.entries:
+        raise ValueError('没有在里面找到任何有效的模型、图片或音频文件')
+    return found, default_name
+
+
+def _take_manifest(found):
+    """Mod 制作器导出的清单 mod.json（离根目录最近的那个）：类型、底子、名字、作者、名字/字幕。没有返回 {}。
+    读出来的清单会从 found.texts 里拿掉，免得又被当成字幕文件。"""
+    for rel, raw in sorted(found.texts, key=lambda x: x[0].count('/')):
+        if os.path.basename(rel).lower() != modformat.MANIFEST:
+            continue
+        try:
+            made = modformat.norm_manifest(json.loads(raw.decode('utf-8-sig')))
+        except Exception:
+            continue            # 不是 Mod 制作器的清单（别的工具也爱用这个文件名），接着看下一个
+        if made:
+            found.texts = [x for x in found.texts if x[0] != rel]
+            return made
+    return {}
+
+
+def _worth_reading(entries, by_hashes):
+    """只看文件头就能排除的先排除：既不是游戏里有的哈希名，开头也不是游戏资源的格式（和 _identify_asset 的判断一致）。
+    返回要细看的相对路径集合。"""
+    use, total = set(), 0
+    for ent in entries:
+        up = os.path.basename(ent.rel).upper()
+        if not (HASH_NAME_RE.fullmatch(up) and any(up in bh for bh in by_hashes)) and _magic_kind(ent.head()) is None:
+            continue
+        use.add(ent.rel)
+        total += ent.size
+        if total > MAX_TOTAL:
+            raise ValueError(f'选中的内容太大（游戏资源超过 {MAX_TOTAL >> 30} GB），不像是一个 Mod。'
+                             '请选 Mod 解压出来的那个文件夹；有很多 Mod 时请分开导入')
+    return use
+
+
+def _identify_all(entries, use, skip, stage, identify):
+    """逐个识别，识别一个往 stage 里写一个（不把整个 Mod 留在内存里）。返回 (认出来的, 没认出来的路径, 内容摘要)。"""
+    matched, unmatched, seen = [], [], set()
+    digest = hashlib.sha1()
+    for ent in sorted(entries, key=lambda x: x.rel):
+        if ent.rel in skip:
+            continue
+        res = None
+        if ent.rel in use:
+            res = identify(ent.rel, ent.read())
+            memuse.done(ent.size)
+        orig_name, sid, cat, plain, fmt = res or (None,) * 5
+        if orig_name and modformat.sleeve_id(orig_name):
+            sid = _sid_of(orig_name)
+        if not sid:
+            unmatched.append(ent.rel)
+            continue
+        if orig_name in seen:
+            continue
+        seen.add(orig_name)
+        fhash = sha1_hex(plain)
+        digest.update(orig_name.encode('utf-8') + b':' + fhash.encode('ascii') + b'\n')
+        tmp = os.path.join(stage, str(len(matched)))
+        with open(tmp, 'wb') as f:
+            f.write(plain)
+        matched.append({'rel': ent.rel, 'orig_name': orig_name, 'orig_id': str(sid), 'cat': cat, 'format': fmt,
+                        'size': len(plain), 'sha1': fhash, 'tmp': tmp})
+    return matched, unmatched, digest.hexdigest()
+
+
+def _store_assets(matched, files_dir):
+    """把识别好的文件搬进 Mod 自己的文件夹。返回清单里的 assets：{资源名: 记录}。"""
+    os.makedirs(files_dir, exist_ok=True)
+    out = {}
+    for item in matched:
+        name = item['sha1'][:16] + '_' + re.sub(r'[^A-Za-z0-9_.-]', '_', os.path.basename(item['orig_name']))
+        path = os.path.join(files_dir, name)
+        if not os.path.isfile(path):
+            os.replace(item['tmp'], path)
+        out[item['orig_name']] = {'file': name, **{k: item[k] for k in ('orig_name', 'orig_id', 'cat', 'format', 'size', 'sha1')},
+                                  'source_rel': item['rel']}
+    return out
+
+
+def _kind_and_base(matched, made):
+    """Mod 是主战者还是卡背、底子是哪个编号。返回 (kind, orig_id, {编号: 文件数})。"""
+    counts, class_id = {}, None
+    for item in matched:
+        sid = item['orig_id']
+        counts[sid] = counts.get(sid, 0) + 1
+        if item['orig_name'] == f'Prefabs/LeaderSkin/class_{sid}':
+            class_id = sid
+    leader_ids = set(counts) - {x['orig_id'] for x in matched if modformat.sleeve_id(x['orig_name'])}
+    kind = 'leader' if leader_ids else 'sleeve'
+    if made.get('kind') in modformat.KINDS and (made['kind'] == 'sleeve') == (kind == 'sleeve'):
+        kind = made['kind']
+    pool = leader_ids or set(counts)
+    if made.get('baseId') in pool:                        # 清单里写明的底子
+        return kind, made['baseId'], counts
+    # 没写明：优先取 class_<id> 的，再取文件最多的
+    return kind, class_id or max(pool, key=lambda k: counts[k]), counts
+
+
+def _make_thumb(kind, previews, assets, files_dir, path):
+    """缩略图：自带的预览图 → 卡背图案 → 从资源里找一张。返回文件名，没有返回 ''。"""
+    recs = list(assets.values())
+    return ((_save_preview(previews, path) if previews else '')
+            or (_sleeve_thumb(recs, files_dir, path) if kind == 'sleeve' else '')
+            or _extract_thumb(recs, files_dir, path))
 
 
 def _scan_and_import(cleanup, src_path: str, mods_dir: str, rows: dict, asset_any, categorize_fn,
@@ -558,231 +724,63 @@ def _scan_and_import(cleanup, src_path: str, mods_dir: str, rows: dict, asset_an
             if d and os.path.isdir(d) and (_inside(d, src_path) or _inside(src_path, os.path.join(d, 'dat'))):
                 raise ValueError('选中的是游戏自己的文件夹（或者包含了整个游戏），不是 Mod。请选 Mod 解压出来的那个文件夹')
 
-    rows_low = {k.lower(): k for k in rows}
-    asset_any = _AnyAsset(asset_any)                 # 卡背 Mod（Sleeve/Materials/sleeve_<ID>_M）也认
-    categorize_fn = _categorize(categorize_fn)
-    by_hashes = [{r['h'].upper(): r for r in rows.values()}]
-    for er in (extra_rows or ()):
-        if isinstance(er, dict) and er:
-            by_hashes.append({r['h'].upper(): r for r in er.values()})
+    found, default_name = _collect(cleanup, src_path)
+    made = _take_manifest(found)
+    entries = found.entries
+    by_hashes = [{r['h'].upper(): r for r in rs.values()}
+                 for rs in [rows, *(er for er in (extra_rows or ()) if isinstance(er, dict) and er)]]
+    use = _worth_reading(entries, by_hashes)
+    all_labels, master_rels = _scan_labels(entries, found.texts, by_hashes, rows)
 
-    entries, text_entries = [], []
-    previews = []          # Mod 制作器导出的 preview.png（扫描时 .png 不当资源）
-    default_name = name
-    ext_tmp = None
-    scan_root = src_path
-    if os.path.isfile(src_path) and not zipfile.is_zipfile(src_path):
-        ext_dir, ext_tmp = _collect_archive_dir(src_path)
-        if ext_dir:
-            scan_root = ext_dir
-            cleanup.append(lambda: shutil.rmtree(ext_tmp, ignore_errors=True))
-            default_name = default_name or os.path.splitext(os.path.basename(src_path))[0] or '第三方Mod'
-
-    if os.path.isdir(scan_root):
-        default_name = default_name or os.path.basename(src_path.rstrip('\\/')) or '第三方Mod'
-        for dp, _, fns in os.walk(scan_root):
-            for fn in fns:
-                fp = os.path.join(dp, fn)
-                rel = os.path.relpath(fp, scan_root).replace('\\', '/')
-                if rel.lower().startswith('__macosx/'):
-                    continue
-                if os.path.getsize(fp) == 0:
-                    continue
-                low = fn.lower()
-                if low == modformat.PREVIEW and os.path.getsize(fp) <= 8 << 20:
-                    with open(fp, 'rb') as f:
-                        previews.append((rel, f.read()))
-                if os.path.splitext(low)[1] in LABEL_TEXT_EXTS:
-                    if os.path.getsize(fp) <= 4 << 20:
-                        with open(fp, 'rb') as f:
-                            text_entries.append((rel, f.read()))
-                    continue
-                if '.' in fn and os.path.splitext(low)[1] in SKIP_EXTS and not HASH_NAME_RE.fullmatch(fn.upper()):
-                    continue
-                entries.append(_Entry(rel, os.path.getsize(fp), functools.partial(open, fp, 'rb')))
-                if len(entries) > MAX_FILES:
-                    raise ValueError(f'选中的文件夹里文件太多（超过 {MAX_FILES} 个），不像是 Mod。请选 Mod 解压出来的那个文件夹')
-    elif zipfile.is_zipfile(scan_root):
-        default_name = default_name or os.path.splitext(os.path.basename(src_path))[0] or '第三方Mod'
-        zf = zipfile.ZipFile(scan_root, 'r')
-        cleanup.append(zf.close)
-        for zi in zf.infolist():
-            if zi.is_dir() or zi.file_size <= 0:
-                continue
-            rel = zi.filename.replace('\\', '/').lstrip('/')
-            if rel.lower().startswith('__macosx/'):
-                continue
-            bn = os.path.basename(rel)
-            if bn.lower() == modformat.PREVIEW and zi.file_size <= 8 << 20:
-                previews.append((rel, zf.read(zi.filename)))
-            if os.path.splitext(bn.lower())[1] in LABEL_TEXT_EXTS:
-                if zi.file_size <= 4 << 20:
-                    text_entries.append((rel, zf.read(zi.filename)))
-                continue
-            if '.' in bn and os.path.splitext(bn.lower())[1] in SKIP_EXTS and not HASH_NAME_RE.fullmatch(bn.upper()):
-                continue
-            entries.append(_Entry(rel, zi.file_size, functools.partial(zf.open, zi.filename)))
-    else:
-        raise ValueError('请选择第三方 Mod 的文件夹或 .zip / .7z / .rar 压缩包')
-
-    if not entries:
-        raise ValueError('没有在里面找到任何有效的模型、图片或音频文件')
-
-    # Mod 制作器导出的清单 mod.json（离根目录最近的那个）：类型、底子、名字、作者、名字/字幕
-    made = None
-    for rel, raw in sorted(text_entries, key=lambda x: x[0].count('/')):
-        if os.path.basename(rel).lower() == modformat.MANIFEST:
-            try:
-                made = modformat.norm_manifest(json.loads(raw.decode('utf-8-sig')))
-            except Exception:
-                made = None
-            if made:
-                text_entries = [x for x in text_entries if x[0] != rel]
-                break
-    if made and made.get('name') and not name:
-        default_name = made['name']
-
-    # 只看文件头就能排除的先排除：既不是游戏里有的哈希名，开头也不是游戏资源的格式（和 _identify_asset 的判断一致）
-    def maybe(ent):
-        up = os.path.basename(ent.rel).upper()
-        return (HASH_NAME_RE.fullmatch(up) and any(up in bh for bh in by_hashes)) or _magic_kind(ent.head()) is not None
-
-    use, total = set(), 0
-    for ent in entries:
-        if maybe(ent):
-            use.add(ent.rel)
-            total += ent.size
-            if total > MAX_TOTAL:
-                raise ValueError(f'选中的内容太大（游戏资源超过 {MAX_TOTAL >> 30} GB），不像是一个 Mod。'
-                                 '请选 Mod 解压出来的那个文件夹；有很多 Mod 时请分开导入')
-
-    matched, unmatched = [], []
-    seen_orig = set()
-    digest = hashlib.sha1()
-    all_labels, master_rels = _scan_labels(entries, text_entries, by_hashes, rows)
     os.makedirs(mods_dir, exist_ok=True)
     _sweep_stage(mods_dir)
     stage = tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=mods_dir)      # 识别一个写一个，最后再搬进 Mod 自己的文件夹
     cleanup.append(lambda: shutil.rmtree(stage, ignore_errors=True))
-
-    for ent in sorted(entries, key=lambda x: x.rel):
-        rel = ent.rel
-        if rel in master_rels:
-            continue
-        if rel not in use:
-            unmatched.append(rel)
-            continue
-        res = _identify_asset(rel, ent.read(), rows, rows_low, by_hashes, asset_any, categorize_fn)
-        memuse.done(ent.size)
-        if not res:
-            unmatched.append(rel)
-            continue
-        orig_name, sid, cat, plain, fmt = res
-        sid = _sid_of(orig_name) if modformat.sleeve_id(orig_name) else sid
-        if not sid:
-            unmatched.append(rel)
-            continue
-        if orig_name in seen_orig:
-            continue
-        seen_orig.add(orig_name)
-        fhash = sha1_hex(plain)
-        digest.update(orig_name.encode('utf-8') + b':' + fhash.encode('ascii') + b'\n')
-        with open(os.path.join(stage, str(len(matched))), 'wb') as f:
-            f.write(plain)
-        matched.append({
-            'rel': rel,
-            'orig_name': orig_name,
-            'orig_id': str(sid),
-            'cat': cat,
-            'format': fmt,
-            'size': len(plain),
-            'sha1': fhash,
-            'tmp': os.path.join(stage, str(len(matched))),
-        })
+    rows_low = {k.lower(): k for k in rows}
+    any_asset, category = _AnyAsset(asset_any), _categorize(categorize_fn)      # 卡背 Mod（Sleeve/Materials/sleeve_<ID>_M）也认
+    matched, unmatched, digest = _identify_all(
+        entries, use, master_rels, stage,
+        lambda rel, raw: _identify_asset(rel, raw, rows, rows_low, by_hashes, any_asset, category))
 
     left = set(unmatched)
     lab2, used2 = _scan_labels([x for x in entries if x.rel in left], [], by_hashes, rows, any_hash=True)
     if used2:
         all_labels = {**lab2, **all_labels}
         unmatched = [r for r in unmatched if r not in used2]
-
-    if made and made.get('labels'):
-        all_labels = {**made['labels'], **all_labels}        # 文字文件（labels.txt）里的优先
+    all_labels = {**(made.get('labels') or {}), **all_labels}        # 文字文件（labels.txt）里的优先
     if not matched:
         raise ValueError(f'扫描了 {len(entries)} 个文件，但没有识别出影之诗主战者或卡背资源'
                          + (f'（例如：{", ".join(unmatched[:4])}）' if unmatched else ''))
 
-    mod_id = 'm_' + digest.hexdigest()[:12]
+    mod_id = 'm_' + digest[:12]
     mod_root = os.path.join(mods_dir, mod_id)
     files_dir = os.path.join(mod_root, 'files')
-    os.makedirs(files_dir, exist_ok=True)
-
-    # 统计出现最多的主来源 ID（优先取 class_<id> 的 ID）
-    id_counts = {}
-    class_id = None
+    kind, orig_id, id_counts = _kind_and_base(matched, made)
+    assets = _store_assets(matched, files_dir)
     cats = {}
-    stored_assets = {}
-    thumb_list = []
     for item in matched:
-        sid = item['orig_id']
-        id_counts[sid] = id_counts.get(sid, 0) + 1
-        if item['orig_name'] == f'Prefabs/LeaderSkin/class_{sid}':
-            class_id = sid
         cats[item['cat']] = cats.get(item['cat'], 0) + 1
-        out_name = item['sha1'][:16] + '_' + re.sub(r'[^A-Za-z0-9_.-]', '_', os.path.basename(item['orig_name']))
-        out_fp = os.path.join(files_dir, out_name)
-        if not os.path.isfile(out_fp):
-            os.replace(item['tmp'], out_fp)
-        rec = {
-            'file': out_name,
-            'orig_name': item['orig_name'],
-            'orig_id': sid,
-            'cat': item['cat'],
-            'format': item['format'],
-            'size': item['size'],
-            'sha1': item['sha1'],
-            'source_rel': item['rel'],
-        }
-        stored_assets[item['orig_name']] = rec
-        thumb_list.append(rec)
-
-    leader_ids = {i for i, c in id_counts.items() if not any(
-        modformat.sleeve_id(x['orig_name']) for x in matched if x['orig_id'] == i)}
-    kind = 'leader' if leader_ids else 'sleeve'
-    if made and made.get('kind') in modformat.KINDS and (made['kind'] == 'sleeve') == (kind == 'sleeve'):
-        kind = made['kind']
-    pool = leader_ids or set(id_counts)
-    orig_id = class_id or max(pool, key=lambda k: id_counts[k])
-    if made and made.get('baseId') in pool:
-        orig_id = made['baseId']                          # 清单里写明的底子
-    # 只留 Mod 里这些皮肤的名字/字幕（整份主数据里其它皮肤的不要）
-    labels = {k: v for k, v in all_labels.items() if label_sid(k) in id_counts}
-    thumb_file = _save_preview(previews, os.path.join(mod_root, 'thumb.webp')) if previews else ''
-    if not thumb_file and kind == 'sleeve':
-        thumb_file = _sleeve_thumb(thumb_list, files_dir, os.path.join(mod_root, 'thumb.webp'))
-    if not thumb_file:
-        thumb_file = _extract_thumb(thumb_list, files_dir, os.path.join(mod_root, 'thumb.webp'))
-
     manifest = {
         'id': mod_id,
-        'name': str(default_name)[:60],
+        'name': str(name or made.get('name') or default_name)[:60],
         'kind': kind,              # 'leader' 主战者 / 'sleeve' 卡背
-        'author': (made or {}).get('author', ''),
-        'version': (made or {}).get('version', ''),
-        'description': (made or {}).get('description', ''),
-        'maker': (made or {}).get('maker', ''),
-        'sleeve': (made or {}).get('sleeve') or {},     # 卡背 Mod：{'anim': 有没有闪光效果, 'effectFrom': 效果来自哪个卡背}
+        'author': made.get('author', ''),
+        'version': made.get('version', ''),
+        'description': made.get('description', ''),
+        'maker': made.get('maker', ''),
+        'sleeve': made.get('sleeve') or {},     # 卡背 Mod：{'anim': 有没有闪光效果, 'effectFrom': 效果来自哪个卡背}
         'orig_id': orig_id,
-        'orig_ids': sorted(id_counts.keys()),
+        'orig_ids': sorted(id_counts),
         'cats': cats,
-        'asset_count': len(stored_assets),
+        'asset_count': len(assets),
         'unmatched': unmatched[:40],
         'unmatched_count': len(unmatched),
-        'assets': stored_assets,
-        'labels': labels,          # Mod 自带的名字/字幕（替换时优先用，没有的用底子皮肤的）
-        'thumb': thumb_file,
+        'assets': assets,
+        # Mod 自带的名字/字幕（替换时优先用，没有的用底子皮肤的）；整份主数据里其它皮肤的不要
+        'labels': {k: v for k, v in all_labels.items() if label_sid(k) in id_counts},
+        'thumb': _make_thumb(kind, found.previews, assets, files_dir, os.path.join(mod_root, 'thumb.webp')),
         'made': time.strftime('%Y-%m-%d %H:%M:%S'),
-        'sha1': digest.hexdigest(),
+        'sha1': digest,
     }
     mpath = os.path.join(mod_root, 'manifest.json')
     with open(mpath + '.tmp', 'w', encoding='utf-8') as fp:
@@ -832,6 +830,7 @@ def _sleeve_thumb(assets, cache_assets_dir, out_path):
                 im.save(png_path, 'PNG', compress_level=4)
                 return os.path.basename(png_path)
         except Exception:
+            errlog.note()
             continue
     return ''
 
@@ -849,7 +848,7 @@ def list_mods(mods_dir: str) -> list:
                 if m.get('id') and isinstance(m.get('assets'), dict):
                     out.append(m)
             except Exception:
-                pass
+                errlog.note()
     out.sort(key=lambda m: m.get('made', ''), reverse=True)
     return out
 

@@ -2,12 +2,13 @@
 
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
-from .core_base import (_check, _classic_bg_child, _classic_bg_workers, _classic_gb, _classic_job, _classic_warm,
-    _classic_workers, _encode_workers, _heavy_workers, _texfit, _UI_TPL_LOCK, ASSET_ANY, BrokenExecutor,
-    CATEGORIES, categorize, classic, CLASSIC_PROCS, FIRST_COMPLETED, FIT_CACHE_VER, FRAME_PARTS, functools,
-    hashlib, hotfix, IMAGE_PREFIXES, is_skin_asset, is_special, json, MASTER_NAME, memuse, procwatch, re, sha1,
-    short, SLEEVE_PARTS, SPECIAL_FRAME_TYPES, threading, ThreadPoolExecutor, time, tok, UnityPy, wait_futures,
-    wants, xor_file)
+from . import errlog
+from .core_base import (_check, _classic_bg_child, _classic_bg_workers, _classic_gb, _classic_warm, _classic_workers, _encode_workers,
+    _texfit, _UI_TPL_LOCK, ASSET_ANY, CATEGORIES, categorize, classic, CLASSIC_PROCS, FIRST_COMPLETED,
+    FIT_CACHE_VER, FRAME_PARTS, functools, hashlib, hotfix, IMAGE_PREFIXES, is_skin_asset, is_special, json,
+    MASTER_NAME, memuse, procwatch, re, sha1, short, SLEEVE_PARTS, SPECIAL_FRAME_TYPES, ThreadPoolExecutor, tok,
+    UnityPy, wait_futures, wants, xor_file)
+from .core_classic_gen import HEAVY, ClassicJob, ClassicRunner
 
 
 class ClassicMixin:
@@ -65,8 +66,8 @@ class ClassicMixin:
         而且没有别的皮肤指向这套边框 → 直接把它自己的边框图换成一代的，不影响任何别的皮肤。
         普通皮肤（共用默认边框 100000）和边框借自别的皮肤的不换：
         2026-12-03 以前给普通皮肤借用别的皮肤的边框槽位，游戏还拿这个 ID 拼入场立绘的资源名，
-        同一个槽位被几个主战者共用时立绘会串（用户反馈「被串到别的主战者了」），所以不再借。
-        2026-12-04 用户：「工具内置了一代主战者的边框文件，把它加入一代主战者的替换里面」。"""
+        同一个槽位被几个主战者共用时立绘会串（出现过），所以不再借。
+        2026-12-04 加的，边框图片用工具内置的。"""
         if not self.classic_frames or not classic._classic_frames_zip():
             return {}
         pairs = self._classic_pairs(skip_targets)
@@ -207,6 +208,7 @@ class ClassicMixin:
                         if tex is not None:
                             ims.append(tex.read().image.convert('RGBA'))
                     except Exception:
+                        errlog.note()
                         continue
                 tpl = classic.ui_frame_template(ims)
             except Exception:
@@ -226,7 +228,7 @@ class ClassicMixin:
 
         def slot_ok(fid):
             # 遮罩可以没有：徒姬 1215、吉尔达利娅 1232 是豪华皮肤（SkinType 1），游戏资源里本来就没有它们的遮罩，
-            # 游戏照样显示专属边框。原来要求三样都在，这两个被排除（2026-12-06 用户：「徒姬为什么放不了一代主战者边框」）。
+            # 游戏照样显示专属边框。原来要求三样都在，这两个被排除（2026-12-06 徒姬放不了一代边框就是因为这个）。
             # 没有遮罩时只换边框和进化点框（写入时不存在的资源会跳过）；有遮罩就必须已下载。
             need = (rows.get(f'UI/LeaderSkinFrame/utx_base_btl_leader_{fid}'),
                     rows.get(f'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{fid}_active'))
@@ -281,80 +283,45 @@ class ClassicMixin:
         """生成一代主战者要写进各目标皮肤的文件，放进 files（{哈希: (资源名, 加密后的内容)}）。返回实际做了的 [(A, 一代 ID)]。
         bg：取消标记 = 后台提前生成（_precompute_classic）：只把没缓存的算好放进缓存，返回算了几项；随时可以停。
         donor_models：特殊皮肤借来的模型包 {A: (底子 ID, 明文)}，战斗模型写在它上面（见 _classic_donor_swaps）。"""
-        pk = self.classic_pack
         grow = bool(self.allow_grow)       # 设置在算缓存键时就定下来：后台生成期间用户可能正在改，键和内容要对得上
-        donor_models = donor_models or {}
-        frame_slots = frame_slots or {}
+        # 按原顺序记下要做的事：('msg', 文本, 统计键) / ('item', 序号) / ('end', A, 一代 ID, 名字)
+        seq, jobs = [], []
+        spool = memuse.Spool(self._spool_dir())
+        hits = {}
+
+        def add(job):
+            hit = self._cache_get(job.key)
+            if hit is not None:
+                hits[len(jobs)] = (spool.hold(hit[0]),) + tuple(hit[1:])
+            seq.append(('item', len(jobs), None))
+            jobs.append(job)
+        self._classic_list_jobs(rows, skip_targets, donor_models or {}, frame_slots or {}, grow, seq, add, bg)
+        runner = ClassicRunner(self, rows, jobs, hits, spool, stats, self._classic_evo_vo, grow, bg)
+        todo = [i for i in range(len(jobs)) if i not in hits]
+        if bg is not None:
+            if todo:
+                runner.background(todo)
+            return len(todo)
+        runner.run(todo, progress, total)
+        return self._classic_collect(seq, jobs, hits, files, stats, report, frame_groups)
+
+    def _classic_list_jobs(self, rows, skip_targets, donor_models, frame_slots, grow, seq, add, bg):
+        """第一遍：列出每位要做的项（ClassicJob），交给 add；顺序和要写进报告的话记在 seq。"""
+        pk = self.classic_pack
         evo_voice_ok = self._classic_evo_vo = {}   # {A: 语音包由一代生成}（双形态语音，只记有进化形态语音的主战者，见下面）
         lsm = self._lsm()
-        # 借用 Type=2 边框槽位时，顺便把通用普通战损背景图（100000_bg）拷过去以免露出原槽位联动背景
-        bg100k = None
-        bg100k_row = rows.get('UI/BattleLeaderSkinBG/utx_base_btl_leader_100000_bg')
-        if bg100k_row is not None and self._file_ok(bg100k_row):
-            try:
-                import UnityPy
-                raw_bg = self._read_orig(bg100k_row)
-                if raw_bg:
-                    env_bg = UnityPy.load(raw_bg)
-                    for ob in env_bg.objects:
-                        if ob.type.name == 'Texture2D':
-                            bg100k = ob.read().image.convert('RGBA')
-                            break
-            except Exception:
-                bg100k = None
-        done = []
-        seq = []          # 按原顺序记下要做的事：('msg', 文本, 统计键) / ('item', 序号) / ('end', A, 一代 ID, 名字)
-        spool = memuse.Spool(self._spool_dir())
-        jobs = []         # [(cid, nm, a, na, dst, kind, mk_override, base, head, key)]
-        hits = {}
+        bg100k = self._classic_plain_bg(rows)
+        yields = getattr(self, '_classic_yield', None) or {}
         asset_names = [n for n in rows if ASSET_ANY.search(n)]      # 先筛一遍皮肤资源，每位只在这里面找（同 is_skin_asset）
         for a, cid in self._classic_pairs(skip_targets):
             L = pk.leaders[cid]
-            head = (L.get('frame') or {}).get('head')
             nm = classic.leader_name(L)
+            fid = frame_slots.get(a)
+            yielded = yields.get(a, ())
             ta = tok(a)
             names = sorted(n for n in asset_names if ta.search(n))
-            fid = frame_slots.get(a)
-            # 对战里会不会显示一代边框（_rewrite_master：挂了边框槽位，且普通换皮没在这个目标上设战斗界面/进化点/进化演出）
-            # → 选择界面圆章画同一套一代边框（frame_key），否则画二代默认框
-            medal_fk = (classic.frame_key(cid) if fid and fid != '100000' and not (
-                set((getattr(self, '_classic_yield', None) or {}).get(a, ())) & {'battle_ui', 'evo_point', 'evolve'})
-                else '')
-            if medal_fk == 'default':
-                # 没有专属边框（只用一代通用框）的一代主战者：选择界面用游戏默认边框
-                # （2026-12-08 用户：「替换后的主战者有自己的专属边框用专属的，没有的就用游戏默认边框」）
-                medal_fk = ''
             if fid:
-                extra = []
-                for fn in (f'UI/LeaderSkinFrame/utx_base_btl_leader_{fid}',
-                           f'UI/LeaderSkinFrame/utx_base_btl_leader_{fid}_nm',
-                           f'Battle/Textures/LeaderSkin/Mask/utx_encampment_mask_{fid}',
-                           f'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{fid}_active',
-                           f'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{fid}_active_nm',
-                           f'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{fid}_disable',
-                           f'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{fid}_disable_nm',
-                           f'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{fid}_super_active',
-                           f'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{fid}_super_active_nm',
-                           f'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{fid}_super_disable',
-                           f'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{fid}_super_disable_nm'):
-                    if fn in rows and fn not in names:
-                        extra.append(fn)
-                if fid:
-                    # 借来的边框槽位 ID，游戏也拿它拼「对战开场/入场立绘」资源名（vs_<ID>_left），
-                    # 不一起替换的话，玩家看到的会是该槽位原主战者的立绘（2026-12-03 用户：「被串到别的主战者了」）
-                    for fn in (f'Prefabs/LeaderSkin/vs_{fid}',
-                               f'Battle/Textures/LeaderSkinVs/vs_{fid}_left',
-                               f'Battle/Textures/LeaderSkinVsLow/vs_{fid}_left_low',
-                               f'UI/LeaderSkinHologram/utx_base_leaderskin_thumbnail_{fid}',
-                               f'UI/LeaderSkinThumbnail/utx_base_leaderskin_thumbnail_{fid}'):
-                        if fn in rows and fn not in names:
-                            extra.append(fn)
-                if fid != '100000' and not is_special(lsm.get(a)) and bg100k is not None:
-                    bgn = f'UI/BattleLeaderSkinBG/utx_base_btl_leader_{fid}_bg'
-                    if bgn in rows and bgn not in names:
-                        extra.append(bgn)
-                names = names + extra
-            yielded = (getattr(self, '_classic_yield', None) or {}).get(a)
+                names += self._classic_slot_assets(rows, names, fid, bg100k is not None and not is_special(lsm.get(a)))
             if yielded:
                 lab = {k: v for k, v, _ in CATEGORIES}
                 seq.append(('msg', f'一代 {nm}：{"、".join(lab.get(k, k) for k in sorted(yielded))}用普通换皮里设的来源皮肤，一代不替换这几部分', None))
@@ -362,283 +329,144 @@ class ClassicMixin:
             # 没下载）就不改事件名，不然进化后表情没声音。只有有进化形态语音的主战者才进缓存键，别的主战者缓存照用
             evo_vo = True
             if classic.evo_voice_keys(L):
-                evo_vo = any(re.search(rf'/dx_btl_{a}\.pck$', na) and categorize(na) not in (yielded or ())
+                evo_vo = any(re.search(rf'/dx_btl_{a}\.pck$', na) and categorize(na) not in yielded
                              and self._file_ok(rows[na]) for na in names)
                 evo_voice_ok[a] = evo_vo
             for na in names:
                 if bg is not None:
                     _check(bg)
-                dst = rows[na]
-                kind = None
-                mk_override = None
-                recipe = None                    # 子进程用的画法说明（见 _classic_mk）
-                if na == f'Prefabs/LeaderSkin/class_{a}':
-                    kind = 'class'
-                elif na == f'Prefabs/LeaderSkin/vs_{a}' or (fid and na == f'Prefabs/LeaderSkin/vs_{fid}'):
-                    kind = 'vs'
-                elif re.search(rf'/dx_btl_{a}\.pck$', na):
-                    kind = 'voice'
-                elif fid and na == f'UI/BattleLeaderSkinBG/utx_base_btl_leader_{fid}_bg' and bg100k is not None:
-                    kind = 'image'
-                    mk_override = lambda tex, w, h, _bg=bg100k: _bg.resize((w, h))
-                    recipe = ('bg', bg100k)
-                elif fid and na.startswith(('UI/LeaderSkinFrame/', 'Battle/Textures/LeaderSkin/Mask/')):
-                    mk_f = classic.frame_image_for(na, cid)
-                    if mk_f:
-                        kind = 'image'
-                        mk_override = mk_f
-                        recipe = ('frame', cid)
-                elif na in (f'UI/ClassChar/utx_btn_leader_skin_{a}', f'UI/ClassChar/utx_btn_class_leader_{a}'):
-                    # 选择主战者 / 换皮肤列表里的圆章和方形头像（边框画在图里）：圆章在对战里挂一代边框时
-                    # （跟 _rewrite_master 改 SkinType 的条件一样）画同一套一代边框，否则二代默认框；方形头像一律二代默认框。
-                    # 新画法画不出来（比如游戏里普通皮肤太少、求不出默认框）就按旧画法
-                    kind = 'image'
-                    if 'leader_skin' in na:
-                        mk_new = classic.medal_maker(L, pk, medal_fk or None,
-                                                     lambda _r=rows: self._ui_frame_template(_r, 'medal'))
-                    else:
-                        mk_new = classic.class_icon_maker(L, pk, lambda _r=rows: self._ui_frame_template(_r, 'icon'))
-                    mk_old = classic.image_for(na, L, pk)
-
-                    def mk_override(tex, w, h, _n=mk_new, _o=mk_old):
-                        im = _n(tex, w, h)
-                        return im if im is not None or _o is None else _o(tex, w, h)
-                    recipe = ('medal', medal_fk or None) if 'leader_skin' in na else ('icon',)
-                elif na.startswith(IMAGE_PREFIXES) and classic.image_for(na, L, pk):
-                    kind = 'image'
-                    vs_adj = self.classic_adjust_for(cid, 'vs') if '/LeaderSkinVs' in na else None
-                    low_adj = self.classic_adjust_for(cid, 'class') if '/LeaderSkinLow/' in na else None
-                    if vs_adj:
-                        # 低画质对战开场的 2D 立绘也跟着「位置调整」走（2026-12-13）；没调过的照旧（recipe=None）
-                        mk_override = classic.image_for(na, L, pk, vs_adj)
-                        recipe = ('vsimg', vs_adj)
-                    elif low_adj:
-                        # 低画质时对战里的主战者静态图跟着「战斗头像框」的调整走（2026-12-17）；没调过的照旧
-                        mk_override = classic.image_for(na, L, pk, class_adjust=low_adj)
-                        recipe = ('lowimg', low_adj)
-                if not kind:
+                kind, mk, recipe = self._classic_how(rows, na, a, cid, L, fid, bg100k, yielded)
+                if not kind or categorize(na) in yielded:    # 后一种：用户另外设了普通换皮（比如开战立绘用二代原生的）
                     continue
-                if categorize(na) in (getattr(self, '_classic_yield', None) or {}).get(a, ()):
-                    continue                     # 这部分用户另外设了普通换皮（比如开战立绘用二代原生的）
+                dst = rows[na]
                 if not self._file_ok(dst):
                     seq.append(('msg', f'一代 {nm}：{short(na)} 没下载，跳过', 'skipped'))
                     self._inc_note_skip(f'skin:{a}')
                     continue
-                donor, base = '', None
-                if kind == 'class' and a in donor_models:
-                    donor, base = donor_models[a]
-                    if base is None:
-                        seq.append(('msg', f'一代 {nm}：借普通皮肤 {self._skin_label(donor)} 的模型失败，改用原模型（进化时可能还有原皮肤的专属演出）', None))
-                        donor = ''
+                donor, base = donor_models[a] if kind == 'class' and a in donor_models else ('', None)
+                if donor and base is None:
+                    seq.append(('msg', f'一代 {nm}：借普通皮肤 {self._skin_label(donor)} 的模型失败，改用原模型（进化时可能还有原皮肤的专属演出）', None))
+                    donor = ''
                 adj = self.classic_adjust_for(cid, kind) if kind in ('class', 'vs') else None
                 adj = json.loads(json.dumps(adj)) if adj else adj
-                key = hashlib.sha1('\0'.join([FIT_CACHE_VER, 'classic', classic.ALGO_VER, pk.ident, cid, a, na,
-                                              dst['h'], str(dst['l']), donor, sha1(memuse.data(base)) if base else '']
-                                             + (['grow-hq2'] if grow else [])
-                                             # 位置调整（2026-12-08）：调过才进键，没调过的键和以前一样、旧缓存照用
-                                             + ([f'adj:{json.dumps(adj, sort_keys=True)}'] if adj else [])
-                                             + ([f'vsadj:{json.dumps(recipe[1], sort_keys=True)}']
-                                                if recipe and recipe[0] == 'vsimg' else [])
-                                             + ([f'lowadj:{json.dumps(recipe[1], sort_keys=True)}']
-                                                if recipe and recipe[0] == 'lowimg' else [])
-                                             # 双形态语音（2026-12-08）：语音包不由一代生成时进化后动作不改事件名，结果不同
-                                             + (['evovoice-off'] if kind == 'class' and not evo_vo else [])
-                                             # 选择界面圆章/方形头像的边框（2026-12-08）：画法版本 + 用一代边框还是二代默认框
-                                             + ([f'{classic.UI_FRAME_VER}:{medal_fk if "leader_skin" in na else "icon"}']
-                                                if na in (f'UI/ClassChar/utx_btn_leader_skin_{a}',
-                                                          f'UI/ClassChar/utx_btn_class_leader_{a}')
-                                                else [])
-                                             # 附加边框包（2026-12-13 路西法 1530）：用到它的边框图/圆章把图的指纹进键，换了图会重画
-                                             + ([classic.frame_sig(cid)] if recipe and recipe[0] in ('frame', 'medal')
-                                                and classic.frame_sig(cid) else [])).encode()).hexdigest()
-                idx = len(jobs)
-                jobs.append((cid, nm, a, na, dst, kind, mk_override, base, head, key, recipe, adj))
-                seq.append(('item', idx, None))
-                hit = self._cache_get(key)
-                if hit is not None:
-                    hits[idx] = (spool.hold(hit[0]),) + tuple(hit[1:])
-                    hit = None
+                key = self._classic_key(cid, a, na, dst, donor, base, grow, adj, recipe, kind == 'class' and not evo_vo)
+                add(ClassicJob(cid, nm, a, na, dst, kind, mk, base, (L.get('frame') or {}).get('head'), key, recipe, adj))
             seq.append(('end', a, cid, nm))
 
-        pack = pk               # 下面几个函数在别的线程里跑：用开始时的数据包，期间换了包也不混用
-        bc7_each = [1]          # 每个子进程的 BC7 编码进程数（下面开子进程时按核数分）
+    def _classic_plain_bg(self, rows):
+        """通用普通战损背景图（100000_bg）。借用 Type=2 边框槽位时拷过去，以免露出原槽位联动背景。没有就返回 None。"""
+        row = rows.get('UI/BattleLeaderSkinBG/utx_base_btl_leader_100000_bg')
+        if row is None or not self._file_ok(row):
+            return None
+        try:
+            raw = self._read_orig(row)
+            for ob in UnityPy.load(raw).objects if raw else ():
+                if ob.type.name == 'Texture2D':
+                    return ob.read().image.convert('RGBA')
+        except Exception:
+            errlog.note()
+        return None
 
-        def task(job, child, pk):
-            """这一项的生成参数（_classic_job 用）；child=True 时只放能传进子进程的数据。"""
-            cid, nm, a, na, dst, kind, mk_override, base, head, key, recipe, adj = job
-            data_a = memuse.data(base) if base else self._read_orig(dst)
-            if data_a is None:
-                raise RuntimeError('读不到原文件')
-            t = {'kind': kind, 'cid': cid, 'na': na, 'a': a, 'dst': dict(dst), 'data_a': data_a, 'head': head,
-                 'grow': grow, 'evo_voice': evo_voice_ok.get(a, True), 'adjust': adj}
-            if child:
-                if recipe and recipe[0] == 'medal':          # 模板图在主进程里算好（要读游戏里十几个皮肤，有缓存）
-                    recipe = ('medal', recipe[1], self._ui_frame_template(rows, 'medal'))
-                elif recipe and recipe[0] == 'icon':
-                    recipe = ('icon', None, self._ui_frame_template(rows, 'icon'))
-                t.update(child=True, paths=list(getattr(pk, 'paths', None) or [pk.path]),
-                         enc_dir=_texfit._ENC_CACHE['dir'], recipe=recipe, bc7=bc7_each[0])
+    @staticmethod
+    def _classic_slot_assets(rows, names, fid, with_bg):
+        """借来的边框槽位 fid 带的资源里，这位还没有的。with_bg：战损背景也一起换成通用的。"""
+        evo = f'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{fid}'
+        want = [f'UI/LeaderSkinFrame/utx_base_btl_leader_{fid}',
+                f'UI/LeaderSkinFrame/utx_base_btl_leader_{fid}_nm',
+                f'Battle/Textures/LeaderSkin/Mask/utx_encampment_mask_{fid}',
+                f'{evo}_active', f'{evo}_active_nm', f'{evo}_disable', f'{evo}_disable_nm',
+                f'{evo}_super_active', f'{evo}_super_active_nm', f'{evo}_super_disable', f'{evo}_super_disable_nm',
+                # 借来的边框槽位 ID，游戏也拿它拼「对战开场/入场立绘」资源名（vs_<ID>_left），
+                # 不一起替换的话，玩家看到的会是该槽位原主战者的立绘（2026-12-03 被串到别的主战者了）
+                f'Prefabs/LeaderSkin/vs_{fid}',
+                f'Battle/Textures/LeaderSkinVs/vs_{fid}_left',
+                f'Battle/Textures/LeaderSkinVsLow/vs_{fid}_left_low',
+                f'UI/LeaderSkinHologram/utx_base_leaderskin_thumbnail_{fid}',
+                f'UI/LeaderSkinThumbnail/utx_base_leaderskin_thumbnail_{fid}']
+        if with_bg and fid != '100000':
+            want.append(f'UI/BattleLeaderSkinBG/utx_base_btl_leader_{fid}_bg')
+        return [n for n in want if n in rows and n not in names]
+
+    @staticmethod
+    def _classic_medal_frame(cid, fid, yielded):
+        """选择界面圆章用哪套一代边框（frame_key）；'' = 游戏默认边框。
+        对战里会显示一代边框时才用（_rewrite_master：挂了边框槽位，且普通换皮没在这个目标上设战斗界面/进化点/进化演出）。"""
+        if not fid or fid == '100000' or set(yielded) & {'battle_ui', 'evo_point', 'evolve'}:
+            return ''
+        k = classic.frame_key(cid)
+        # 没有专属边框（只用一代通用框）的一代主战者：选择界面用游戏默认边框
+        # （2026-12-08 替换后的主战者有自己的专属边框用专属的，没有的就用游戏默认边框）
+        return '' if k == 'default' else k
+
+    def _classic_how(self, rows, na, a, cid, L, fid, bg100k, yielded):
+        """资源 na 怎么做：(种类, 画图函数, 子进程用的画法说明（见 _classic_mk）)。不用做的返回 (None, None, None)。"""
+        pk = self.classic_pack
+        if na == f'Prefabs/LeaderSkin/class_{a}':
+            return 'class', None, None
+        if na == f'Prefabs/LeaderSkin/vs_{a}' or (fid and na == f'Prefabs/LeaderSkin/vs_{fid}'):
+            return 'vs', None, None
+        if re.search(rf'/dx_btl_{a}\.pck$', na):
+            return 'voice', None, None
+        if fid and na == f'UI/BattleLeaderSkinBG/utx_base_btl_leader_{fid}_bg' and bg100k is not None:
+            return 'image', lambda tex, w, h: bg100k.resize((w, h)), ('bg', bg100k)
+        if fid and na.startswith(('UI/LeaderSkinFrame/', 'Battle/Textures/LeaderSkin/Mask/')):
+            mk = classic.frame_image_for(na, cid)
+            return ('image', mk, ('frame', cid)) if mk else (None, None, None)
+        if na in (f'UI/ClassChar/utx_btn_leader_skin_{a}', f'UI/ClassChar/utx_btn_class_leader_{a}'):
+            # 选择主战者 / 换皮肤列表里的圆章和方形头像（边框画在图里）：圆章在对战里挂一代边框时
+            # （跟 _rewrite_master 改 SkinType 的条件一样）画同一套一代边框，否则二代默认框；方形头像一律二代默认框。
+            # 新画法画不出来（比如游戏里普通皮肤太少、求不出默认框）就按旧画法
+            if 'leader_skin' in na:
+                medal_fk = self._classic_medal_frame(cid, fid, yielded) or None
+                mk_new = classic.medal_maker(L, pk, medal_fk, lambda: self._ui_frame_template(rows, 'medal'))
+                recipe = ('medal', medal_fk)
             else:
-                t.update(pk=pk, mk=mk_override)
-            return t
+                mk_new = classic.class_icon_maker(L, pk, lambda: self._ui_frame_template(rows, 'icon'))
+                recipe = ('icon',)
+            mk_old = classic.image_for(na, L, pk)
 
-        def finish(job, res, strict):
-            """_classic_job 的结果 → (明文, 日志, 统计)；class/vs 在这里定长。strict：图片没画出来就报错（好重试）。"""
-            kind = job[5]
-            notes = list(res.get('notes') or [])
-            fitted = res.get('fitted')
-            if strict and kind == 'image' and fitted is None and res.get('img_fail'):
-                raise RuntimeError('图片没有生成出来')
-            # 语音放不下时 rewrite_voice_pck 已写明原因（保留原语音），不再算“放不进原文件”
-            return (fitted, notes, {'kept': 1} if kind == 'voice' and fitted is None else {})
+            def mk_both(tex, w, h):
+                im = mk_new(tex, w, h)
+                return im if im is not None or mk_old is None else mk_old(tex, w, h)
+            return 'image', mk_both, recipe
+        if na.startswith(IMAGE_PREFIXES) and classic.image_for(na, L, pk):
+            vs_adj = self.classic_adjust_for(cid, 'vs') if '/LeaderSkinVs' in na else None
+            if vs_adj:
+                # 低画质对战开场的 2D 立绘也跟着「位置调整」走（2026-12-13）；没调过的照旧（画法说明为 None）
+                return 'image', classic.image_for(na, L, pk, vs_adj), ('vsimg', vs_adj)
+            low_adj = self.classic_adjust_for(cid, 'class') if '/LeaderSkinLow/' in na else None
+            if low_adj:
+                # 低画质时对战里的主战者静态图跟着「战斗头像框」的调整走（2026-12-17）；没调过的照旧
+                return 'image', classic.image_for(na, L, pk, class_adjust=low_adj), ('lowimg', low_adj)
+            return 'image', None, None
+        return None, None, None
 
-        def gen(job):
-            na = job[3]
-            pk = pack
-            hit = None
-            for attempt in (0, 1):
-                try:
-                    hit = finish(job, _classic_job(task(job, False, pk)), attempt == 0)
-                    break
-                except Exception as ex:
-                    import traceback
-                    print(f'[一代主战者] {na} 第 {attempt + 1} 次生成失败：\n' + traceback.format_exc(), flush=True)
-                    hit = (None, [f'失败：{na}：{ex}'], {'failed': 1})
-                    if attempt == 0:
-                        try:
-                            pk = classic.Pack(getattr(pk, 'paths', pk.path))      # 换一个新的文件句柄重读（保留叠加补充包）
-                        except Exception:
-                            break
-            return hit
+    def _classic_key(self, cid, a, na, dst, donor, base, grow, adj, recipe, evo_voice_off):
+        """这一项的缓存键。后面几段都是「用到才加」：没用到的键和以前一样，旧缓存照用。"""
+        how, arg = (recipe[0], recipe[1] if len(recipe) > 1 else None) if recipe else (None, None)
+        parts = [FIT_CACHE_VER, 'classic', classic.ALGO_VER, self.classic_pack.ident, cid, a, na,
+                 dst['h'], str(dst['l']), donor, sha1(memuse.data(base)) if base else '']
+        if grow:
+            parts.append('grow-hq2')
+        if adj:                                              # 位置调整（2026-12-08）
+            parts.append(f'adj:{json.dumps(adj, sort_keys=True)}')
+        if how == 'vsimg':
+            parts.append(f'vsadj:{json.dumps(arg, sort_keys=True)}')
+        if how == 'lowimg':
+            parts.append(f'lowadj:{json.dumps(arg, sort_keys=True)}')
+        if evo_voice_off:                                    # 语音包不由一代生成时进化后动作不改事件名，结果不同（2026-12-08）
+            parts.append('evovoice-off')
+        if how == 'medal':                                   # 选择界面圆章/方形头像的边框：画法版本 + 哪套边框（2026-12-08）
+            parts.append(f'{classic.UI_FRAME_VER}:{arg or ""}')
+        if how == 'icon':
+            parts.append(f'{classic.UI_FRAME_VER}:icon')
+        if how in ('frame', 'medal') and classic.frame_sig(cid):
+            parts.append(classic.frame_sig(cid))             # 附加边框包（2026-12-13 路西法 1530）：换了图会重画
+        return hashlib.sha1('\0'.join(parts).encode()).hexdigest()
 
-        proc = None
-        stuck_lock = threading.Lock()      # 子进程卡死后改在本进程里做：一次一项，别又把内存占满
-        running = {}                       # 正在生成的项：序号 → 开始时间（界面上显示在做哪一项、做了多久）
-
-        def gen_child(job):
-            """交给子进程生成（真正多核同时算）；子进程出任何问题都退回本进程线程里按原来的方式做。"""
-            if bg is not None:
-                _check(bg)
-            try:
-                return finish(job, procwatch.result(proc, proc.submit(_classic_job, task(job, True, pack))), True)
-            except Exception as ex:
-                self._cancel_point()            # 用户取消了：池子是被关掉的，别再改在本进程里重做
-                if bg is not None:              # 后台的不在本进程里补做（会拖慢界面），留给替换时做；失败的结果不进缓存
-                    _check(bg)
-                    if isinstance(ex, (procwatch.PoolStuck, BrokenExecutor)) or getattr(proc, '_svwb_dead', False):
-                        raise
-                    return None, [f'失败：{job[3]}：{ex}'], {'failed': 1}
-                dead = isinstance(ex, (procwatch.PoolStuck, BrokenExecutor)) or getattr(proc, '_svwb_dead', False)
-                print(f'[一代主战者] {job[3]} 子进程{"不动了" if dead else "生成失败"}，改在本进程里做：{ex!r}', flush=True)
-                if not dead:
-                    return gen(job)
-                # 池子没了，排队的都会回到这里：一次只做一项，别一起涌进本进程又把内存占满
-                with stuck_lock:
-                    if not stats.get('pool_stuck'):
-                        stats['pool_stuck'] = 1
-                        self.log('生成用的子进程没有反应（多半是内存不够），改成一项一项做，会慢一些；关掉占内存的程序会快很多')
-                    return gen(job)
-
-        def pool_ref(p):
-            nonlocal proc
-            proc = p
-
-        # 第二遍：没命中缓存的并行生成。原来一项一项串行做，三位一代主战者首次生成要两三分钟（2026-12-05 用户：替换太慢）。
-        # 数据包读取有锁；手机版内存小，仍然一项一项做
-        todo = [i for i in range(len(jobs)) if i not in hits]
-        if bg is not None:
-            if todo:
-                self._classic_bg_run(jobs, todo, gen_child, bc7_each, bg, pool_ref)
-            return len(todo)
-        workers = _classic_workers(len(todo))
-        if not (workers > 1 and len(todo) > 1) and getattr(self, '_classic_pool', None) is not None:
-            self._classic_pool.shutdown(wait=False, cancel_futures=True)       # 预开了但这次用不上
-            self._classic_pool = None
-        label = {}
-        for i in todo:
-            c_, nm_, a_, na_ = jobs[i][:4]
-            label[i] = f'一代主战者 {nm_} → {self._skin_label(a_)}：{short(na_)}'
-        if progress and todo:
-            progress(total - 1, total, label[todo[0]])
-        if workers > 1 and len(todo) > 1:
-            # 2026-12-11 提速：重活交给子进程（线程受 GIL 限制，几位一代几乎是轮流算的）。临时画法函数传不进子进程，
-            # 改传画法说明（recipe），子进程用 _classic_mk 自己拼
-            child = list(todo) if CLASSIC_PROCS else []
-            pre = getattr(self, '_classic_pool', None)
-            self._classic_pool = None
-            if len(child) > 1 and pre is not None:
-                proc = pre                              # 替换开始时已经在后台开好、预热过的（_classic_prewarm）
-            elif len(child) > 1:
-                try:
-                    from concurrent.futures import ProcessPoolExecutor
-                    proc = ProcessPoolExecutor(max_workers=min(workers, len(child)))
-                except Exception as ex:
-                    print(f'[一代主战者] 开不了子进程，改用线程：{ex!r}', flush=True)
-                    proc = None
-            elif pre is not None:
-                pre.shutdown(wait=False, cancel_futures=True)
-            try:
-                # 最重的先交（战斗模型 > 对战立绘 > 语音 > 图片）：按位提交时最后一位的战斗模型很晚才开始，
-                # 别的都做完了还要单独等它十几秒（2026-12-11 测时）
-                order = sorted(todo, key=lambda i: (self.CLASSIC_HEAVY.get(jobs[i][5], 3), i))
-                heavy = _heavy_workers(workers)
-                # 子进程里的 BC7 大图编码分到的核数（2026-12-13）：以前子进程里不开编码进程池，战斗模型/对战立绘的大贴图
-                # 单进程编码，并行时反而比逐项跑慢 3 倍。按「核数 - 2」平分给同时在跑的子进程，最多 8
-                if proc is not None:
-                    bc7_each[0] = _encode_workers(min(len(child), heavy))
-                def timed(i):
-                    self._cancel_point()
-                    with memuse.gate.room(_classic_gb(jobs[i])):        # 内存不够时等前面的做完
-                        running[i] = time.time()
-                        try:
-                            return (gen_child if proc is not None and i in child else gen)(jobs[i])
-                        finally:
-                            running.pop(i, None)
-
-                # 最费内存的和其它的分两队：大模型同时做的个数单独限制，小图照样占满剩下的子进程
-                big = {i for i in order if jobs[i][5] in ('class', 'vs')}
-                with ThreadPoolExecutor(max_workers=heavy) as ex_big, \
-                        ThreadPoolExecutor(max_workers=workers) as ex:
-                    futs = {(ex_big if i in big else ex).submit(timed, i): i for i in order}
-                    left = set(futs)
-                    while left:
-                        ok, left = wait_futures(left, timeout=1, return_when=FIRST_COMPLETED)
-                        if self._apply_cancel is not None and self._apply_cancel.is_set():
-                            # 用户取消（2026-12-21）：排队的撤掉、子进程池关掉，正在做的很快会出错退出
-                            for f in left:
-                                f.cancel()
-                            if proc is not None:
-                                procwatch.kill(proc)       # 连正在算的子进程一起结束（只在算、没写游戏），不用等它做完
-                            self._cancel_point()
-                        for fut in ok:
-                            i = futs[fut]
-                            res = fut.result()
-                            self._cache_put(jobs[i][9], res)
-                            hits[i] = (spool.hold(res[0]),) + tuple(res[1:])
-                            futs.pop(fut)
-                            res = None
-                        fut = ok = None
-                        if progress and left:
-                            # 显示还在做的里面最久的那项，不再停在「最后做完的那项」上（看着像卡死，2026-12-18）
-                            now = sorted(running.items(), key=lambda x: x[1])
-                            if now:
-                                i, t0 = now[0]
-                                sec = int(time.time() - t0)
-                                progress(total - 1, total, label[i] + f'（还剩 {len(left)} 项' + (f'，这项已用 {sec} 秒' if sec >= 5 else '') + '）')
-            finally:
-                if proc is not None:
-                    stats.pop('pool_stuck', 0)
-                    procwatch.close(proc)
-        else:
-            for i in todo:
-                if progress:
-                    progress(total - 1, total, label[i])
-                res = gen(jobs[i])
-                self._cache_put(jobs[i][9], res)
-                hits[i] = (spool.hold(res[0]),) + tuple(res[1:])
-
-        # 第三遍：按原顺序汇总（日志顺序和以前一样）
-        wrote = 0
+    def _classic_collect(self, seq, jobs, hits, files, stats, report, frame_groups):
+        """第三遍：按原顺序汇总，加密后放进 files，写报告。返回 [(A, 一代 ID)]。"""
+        done, wrote = [], 0
         for op in seq:
             if op[0] == 'msg':
                 report.append(op[1])
@@ -652,25 +480,27 @@ class ClassicMixin:
                     report.append(f'一代主战者：{nm} 已放进 {self._skin_label(a)}（{wrote} 个资源）')
                 wrote = 0
                 continue
-            cid, nm, a, na, dst = jobs[op[1]][:5]
+            job = jobs[op[1]]
             fitted, notes, add = hits.pop(op[1])
             fitted = memuse.data(fitted)
-            report.extend(f'一代 {nm}：{x}' for x in notes)
+            report.extend(f'一代 {job.nm}：{x}' for x in notes)
             for k2, v in add.items():
                 stats[k2] = stats.get(k2, 0) + v
             if fitted is None:
-                self._inc_note_skip(f'skin:{a}')
+                self._inc_note_skip(f'skin:{job.a}')
+                if not add or add.get('failed') or add.get('kept'):          # kept：语音没换成，保持原来的
+                    self._note_failed(f'skin:{job.a}', notes[-1] if notes else f'{short(job.na)} 放不进原文件')
                 if not add:
-                    report.append(f'一代 {nm}：{short(na)} 放不进原文件，跳过')
+                    report.append(f'一代 {job.nm}：{short(job.na)} 放不进原文件，跳过')
                     stats['too_big'] = stats.get('too_big', 0) + 1
                 continue
-            files[dst['h']] = (na, xor_file(fitted, dst['e']))
-            if frame_groups is not None and not is_skin_asset(na, a):
-                frame_groups[dst['h']] = f'skin:{a}'
+            files[job.dst['h']] = (job.na, xor_file(fitted, job.dst['e']))
+            if frame_groups is not None and not is_skin_asset(job.na, job.a):
+                frame_groups[job.dst['h']] = f'skin:{job.a}'
             wrote += 1
         return done
 
-    CLASSIC_HEAVY = {'class': 0, 'vs': 1, 'voice': 2}
+    CLASSIC_HEAVY = HEAVY
 
     def _classic_bg_run(self, jobs, todo, gen_child, bc7_each, cancel, set_pool):
         """后台提前生成：少量低优先级子进程做 todo 里的项，做完一项存一项。取消时 1 秒左右停下，抛 Cancelled。"""
@@ -716,7 +546,7 @@ class ClassicMixin:
             if nm:
                 return f'{nm}({sid})'
         except Exception:
-            pass
+            errlog.note()
         try:
             lsm = self._lsm()
             r = lsm.get(str(sid))

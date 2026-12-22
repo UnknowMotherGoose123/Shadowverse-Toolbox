@@ -24,6 +24,7 @@ AvatarDataMpo / 衣柜编辑数据 / NPC 都走它）。补丁在它结尾 Recal
 """
 import struct
 
+from . import errlog
 from . import gamefs
 from .contentmemo import by_content
 from .hotfix import (HotfixError, _Asm, _plain, _encode_like, _align, _parse_method_blob, _pack_method_blob,
@@ -504,6 +505,7 @@ def revert(data_dir):
                 gamefs.FS.write_atomic(p, _encode_like(cur, new_plain))
                 n += 1
         except Exception:
+            errlog.note()
             continue
     return n
 

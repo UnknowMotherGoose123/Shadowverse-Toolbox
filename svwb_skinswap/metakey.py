@@ -18,6 +18,7 @@ import re
 import struct
 import subprocess
 import time
+from . import errlog
 
 PROCESS = 'ShadowverseWB.exe'
 STEAM_ID = '2584990'                  # 国际服 Steam 的 AppID（Epic 版直接启动 exe / 走 Epic 启动器）
@@ -54,7 +55,7 @@ def _log(log, text):
         try:
             log(text)
         except Exception:
-            pass
+            pass  # 写日志本身失败
 
 
 # ------------------------------------------------------------------ 进程 / 内存小工具
@@ -376,7 +377,7 @@ def _capture_key(k32, pid, handle, timeout, log):
                     elif first_chance:
                         cont = 0x80010001                    # DBG_EXCEPTION_NOT_HANDLED
             except Exception:
-                pass
+                errlog.note()
             finally:
                 k32.ContinueDebugEvent(dpid, dtid, cont)
     finally:
@@ -386,7 +387,7 @@ def _capture_key(k32, pid, handle, timeout, log):
                     _write_byte(k32, handle, bp, orig[0])
                     orig = None
             except Exception:
-                pass
+                errlog.note()
     raise MetakeyError('等待游戏读取 meta 超时（可能游戏没走到读 meta 那一步）')
 
 
@@ -454,12 +455,12 @@ def capture(dat_dir, timeout=90.0, restart=False, log=None):
         try:
             k32.DebugActiveProcessStop(pid)
         except Exception:
-            pass
+            pass  # 收尾清理，进程可能已经退出
         try:
             if handle:
                 k32.CloseHandle(handle)
         except Exception:
-            pass
+            pass  # 收尾清理，进程可能已经退出
     if len(key) != KEY_LEN or not KEY_PATTERN.fullmatch(key):
         raise MetakeyError('读到的口令格式不对（%d 字节）：%r' % (len(key), key[:60]))
     return key

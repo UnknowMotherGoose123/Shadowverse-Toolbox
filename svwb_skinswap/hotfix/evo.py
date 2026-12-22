@@ -14,7 +14,7 @@ import struct
 #   对方 GetOpponentHighRankEvolveAspectRatioSetting——对方在屏幕上方，有自己的一组参数），其余照原逻辑。演出流程（EvolveVfx）不变，只换卡牌的位置/大小参数；名单外的主战者完全不受影响。
 # 新函数体和尾部记录写在最后一个节末尾（和普卡闪卡同样的做法），MethodDef 的 RVA 指过去；还原时指回、清零。
 # 第 1 版对方也用了我方那组（GetHighRankEvolveAspectRatioSetting）：对面和我用同一个皮肤、在名单里时，对面进化的卡牌
-# 按我方的路径摆，看不到对面的进化动画（2026-12-06 用户反馈）。第 2 版对方改用对方那组；认到第 1 版就重打。
+# 按我方的路径摆，看不到对面的进化动画（2026-12-06）。第 2 版对方改用对方那组；认到第 1 版就重打。
 EVO_VER = 4                     # 3（2026-12-10）：第二处诊断补丁也记下出错时在加载的皮肤（leaderSkinId）
 #                                 4（2026-12-13）：尾部记录多一份「开场立绘按皮肤自己的编号」名单（vsown，见 _vsown_bodies）
 # 尾部记录的标记带着版本号（SVWBEVOC<版本>）：读回来的版本就是写的时候的 EVO_VER。
@@ -176,7 +176,7 @@ def _evo_bodies(a, ids):
 
 
 # ------------------------------------------------------------------ 一代主战者「进化后立绘」
-# 2026-12-08 用户：「圣辉女剑士在一代里有两套立绘，进化后头盔面罩是抬起来的；现在换进二代后，进化后还是进化前的样子」。
+# 2026-12-08 圣辉女剑士在一代里有两套立绘，进化后头盔面罩是抬起来的；现在换进二代后，进化后还是进化前的样子。
 # 二代游戏没有进化后换动作/换皮肤的机制：LeaderSkinSpineObject 写死播 00_idle 等名字，只在加载时按语言 SetSkin；
 # Spine 切动作时上一个动作关键帧过的插槽会回到初始姿势，骨骼本身也留不住「进化过了」这个状态。
 # 生成端（classic.add_evolved_variants）给每个动作 N 加了进化后版本 N_evol，并加同名空皮肤当登记。这里改
@@ -287,7 +287,7 @@ def _zevo_bodies(a):
     return out
 
 
-# 进化后字幕（2026-12-08 用户：「圣辉女剑士进化后的字幕有问题」）：双形态语音进化后播进化形态台词，字幕却还是普通形态的。
+# 进化后字幕（2026-12-08 圣辉女剑士进化后的字幕有问题）：双形态语音进化后播进化形态台词，字幕却还是普通形态的。
 # 字幕是 BattleView.OnEmote 里 ShowEmoteText(位置, 表情类型, 皮肤ID) → BattleEmoteNotification.GetEmoteText 按
 # "ET_{类型}_{皮肤ID}" 查的，和进化与否无关。改 OnEmote：取到皮肤 ID（stloc.0 我方 / stloc.1 对方）之后插入
 #     if (XxxLeaderView._spineObject != null && _spineObject.GetCurrentAnimationName().Contains("_evol")) 皮肤ID += ZEVO_LABEL_OFFSET;
@@ -372,7 +372,7 @@ def _zemote_body(a, contains_tok, evol_tok):
         return None
 
 
-# 进化后字幕的兜底（2026-12-11 用户转来的截图：进化后字幕显示成「ET_excite_1000001306」）：OnEmote 补丁在游戏代码里，
+# 进化后字幕的兜底（2026-12-11：进化后字幕显示成「ET_excite_1000001306」）：OnEmote 补丁在游戏代码里，
 # 带偏移的那组标签在主数据里。游戏登录时会悄悄下载新的主数据（不出更新界面），新主数据是原版的、没有这组标签，
 # 补丁却还在，GetLocalizedText 查不到就把标签名原样显示出来。改 BattleEmoteNotification.GetEmoteText(名字, 皮肤ID)：
 #     text = GetLocalizedText(string.Format("ET_{0}_{1}", 名字, 皮肤ID));

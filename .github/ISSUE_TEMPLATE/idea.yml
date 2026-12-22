@@ -1,0 +1,11 @@
+name: 功能建议
+description: 想要的新功能，或现有功能哪里不顺手
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: 想要什么
+      description: 说说想做的事和现在卡在哪里
+    validations:
+      required: true

@@ -151,7 +151,7 @@ class Game:
 
 def game_main():
     g = Game(json.loads(sys.argv[2]))
-    print(json.dumps({'oppo': g.oppo}), flush=True)
+    print(json.dumps({'oppo': g.oppo, 'pid': os.getpid()}), flush=True)
     for line in sys.stdin:
         op, a = json.loads(line)
         getattr(g, op)(*a)
@@ -172,7 +172,8 @@ class Child:
     def __init__(self, rename=None):
         self.p = subprocess.Popen([sys.executable, os.path.abspath(__file__), '--game', json.dumps(rename or {})], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, text=True, encoding='utf-8')
-        self.oppo = json.loads(self.p.stdout.readline())['oppo']
+        hello = json.loads(self.p.stdout.readline())
+        self.oppo, self.pid = hello['oppo'], hello['pid']      # 虚拟环境里 python.exe 只是启动器，Popen 的进程号不是它
 
     def __call__(self, op, *a):
         self.p.stdin.write(json.dumps([op, a]) + '\n')
@@ -264,7 +265,7 @@ def main():
         mbs.append(self.cost['扫了MB'])
         return out
     mt.Reader.find_objects = find
-    lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.p.pid)
+    lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.pid)
     key = lambda cards: next((k for k, d in lv.decks.items() if d['cards'] == Counter(dict(cards))), '?')      # noqa: E731
     try:
         lv.touch()
@@ -322,7 +323,7 @@ def main():
         # 刚好在这局中途打开小窗：上一局的对象还在内存里，对手想很久也不能跳回去
         lv.close()
         ok('关掉后线程退出', wait_for(lambda: not lv.thread.is_alive(), 8))
-        lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.p.pid)
+        lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.pid)
         now_ = lambda: lv.deck and lv.deck['key'] == key(other) and lv.battle.turn == m2.turn                     # noqa: E731
         ok('中途打开小窗：认出正在打的这局', wait_for(lambda: lv.touch() or now_()), (lv.deck, lv.info))
         back = wait_for(lambda: lv.touch() or not now_(), 6)
@@ -372,7 +373,7 @@ def main():
 
     # 游戏更新改了字段名：说清楚缺什么，不乱显示
     g = Child({'<DeckCount>k__BackingField': '<LibraryCount>k__BackingField'})
-    lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.p.pid)
+    lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.pid)
     try:
         g('deck', 'a', 3, 1, mine)
         g('state', Match(rng, mine).state())
@@ -388,7 +389,7 @@ def main():
     name, defaults = ''.join(chr(ord(c) + 1) for c in 'AzzkdKhdrRdqudqC'), (mt.Reader.find_classes.__defaults__, mt.VIEW)
     mt.VIEW, mt.Reader.find_classes.__defaults__ = name, ((name, mt.DECKS),)
     g = Child()
-    lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.p.pid)
+    lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.pid)
     try:
         g('state', Match(rng, mine).state())
         ok('类改名：说出来', wait_for(lambda: lv.touch() or lv.stage == 'error', 40) and name in lv.error, (lv.stage, lv.info))

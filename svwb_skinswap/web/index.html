@@ -132,7 +132,7 @@
       <button class="tab" type="button" data-tab="stage" title="对战场地换成别的场景，或用自己的图片"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">战场背景</span><i class="tab-dot" id="dotStage" hidden></i><b class="tab-n" data-n="stage" hidden></b></button>
       <button class="tab" type="button" data-tab="title" title="游戏打开时的登录界面：固定成某一套，或换成自己的图"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">登录界面</span><i class="tab-dot" id="dotTitle" hidden></i></button>
       <button class="tab" type="button" data-tab="mods" title="导入别人做的主战者 Mod，套到你装备的皮肤上"><svg class="ico"><use href="#i-puzzle"/></svg><span class="tab-label">第三方 Mod</span><i class="tab-dot" id="dotMods" hidden></i><b class="tab-n" data-n="mods" hidden></b></button>
-      <button class="tab" type="button" data-tab="tracker" id="tabTracker" title="打开记牌器小窗：看牌库还剩哪些牌、打出过哪些牌（电脑版）"><svg class="ico"><use href="#i-deck"/></svg><span class="tab-label">记牌器</span></button>
+      <button class="tab" type="button" data-tab="tracker" id="tabTracker" title="打开记牌器小窗：看牌库还剩哪些牌、打出过哪些牌"><svg class="ico"><use href="#i-deck"/></svg><span class="tab-label">记牌器</span></button>
       <button class="tab tab-settings" type="button" data-tab="settings" title="120 帧、配置方案、更新、外观、导出日志"><svg class="ico"><use href="#i-sliders"/></svg><span class="tab-label">设置</span></button>
     </nav>
     <button class="side-ver" id="sideVer" type="button" title="检查 GitHub 上有没有新版本"><span class="ver-dot"></span><span id="sideVerText">v—</span></button>
@@ -332,7 +332,7 @@
         <div class="set-card">
           <h3><svg class="ico"><use href="#i-refresh"/></svg>更新</h3>
           <div class="set-row">
-            <div class="set-text"><b>导入更新包</b><small>选一个作者发的更新包（Shadowverse-Toolbox-v…-patch-r….zip）直接安装，装好后工具自动重开。电脑上也可以把它直接拖进工具窗口</small></div>
+            <div class="set-text"><b>导入更新包</b><small>选一个更新包（Shadowverse-Toolbox-v…-patch-r….zip）直接安装，装好后工具自动重开。只认作者签过名的，别人改过的装不上。电脑上也可以把它直接拖进工具窗口</small></div>
             <button class="btn btn-sm btn-ghost" id="btnPatchFileSet" type="button"><svg class="ico"><use href="#i-folder"/></svg>选择更新包…</button>
           </div>
         </div>
@@ -408,6 +408,12 @@
             <div class="set-text"><b>导出最近日志</b><small id="logExportNote">把最近的运行记录、环境信息和详细报错保存成文本文件（.txt），方便排查或反馈问题</small></div>
             <div class="bg-acts">
               <button class="btn btn-sm btn-ghost" id="btnLogExport" type="button">导出最近日志…</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <div class="set-text"><b>清理缓存</b><small>缓存让再次替换更快，一般不超过 4.5 GB，满了会自动删旧的。清掉不影响已经替换好的内容，也不会动备份、数据包和 Mod，只是下次整套替换要多等几分钟<span id="cacheSize"></span></small></div>
+            <div class="bg-acts">
+              <button class="btn btn-sm btn-ghost" id="btnCacheClear" type="button">清理缓存</button>
             </div>
           </div>
         </div>
@@ -644,6 +650,20 @@
         <button class="btn btn-ghost" id="confirmNo" type="button">取消</button>
         <button class="btn btn-outline" id="confirmSave" type="button">先存一份再还原</button>
         <button class="btn btn-danger" id="confirmYes" type="button">确定还原</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 手机记牌器：悬浮窗权限（2026-12-21） ================= -->
+  <div class="overlay" id="trkPermOverlay" hidden>
+    <div class="dialog dialog-confirm dialog-wait" role="alertdialog" aria-modal="true" aria-labelledby="trkPermTitle">
+      <div class="confirm-icon"><svg class="ico"><use href="#i-deck"/></svg></div>
+      <h2 id="trkPermTitle">允许小窗盖在游戏上</h2>
+      <p class="dialog-sub">记牌器是一个悬浮小窗。在接下来的系统页面里找到「影之诗工具箱」，打开「显示在其他应用上层」（有的手机叫「悬浮窗」），再返回这里，小窗会自动打开。</p>
+      <p class="confirm-note">开关是灰的点不动时：到系统设置 → 应用 → 影之诗工具箱，点右上角菜单里的「允许受限制的设置」，再来一次。</p>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" id="trkPermNo" type="button">取消</button>
+        <button class="btn btn-gold" id="trkPermYes" type="button">去系统设置</button>
       </div>
     </div>
   </div>
@@ -1090,7 +1110,7 @@
           <div class="st-acts">
             <button type="button" class="btn btn-sm btn-violet" id="stPick">导入图片…</button>
             <input type="file" id="stFile" accept="image/png,image/jpeg,image/webp,image/bmp" hidden>
-            <!-- 2026-12-13 显示方式：铺满背景（天空盒，原场景隐藏）/ 中间一块（原场景保留，图片放在画面中间） -->
+            <!-- 2026-12-13 显示方式：铺满背景（面片围住镜头，原场景隐藏）/ 中间一块（原场景保留，图片放在画面中间） -->
             <select id="stMode" class="face-class" aria-label="显示方式">
               <option value="sky">铺满背景</option>
               <option value="panel">中间一块</option>
@@ -1196,7 +1216,7 @@
       </div>
       <div class="classic-patches" id="classicPatches" hidden></div>
       <div id="classicBody" hidden>
-        <!-- 2026-12-08 用户：「在一代主战者的那个页面加一个分页面，可以自己调主战者的入场立绘和主战者头像在框内位置，并且要提供预览图」 -->
+        <!-- 2026-12-08 「位置调整」分页：调入场立绘和主战者头像在框内的位置，带预览图 -->
         <div class="seg classic-seg" id="classicSeg" role="tablist" aria-label="一代主战者分页">
           <button type="button" class="on" data-cpage="pick">选择主战者</button>
           <button type="button" data-cpage="adj">位置调整</button>
@@ -1229,7 +1249,7 @@
             <div class="classic-adj-head">
               <img alt="" class="cav" id="classicAdjAv" hidden>
               <div><b id="classicAdjName">先在下面选一位一代主战者</b><small id="classicAdjState"></small></div>
-              <!-- 2026-12-16 用户：「这里加一个可以选择需要更改的一代主战者」——下面的网格在面板下方要往下滚很远 -->
+              <!-- 2026-12-16 在这里也能选要调的一代主战者——下面的网格在面板下方要往下滚很远 -->
               <select id="classicAdjPick" class="face-class classic-adj-pick" aria-label="要调整的一代主战者" title="切换要调整位置的一代主战者"></select>
             </div>
             <div class="classic-adj-cards" id="classicAdjCards"></div>

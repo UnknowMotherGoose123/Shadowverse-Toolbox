@@ -360,7 +360,6 @@ def export(adb, serial, c, out_dir):
             out(f'  在 {base} 下直接找到 {len(files)} 个边框相关文件')
             break
     files = list(dict.fromkeys(files))
-    direct = bool(files)
     all_files = []
     if not files:
         out('  直接按通配符未命中，改为扫描全部怀旧服文件并查 manifest.db …')

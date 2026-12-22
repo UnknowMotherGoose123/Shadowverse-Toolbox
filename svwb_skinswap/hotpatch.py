@@ -2,7 +2,8 @@
 
 更新包（GitHub Release 里的 Shadowverse-Toolbox-v<版本>-patch-r<运行环境>.zip，tools/build_patch.py 生成）：
     patch.json                  {"version", "runtime", "data": {相对路径: sha256},
-                                 "files": {包内路径: sha256}（2026-12-08 起，本地拖进来安装时逐个核对；旧包没有）}
+                                 "files": {包内路径: sha256}（2026-12-08 起，本地拖进来安装时逐个核对；旧包没有）,
+                                 "sign": 作者的签名（patchsig.py；本地拖进来的必须有）}
     svwb_skinswap/*.py, web/**  代码和网页（小的数据文件也直接放进来）
 大的数据文件（data/*.zip、native/*.dll 等）不放进更新包，只在 patch.json 里记哈希，
 安装时从外壳（exe / APK）自带的那份核对后复制过去。
@@ -43,7 +44,7 @@ def parse_version(v):
 
 
 def platform():
-    """更新包分平台（2026-12-09 用户：「以后手机版和电脑版分开推送更新包」）：'android' 或 'windows'。
+    """更新包分平台（2026-12-09 起手机版和电脑版分开推送）：'android' 或 'windows'。
     手机 App 里的 Python（Chaquopy）有 sys.getandroidapilevel。"""
     import sys
     return 'android' if hasattr(sys, 'getandroidapilevel') or os.environ.get('ANDROID_ROOT') else 'windows'
@@ -62,7 +63,7 @@ def shell_runtime():
 
 def builtin_build():
     """外壳自带代码的构建号（打包时写的 _build.py：那个提交的时间）；没有就是 0。
-    同版本号时比构建号（2026-12-09 用户：「想办法让同版本号更新包依然能覆盖安装」）。"""
+    同版本号时比构建号（2026-12-09 同版本号的更新包也要能覆盖安装）。"""
     try:
         from ._build import BUILD
         return int(BUILD)
@@ -260,12 +261,15 @@ def installed_build():
         return 0
 
 
-def inspect(zip_path):
+def inspect(zip_path, need_sign=False):
     """只检查、不安装：确认是工具的更新包、没损坏，返回 patch.json 的内容（version / runtime / data / files）。
-    2026-12-08 用户：「以后你出的更新包要可以直接从文件夹拖到工具窗口范围内，拖进来之后直接加载更新」——
+    2026-12-08 更新包可以直接从文件夹拖进工具窗口，拖进来就加载——
     本地文件没有 GitHub 给的 SHA-256 可对，只能靠包里 patch.json 自己记的每个文件的 SHA-256
     （tools/build_patch.py 2026-12-08 起写进 files）；更早的包没有 files，就退一步靠 zip 自带的 CRC 检查。
+    那份清单别人改完代码可以重算，认不出是谁打的包，所以本地文件要 need_sign=True：没有作者签名的不收。
+    在线下载的已经和 GitHub 给的 SHA-256 对过，没有签名也能装；但只要带了签名，对不上就一律不收。
     运行环境（runtime）够不够由调用方判断（install 里抛 NeedFullUpdate，界面上给不同的说法）。"""
+    from . import patchsig
     try:
         z = zipfile.ZipFile(zip_path)
     except (zipfile.BadZipFile, OSError):
@@ -280,6 +284,7 @@ def inspect(zip_path):
                 raise RuntimeError('更新包里的 patch.json 格式不对')
             if not isinstance(man, dict):
                 raise RuntimeError('更新包里的 patch.json 格式不对')
+            signed = patchsig.check_manifest(man)          # 要在下面改动 man 之前核对
             ver = str(man.get('version') or '')
             if not re.fullmatch(r'\d+(\.\d+){1,3}', ver):
                 raise RuntimeError('更新包里的版本号不对')
@@ -292,6 +297,10 @@ def inspect(zip_path):
                 # 2.4.10 起分平台出包；更早的包没有这一项，两边都能装
                 raise RuntimeError(f'这是{PLATFORM_LABEL.get(plat, plat)}的更新包，'
                                    f'这里是{PLATFORM_LABEL[platform()]}，请用{PLATFORM_LABEL[platform()]}的更新包')
+            if signed == 'bad':
+                raise RuntimeError('作者签名对不上，可能被别人改过，不能安装。请到 GitHub 的 Releases 页重新下载')
+            if need_sign and not (signed == 'ok' and man.get('files')):
+                raise RuntimeError('没有作者的签名，认不出是谁做的，不能安装。请到 GitHub 的 Releases 页下载')
             names = [n for n in z.namelist() if not n.endswith('/') and n != 'patch.json']
             odd = [n for n in names if not n.startswith(PKG + '/') or '..' in n.split('/') or '\\' in n]
             if odd:
@@ -326,12 +335,12 @@ def inspect(zip_path):
     return man
 
 
-def install(zip_path):
-    """安装下载好、已校验过 SHA-256 的更新包。返回版本号；需要完整安装包时抛 NeedFullUpdate。"""
+def install(zip_path, need_sign=False):
+    """安装更新包。返回版本号；需要完整安装包时抛 NeedFullUpdate。need_sign 见 inspect。"""
     root = root_dir()
     if not root:
         raise RuntimeError('没有热更新目录')
-    inspect(zip_path)                          # 包里带每个文件的 SHA-256 时再逐个核对一遍（2026-12-08）
+    inspect(zip_path, need_sign)               # 包里带每个文件的 SHA-256 时再逐个核对一遍（2026-12-08）
     os.makedirs(root, exist_ok=True)
     with zipfile.ZipFile(zip_path) as z:
         man = json.loads(z.read('patch.json').decode('utf-8'))

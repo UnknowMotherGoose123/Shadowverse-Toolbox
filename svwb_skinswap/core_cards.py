@@ -2,6 +2,7 @@
 
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
+from . import errlog
 from .core_base import (bundle_cabs, checksum, classic, darkframe, FIT_CACHE_VER, fit_size, forge_pck, FRAME_PARTS,
     frame_target, FRAME_TYPE_ONLY, hashlib, HOME_LABEL, is_special, json, LABEL_PATTERN, MASTER_NAME, MasterMemory,
     memuse, merge_cabs, norm_custom_cards, norm_faces, os, pck_grow_len, pck_room, pck_slow, re, rep,
@@ -11,6 +12,8 @@ from .core_base import (bundle_cabs, checksum, classic, darkframe, FIT_CACHE_VER
 
 class CardsMixin:
     def _rewrite_master(self, mdata, swaps, classic_done=(), donors=(), frame_slots=None):
+        """改写主数据。返回 (新内容, 改了几条文字, 其它改了几处)；什么都没改时原样返回 (mdata, 0, 0)。
+        各步的先后有讲究：后一步读到的是前一步改过的表（见 MasterMemory.table）。"""
         mod_labels = []        # Mod 自带的名字/字幕：在底子皮肤的之后再写，所以 Mod 有的优先
         for x in swaps:
             if str(x[1]).startswith(thirdmod.MOD_PREFIX):
@@ -19,15 +22,8 @@ class CardsMixin:
                     mod_labels.append((str(x[0]), x[2] if len(x) > 2 else None, labs))
         swaps = self._mod_effective(swaps)
         mm = MasterMemory(mdata)
-        lab = mm.table('MasterTextLabel')
-        d = {r[0]: r for r in lab}
-        # 换皮复制名字/字幕时一律从改之前的标签取（2026-12-10：原来从正在改的 d 里取，来源皮肤自己也被换过时——两个皮肤
-        # 互换、A←B 同时 B←C、来源位置放了一代主战者——就拿到改过的名字，沙箱测 1401⇄1601 后者叫成了芙莉莲）
-        src_text = {k: r[1] for k, r in d.items()}
-        n = self._classic_labels(d, classic_done)
         rows_idx = self._rows()
-        lsm_raw = mm.table('LeaderSkinMaster')
-        by_lsm = {str(r[0]): r for r in lsm_raw}
+        by_lsm = {str(r[0]): r for r in mm.table('LeaderSkinMaster')}
         him_ids = ({str(r[0]) for r in mm.table('HomeIllustrationMaster')}
                    if 'HomeIllustrationMaster' in mm.header else set())
 
@@ -35,82 +31,7 @@ class CardsMixin:
             if parts == ('home',):
                 return b
             return self._home_source(rows_idx, b, by_lsm, him_ids) or b
-
-        for a, b, parts in swaps:
-            if parts == SLEEVE_PARTS or str(b).startswith(thirdmod.MOD_PREFIX):
-                continue
-            want_sub, want_home = wants(parts, 'subtitle'), wants(parts, 'home')
-            if not want_sub and not want_home:
-                continue
-            if want_sub:
-                pat = re.compile(LABEL_PATTERN.replace('{id}', re.escape(b)))
-                for key, text in list(src_text.items()):
-                    if pat.match(key) and not key.startswith(HOME_LABEL):
-                        ka = rep(key, b, a)
-                        if ka not in d:
-                            continue
-                        nr = list(d[ka])
-                        nr[1] = text
-                        d[ka] = nr
-                        n += 1
-            if want_home:
-                hb = home_src(b, parts)
-                hpat = re.compile(LABEL_PATTERN.replace('{id}', re.escape(hb)))
-                for key, text in list(src_text.items()):
-                    if hpat.match(key) and key.startswith(HOME_LABEL):
-                        ka = rep(key, hb, a)
-                        if ka not in d:
-                            continue
-                        nr = list(d[ka])
-                        nr[1] = text
-                        d[ka] = nr
-                        n += 1
-        for a, parts, labs in mod_labels:
-            for key, text in labs.items():
-                sid = thirdmod.label_sid(key)
-                if not sid or not wants(parts, 'home' if key.startswith(HOME_LABEL) else 'subtitle'):
-                    continue
-                ka = rep(key, sid, a)
-                if ka in d and str(d[ka][1]) != str(text):
-                    nr = list(d[ka])
-                    nr[1] = str(text)
-                    d[ka] = nr
-                    n += 1
-        # 卡面互换勾了「名字也换」：目标卡显示来源卡的原名（2026-12-06 用户要求）；「卡牌改名」里手动改的优先，在下面覆盖
-        self._face_names = 0
-        face_names = {}
-        if any(len(p) > 4 and p[4] for p in self.faces_effective()):
-            ocm = {r[0]: r for r in mm.original_table('CardMaster')}
-            olab = {r[0]: r[1] for r in mm.original_table('MasterTextLabel')}
-            for a, b, *rest in self.faces_effective():
-                if not (len(rest) > 2 and rest[2]):
-                    continue
-                ba, bb = (ocm.get(a) or [a, a])[1], (ocm.get(b) or [b, b])[1]
-                nb = olab.get(f'CN_{bb}') or olab.get(f'CN_{b}')
-                if nb and f'CN_{ba}' in d:
-                    face_names[str(ba)] = str(nb)
-        manual = {str(k) for k in (self.names or {})}
-        for cid, new_name in face_names.items():
-            key = f'CN_{cid}'
-            if cid not in manual and str(d[key][1]) != new_name:
-                nr = list(d[key])
-                nr[1] = new_name
-                d[key] = nr
-                n += 1
-                self._face_names += 1
-        # 卡牌改名：游戏显示卡名读的是 MasterTextLabel['CN_<基础卡ID>']（同一基础卡的普通/闪/异画共用）
-        for cid, new_name in (self.names or {}).items():
-            key = f'CN_{cid}'
-            if key in d and str(d[key][1]) != str(new_name):
-                nr = list(d[key])
-                nr[1] = str(new_name)
-                d[key] = nr
-                n += 1
-        n += self._classic_evo_labels(d, classic_done)
-        n += self._xstyle_labels(d)
-        if n:
-            newlab = [d[k] for k in sorted(d, key=lambda s: s.encode('utf-16-be'))]
-            mm.set_table('MasterTextLabel', newlab, high=True)
+        n = self._master_texts(mm, swaps, mod_labels, classic_done, home_src)
 
         # 暗金卡框：只给「官方有暗金框版本」的卡把 FrameId 改成 101，其它卡保持默认银色框
         # 电脑版国际服已通过 hotfix_intl 在 GameAssembly.dll 补齐战场卡框修复；手机版国际服代码在安装包内改不了，先不生效
@@ -122,85 +43,173 @@ class CardsMixin:
         n_fx = darkframe.apply_setfx(mm, self.card_setfx, self._setfx_ok(rows_idx)) if self.card_setfx else 0
         if n_fx:
             self.log(f'兑换券专属入场特效：{len(self.setfx_effective())} 张卡')
-        # 乐园小人：把装扮部件的模型名换成另一个已有模型（骨架/动作共用 p1，换名即可）
-        n_av = 0
-        if self.avatar:
-            tabs = {s[0]: s[2] for s in self.AVATAR_SLOTS}
-            n_av += self._rewrite_costumes(mm)
-            n_av += self._rewrite_emotes(mm)
-            for slot, src, dst in self.avatar:
-                if str(slot) == 'costume':
-                    continue                      # 变身套装按整行换，见 _rewrite_costumes
-                tname = tabs.get(str(slot))
-                if not tname or tname not in mm.header or not src or src == dst:
-                    continue
-                hit = 0
-                out = []
-                for r in mm.table(tname):
-                    if len(r) > 1 and isinstance(r[1], str) and r[1] == str(src):
-                        nr = list(r)
-                        nr[1] = str(dst)
-                        out.append(nr)
-                        hit += 1
-                    else:
-                        out.append(r)
-                if hit:
-                    mm.set_table(tname, out)
-                    n_av += hit
-        self._avatar_rows = n_av
         self._gold_rows = n_gold
         self._setfx_rows = n_fx
+        self._avatar_rows = n_av = self._master_avatar(mm)
+        n_evo = self._master_skin_types(mm, swaps, classic_done, donors, frame_slots or {}, rows_idx)
+        n_tf = self._master_transforms(mm, swaps, home_src)
+        # 优先级：动态异画 > 卡牌风格 > 卡面互换（后两步把卡指向别的资源行，互换改的是这张卡自己的资源行）
+        n_face = self._rewrite_card_faces(mm)
+        n_style = self._rewrite_card_styles(mm)     # 先换风格，同一张卡也选了动态异画时以异画为准
+        n_card = self._rewrite_cards(mm)
+        if n_gold or n_fx:
+            n_style += darkframe.sync_sentinels(mm)   # 暗金框/入场特效补的哨兵行跟上风格替换后的卡面资源
+        n_hv = self._rewrite_home_voice(mm, swaps)
+        n_sw, self._stage_swap_skipped = stagemod.apply_swaps(mm, self.stage_swaps, self.scenes_downloaded(rows_idx))
+        n_hv += n_sw
+        self._stage_swap_rows = n_sw
+        # 2026-12-05：漏算过乐园小人：只换了它、没有别的替换时主数据不会写回，不生效。新加的步骤都要算进 other
+        other = n_evo + n_tf + n_card + n_style + n_face + n_hv + n_gold + n_av + n_fx
+        if not n and not other:
+            return mdata, 0, 0
+        return mm.build(), n, other
 
-        # LeaderSkinMaster：[0]=ID [6]=SkinType [9]=BaseSkinId（进化特效/音效/战斗边框/进化点框按它加载）
+    def _master_texts(self, mm, swaps, mod_labels, classic_done, home_src):
+        """文字标签（主战者名字、台词字幕、卡名）。后写的优先：来源皮肤的 → Mod 自带的 → 卡面互换带的卡名 → 手动改的卡名。
+        返回改了几条。home_src(来源皮肤, 部分)：主页台词从哪个主页插画取。"""
+        d = {r[0]: r for r in mm.table('MasterTextLabel')}
+        # 换皮复制名字/字幕时一律从改之前的标签取（2026-12-10：原来从正在改的 d 里取，来源皮肤自己也被换过时——两个皮肤
+        # 互换、A←B 同时 B←C、来源位置放了一代主战者——就拿到改过的名字，沙箱测 1401⇄1601 后者叫成了芙莉莲）
+        src_text = {k: r[1] for k, r in d.items()}
+        n = self._classic_labels(d, classic_done)
+
+        def put(key, text):
+            r = list(d[key])
+            r[1] = text
+            d[key] = r
+
+        def copy_from(src, a, home):
+            """来源 src 的标签抄给 a（只抄 a 本来就有的）。home：只抄主页插画的那几种，否则只抄其它的。"""
+            pat = re.compile(LABEL_PATTERN.replace('{id}', re.escape(src)))
+            hit = 0
+            for key, text in src_text.items():
+                if key.startswith(HOME_LABEL) == home and pat.match(key):
+                    ka = rep(key, src, a)
+                    if ka in d:
+                        put(ka, text)
+                        hit += 1
+            return hit
+        for a, b, parts in swaps:
+            if parts == SLEEVE_PARTS or str(b).startswith(thirdmod.MOD_PREFIX):
+                continue
+            if wants(parts, 'subtitle'):
+                n += copy_from(b, a, False)
+            if wants(parts, 'home'):
+                n += copy_from(home_src(b, parts), a, True)
+        for a, parts, labs in mod_labels:
+            for key, text in labs.items():
+                sid = thirdmod.label_sid(key)
+                if not sid or not wants(parts, 'home' if key.startswith(HOME_LABEL) else 'subtitle'):
+                    continue
+                ka = rep(key, sid, a)
+                if ka in d and str(d[ka][1]) != str(text):
+                    put(ka, str(text))
+                    n += 1
+        self._face_names = 0
+        manual = {str(k) for k in (self.names or {})}
+        for cid, new_name in self._face_card_names(mm).items():
+            key = f'CN_{cid}'
+            if cid not in manual and key in d and str(d[key][1]) != new_name:
+                put(key, new_name)
+                n += 1
+                self._face_names += 1
+        # 卡牌改名：游戏显示卡名读的是 MasterTextLabel['CN_<基础卡ID>']（同一基础卡的普通/闪/异画共用）
+        for cid, new_name in (self.names or {}).items():
+            key = f'CN_{cid}'
+            if key in d and str(d[key][1]) != str(new_name):
+                put(key, str(new_name))
+                n += 1
+        n += self._classic_evo_labels(d, classic_done)
+        n += self._xstyle_labels(d)
+        if n:
+            mm.set_table('MasterTextLabel', [d[k] for k in sorted(d, key=lambda s: s.encode('utf-16-be'))], high=True)
+        return n
+
+    def _face_card_names(self, mm):
+        """卡面互换勾了「名字也换」（2026-12-06 加）的目标卡要显示的名字：{基础卡 ID: 来源卡的原名}。"""
+        pairs = [(p[0], p[1]) for p in self.faces_effective() if len(p) > 4 and p[4]]
+        if not pairs:
+            return {}
+        cards = {r[0]: r for r in mm.original_table('CardMaster')}
+        names = {r[0]: r[1] for r in mm.original_table('MasterTextLabel')}
+        out = {}
+        for a, b in pairs:
+            ba, bb = (cards.get(a) or [a, a])[1], (cards.get(b) or [b, b])[1]
+            name = names.get(f'CN_{bb}') or names.get(f'CN_{b}')
+            if name:
+                out[str(ba)] = str(name)
+        return out
+
+    def _master_avatar(self, mm):
+        """乐园小人：把装扮部件的模型名换成另一个已有模型（骨架/动作共用 p1，换名即可）。返回改了几行。"""
+        if not self.avatar:
+            return 0
+        tabs = {s[0]: s[2] for s in self.AVATAR_SLOTS}
+        n = self._rewrite_costumes(mm) + self._rewrite_emotes(mm)
+        for slot, src, dst in self.avatar:
+            if str(slot) == 'costume':
+                continue                      # 变身套装按整行换，见 _rewrite_costumes
+            tname = tabs.get(str(slot))
+            if not tname or tname not in mm.header or not src or src == dst:
+                continue
+            rows = mm.table(tname)
+            hits = [r for r in rows if len(r) > 1 and isinstance(r[1], str) and r[1] == str(src)]
+            for r in hits:
+                r[1] = str(dst)
+            if hits:
+                mm.set_table(tname, rows)
+                n += len(hits)
+        return n
+
+    def _master_skin_types(self, mm, swaps, classic_done, donors, frame_slots, rows_idx):
+        """LeaderSkinMaster：[0]=ID [6]=SkinType [9]=BaseSkinId（进化特效/音效/战斗边框/进化点框按它加载）。返回改了几行。"""
         lsm = mm.table('LeaderSkinMaster')
         by = {str(r[0]): r for r in lsm}
-        n_evo = 0
+        n = 0
         donor_set = {(str(a), str(b)) for a, b, _ in donors}
-        frame_slots = frame_slots or {}
         yield_map = getattr(self, '_classic_yield', None) or {}
         user_framed = {str(a) for a, b, parts in swaps
                        if (str(a), str(b)) not in donor_set and not str(b).startswith(thirdmod.MOD_PREFIX)
                        and any(wants(parts, k) for k in FRAME_PARTS + ('evolve',))}
+
+        def classic_slot(a):
+            """这个目标要挂一代重绘边框时，用哪个边框槽位；不挂返回 None。"""
+            fid = frame_slots.get(a)
+            return fid if fid and fid != '100000' and a not in user_framed and 'battle_ui' not in yield_map.get(a, ()) else None
+
+        def put(ra, want):
+            nonlocal n
+            if want and (ra[6], ra[9]) != want:
+                ra[6], ra[9] = want
+                n += 1
         for a, b, parts in swaps:
             if str(b).startswith(thirdmod.MOD_PREFIX):
                 continue
             ra = by.get(a)
-            if (a, b) in donor_set:
+            if (a, b) not in donor_set:
+                put(ra, frame_target(ra, by.get(b), parts))
+            elif ra and len(ra) >= 10:
                 # 一代主战者借普通皮肤的模型当底子：进化用通用效果（不能用 Type=1 的豪华演出），
                 # 仅当挂了一代重绘边框时设为 FRAME_TYPE_ONLY=2 并指向边框槽位。
-                fid = frame_slots.get(str(a))
-                if fid and fid != '100000' and str(a) not in user_framed and 'battle_ui' not in yield_map.get(str(a), ()):
-                    want = (FRAME_TYPE_ONLY, int(fid) if str(fid) != str(a) else 0) if ra and len(ra) >= 10 else None
-                else:
-                    want = (0, 0) if ra and len(ra) >= 10 else None
-            else:
-                want = frame_target(ra, by.get(b), parts)
-            if want and (ra[6], ra[9]) != want:
-                ra[6], ra[9] = want
-                n_evo += 1
+                fid = classic_slot(str(a))
+                put(ra, (FRAME_TYPE_ONLY, int(fid) if str(fid) != str(a) else 0) if fid else (0, 0))
         # 普通二代皮肤挂上一代主战者时：通过 Type=2 指向分到的边框槽位，互不冲突
         for a, _ in classic_done:
-            sa = str(a)
-            if sa in user_framed or 'battle_ui' in yield_map.get(sa, ()):
-                continue
-            ra = by.get(sa)
-            fid = frame_slots.get(sa)
-            if ra and len(ra) >= 10 and fid and fid != '100000' and not is_special(ra):
-                want = (FRAME_TYPE_ONLY, int(fid))
-                if (ra[6], ra[9]) != want:
-                    ra[6], ra[9] = want
-                    n_evo += 1
-        if n_evo:
+            ra, fid = by.get(str(a)), classic_slot(str(a))
+            if ra and len(ra) >= 10 and fid and not is_special(ra):
+                put(ra, (FRAME_TYPE_ONLY, int(fid)))
+        if n:
             mm.set_table('LeaderSkinMaster', lsm, high=True)
         # 开场 VS 立绘按皮肤自己的编号加载的名单（2026-12-13，hotfix._vsown_bodies）：底子编号不是自己、自己又有 vs_ 的皮肤。
         # 开场过场按底子编号加载 vs_，暂停菜单等按自己的编号，工具改了底子编号的目标开场就显示别的皮肤的原版立绘。
         # 游戏原版里底子编号不是自己的（1316、1334）都没有自己的 vs_，不进名单，行为不变
-        arows = self._rows()
         self._vsown_ids = sorted(int(r[0]) for r in lsm if len(r) > 9 and r[9] and int(r[9]) != int(r[0])
-                                 and f'Prefabs/LeaderSkin/vs_{r[0]}' in arows)
+                                 and f'Prefabs/LeaderSkin/vs_{r[0]}' in rows_idx)
+        return n
 
-        # 各界面里立绘的摆放参数（位置/旋转/缩放）按皮肤单独配置：让原皮肤跟来源保持一致
-        n_tf = 0
+    def _master_transforms(self, mm, swaps, home_src):
+        """各界面里立绘的摆放参数（位置/旋转/缩放）按皮肤单独配置：让原皮肤跟来源保持一致。返回改了几张表。"""
+        n = 0
         for table, (mode, part) in TRANSFORM_TABLES.items():
             if table not in mm.header:
                 continue
@@ -223,22 +232,8 @@ class CardsMixin:
                     changed = True
             if changed:
                 mm.set_table(table, sorted(by.values(), key=lambda r: r[0]), high=True)
-                n_tf += 1
-        # 优先级：动态异画 > 卡牌风格 > 卡面互换（后两步把卡指向别的资源行，互换改的是这张卡自己的资源行）
-        n_face = self._rewrite_card_faces(mm)
-        n_style = self._rewrite_card_styles(mm)     # 先换风格，同一张卡也选了动态异画时以异画为准
-        n_card = self._rewrite_cards(mm)
-        if n_gold or n_fx:
-            n_style += darkframe.sync_sentinels(mm)   # 暗金框/入场特效补的哨兵行跟上风格替换后的卡面资源
-        n_hv = self._rewrite_home_voice(mm, swaps)
-        n_sw, self._stage_swap_skipped = stagemod.apply_swaps(mm, self.stage_swaps, self.scenes_downloaded(rows_idx))
-        n_hv += n_sw
-        self._stage_swap_rows = n_sw
-        # 2026-12-05：只换了乐园小人（没有别的替换）时 n_av 没算进来，主数据不会写回，乐园小人替换不生效
-        if not n and not n_evo and not n_tf and not n_card and not n_style and not n_face and not n_hv and not n_gold \
-                and not n_av and not n_fx:
-            return mdata, 0, 0
-        return mm.build(), n, n_evo + n_tf + n_card + n_style + n_face + n_hv + n_gold + n_av + n_fx
+                n += 1
+        return n
 
     def _card_art_ok(self, rows, deps, res):
         """检查高级异画资源（含材质依赖的高清背景贴图及进化后资源）是否已在本地下载完整。"""
@@ -381,7 +376,7 @@ class CardsMixin:
             for r in rs:
                 c = cm.get(r[1])
                 # 普通卡（1 开头）、衍生卡（9 开头：妖精、骑士……）、活动版（8 开头，和原卡同一组风格，下面并进去）；FoilType 0
-                # （2026-12-06 用户：「在卡牌风格里面看不到衍生卡，如骑士和妖精」——原来只收 1 开头的）
+                # （2026-12-06 在卡牌风格里面看不到衍生卡，如骑士和妖精——原来只收 1 开头的）
                 if not c or c[5] != 0 or str(c[0])[0] not in '189':
                     continue
                 ent = cards.setdefault(c[0], {'id': c[0], 'name': lab.get(f'CN_{c[0]}') or str(c[0]),
@@ -448,7 +443,7 @@ class CardsMixin:
         return {'cls': cls, 'pack': pack, 'packName': str(lab.get(f'CPN_{pack}') or '') if pack else ''}
 
     def xstyles_supported(self):
-        """国际服联动风格（哥斯拉、王者基多拉）只在电脑版提供。2026-12-10 用户：手机上闪卡、非闪卡卡面都显示不出来
+        """国际服联动风格（哥斯拉、王者基多拉）只在电脑版提供。2026-12-10：手机上闪卡、非闪卡卡面都显示不出来
         （引用、格式、着色器开关都对得上也不行），手机版先去掉。"""
         return self._platform() != 'Android'
 
@@ -613,7 +608,7 @@ class CardsMixin:
             return env.file.save(packer='lz4')
 
     def _xstyle_merge_deps(self, data, f, na, rows, skipped):
-        """闪卡材质依赖的闪卡通用贴图包，目标原来的依赖清单里没有的，从游戏里读出来并进来（2026-12-09 用户截图：闪卡版
+        """闪卡材质依赖的闪卡通用贴图包，目标原来的依赖清单里没有的，从游戏里读出来并进来（2026-12-09 现象：闪卡版
         王者基多拉一片白、哥斯拉一片黑——缺的图层贴图没加载）。没有要并的、或者并失败了，原样返回。"""
         need = [d for d in (f.get('deps') or ()) if d in rows and d not in self._deps().get(na, set())]
         if not need:
@@ -709,9 +704,9 @@ class CardsMixin:
                 if f['kind'] == 'bundle':
                     if phone:
                         data_a = self._read_orig(dst)
-                        # 手机版（安卓）：数据包是电脑版国际服做的、电脑平台的资源包，安卓游戏加载不了（2026-12-09 用户：
+                        # 手机版（安卓）：数据包是电脑版国际服做的、电脑平台的资源包，安卓游戏加载不了（2026-12-09：
                         # 手机版王者基多拉卡面消失）。贴图包改成以手机里这张卡自己的包为底，插画按手机包原来的格式重新编码；
-                        # 特效包（用户：「手机版特效包也换啊」）把平台标记改成安卓、里面的贴图转成手机包用的格式
+                        # 特效包（手机版也要换）把平台标记改成安卓、里面的贴图转成手机包用的格式
                         conv = (self._xstyle_phone_effect if na.startswith(('Battle/Effect/', 'Card/Materials/'))   # 特效包、闪卡材质：整包转格式
                                 else self._xstyle_phone_bundle)
                         # ASTC 编码很慢（电脑上一张 1024 图 11 秒），结果缓存起来，重新替换时不用再编码
@@ -794,6 +789,10 @@ class CardsMixin:
                 done += 1
             if skipped:
                 self._inc_note_skip('cards')
+                real = [x for x in skipped if '没下载' not in x]
+                stats['failed'] = stats.get('failed', 0) + len(real)
+                if real or not done:
+                    self._note_failed('cards', f'{cname}：{(real or skipped)[0]}')
             stats['xstyle'] = stats.get('xstyle', 0) + done
             report.append(f'卡牌风格：{cname} 写入了 {done} 个文件' + (f'；跳过 {"、".join(skipped)}' if skipped else ''))
         n_fix = self._xstyle_fix_tex_refs(files, rows)
@@ -823,7 +822,7 @@ class CardsMixin:
                     mf = _main_file(UnityPy.load(plain).file)
                     res = (mf.name, [pid for pid, o in mf.objects.items() if o.type.name == 'Texture2D'])
                 except Exception:
-                    pass
+                    errlog.note()
                 cache[name] = res
             return cache[name]
 
@@ -957,7 +956,7 @@ class CardsMixin:
     def card_face_list(self):
         """可以互换卡面的卡：{cards: [{id, name, cls, tex, evo, token, voice, also, downloaded}], classes: {职业: 名字}}。
         只列普通卡、衍生卡和剧情/活动专用卡（1/9/8 开头、FoilType 0、有自己的贴图）；共用同一张贴图的卡（激奏版等）并成一条。
-        2026-12-04 用户：「还有一些卡是衍生卡，比如证据、骑士、妖精，把这些卡也加入可选项」——9 开头的衍生卡原来就有
+        2026-12-04 衍生卡（证据、骑士、妖精等）也能选——9 开头的衍生卡原来就有
         （默认被「含衍生卡」筛掉），8 开头的剧情/活动卡（烈绝的试炼、理外之“黑”、各种特殊纹章，86 张）原来漏了。"""
         rows = self._rows()
         mm = self._master(rows)
@@ -1086,14 +1085,14 @@ class CardsMixin:
             if tex is None:
                 report.append(f'自定义卡面：找不到卡 {cid_s} 的贴图编号，跳过')
                 stats['skipped'] = stats.get('skipped', 0) + 1
-                self._inc_note_skip(f'customcard:{cid_s}')
+                self._note_failed(f'customcard:{cid_s}', '游戏里找不到这张卡的卡图')
                 continue
             cname = lab.get(f'CN_{cid}') or cid_s
             n_file = os.path.join(self.custom_cards_dir, item['normal']['file'])
             if not os.path.isfile(n_file):
                 report.append(f'自定义卡面 {cname}：主图片文件丢失（{item["normal"]["file"]}），跳过')
-                stats['skipped'] = stats.get('skipped', 0) + 1
-                self._inc_note_skip(f'customcard:{cid_s}')
+                stats['failed'] = stats.get('failed', 0) + 1
+                self._note_failed(f'customcard:{cid_s}', '图片文件不见了，请重新选一次图片')
                 continue
             slots = [(tex, n_file, item['normal']['sha1'], '未进化/主卡面')]
             if self._has_evo(rows, tex):
@@ -1101,10 +1100,15 @@ class CardsMixin:
                     e_file = os.path.join(self.custom_cards_dir, item['evo']['file'])
                     if os.path.isfile(e_file):
                         slots.append((tex + 1, e_file, item['evo']['sha1'], '进化后'))
-                    elif item.get('evoSame', True):
+                    else:
+                        report.append(f'自定义卡面 {cname}：进化后的图片文件丢失（{item["evo"]["file"]}）')
+                        stats['failed'] = stats.get('failed', 0) + 1
+                        self._note_failed(f'customcard:{cid_s}', '进化后的图片文件不见了，请重新选一次图片')
+                    if not os.path.isfile(e_file) and item.get('evoSame', True):
                         slots.append((tex + 1, n_file, item['normal']['sha1'], '进化后（复用主图）'))
                 elif item.get('evoSame', True):
                     slots.append((tex + 1, n_file, item['normal']['sha1'], '进化后（复用主图）'))
+            n_before = len(tasks)
             for tid, ipath, isha, slot_label in slots:
                 targets = (
                     (f'{self.TEX_PREFIX}{tid}', (0.5, 0.5)),
@@ -1118,6 +1122,10 @@ class CardsMixin:
                             self._inc_note_skip(f'customcard:{cid_s}')     # 没下载：下载后要重做
                         continue
                     tasks.append((cid_s, cname, item['fit'], slot_label, na, dst, ipath, isha, centering))
+            if len(tasks) == n_before:
+                report.append(f'自定义卡面 {cname}：游戏里还没下载这张卡的卡图，跳过')
+                stats['skipped'] = stats.get('skipped', 0) + 1
+                self._note_failed(f'customcard:{cid_s}', '游戏里还没下载这张卡的卡图，先在游戏里看一次这张卡')
 
         if not tasks:
             return
@@ -1163,6 +1171,8 @@ class CardsMixin:
             for t, (fitted, notes, add) in ex.map(run_one, tasks):
                 cid_s, cname, fit, slot_label, na, dst, *_ = t
                 if fitted is None:
+                    if add.get('failed') or add.get('too_big'):
+                        self._note_failed(f'customcard:{cid_s}', notes[-1] if notes else short(na))
                     self._inc_note_skip(f'customcard:{cid_s}')
                 report.extend(notes)
                 for sk, v in add.items():
@@ -1198,7 +1208,7 @@ class CardsMixin:
             style_by.setdefault(sr[1], []).append(sr)
         # 初始卡组里的副本（卡包 81001/81002，如 86244110 灼热的安纳提玛·班德奈特）是另一张卡，原版映射表把它映射到
         # 普通卡（86244110 → 10144110）；游戏按映射后的 ID 找人物动画、判断是不是异画。只改普通/闪卡时，
-        # 用初始卡组那张的人看不到效果（2026-12-07 用户：「替换了但是游戏内没效果」）。副本一起改，映射直接指向异画卡。
+        # 用初始卡组那张的人看不到效果（2026-12-07 替换了但是游戏内没效果）。副本一起改，映射直接指向异画卡。
         starters = {}
         for sr in mm.original_table('StarterCardIdMapper'):
             starters.setdefault(sr[1], []).append(sr[0])
@@ -1237,7 +1247,7 @@ class CardsMixin:
                     n += 1
                 # 卡牌风格：卡的主人装了风格时，游戏按 (风格ID, 卡ID) 查 CardStyleResource 取卡面资源，不看 CardMaster[2]；
                 # 补丁又让这张卡算作高级异画，于是去找「风格插画_2_M」这个不存在的材质 → 卡面空白、没有人物。
-                # 2026-12-07 用户朋友截图：卡面互换「焦灰的安纳提玛·班德奈特 ← 小凤异画」，对手装了班德奈特的风格。
+                # 2026-12-07：卡面互换「焦灰的安纳提玛·班德奈特 ← 小凤异画」，对手装了班德奈特的风格。
                 # 把这张卡的风格行也指向异画资源：装没装风格都显示成选定的异画（风格的卡框/特效列不动）
                 for sr in style_by.get(cid, ()):
                     if sr[2] != hp[2]:

@@ -10,6 +10,7 @@ import io
 import os
 import re
 
+from . import errlog
 from . import modformat
 from .crypto import xor_file
 
@@ -216,6 +217,7 @@ def _preview(assets):
             im.save(buf, 'PNG', compress_level=6)
             return buf.getvalue()
         except Exception:
+            errlog.note()
             continue
     return None
 

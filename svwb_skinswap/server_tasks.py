@@ -2,6 +2,7 @@
 
 2026-12-21 从 server.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 server_base 取；
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
+from . import errlog
 from .server_base import (_procs_under, ApiError, ApplyCancelled, classic, custom_cards_sig, exe_replaced,
     EXE_REPLACED_MSG, FOIL_SCENE_LABELS, gamefs, hotpatch, is_game_proc_name, json, memuse, NeedFull, os, re,
     reason_kind, SLEEVE_PARTS, stagemod, subprocess, swap_list, sys, thirdmod, threading, time, traceback,
@@ -132,7 +133,7 @@ class TasksMixin:
                     self.log(f'{label}失败：{summary}', 'error')
                     self.log(traceback.format_exc(), 'debug')
                 except BaseException:
-                    pass
+                    pass  # 写日志本身失败
             try:
                 if kind in ('apply', 'revert') and self.sw and not self.demo:
                     # 替换期间界面可能改了设置（比如风格语音这类布尔值，core 结束时按 is 判断恢复会误判）：
@@ -146,7 +147,7 @@ class TasksMixin:
                 try:
                     self.log(f'替换结束后同步设置失败：{ex!r}', 'debug')
                 except BaseException:
-                    pass
+                    pass  # 写日志本身失败
             try:
                 if kind in ('apply', 'revert'):
                     self.refresh_meta()
@@ -154,7 +155,7 @@ class TasksMixin:
                 try:
                     self.log(f'刷新状态失败：{ex!r}', 'debug')
                 except BaseException:
-                    pass
+                    pass  # 写日志本身失败
             with self.lock:
                 self.task = None
                 self.result_seq += 1
@@ -168,7 +169,7 @@ class TasksMixin:
                     try:
                         self.log(f'换代码后重新开启 120 帧失败：{ex!r}', 'debug')
                     except BaseException:
-                        pass
+                        pass  # 写日志本身失败
 
         threading.Thread(target=run, daemon=True).start()
         return self.state()
@@ -397,7 +398,7 @@ class TasksMixin:
                     with self.lock:
                         self.upgrade_notice = None
             except Exception:
-                pass
+                errlog.note()
         if fp:
             try:
                 if self._apply_fp(swaps) == fp:          # 替换期间设置没被改过才记
@@ -425,8 +426,11 @@ class TasksMixin:
             summary += f' · {st["failed"]} 个失败'
         xm = self._xstyle_missing_extra(summary)
         summary += self._xstyle_missing_note()
-        self.log(summary + ('。启动游戏即可看到效果' if not xm else ''), 'ok')
-        return summary, {**{k: st.get(k, 0) for k in ('changed', 'labels', 'skipped', 'failed', 'too_big', 'no_target')}, **xm}
+        bad = getattr(self.sw, '_failed', None) or {}            # 只算这次的，不算以前留下、这次没碰的
+        if bad:
+            summary += f' · {len(bad)} 项没换成'
+        self.log(summary + ('。启动游戏即可看到效果' if not xm else ''), 'warn' if bad else 'ok')
+        return summary, {'failedN': len(bad), 'failedWhy': list(dict.fromkeys(bad.values()))[:3], **{k: st.get(k, 0) for k in ('changed', 'labels', 'skipped', 'failed', 'too_big', 'no_target')}, **xm}
 
     def _xstyle_missing_note(self):
         """替换结果的一句话总结里带上缺数据包的联动风格（2026-12-11）：以前这些卡悄悄保持原版，总结照样报「替换完成」。
@@ -516,7 +520,7 @@ class TasksMixin:
         keep_now = self.sw.keepvoice_effective() if self.sw else []
         keep_done = sorted(map(int, self.sw.state.get('card_style_keepvoice') or [])) if self.sw else []
         cw = (sorted(self._card_art()), self._card_style(), sorted(self._card_quiet()), self._card_faces(),
-              keep_now, self._foil_scenes(), self._card_setfx_eff())
+              keep_now, self._foil_scenes_eff(), self._card_setfx_eff())
         ch = (sorted(self._card_art_applied()), self._card_style_applied(), sorted(self._card_quiet_applied()),
               self._card_faces_applied(), keep_done, self._foil_scenes_applied(), self._card_setfx_applied())
         n_w = len(cw[0]) + len(cw[1]) + len(cw[3]) + len(cw[5]) + len(cw[6])
@@ -577,6 +581,10 @@ class TasksMixin:
             st = 'done' if av_w == av_h else 'new' if not av_h else 'changed' if av_w else 'remove'
             out.append({'key': 'avatar', 'kind': 'avatar', 'status': st, 'label': av_desc(av_w or av_h),
                         'was': av_desc(av_h) if st == 'changed' else ''})
+        failed = (self.sw.state.get('failed') or {}) if self.sw and not self.demo else {}
+        for g in out:
+            if g['status'] == 'done' and g['key'] in failed:
+                g['status'], g['why'] = 'failed', failed[g['key']]
         stale = bool(self.sw.logic_stale()) if self.sw else False
         return {'groups': out, 'stale': stale}
 
@@ -720,7 +728,7 @@ class TasksMixin:
         try:
             self._save_cfg()
         except Exception:
-            pass
+            errlog.note()
         # 兜底：游戏目录一直没载入好（目录没选、读失败），载入流程不会走到 _report_lost_pending，过一会儿也要提示
         self._lost_timer(90.0)
 

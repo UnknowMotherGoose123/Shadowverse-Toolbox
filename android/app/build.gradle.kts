@@ -5,7 +5,7 @@ plugins {
     id("com.chaquo.python")
 }
 
-// 正式版签名：密钥和密码放在仓库外（E:\AndroidDev\keystore\signing.properties），不提交到 Git。
+// 正式版签名：密钥和密码放在仓库外，不提交到 Git：环境变量 SVTOOLBOX_SIGNING 指定，默认是下面这个位置。
 // 文件内容：storeFile=…jks 路径  storePassword=…  keyAlias=…  keyPassword=…
 val signingProps = Properties().apply {
     val f = file(System.getenv("SVTOOLBOX_SIGNING") ?: "E:/AndroidDev/keystore/signing.properties")
@@ -20,8 +20,8 @@ android {
         applicationId = "io.github.svtoolbox"
         minSdk = 24
         targetSdk = 36
-        versionCode = 38
-        versionName = "2.6.8"         // 和电脑版工具箱同一个版本号
+        versionCode = 39
+        versionName = "2.6.9"         // 和电脑版工具箱同一个版本号
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -116,21 +116,25 @@ chaquopy {
     defaultConfig {
         version = "3.13"
         extractPackages("svwb_skinswap")    // server.py 按文件路径读 web/ 下的网页，要解压到磁盘
-        buildPython("E:/AndroidDev/python313/python.exe")
+        // 编译 Python 代码用的 Python 3.13：环境变量 SVTOOLBOX_PYTHON 指定；没指定时用作者电脑上的位置，
+        // 那里也没有就不写，由 Chaquopy 自己找（系统里装了 3.13 就行）
+        val py = System.getenv("SVTOOLBOX_PYTHON") ?: "E:/AndroidDev/python313/python.exe"
+        if (System.getenv("SVTOOLBOX_PYTHON") != null || file(py).isFile) buildPython(py)
         pip {
             // 不让 pip 自动装依赖：UnityPy 依赖的几个贴图本地库没有安卓版，由 src/main/python 里的兼容模块代替
             options("--no-deps")
-            install("attrs")
-            install("fsspec")
-            install("brotli")
-            install("lz4")
-            install("pillow")
-            install("numpy")
-            install("chaquopy-openblas")    // numpy 的本地依赖（--no-deps 不会自动装；缺了手机上一导入 numpy 就报
-            install("chaquopy-libcxx")      // 「_multiarray_umath.so … namespace clns-…」，一代主战者全部失败）
-            install("chaquopy-libgfortran") // openblas 自己依赖 libgfortran.so.3；缺了 openblas 加载失败，报「libopenblas.so not found」（12-06 v2.4.0 手机版启动就失败）
-            install("chaquopy-libjpeg")     // pillow 的本地依赖（加了 --no-deps 要手动列出）
-            install("chaquopy-freetype")
+            // 版本都写死（和 2.6.8 安装包里的一样）：不写的话每次编译装到的可能不同。升级后要在真机上试
+            install("attrs==26.1.0")
+            install("fsspec==2026.9.0")
+            install("brotli==1.1.0")
+            install("lz4==4.3.3")
+            install("pillow==11.0.0")
+            install("numpy==1.26.2")
+            install("chaquopy-openblas==0.2.20")    // numpy 的本地依赖（--no-deps 不会自动装；缺了手机上一导入 numpy 就报
+            install("chaquopy-libcxx==180000")      // 「_multiarray_umath.so … namespace clns-…」，一代主战者全部失败）
+            install("chaquopy-libgfortran==4.9") // openblas 自己依赖 libgfortran.so.3；缺了 openblas 加载失败，报「libopenblas.so not found」（12-06 v2.4.0 手机版启动就失败）
+            install("chaquopy-libjpeg==1.5.3")     // pillow 的本地依赖（加了 --no-deps 要手动列出）
+            install("chaquopy-freetype==2.9.1")
         }
     }
 }

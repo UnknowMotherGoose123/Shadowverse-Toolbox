@@ -44,7 +44,7 @@ def scan_game_dirs():
     try:
         users += sorted({n for d, _, _, n in (glist('/storage/emulated') or []) if d and n.isdigit() and n != '0'})
     except Exception:
-        pass
+        pass  # 这个目录读不了就看下一个
     found = []
     for u in users:
         root = f'/storage/emulated/{u}/Android/data'
@@ -58,13 +58,13 @@ def scan_game_dirs():
                 if core.find_persistent(p):
                     found.append(p)
             except Exception:
-                pass
+                pass  # 这个目录读不了就看下一个
     if not found:
         try:
             if core.find_persistent(GAME_DIR):
                 found.append(GAME_DIR)
         except Exception:
-            pass
+            pass  # 这个目录读不了就看下一个
     return found
 
 
@@ -77,7 +77,7 @@ def _last_played(game_dir):
             if not is_dir and name == 'meta':
                 return mtime
     except Exception:
-        pass
+        pass  # 取不到时间就当没玩过
     return 0
 
 
@@ -180,7 +180,7 @@ def _patch(server, core, fps, data_dir):
             try:
                 ents = glist(r) or []
             except Exception:
-                continue
+                continue  # 这个目录读不了就看下一个
             for is_dir, size, mtime, name in ents:
                 if not is_dir and name.lower().endswith(ext) and size > 0:
                     full = f'{r}/{name}'
@@ -257,7 +257,7 @@ def _patch(server, core, fps, data_dir):
                     m = json.loads(zf.read('pack.json').decode('utf-8'))
                     is_patch = server._is_classic_patch(m, len(m.get('leaders') or []))
             except Exception:
-                pass
+                pass  # 认不出的文件按普通数据包处理
             skey = f'{os.path.basename(src_path)}:{total}'
             metas.append((src_path, total, is_patch, skey))
         if has_main:
@@ -335,6 +335,21 @@ def _restart_app(_backend=None):
             _started['backend'].log(f'自动重启失败（{ex}），请从最近任务里划掉 App 再打开，更新才会生效', 'warn')
 
 
+def _open_tracker_log(since):
+    """记牌器：跟着游戏的系统日志往后读（文件服务挑好了行，见 FileService.trackerLog），给 svwb_skinswap/phonelog.py 用。"""
+    fd = GameFs.trackerLogFd(_current['pkg'], since)
+    if fd < 0:
+        raise OSError('文件服务没能打开系统日志，请重启 Shizuku 再试')
+    return os.fdopen(fd, 'rb')
+
+
+def stop_tracker():
+    """记牌器小窗关了（TrackerOverlayService 调）：停止读日志。只结束 logcat 不够，那会被当成断线、过一秒又接着读。"""
+    b = _started.get('backend')
+    if b:
+        b.tracker_stop()
+
+
 def _phone_web(src, data_dir):
     """把网页复制一份，说明文字里的“电脑”改成“手机”（竖屏排版由 app.css 里的窄屏规则负责）。"""
     import shutil
@@ -372,15 +387,16 @@ def start(data_dir):
     import svwebp
     webp_fallback = svwebp.install()     # Pillow 读不了 WebP 时交给安卓系统解码（一代数据包、赛马娘数据都是 WebP）
     try:
-        from svwb_skinswap import core, fps, server
+        from svwb_skinswap import core, fps, phonelog, server
     except Exception as ex:
         if not os.environ.get('SVWB_PATCH_VERSION'):
             raise
         from svwb_skinswap import hotpatch      # 热更新包的代码加载失败：退回 App 自带的
         hotpatch.fallback(f'v{os.environ.get("SVWB_PATCH_VERSION")} 加载失败：{ex!r}'[:300])
-        from svwb_skinswap import core, fps, server
+        from svwb_skinswap import core, fps, phonelog, server
     os.makedirs(data_dir, exist_ok=True)
     _patch(server, core, fps, data_dir)
+    phonelog.OPEN, phonelog.STOP = _open_tracker_log, GameFs.stopTrackerLog
 
     try:
         httpd = server.Server(('127.0.0.1', PREFERRED_PORT), server.Handler)

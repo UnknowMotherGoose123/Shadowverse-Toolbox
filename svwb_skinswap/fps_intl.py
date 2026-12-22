@@ -22,13 +22,7 @@
 import hashlib
 import json
 import os
-import struct
 import time
-
-try:
-    from . import gamefs
-except ImportError:                     # 被当成单独脚本加载时
-    import gamefs
 
 DATA_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'),
                         'SVWBSkinSwap', 'fps120')

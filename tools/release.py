@@ -262,14 +262,17 @@ def cmd_build(opt):
         src, st = os.path.join(tmp, 'src'), os.path.join(tmp, 'selftest')
         git('checkout-index', '-a', f'--prefix={src}/')
         env = dict(os.environ, SVWB_BUILD=git('log', '-1', '--format=%ct'), PYTHONIOENCODING='utf-8')
-        for name, cmd in [('电脑更新包', ['tools/build_patch.py', 'dist'])] + (
-                [('手机更新包', ['tools/build_patch.py', 'dist', '--android'])] if phone else []) + [('exe', ['tools/build_exe.py'])]:
+        for name, cmd in [('电脑更新包', ['tools/build_patch.py', 'dist', '--require-sign'])] + (
+                [('手机更新包', ['tools/build_patch.py', 'dist', '--android', '--require-sign'])] if phone else []) + [('exe', ['tools/build_exe.py'])]:
             t = time.time()
             r = subprocess.run([sys.executable, *cmd], cwd=src, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=LOW)
             ok(f'打{name}（{time.time() - t:.0f} 秒）', r.returncode == 0, tail(r.stdout.decode('utf-8', 'replace'), 10))
             stop_if_bad()
         dist = os.path.join(src, 'dist')
         exe = os.path.join(dist, 'Shadowverse-Toolbox.exe')
+        r = subprocess.run([sys.executable, 'tools/check_exe.py', exe], cwd=src, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        ok('exe 启动检查', r.returncode == 0, tail(r.stdout.decode('utf-8', 'replace'), 10))
+        stop_if_bad()
         os.makedirs(os.path.join(st, 'data'))
         shutil.copy2(exe, st)
         subprocess.run([os.path.join(st, 'Shadowverse-Toolbox.exe'), '--selftest'], cwd=st, timeout=600)
@@ -340,7 +343,9 @@ def cmd_verify(opt):
     packs = {f'Shadowverse-Toolbox-{tag}-patch-r{rt}.zip': 'windows'}
     if NO_PHONE not in msg:
         packs[f'Shadowverse-Toolbox-{tag}-patch-r{rt}-android.zip'] = 'android'
-    ok('附件齐全，没有别的', set(assets) == {exe, xs, *packs}, '、'.join(sorted(assets)) or '没有附件')
+    apk = f'Shadowverse-Toolbox-{tag}.apk'                          # 手机安装包在本机签名，发布后手动传上去，不是每版都有
+    ok('附件齐全，没有别的', set(assets) - {apk} == {exe, xs, *packs}, '、'.join(sorted(assets)) or '没有附件')
+    print('手机安装包：' + ('已附上' if apk in assets else f'没有附。这版改了手机外壳的话，要把 {apk} 传到发布页'))
     stop_if_bad()
     digest = lambda n: (assets[n].get('digest') or '').replace('sha256:', '').lower()                   # noqa: E731
     body = d['body'].replace('\r\n', '\n')
@@ -348,6 +353,8 @@ def cmd_verify(opt):
     ok('更新说明里的 exe 校验值和附件一致', digest(exe) and digest(exe) in body.lower())
     ok('联动风格数据包没变', digest(xs) == sha256(git('show', f'{tag}:svwb_skinswap/data/xstyles.zip', raw=True)))
     lf = lambda b: b.replace(b'\r\n', b'\n')                                                              # noqa: E731
+    sys.path.insert(0, ROOT)
+    from svwb_skinswap import patchsig, updates
     names = {f: b for b, f in (x.split()[2:4] for x in git('ls-tree', '-r', tag, 'svwb_skinswap').split('\n') if len(x.split()) == 4)}
     for n, plat in packs.items():
         raw = fetch(assets[n]['browser_download_url'], 180)
@@ -356,12 +363,11 @@ def cmd_verify(opt):
         inside = {x[x.index('svwb_skinswap/'):]: x for x in z.namelist() if 'svwb_skinswap/' in x and not x.endswith(('/', '_build.py'))}
         diff = [f for f, x in inside.items() if f not in names or lf(z.read(x)) != lf(git('cat-file', 'blob', names[f], raw=True))]
         miss = [f for f in names if f.endswith('.py') and f not in inside]
+        ok(f'{n}：作者签名', patchsig.check_manifest(meta) == 'ok')
         ok(f'{n}：平台、版本、校验值', sha256(raw) == digest(n) and meta['platform'] == plat and meta['version'] == v)
         ok(f'{n}：{len(inside)} 个文件和提交一致', inside and not diff and not miss, '、'.join((diff + miss)[:6]))
     older = [t for t in tags() if ver_key(t) < ver_key(tag)]
     if older and tag == tags()[-1]:
-        sys.path.insert(0, ROOT)
-        from svwb_skinswap import updates
         for plat in set(packs.values()):
             r = updates.check(older[-1][1:], UA, platform=plat)
             ok(f'{older[-1]} 的{"手机" if plat == "android" else "电脑"}版能收到更新', r['newer'] and r['latest'] == v, str(r.get('latest')))

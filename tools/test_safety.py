@@ -103,7 +103,7 @@ def test_backup(new_dir):
         os.replace = real
     ok('备份到一半磁盘满：报错，不留半截备份', failed and not os.listdir(sw.backup_dir), os.listdir(sw.backup_dir))
     write(bp, raw[:1500])                                         # 以前的版本留下的半截
-    new = put_mod(sw, 0, h)
+    put_mod(sw, 0, h)
     ok('以前留下的半截备份：重新备份', read(bp) == raw)
     ok('全部还原后和原来一样', sw._revert_locked() == (1, 0) and read(sw._path(h)) == raw and not sw.last_unreverted)
 
@@ -349,7 +349,7 @@ def test_double_click(new_dir):
 
 
 def test_takeover(new_dir):
-    """2026-12-19 用户：换了新 exe，窗口却连着旧后台、显示旧页面。旧后台说不清自己是哪一份时，要让它退出再接手。"""
+    """2026-12-19：换了新 exe，窗口却连着旧后台、显示旧页面。旧后台说不清自己是哪一份时，要让它退出再接手。"""
     from svwb_skinswap import server, webwin
     asked, up = [], [True]
     keep = server._ping_info, server._ping, server.urllib.request.urlopen, server._EXE_STAMP

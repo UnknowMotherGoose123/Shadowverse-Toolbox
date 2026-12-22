@@ -19,7 +19,7 @@ def _read_all(fp):
     try:
         fp.seek(0)
     except Exception:
-        pass
+        pass  # 有的流不能回到开头
     return fp.read()
 
 
@@ -60,7 +60,7 @@ def install():
         if features.check('webp'):
             return False
     except Exception:
-        pass
+        pass  # 查不出是否支持时按不支持处理
     if getattr(Image.open, '_sv_webp', False):
         return True
     orig = Image.open

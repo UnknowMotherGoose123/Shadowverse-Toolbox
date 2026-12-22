@@ -34,7 +34,7 @@ def save_config(cfg):
         os.makedirs(core.DATA_DIR, exist_ok=True)
         json.dump(cfg, open(CONFIG, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     except Exception:
-        pass
+        pass  # 设置存不下来不影响使用
 
 
 class App:
@@ -52,7 +52,7 @@ class App:
                 ico = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tools', 'fps_icon.ico')
             root.iconbitmap(ico)
         except Exception:
-            pass
+            pass  # 图标和主题只影响外观
 
         f_title = ('Microsoft YaHei UI', 15, 'bold')
         f_big = ('Microsoft YaHei UI', 20, 'bold')
@@ -63,7 +63,7 @@ class App:
         try:
             st.theme_use('clam')
         except Exception:
-            pass
+            pass  # 图标和主题只影响外观
         st.configure('TEntry', fieldbackground='#2a2650', foreground=FG, insertcolor=FG, bordercolor='#3a3570')
         st.configure('Dir.TButton', font=f_txt, padding=(10, 4), background='#2f2a5c', foreground=FG, bordercolor='#3a3570')
         st.map('Dir.TButton', background=[('active', '#3b3572')])
@@ -241,7 +241,7 @@ def cli(argv):
     try:
         print('\n'.join(lines))
     except Exception:
-        pass
+        pass  # 没有控制台时打印不了
     return code
 
 
@@ -251,12 +251,12 @@ def main():
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
-        pass
+        pass  # 旧系统没有这个接口，只影响清晰度
     root = tk.Tk()
     try:
         root.tk.call('tk', 'scaling', root.winfo_fpixels('1i') / 72.0)
     except Exception:
-        pass
+        pass  # 旧系统没有这个接口，只影响清晰度
     App(root)
     root.mainloop()
 

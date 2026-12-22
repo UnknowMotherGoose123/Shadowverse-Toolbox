@@ -24,9 +24,9 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import struct
 import time
+from . import errlog
 
 try:
     from . import gamefs        # 游戏目录的读写（手机版走 Shizuku）
@@ -527,7 +527,7 @@ def _apk_path(game_dir):
     try:
         return str(_pm().getApplicationInfo(pkg, 0).sourceDir)
     except Exception:
-        pass
+        errlog.note()
     return _apk_path_shell(pkg)
 
 
@@ -562,7 +562,7 @@ def apk_installed_ms(game_dir):
         if t > 0:
             return t
     except Exception:
-        pass
+        errlog.note()
     src = _apk_path(game_dir)
     if not src:
         return 0
@@ -674,7 +674,7 @@ def _save_bump_rec(ver_path, rec):
             gamefs.FS.makedirs(os.path.dirname(mp))
             gamefs.FS.write_atomic(mp, json.dumps({**rec, 'path': ver_path}, ensure_ascii=False).encode('utf-8'))
         except Exception:
-            pass                                       # 只是多一重保险，写不了不影响开 120 帧
+            errlog.note()                                       # 只是多一重保险，写不了不影响开 120 帧
 
 
 def _drop_bump_rec(ver_path):
@@ -687,7 +687,7 @@ def _drop_bump_rec(ver_path):
             if gamefs.FS.isfile(mp):
                 gamefs.FS.remove(mp)
         except Exception:
-            pass
+            errlog.note()
 
 
 def _rec_applies(c):
@@ -854,7 +854,7 @@ def hotfix_copies(game_dir):
             cands.append(('patch', os.path.join(os.path.expanduser('~'), 'AppData', 'LocalLow', company, product,
                                                 'Hotfix', 'Windows', 'Release')))
     except Exception:
-        pass
+        errlog.note()
     out = []
     for kind, p in cands:
         if all(gamefs.FS.isfile(os.path.join(p, n + '.bytes')) for n in TARGETS):
@@ -880,7 +880,7 @@ def guess_game_dirs():
         if g:
             out.append(os.path.normpath(g))
     except Exception:
-        pass
+        errlog.note()
     for drv in 'CDEFGHIJ':
         for sub in ('Shadowverse', r'Games\Shadowverse', r'Program Files\Shadowverse', 'ShadowverseWB',
                     r'MuMu\Shadowverse', r'Netease\Shadowverse'):
@@ -895,7 +895,7 @@ def guess_game_dirs():
             data_dir(g)
             res.append(g)
         except Exception:
-            pass
+            errlog.note()
     return res
 
 
@@ -1072,7 +1072,7 @@ def enable_120(game_dir, log=print):
             plain = bytes(xor_head(enc))
             try:
                 st = state_of(n, plain)
-            except PatchError as e:
+            except PatchError:
                 if c['active']:
                     raise
                 log(f'[{_label(c)}] {n}：认不出来，跳过（游戏没在用这份）')
@@ -1182,5 +1182,5 @@ def refresh_rate():
         if ctypes.windll.user32.EnumDisplaySettingsW(None, -1, ctypes.byref(dm)):
             return int(dm.dmDisplayFrequency)
     except Exception:
-        pass
+        errlog.note()
     return 0

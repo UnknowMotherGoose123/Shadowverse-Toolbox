@@ -14,6 +14,7 @@ public class FileService extends IFileService.Stub {
 
     @Override
     public void destroy() {
+        stopTrackerLog();                       // 不然 logcat 子进程会留着
         System.exit(0);
     }
 
@@ -152,6 +153,88 @@ public class FileService extends IFileService.Stub {
             return "";
         } catch (Exception e) {
             return "执行 am force-stop 失败：" + e;
+        }
+    }
+
+    private java.lang.Process trk;
+
+    /**
+     * 记牌器：跟着游戏的系统日志（Unity 标签）往后读，挑出记牌器补丁写的行送进管道。固定命令，只认国服的包名。
+     * since：从哪一刻开始（秒，如 1734860498.361）；空 = 系统还留着的全部。
+     * 别的行不外传，只每隔几秒报一个「#条数」：分得清「手机关了应用日志」和「还没有记牌器的内容」。
+     */
+    @Override
+    public synchronized ParcelFileDescriptor trackerLog(String pkg, String since) {
+        if (pkg == null || !pkg.matches("[A-Za-z0-9._]+") || !pkg.toLowerCase(java.util.Locale.ROOT).contains("yzs")) return null;
+        if (since == null || !since.matches("(\\d{1,12}\\.\\d{3})?")) return null;
+        stopTrackerLog();
+        final java.lang.Process p;
+        final ParcelFileDescriptor[] pipe;
+        try {
+            pipe = ParcelFileDescriptor.createPipe();
+        } catch (java.io.IOException e) {
+            return null;
+        }
+        try {
+            java.util.List<String> c = new java.util.ArrayList<>(
+                    java.util.Arrays.asList("logcat", "-b", "main", "-v", "epoch"));
+            if (!since.isEmpty()) {
+                c.add("-T");
+                c.add(since);
+            }
+            c.add("-s");
+            c.add("Unity:I");
+            p = new ProcessBuilder(c).redirectErrorStream(true).start();
+        } catch (java.io.IOException e) {
+            for (ParcelFileDescriptor f : pipe) {
+                try {
+                    f.close();
+                } catch (java.io.IOException ignored) {
+                }
+            }
+            return null;
+        }
+        trk = p;
+        Thread t = new Thread(() -> pumpTracker(p, pipe[1]), "tracker-log");
+        t.setDaemon(true);
+        t.start();
+        return pipe[0];
+    }
+
+    private static void pumpTracker(java.lang.Process p, ParcelFileDescriptor w) {
+        java.nio.charset.Charset u8 = java.nio.charset.StandardCharsets.UTF_8;
+        try (java.io.OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(w);
+             java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream(), u8))) {
+            String l;
+            long n = 0, told = 0;
+            while ((l = in.readLine()) != null) {
+                int i = l.indexOf(": ");
+                if (i < 0) continue;
+                n++;
+                if (trackerLine(l.substring(i + 2))) out.write((l + "\n").getBytes(u8));
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (told == 0 || now - told > 5000) {
+                    told = now;
+                    out.write(("#" + n + "\n").getBytes(u8));
+                }
+            }
+        } catch (java.io.IOException ignored) {          // 读的那头关了，或 stopTrackerLog 结束了 logcat
+        } finally {
+            p.destroy();
+        }
+    }
+
+    /** 记牌器补丁会写的几种行（svwb_skinswap/hotfix/tracker.py）。 */
+    private static boolean trackerLine(String m) {
+        return m.startsWith("Hand ") || m.startsWith("PlayCard") || m.startsWith("Card ") || m.startsWith("CardBack ")
+                || m.startsWith("DeckList ") || m.startsWith("DeckSelect ") || m.contains("/deck/detail/?hash=");
+    }
+
+    @Override
+    public synchronized void stopTrackerLog() {
+        if (trk != null) {
+            trk.destroy();
+            trk = null;
         }
     }
 

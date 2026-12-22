@@ -85,7 +85,7 @@ def _packages():
     try:
         users += sorted({n for d, _, _, n in (glist('/storage/emulated') or []) if d and n.isdigit() and n != '0'})
     except Exception:
-        pass
+        pass  # 列不出多用户时只看当前用户
     for u in users:
         for d, _, _, n in (glist(f'/storage/emulated/{u}/Android/data') or []):
             if d and PKG_WORDS.search(n):

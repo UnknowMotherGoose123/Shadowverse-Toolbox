@@ -142,7 +142,6 @@ class _Asm:
         for tb in range(7):
             start[tb] = p
             p += rows[tb] * sizes[tb]
-        rd = lambda pos, n: struct.unpack_from('<H' if n == 2 else '<I', r, pos)[0]
         col = lambda n: 'H' if n == 2 else 'I'
         one = struct.Struct(f'<4x{col(sidx)}{col(sidx)}{tdor + simple(0x04)}x{col(simple(0x06))}')
         tds = r[start[0x02]:start[0x02] + rows[0x02] * sizes[0x02]]
@@ -346,7 +345,6 @@ def _gold_frame_points(a, cursor_va=0, used_secs=None):
 
     pts = []
     cur_end = max(vsz, cursor_va)
-    cur_vsz = struct.unpack_from('<I', a.raw, hoff + 8)[0]
     orig_vsz = vsz
 
     # --- 1) FieldCardViewBase::UpdateCardFrame (in-place: maxStack 2 -> 4, tail 93B)

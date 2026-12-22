@@ -2,14 +2,13 @@
 
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
-from .core_base import (_check, _code_fp, _content_sig, _dir_stat, _each, _free_mem_gb, _GroupLog, _inc_guard,
-    _sig_of, APPLY_LOGIC, ApplyCancelled, as_completed, BASE_ID_ASSET, bundle_cabs, Cancelled, categorize, classic,
-    CLASSIC_VSIMG_ADJ, contextlib, filememo, FIT_CACHE_VER, fit_size, FOIL_SCENE_LABELS, FRAME_ASSET, frame_native,
-    functools, gamefs, hashlib, HOME_ASSET, HOME_PREFAB, hotfix, INC_VER, is_skin_asset, json, LSM_COLS_FIX,
-    MASTER_NAME, memuse, model_bound, NeedFull, norm_custom_cards, norm_faces, norm_foil_scenes, norm_styles, os,
-    parkpatch, PART_KEYS, rep, sha1, shared_deps, short, shutdown_pool, sleeve1, sleeve_id_of, SLEEVE_PARTS,
-    SRC_KEEP, stagemod, swap_list, swap_record, thirdmod, threading, ThreadPoolExecutor, time, titlescreen, wants,
-    xor_file, xstyle)
+from . import errlog
+from .core_base import (_code_fp, _content_sig, _dir_stat, _each, _inc_guard, _sig_of, APPLY_LOGIC, ApplyCancelled, Cancelled, classic,
+    CLASSIC_VSIMG_ADJ, contextlib, filememo, FIT_CACHE_VER, gamefs, hashlib, HOME_ASSET, hotfix, INC_VER,
+    is_skin_asset, json, LSM_COLS_FIX, MASTER_NAME, memuse, NeedFull, norm_custom_cards, norm_faces,
+    norm_foil_scenes, norm_styles, os, parkpatch, PART_KEYS, sha1, short, sleeve1, SLEEVE_PARTS, stagemod,
+    swap_list, thirdmod, threading, ThreadPoolExecutor, time, wants, xstyle)
+from .core_swap import SwapBuilder, SwapPlan
 
 
 class ApplyMixin:
@@ -26,6 +25,14 @@ class ApplyMixin:
         sk = getattr(self, '_inc_skip', None)
         if sk is not None and g:
             sk.add(g)
+
+    def _note_failed(self, g, why):
+        """这组有文件没换成（出错、图片不见了、放不下）：除了下次重做，还记下原因给界面显示。
+        以前只在日志里写一行，界面照样显示「已生效」，用户进了游戏才发现没换。同一组只留第一条原因。"""
+        self._inc_note_skip(g)
+        fl = getattr(self, '_failed', None)
+        if fl is not None and g:
+            fl.setdefault(g, str(why)[:300])
 
     def _rows_fp(self, rows):
         """游戏资源索引的指纹（每个资源的名字、哈希、大小、密钥、校验值）。按 rows 这个对象本身缓存（_rows 换了新读的表
@@ -228,6 +235,8 @@ class ApplyMixin:
         if any(sleeve1.is_classic(b) for _a, b, _p in swap_list(st.get('applied') or [])) \
                 and st.get('sleeve1_algo') != sleeve1.VER:
             out.append('工具更新了一代卡背的生成方式')
+        if stagemod.has_sky(st.get('stages')) and st.get('stage_algo') != stagemod.VER:
+            out.append('工具修复了战场背景「铺满背景」画面发黑的问题')
         if st.get('classic') and st.get('classic_algo') != classic.ALGO_VER:
             out.append('工具更新了一代主战者的生成方式')
         if st.get('classic') and self.classic_pack and st.get('classic_ident') != self.classic_pack.ident:
@@ -380,7 +389,7 @@ class ApplyMixin:
                 try:
                     on_plan(o, w)
                 except Exception:
-                    pass
+                    errlog.note()
         swaps = self._norm_swaps(swaps)
         with self._cancel_scope() as ev:
             self._wait_precompute(swaps, progress)
@@ -493,14 +502,14 @@ class ApplyMixin:
             try:
                 n += filememo.call('park.revert', parkpatch.revert, self.data_dir)
             except Exception:
-                pass
+                errlog.note()
             self.state['park'] = []
             self._phone_sync()
         try:
             for p in filememo.call('hotfix.repair', hotfix.repair, self.data_dir):
                 self.log(f'已修复游戏代码 {p}：判断高级异画的函数入口损坏（会导致打开牌组/手牌时卡死）')
         except Exception:
-            pass
+            errlog.note()
         self._save_state()
         return n
 
@@ -584,12 +593,12 @@ class ApplyMixin:
         try:
             ps.update(self._code_patch().copies(self.data_dir))
         except Exception:
-            pass
+            errlog.note()
         if not self.is_intl():
             try:
                 ps.update(parkpatch.copies(self.data_dir))
             except Exception:
-                pass
+                errlog.note()
         return sorted(ps)
 
     def _recover_backup(self, h, rec):
@@ -710,6 +719,7 @@ class ApplyMixin:
             self._inc_target.update({g: s for g, s in cur_sigs.items() if g in only})
             # 没选中的组沿用上次记的签名（auto 时按理和当前一样；不一样说明漏选了，写完后的自校验会查出来）
         self._inc_skip = set()
+        self._failed = {}                       # {组: 没换成的原因}，见 _note_failed
         self._inc_contrib = {}
         self.state['inc_dirty'] = True          # 正常写完才清掉；中途出错下次整套重做
         self.state['inc_started'] = time.time()  # 界面「上次替换没有正常完成」按它认是不是同一次（2026-12-21）
@@ -831,7 +841,7 @@ class ApplyMixin:
             try:
                 filememo.call('hotfix.repair', hotfix.repair, self.data_dir)
             except Exception:
-                pass
+                errlog.note()
             self._save_state()
         try:
             memuse.wipe(self._spool_dir())
@@ -850,16 +860,25 @@ class ApplyMixin:
             self._inc_only = None
             self._eff_custom_cards = None
             self._eff_stages = None
-        # 正常写完：记下这次之后游戏里各组是按什么设置生成的，清掉「未收尾」标记
+        self._inc_finish(only, old_inc if old_ok else None, prev)
+        return res
+
+    def _failed_now(self, only, prev):
+        """{没换成的组: 原因}。只替换一部分时，没碰的组沿用上次的结果。"""
+        kept = {} if only is None else {g: w for g, w in (prev.get('failed') or {}).items() if g not in only}
+        return {**kept, **(getattr(self, '_failed', None) or {})}
+
+    def _inc_finish(self, only, old_inc, prev):
+        """正常写完：记下这次之后游戏里各组是按什么设置生成的、哪些没换成，清掉「未收尾」标记。old_inc：可信的旧记录或 None。"""
         skip = set(self._inc_skip)
-        if only is not None and old_ok:
+        if only is not None and old_inc is not None:
             skip |= set(old_inc.get('skip') or []) - set(only)
         elif only is not None:
             skip |= set(self._inc_target)       # 没有可信的旧记录：都当作要重做（下次整套）
         self.state['inc'] = {'ver': INC_VER, 'env': self._inc_env, 'sigs': self._inc_target, 'skip': sorted(skip)}
+        self.state['failed'] = self._failed_now(only, prev)
         self.state['inc_dirty'] = False
         self._save_state()
-        return res
 
     @staticmethod
     def _classic_yields(swaps):
@@ -874,758 +893,23 @@ class ApplyMixin:
         return {a: (b, results.get(k, (None,))[0]) for k, (a, b, nb, na) in enumerate(plan)
                 if (a, b, self.CLASSIC_DONOR_PARTS) in donors and na == f'Prefabs/LeaderSkin/class_{a}'}
 
-    def _apply_inner(self, swaps, sel, progress, only, keep, prev):
-        """swaps：完整生效的方案（主数据、代码补丁按它算）；sel：这次要重新生成文件的部分。"""
-        self._stage_swap_skipped, self._stage_swap_rows = [], 0
-        if self.meta_status()['broken']:
-            raise RuntimeError('游戏的资源索引现在处于被重置的状态，请先在顶部点“一键恢复”，再进行替换')
-        self.backup_meta_if_healthy()
-        rows = self._rows()
-        os.makedirs(self.backup_dir, exist_ok=True)
-        report = []
-        stats = {'changed': 0, 'skipped': 0, 'failed': 0, 'too_big': 0, 'labels': 0, 'no_target': 0, 'native': 0}
-        # 普通换皮包含主战者模型的目标，一代主战者整个让出来；只换了一部分（比如只换「对战立绘」用二代原生的开战立绘，
-        # 2026-12-01 用户：「让一代的巴巴洛丝兼容二代的巴巴洛丝的开战立绘」）时一代照常做，只跳过那几部分
-        user_targets = {a for a, _, parts in swaps if parts not in (('home',), SLEEVE_PARTS) and wants(parts, 'model')}
-        self._classic_yield = self._classic_yields(swaps)
-        donors = self._classic_donor_swaps(user_targets)
-        sel_donors = donors if only is None else [d for d in donors if f'skin:{d[0]}' in only]
-        self._plan_groups = []
-        self._classic_pool = self._classic_prewarm(only)
-        plan, results, total = self._compute(sel + sel_donors, rows, stats, progress, self._apply_cancel)
-        self._cancel_point()
-        plan_groups = getattr(self, '_plan_groups', [])
-        groups = _GroupLog()            # 哈希 → 组（写进状态记录，下次可以只替换某一组）；contrib 记下所有写过它的组
-
-        # 借来的模型包（一代骨骼写在它上面）：{A: (底子 ID, 明文 或 None)}
-        donor_models = self._classic_donor_models(plan, results, donors)
-        files = memuse.Files(self._spool_dir())       # 取内容要用 memuse.data()
-        ks = [k for k in sorted(results) if results[k][0] is not None]
-        sealed, sp = {}, memuse.Spool(self._spool_dir())
-        while ks:                       # 一批一批加密，加密完就丢掉明文（以前两份都留到最后，内存多一倍）
-            part, ks = ks[:32], ks[32:]
-            sealed.update(zip(part, _each(lambda k: sp.hold(xor_file(memuse.data(results[k][0]), rows[plan[k][3]]['e'])), part)))
-            for k in part:
-                results[k] = (True,) + tuple(results[k][1:])
-        for k in sorted(results):
-            a, b, nb, na = plan[k]
-            fitted, notes, add = results[k]
-            report.extend(notes)
-            for sk, v in add.items():
-                stats[sk] = stats.get(sk, 0) + v
-            if add.get('skipped') or add.get('failed') or add.get('too_big') or add.get('kept_voice') or add.get('kept'):
-                # 结果取决于下载状态 / 偶发失败：这组下次一键替换也重做（增量替换）
-                self._inc_skip.add(plan_groups[k] if k < len(plan_groups) else
-                                   self.group_of(a, next((p for x, y, p in sel + sel_donors if x == a and y == b), None)))
-            if fitted is not None:
-                dst = rows[na]
-                files[dst['h']] = (na, sealed.pop(k))
-                if k < len(plan_groups):
-                    groups[dst['h']] = plan_groups[k]
-                else:
-                    parts = next((p for x, y, p in sel + sel_donors if x == a and y == b), None)
-                    groups[dst['h']] = self.group_of(a, parts)
-        self._cache_prune()
-        frame_groups = {}
-        frame_slots = self._classic_frame_slots(rows, user_targets, swaps)
-        kept = []
-        before_classic = dict(files)
-        self._cancel_point()
-        if only is None:
-            classic_done = self._classic_files(rows, user_targets, files, stats, report, progress, total,
-                                               donor_models, frame_slots, frame_groups)
-        else:
-            all_classic = list(self.classic or [])
-            orig_classic = self.classic
-            self.classic = part_classic = [x for x in all_classic if f'skin:{x[0]}' in only]
-            before = set(files)
-            try:
-                classic_done = self._classic_files(rows, user_targets, files, stats, report, progress, total,
-                                                   donor_models, frame_slots, frame_groups)
-            finally:
-                if self.classic is part_classic:     # 期间界面改了一代主战者方案：用新的，别恢复成旧的
-                    self.classic = orig_classic
-            kept = [x for x in (prev.get('classic') or []) if f'skin:{x[0]}' not in only]
-            classic_done = kept + list(classic_done)
-        new_classic = [x for x in classic_done if x not in kept]
-        for h, (na, _) in files.items():
-            if h not in groups or before_classic.get(h) is not files[h]:
-                if h in frame_groups:
-                    g = frame_groups[h]
-                else:
-                    a = next((str(x[0]) for x in new_classic if is_skin_asset(na, str(x[0]))), None)
-                    a = a or next((str(x[0]) for x in classic_done if is_skin_asset(na, str(x[0]))), None)
-                    g = f'skin:{a}' if a else None
-                if h not in groups:
-                    groups[h] = g
-                else:
-                    groups.touch(h, g)       # 一代写在了别的项生成的包上（借来的底子模型等）
-        self._custom_card_files(rows, files, groups, stats, report, progress, total)
-        before_x = dict(files)
-        if progress and self.card_style:
-            progress(max(0, total - 1), total, '卡牌风格：准备要写的文件…')
-        self._xstyle_files(rows, files, groups, stats, report)
-        for h in files:
-            if before_x.get(h) is not files[h]:
-                groups.touch(h, 'cards')     # 联动风格写的、或校正过卡面引用的（可能是别的项生成的材质）
-        self._stage_files(rows, files, groups, stats, report, progress, total)
-        for a, b, _ in (donors if only is None else sel_donors):
-            report.append(f'一代主战者：{self._skin_label(a)} 是特殊皮肤，模型借用了普通皮肤 {self._skin_label(b)} 的底子，'
-                          f'进化和超进化改用通用效果')
-
-        # 主数据：字幕/名字 + 让原皮肤按来源的豪华进化方式演出（BaseSkinId/SkinType），保持文件大小不变
-        mrow = rows.get(MASTER_NAME)
-        self._vsown_ids = []
-        self._cancel_point()
-        if progress:
-            progress(max(0, total - 1), total, '改写主数据（名字、字幕、演出设置）…')
-        if mrow:
-            mdata = self._read_orig(mrow)
-            if mdata:
-                out, n_labels, n_evo = self._rewrite_master(mdata, swaps + donors, classic_done, donors, frame_slots)
-                if not (n_labels or n_evo):
-                    self._vsown_ids = []
-                if n_labels or n_evo:
-                    fitted = fit_size('master', out, mrow['l'])
-                    if fitted is None:
-                        self._vsown_ids = []
-                        report.append('主数据：改完后放不下，跳过字幕与进化演出设置')
-                    else:
-                        files[mrow['h']] = (MASTER_NAME, xor_file(fitted, mrow['e']))
-                        stats['labels'] = n_labels
-                        stats['evolve'] = n_evo
-                        if n_evo and swaps:
-                            report.append('主数据：已让原皮肤按来源皮肤的方式加载进化演出/战斗边框/进化点插图，并同步立绘摆放位置')
-                        if self.card_art:
-                            report.append(f'卡面：{len(self.card_art)} 张卡显示成动态异画（普通版和闪卡版都换）')
-                            if self.quiet_effective():
-                                report.append(f'卡面：其中 {len(self.quiet_effective())} 张关掉了入场立绘演出')
-                        # 2026-12-11：只算真正生效的。联动风格（811xxxxx 编号，xstyle.looks_like_xstyle）没写进去的（缺数据包、手机版不提供、
-                        # 同一张卡以动态异画/自定义卡面为准）不算，以前把它们也算进来，缺包时报告还说换成了。
-                        x_eff = self.xstyles_effective()
-                        n_style = sum(1 for c, s in (self.card_style or {}).items()
-                                      if not xstyle.looks_like_xstyle(s) or int(c) in x_eff)
-                        if n_style:
-                            report.append(f'卡牌风格：{n_style} 张卡换成了指定的风格')
-                        if self.names:
-                            report.append(f'卡牌改名：{len(self.names)} 张卡的卡名已改')
-                        if self.avatar and getattr(self, '_avatar_rows', 0):
-                            report.append(f'乐园小人：{getattr(self, "_avatar_rows", 0)} 处装扮显示成了别的模型')
-                        if self.frame_gold and getattr(self, '_gold_rows', 0):
-                            report.append('暗金卡框：已让有暗金框版本的卡显示官方暗金框（其它卡保持默认）')
-                        if self.faces_effective():
-                            report.append(f'卡面互换：{len(self.faces_effective())} 张卡显示成了别的卡的卡面'
-                                          + (f'，其中 {self._face_names} 张名字也换了' if getattr(self, '_face_names', 0) else ''))
-                        for a, b in getattr(self, 'faces_skipped', []):
-                            report.append(f'卡面互换：{a} 是随从（有进化后的卡面），{b} 没有进化卡面，这组跳过了')
-                        if getattr(self, '_stage_swap_rows', 0):
-                            report.append(f'场景互换：{len(self.stage_swaps) - len(self._stage_swap_skipped)} 个场地换成了别的场景'
-                                          '（对战时加载来源场景，开场演出、场景音效一起换）')
-                for t, why in getattr(self, '_stage_swap_skipped', None) or []:
-                    report.append(f'场景互换：{t} 号场地没换（{why}）')
-        # 2026-12-11：选了联动风格但没下载数据包的卡，替换时只能保持原版。放在主数据那段外面：哪怕这次主数据没改，也要告诉用户。
-        x_miss = self.xstyles_missing()
-        if x_miss:
-            try:
-                x_lab = self._labels(rows)[0]
-            except Exception:
-                x_lab = {}         # 只是报告里的卡名，读不到就写卡 ID，别因此让替换失败
-            x_names = '、'.join(str(x_lab.get(f'CN_{c}') or c) for c in x_miss)
-            # 复核 2026-12-11：数据包下载过、但版本旧没有这个风格时也会走到这里，不能一律说「还没有下载」
-            if xstyle.available():
-                report.append(f'卡牌风格：{x_names} 选的是联动风格，但现有的联动风格数据包里没有这些风格，这次保持原版；'
-                              f'到「卡牌风格」页重新下载最新的数据包，下载好后再点「一键替换」')
-            else:
-                report.append(f'卡牌风格：{x_names} 选的是联动风格，但还没有下载联动风格数据包，这次保持原版；'
-                              f'到「卡牌风格」页点「下载联动风格数据包」，下载好后再点「一键替换」')
-
-        # 增量替换的防漏改：这次生成的文件也属于没选中的组（多项共用一个文件、新加的项写到了别的项的文件上）→ 退回整套
-        self._inc_contrib = contrib = {h: set(v) for h, v in groups.contrib.items()}
-        if mrow and mrow['h'] in files:
-            contrib[mrow['h']] = {'master'}
-        if only is not None and _inc_guard():
-            clash = sorted(short(keep[h].get('name', h)) for h in files if h in keep)
-            extra = sorted({g for h in files for g in contrib.get(h, ()) if g != 'master' and g not in only})
-            if clash or extra:
-                raise NeedFull('这次要改的文件也属于没改的项（' + '、'.join((clash + extra)[:4]) + '），只重做一部分会漏改')
-
-        # 写入：先备份原文件，再原子替换。之后不能再取消（2026-12-21）
-        self._cancel_close()
-        if progress:
-            progress(total - 1, total, '写入游戏文件…')
-        inc_target = getattr(self, '_inc_target', None) or {}
-        inc_glob = self._global_sig(inc_target)
-        written = {}
-        code_rec = {}
-        try:
-            card_code = self.uses_foil_code()
-            home_voice = self.home_voice_map(swaps, rows)
-            gold_code = bool(self.frame_gold and self._can_gold() and getattr(self, '_gold_rows', 0))
-            foil_scenes = norm_foil_scenes(self.foil_scenes)
-            if foil_scenes and not self._can_foil():
-                # 手机国际服没有 GameAssembly.dll 可改（界面上已灰掉），配置里带着别处的设置时直接忽略
-                self.log('普卡显示为闪卡：手机国际服暂不支持，这次没有生效')
-                foil_scenes = ()
-            has_master = MASTER_NAME in {n for n, _ in files.values()}
-            evo_ids = self.evo1_ids(swaps, classic_done)
-            # 一代主战者「进化后立绘」（圣辉女剑士进化后面罩抬起，2026-12-08）：装了这种一代主战者才改游戏代码
-            zevo = self.classic_zevo_wanted(classic_done)
-            diag = bool(self.diag_battle) and not self.is_intl()
-            diag_off = not diag and not self.is_intl() and self.diag_applied()     # 关掉后要把打过的诊断补丁摘掉
-            tracker = self.tracker_wanted()
-            trk_off = not tracker and not self.is_intl() and (self.tracker_applied() or self.tracker_outdated())
-            vsown = [] if self.is_intl() or not has_master else list(getattr(self, '_vsown_ids', None) or [])
-            want_code = (((card_code or home_voice or gold_code) and has_master) or foil_scenes or evo_ids or diag or zevo
-                         or vsown or tracker)
-            if want_code or (not self.is_intl() and (self.park_rules() or self.title_code())):
-                self._phone_seed(report)
-            else:
-                # 只换皮、不改游戏代码时也查一遍：游戏更新了安装包、旧代码被旧版工具抬过版本号的话一进游戏就闪退，
-                # 和这次换了什么无关。打开工具时游戏正开着会跳过那次检查（server._fix_phone_stale_code），这里补上（2026-12-17）
-                self._phone_fix_stale(report)
-            # 上次打过「进化后立绘」补丁、这次不要了（那位一代主战者换下来了）：也要走一遍把它摘掉
-            zevo_off = not zevo and not self.is_intl() and bool(self.state.get('classic_zevo'))
-            vsown_off = not vsown and not self.is_intl() and bool(self.state.get('vsown'))   # 名单清空了：把补丁摘掉
-            if want_code or diag_off or zevo_off or vsown_off or trk_off:
-                # 卡面异画的人物动画按卡 ID 加载：改游戏代码让普通卡按主数据里的映射去找异画的动画；
-                # 主页插画的语音包按插画 ID 加载：同一张映射表，让没有语音的插画去加载来源插画的语音包；
-                # 暗金卡框：战场上只按 StyleId 查表改成带 CardId 校验，阻止未装备风格的普通卡变暗金框；
-                # 普卡变闪卡：仅拦截指定场景的视觉展示与全金卡组牌堆特效，不动抽卡包与合成数据
-                patch = self._code_patch()
-                code_rec, bad, skipped = filememo.call(
-                    patch.__name__ + '.apply', patch.apply, self.data_dir,
-                    card=bool(card_code and has_master),
-                    home=bool(home_voice and has_master),
-                    frame_gold=bool(gold_code and has_master),
-                    foil_scenes=foil_scenes,
-                    # 进化卡牌位置、诊断、进化后立绘只有国服的补丁有；国际服的 apply 不认这几个参数
-                    # （2026-12-09 用户转来的国际服日志：从 12-06 起每次一键替换都报 unexpected keyword argument 'evo_ids'）
-                    **({'evo_ids': evo_ids, 'diag': diag, 'zevo': zevo, 'vsown_ids': vsown,
-                        'tracker': tracker} if not self.is_intl() else {}),
-                )
-                for p, why in bad:
-                    report.append(f'游戏代码：认不出 {p}（{why}），这份没改，卡面效果或主页语音可能不完整')
-                for p, ver, why in skipped:
-                    # 旧版本热更新副本（游戏按版本号只加载最新的那份），改不动不影响游戏，不当失败报给用户
-                    self.log(f'游戏代码：旧版本副本 {".".join(map(str, ver)) if ver else "?"} 当前游戏不会加载，'
-                             f'已跳过（{why}）')
-                if code_rec:
-                    all_items = [it for its in code_rec.values() for it in (its if isinstance(its, list) else [its])]
-                    wrote_il = any(isinstance(it, dict) and 'off' in it for it in all_items)
-                    wrote_foil = any(isinstance(it, dict) and 'foil' in it for it in all_items)
-                    wrote_evo = any(isinstance(it, dict) and 'evo' in it for it in all_items)
-                    parts_desc = []
-                    if card_code and has_master and (not bad or wrote_il):
-                        parts_desc.append('让普通卡也加载异画的人物动画')
-                    if home_voice and has_master and (not bad or wrote_il):
-                        parts_desc.append('让没有语音的主页插画加载来源插画的语音')
-                    if gold_code and has_master and (not bad or wrote_il):
-                        parts_desc.append('修复战场非暗金卡误变暗金边框')
-                    if foil_scenes and wrote_foil:
-                        sc_txt = '、'.join(FOIL_SCENE_LABELS.get(s, s) for s in foil_scenes)
-                        parts_desc.append(f'普卡显示为官方闪卡（仅生效于：{sc_txt}，不影响抽卡包）')
-                    if evo_ids and wrote_evo:
-                        parts_desc.append(f'{len(evo_ids)} 个主战者使用一代进化动画（进化卡牌放左上角）')
-                    if zevo and any(isinstance(it, dict) and it.get('zevo') for it in all_items):
-                        parts_desc.append('一代主战者进化后换成进化后的立绘')
-                    if vsown and any(isinstance(it, dict) and it.get('vsown') for it in all_items):
-                        parts_desc.append(f'{len(vsown)} 个主战者的对战开场立绘改成替换后的')
-                    if diag and wrote_evo:
-                        parts_desc.append('诊断：开局被踢回标题时把原因写进游戏日志')
-                    if tracker and any(isinstance(it, dict) and it.get('tracker') for it in all_items):
-                        parts_desc.append('记牌器：自己的卡组和牌写进游戏日志')
-                    if parts_desc:
-                        report.append(f'游戏代码：已修改 {len(code_rec)} 份（{"；".join(parts_desc)}）')
-                if home_voice and has_master:
-                    report.append(f'主页插画：{len(home_voice)} 张原本没有语音（{"、".join(home_voice)}），'
-                                  f'已改成直接播放来源插画的语音和台词')
-            park_rules = [] if self.is_intl() else self.park_rules()
-            if self.avatar_morph_rules() and self.is_intl():
-                report.append('乐园小人：国际服没有热更新代码，「无变身套装替换」这次没有生效')
-            if not self.is_intl():
-                try:
-                    title = self.title_code()
-                    n_pk, pk_bad, pk_skip = filememo.call('park.apply', parkpatch.apply, self.data_dir, park_rules, title)
-                    for p0, why in pk_bad:
-                        report.append(f'乐园小人：认不出游戏代码 {p0}（{why}），「无变身套装替换」没生效')
-                    for p0, why in pk_skip:
-                        self.log(f'乐园小人：旧版本代码副本 {p0} 当前游戏不会加载，已跳过（{why}）')
-                    park_done = list(parkpatch.applied_rules(self.data_dir)) if park_rules else []
-                    n_m = sum(1 for r in park_done if r[0] == parkpatch.MORPH)
-                    n_f = sum(1 for r in park_done if r[0] == parkpatch.COLORFIX)
-                    if n_m:
-                        report.append(f'乐园小人：{n_m} 件上衣穿上后显示成变身套装（只有自己的屏幕上看得到）')
-                    if n_f:
-                        report.append(f'乐园小人：{n_f} 套套装换成了配色更少的套装，穿着对方没有的配色时自动改用默认配色（不会白模）')
-                    title_done = parkpatch.applied_title(self.data_dir) if title else None
-                    if title and title_done:
-                        report.append(self._title_report(title_done))
-                    elif title:
-                        report.append('登录界面：游戏代码没改成（' + ('；'.join(w for _p, w in pk_bad) or '认不出游戏代码') + '）')
-                except Exception as ex:
-                    park_done, title_done = [], None
-                    if park_rules:
-                        report.append(f'乐园小人：「无变身套装替换」写入游戏代码失败（{ex}）')
-                    if self.title_code():
-                        report.append(f'登录界面：写入游戏代码失败（{ex}）')
-            else:
-                park_done, title_done = [], None
-                if titlescreen.norm_cfg(self.title_screen)['mode'] != 'off':
-                    report.append('登录界面：国际服没有热更新代码，这次没有生效')
-            self._park_done = park_done
-            self._title_done = title_done
-            self._apply_title_image(report, title_done)
-            self._phone_sync()
-            intact = getattr(self, '_intact', None) or set()
-            old_files = self.state.get('files', {})
-            n_same = 0
-
-            def put(item):
-                """写一个文件。返回 (状态记录, 是不是本来就一样)；原版没了不能动的返回 None。"""
-                h, (name, enc) = item
-                enc = memuse.data(enc)
-                same = False
-                if h in self._stuck:
-                    return None               # 原版没了，不能再往上写（会把改过的当原版备份）
-                p, bp = self._path(h), self._backup_path(h)
-                rec = old_files.get(h) or {}
-                foreign = rec.get('foreign', False)
-                new_sha = sha1(enc)
-                if h in intact and os.path.exists(bp):
-                    # 上次写的还在游戏里、原版在备份里：内容一样就不用再写（2026-12-11 提速）
-                    if rec.get('new') == new_sha:
-                        same = True
-                    else:
-                        gamefs.FS.write_atomic(p, enc)
-                else:
-                    if not (rec and self._backup_ok(h, rec)):
-                        if rec and gamefs.FS.getsize(p) >= 0 and sha1(gamefs.FS.read(p)) == rec.get('new'):
-                            # 游戏里是工具改过的、备份又坏了：绝不能拿它当原版备份，先取回官方原版；取不回就不动这个文件
-                            if not self._recover_backup(h, rec):
-                                self.log(f'{name} 的原版备份丢了或不完整，也没能取回原版，这个文件保持现在的样子', 'warn')
-                                self._stuck[h] = rec
-                                return None
-                        else:
-                            foreign = self._make_backup(h, name, rows.get(name), p)
-                    gamefs.FS.write_atomic(p, enc)
-                gl = ['master'] if name == MASTER_NAME else sorted(contrib.get(h) or ([groups[h]] if groups.get(h) else []))
-                r = {'name': name, 'new': new_sha, 'group': 'master' if name == MASTER_NAME else groups.get(h),
-                     # 写完时的（修改时间, 大小）：下次方案没变时只比它就知道文件还在（quick_intact）
-                     'stat': list(gamefs.FS.stat_key(p) or []),
-                     # 增量替换：哪些组写的、按什么设置生成的（见 plan_incremental / verify_incremental）
-                     'groups': gl, 'sig': self._file_sig(gl, inc_target, inc_glob)}
-                if foreign:
-                    r['foreign'] = True
-                if len(enc) != (rows.get(name) or {}).get('l', len(enc)):
-                    r['size'] = len(enc)               # 实验开关写入的更大文件：记下实际大小，_file_ok 认它
-                return r, same
-            try:
-                done = _each(put, files.items())
-            except BaseException as ex:
-                done = getattr(ex, 'done', [])
-                raise
-            finally:
-                for h, r in zip(files, done):          # 中途出错时，已经写进去的也要有记录
-                    if r:
-                        written[h] = r[0]
-                        n_same += r[1]
-            # 上次写过、这次不再生成的文件：拷回原版（部分替换时没选中的组 keep 不动）
-            stale = [h for h in intact if h not in files and h not in keep]
-            n_back = self._revert_files(stale)
-            if intact:
-                self.log(f'替换：{n_same} 个文件和游戏里一样没重写，还原了 {n_back} 个不再替换的文件', 'debug')
-        finally:
-            # 中途出错时，还没处理到的「上次写的文件」仍在游戏里、备份也在：记录要留着，不然以后没法还原
-            _int = getattr(self, '_intact', None) or set()
-            self._intact = None
-            _cur = self.state.get('files', {})
-            leftover = {h: _cur[h] for h in _int if h in _cur and h not in written}
-            fresh = [v for v in written.values() if v['name'] != MASTER_NAME]
-            written = {**self._stuck, **keep, **leftover, **written}
-            self.state = {'engine': 'inplace', 'files': written, 'applied': [swap_record(*s) for s in swaps],
-                          'grow': bool(self.allow_grow),
-                          'card_art': [int(c) for c in self.card_art] if MASTER_NAME in
-                          {v['name'] for v in written.values()} else [],
-                          'card_style': {str(k): int(v) for k, v in self.card_style.items()} if MASTER_NAME in
-                          {v['name'] for v in written.values()} else {},
-                          # 这次实际写进去的国际服联动风格（手机版 12-10 起不提供，用它判断要不要提示重新替换恢复原版）
-                          'xstyles': sorted(self.xstyles_effective()),
-                          'card_style_keepvoice': self.keepvoice_effective() if MASTER_NAME in
-                          {v['name'] for v in written.values()} else [],
-                          'card_quiet': sorted(int(c) for c in self.card_quiet if int(c) in {int(x) for x in self.card_art})
-                          if MASTER_NAME in {v['name'] for v in written.values()} else [],
-                          'card_faces': self.faces_effective() if MASTER_NAME in
-                          {v['name'] for v in written.values()} else [],
-                          'hotfix': code_rec,
-                          'foil_scenes': foil_scenes if code_rec else [],
-                          'classic_evo1': evo_ids if code_rec else [],
-                          'classic_zevo': bool(zevo and code_rec),
-                          # 开场 VS 立绘按自己编号加载的名单（2026-12-13）；有这一项说明替换时已经按新规则处理过
-                          'vsown': sorted({int(x) for its in (code_rec or {}).values()
-                                           for it in (its if isinstance(its, list) else [its])
-                                           if isinstance(it, dict) for x in (it.get('vsown') or [])}),
-                          'frame_gold': bool(self.frame_gold),
-                          'frame_gold_cards': sorted(int(c) for c in self.frame_gold_cards),
-                          'card_setfx': self.setfx_effective() if MASTER_NAME in
-                          {v['name'] for v in written.values()} else [],
-                          'names': {str(k): str(v) for k, v in (self.names or {}).items()},
-                          'avatar': [list(x) for x in (self.avatar or [])]
-                          if MASTER_NAME in {v['name'] for v in written.values()}
-                          or getattr(self, '_park_done', None) else [],
-                          'park': [list(x) for x in (getattr(self, '_park_done', None) or [])],
-                          'title': list(getattr(self, '_title_done', None) or []) or None,
-                          'title_custom': bool(getattr(self, '_title_custom_done', False)),
-                          # 写进游戏时的登录界面设置指纹（界面据此显示「已生效 / 未应用」）；没写成记 'failed'
-                          'title_sig': self.title_sig() if self._title_ok() else 'failed',
-                          'classic': [list(x) for x in classic_done],
-                          'classic_frames': bool(self.classic_frames),
-                          'classic_noframe': self.classic_noframe_effective(classic_done),
-                          # 部分替换时没重做的（kept）还是上次的调整值
-                          'classic_adjust': {**{c: v for c, v in (prev.get('classic_adjust') or {}).items()
-                                                if c in {str(x[1]) for x in kept}},
-                                             **self.classic_adjust_effective([x for x in classic_done if x not in kept])},
-                          # 低画质开场 2D 立绘跟着位置调整走（2026-12-13）；部分替换时没重做、又调过入场立绘的沿用旧标记
-                          # 2026-12-17 起也管低画质对战里的静态图（战斗头像框的调整）
-                          'classic_vsimg_adj': (prev.get('classic_vsimg_adj', 0)
-                                                if any(v for c, v in (prev.get('classic_adjust') or {}).items()
-                                                       if c in {str(x[1]) for x in kept})
-                                                else CLASSIC_VSIMG_ADJ),
-                          'custom_cards': norm_custom_cards(
-                              getattr(self, '_eff_custom_cards', None) if only is not None else self.custom_cards),
-                          'stages': stagemod.norm_stages(
-                              getattr(self, '_eff_stages', None) if only is not None else self.stages),
-                          'stage_swaps': {k: v for k, v in stagemod.norm_stage_swaps(self.stage_swaps).items()
-                                          if int(k) not in {t for t, w in getattr(self, '_stage_swap_skipped', None) or [] if w.endswith('没有下载')}}
-                          if MASTER_NAME in {v['name'] for v in written.values()} else {},
-                          # 部分替换时没重做的一代主战者还是旧生成方式做的，版本号沿用之前的
-                          'classic_algo': (prev.get('classic_algo', '') if kept else classic.ALGO_VER) if classic_done else '',
-                          'classic_ident': (prev.get('classic_ident', '') if kept else (self.classic_pack.ident if self.classic_pack else '')) if classic_done else '',
-                          'sleeve1_algo': sleeve1.VER,
-                          'lsm_cols': LSM_COLS_FIX,
-                          # 增量替换的记录（_apply_locked 正常写完后更新、清掉 inc_dirty）和耗时
-                          'inc': prev.get('inc'), 'inc_dirty': True, 'timing': prev.get('timing'),
-                          'logic': APPLY_LOGIC, 'time': time.time()}
-            self._save_state()
-        stats['changed'] = len(fresh)
-        if stats['native']:
-            report.append(f'豪华进化演出：直接使用来源皮肤的原生进化特效（{stats["native"]} 项）、进化音效和战斗边框')
-        if stats.get('native_frame'):
-            report.append(f'战斗边框与进化点插图：直接使用来源皮肤的原生资源（{stats["native_frame"]} 项）')
-        if stats.get('merged'):
-            report.append(f'模型自带的进化动作/特效：{stats["merged"]} 个包已并入模型，随模型一起加载')
-        if stats['no_target']:
-            report.append(f'{stats["no_target"]} 项来源资源在原皮肤里没有对应位置（多为其它模式的图片），保持原样')
-        if self._stuck:
-            report.append(f'{len(self._stuck)} 个文件的原版备份丢了或不完整、也没能取回原版，这次没动它们，保持现在的样子')
-        if progress:
-            progress(total, total, '完成')
-        self.last_stats = stats
-        return stats['changed'], report
-
     def _spool_dir(self):
         return os.path.join(self.state_dir, 'spool')
 
     def _compute(self, swaps, rows, stats, progress=None, cancel=None, keep=True):
         """生成每一项要写入的内容（不碰游戏文件，结果进缓存）。返回 (plan, {k: (明文, 日志, 统计)}, total)。
         明文可能暂存在硬盘上，用 memuse.data() 取。keep=False（后台预先计算）：只放进缓存，不留结果；给一组目标时只留它们的。"""
+        plan = SwapPlan(self, rows, stats)
+        for a, b, parts in swaps:
+            plan.add(a, b, parts)
+        self._sleeve_fx = plan.sleeve_fx
+        self._plan_groups = plan.groups
         spool = memuse.Spool(self._spool_dir())
 
         def hold(k, res):
-            if res[0] is None or keep is True or (keep and plan[k][0] in keep):
+            if res[0] is None or keep is True or (keep and plan.items[k][0] in keep):
                 return (spool.hold(res[0]),) + tuple(res[1:])
             return (None,) + tuple(res[1:])
-
-        plan, plan_groups = [], []
-        self._sleeve_fx = {}   # (目标卡背, c1_一代卡背) -> {一代贴图名: (二代贴图名, 是否借来当载体)}（_fit_item 用）
-        merges = {}            # (A, 来源模型) -> [并进模型的来源依赖包]
-        shares = {}            # (A, 来源包) -> [目标不会加载的来源共享依赖包]（原样并进去，CAB 名不改）
-        lsm = self._lsm(rows)
-        him_ids = self._him_ids(rows)
-        deps = self._deps()
-        skin_by_id, home_by_id = self._asset_index(rows)
-        mem_srcs, src_ids = {}, {}
-        for a, b, parts in swaps:
-            grp = self.group_of(a, parts)
-            if str(b).startswith(thirdmod.MOD_PREFIX) and parts != SLEEVE_PARTS:
-                mf = thirdmod.load_mod(self.mods_dir, b)
-                if not mf:
-                    stats['no_target'] = stats.get('no_target', 0) + 1
-                    continue
-                assets = mf.get('assets') or {}
-                base = self._mod_base(a, b, rows)
-                base_set = skin_by_id.get(base, ()) if base else ()
-                # 收集该 Mod 内按 orig_id 分组的资产，支持同一个包内多种来源编号资产各自映射到 a
-                for nb, rec in sorted(assets.items()):
-                    src_sid = str(rec.get('orig_id') or mf.get('orig_id') or '')
-                    if not src_sid:
-                        continue
-                    if base and src_sid == base and nb in base_set:
-                        # 底子皮肤自己的资源：下面按普通换皮排计划，读数据时用 Mod 里的这份
-                        if thirdmod.has_mod_asset(self.mods_dir, b, rec):
-                            mem_srcs[(a, nb)] = functools.partial(thirdmod.read_mod_asset, self.mods_dir, b, rec)
-                            src_ids[(a, nb)] = base
-                        continue
-                    na = rep(nb, src_sid, a)
-                    if BASE_ID_ASSET.search(nb):
-                        continue
-                    if not wants(parts, categorize(nb)):
-                        if na in rows:
-                            stats['excluded'] = stats.get('excluded', 0) + 1
-                        continue
-                    if na not in rows:
-                        stats['no_target'] = stats.get('no_target', 0) + 1
-                        continue
-                    if not thirdmod.has_mod_asset(self.mods_dir, b, rec):
-                        stats['skipped'] = stats.get('skipped', 0) + 1
-                        self._inc_note_skip(grp)
-                        continue
-                    mem_srcs[(a, nb)] = functools.partial(thirdmod.read_mod_asset, self.mods_dir, b, rec)
-                    src_ids[(a, nb)] = src_sid
-                    bound_m, mb_m = model_bound(rows, deps, src_sid)
-                    if nb in bound_m:
-                        if wants(parts, 'model') and rep(mb_m, src_sid, a) in rows:
-                            merges.setdefault((a, mb_m), []).append(nb)
-                            stats['merged'] = stats.get('merged', 0) + 1
-                        continue
-                    plan.append((a, b, nb, na))
-                    plan_groups.append(grp)
-                    shared = shared_deps(rows, deps, nb, na, src_sid)
-                    if shared:
-                        shares.setdefault((a, nb), []).extend(shared)
-                        stats['shared'] = stats.get('shared', 0) + len(shared)
-                if not base:
-                    continue
-                b = base          # Mod 没带的部分（语音包等）用底子皮肤的，见 _mod_base
-            if parts == SLEEVE_PARTS:
-                # 卡背：整个材质包（主贴图、动态卡背的遮罩和特效设置）换成来源卡背的，包里的编号改成目标的；
-                # 来源引用、目标不会加载的共享特效贴图（Card/Common/Foil/…）并进来（2026-12-01 用户要求加卡背替换）
-                tid, fx_merge = b, []
-                if str(b).startswith(thirdmod.MOD_PREFIX):
-                    # 卡背 Mod（Mod 制作器做的、或别人改好的卡背材质包）：包里是底子卡背 Y 的材质包，
-                    # 和二代卡背互换一样改编号放进目标；Y 引用、目标不会加载的闪卡特效贴图包并进来
-                    mf = thirdmod.load_mod(self.mods_dir, b)
-                    got = thirdmod.sleeve_asset(mf) if mf else None
-                    raw = thirdmod.read_mod_asset(self.mods_dir, b, got[1]) if got else None
-                    na = f'Sleeve/Materials/sleeve_{a}_M'
-                    if raw is None or na not in rows:
-                        stats['no_target'] = stats.get('no_target', 0) + 1
-                        continue
-                    nb = got[0]
-                    y = sleeve_id_of(nb)
-                    mem_srcs[(a, nb)] = raw
-                    src_ids[(a, nb)] = y
-                    plan.append((a, b, nb, na))
-                    plan_groups.append(grp)
-                    shared = shared_deps(rows, deps, nb, na, y) if y != a and nb in rows else []
-                    if shared:
-                        shares.setdefault((a, nb), []).extend(shared)
-                        stats['shared'] = stats.get('shared', 0) + len(shared)
-                    continue
-                if sleeve1.is_classic(b):
-                    # 一代卡背：借一个卡背材质包当底子（目标是静态的就用它自己），主贴图换成一代图案（见 _fit_item）；
-                    # 豪华卡背（有动态效果）借二代动态卡背当底子，用到的闪卡贴图包并进来，材质参数改成一代的
-                    if not self.sleeve1 or b[len(sleeve1.PREFIX):] not in self.sleeve1.items:
-                        stats['no_target'] = stats.get('no_target', 0) + 1
-                        continue
-                    fxd = self.sleeve1.fx(b)
-                    tid = self._sleeve_template(a, rows, anim=bool(fxd))
-                    if fxd:
-                        spec, fx_merge = self._sleeve_fx_plan(fxd, rows)
-                        self._sleeve_fx[(a, b)] = spec
-                nb, na = f'Sleeve/Materials/sleeve_{tid}_M', f'Sleeve/Materials/sleeve_{a}_M'
-                if nb in rows and na in rows:
-                    plan.append((a, b, nb, na))
-                    plan_groups.append(grp)
-                    shared = (shared_deps(rows, deps, nb, na, tid) if tid != a and not fx_merge else []) + fx_merge
-                    if shared:
-                        shares.setdefault((a, nb), []).extend(shared)
-                        stats['shared'] = stats.get('shared', 0) + len(shared)
-                else:
-                    stats['no_target'] = stats.get('no_target', 0) + 1
-                continue
-            frames = frame_native(lsm.get(a), lsm.get(b), parts)
-            bound, mb = model_bound(rows, deps, b)
-            hb = None
-            a_has_home = HOME_PREFAB + a in rows
-            if parts != ('home',) and wants(parts, 'home') and a_has_home:
-                hb = self._home_source(rows, b, lsm, him_ids)
-            for nb in sorted(skin_by_id.get(b, ())):
-                if parts != ('home',) and HOME_ASSET.search(nb) and hb and hb != b:
-                    continue
-                na = rep(nb, b, a)
-                if BASE_ID_ASSET.search(nb):
-                    if wants(parts, 'evolve'):
-                        stats['native'] = stats.get('native', 0) + 1     # 进化特效按 BaseSkinId 直接加载来源皮肤的原生资源
-                    continue
-                if frames and na not in rows and FRAME_ASSET.search(nb):
-                    stats['native_frame'] = stats.get('native_frame', 0) + 1   # 战斗边框/进化点框同样直接用来源的
-                    continue
-                if nb in bound:
-                    # 模型自己的进化时间轴、时间轴里生成的特效：跟着模型走，并进模型的主文件
-                    if wants(parts, 'model') and rep(mb, b, a) in rows:
-                        merges.setdefault((a, mb), []).append(nb)
-                        stats['merged'] = stats.get('merged', 0) + 1
-                    elif na in rows:
-                        stats['excluded'] = stats.get('excluded', 0) + 1
-                    continue
-                if not wants(parts, categorize(nb)):
-                    if na in rows:
-                        stats['excluded'] = stats.get('excluded', 0) + 1   # 用户选择不替换这一部分
-                    continue
-                if na not in rows:
-                    stats['no_target'] = stats.get('no_target', 0) + 1     # 原皮肤没有的来源资源，无法替换
-                    continue
-                plan.append((a, b, nb, na))
-                plan_groups.append(grp)
-                shared = shared_deps(rows, deps, nb, na, b)
-                if shared:
-                    # 来源包引用的共享包（网易做的主页插画把特效材质/贴图拆成了十几个小包），
-                    # 游戏只按目标资源的依赖清单加载，目标没有的那些要并进来，否则材质丢失、画面出现紫色色块
-                    shares.setdefault((a, nb), []).extend(shared)
-                    stats['shared'] = stats.get('shared', 0) + len(shared)
-            if hb and hb != b:
-                # 主页语音包也要跟着换（2026-12-09 用户：「二代主战替换会连带替换主界面，但是主界面互动语音没换」——
-                # 主页索引不收 sound/，插画换成了来源的，语音包还是原来的）
-                for nb in sorted(home_by_id.get(hb, ())) + self._home_bank_files(rows, hb):
-                    na = rep(nb, hb, a)
-                    if na not in rows:
-                        stats['no_target'] = stats.get('no_target', 0) + 1
-                        continue
-                    plan.append((a, hb, nb, na))
-                    plan_groups.append(grp)
-                    shared = shared_deps(rows, deps, nb, na, hb)
-                    if shared:
-                        shares.setdefault((a, nb), []).extend(shared)
-                        stats['shared'] = stats.get('shared', 0) + len(shared)
-        self._plan_groups = plan_groups
-        total = len(plan) + 1
-
-        # 先全部过一遍（来源和目标都按原始内容）：改名表要先收齐。
-        # 2026-12-20：以前把所有来源都留在内存里，换的皮肤越多占得越多；现在只留前 SRC_KEEP 这么多，其余的用到时再读
-        cab_maps, srcs, kept_src = {}, {}, 0
-
-        def source(a, nb):
-            d = mem_srcs.get((a, nb))            # 第三方 Mod 的是读取函数，一代卡背等是现成的内容
-            if d is None:
-                return self._read_orig(rows[nb]) if nb in rows else None
-            return d() if callable(d) else d
-
-        def add_cabs(a, data):
-            if data and data[:7] == b'UnityFS':
-                for cab in bundle_cabs(data):
-                    cab_maps.setdefault(a, {})[cab] = 'CAB-' + hashlib.md5(f'{cab}>{a}'.encode()).hexdigest()
-
-        for k, (a, b, nb, na) in enumerate(plan):
-            _check(cancel)
-            if progress:
-                progress(0, total, f'读取 {os.path.basename(nb)}')
-            data = source(a, nb)
-            add_cabs(a, data)
-            if data is None or kept_src + len(data) <= SRC_KEEP:
-                srcs[(a, nb)] = data
-                kept_src += len(data or b'')
-            memuse.done(len(data or b''))
-        # 要并进模型的来源依赖包（改名规则和其它来源包一致，模型里对它们的引用才对得上）
-        embeds = {}
-        for (a, mb), names in merges.items():
-            got = []
-            for nb in names:
-                data = source(a, nb)
-                if not data or data[:7] != b'UnityFS':
-                    stats['skipped'] = stats.get('skipped', 0) + 1
-                    self._inc_note_skip(f'skin:{a}')
-                    continue
-                add_cabs(a, data)
-                got.append((nb, data))
-            embeds[(a, mb)] = got
-        for (a, nb), names in shares.items():
-            for dn in names:
-                data = source(a, dn)
-                if data and data[:7] == b'UnityFS':
-                    embeds.setdefault((a, nb), []).append((dn, data, True))
-                else:
-                    # 要并进来的共享包读不到（没下载）：结果取决于下载状态，这组下次也重做
-                    k0 = next((i for i, x in enumerate(plan) if x[0] == a and x[2] == nb), None)
-                    self._inc_note_skip(plan_groups[k0] if k0 is not None and k0 < len(plan_groups) else f'skin:{a}')
-
-        def fit(*args):
-            args = list(args)
-            if callable(args[6]):
-                args[6] = args[6]()
-                if args[6] is None:
-                    return None, [f'跳过（来源读不到了）：{args[4]}'], {'skipped': 1}
-            n = len(args[6])
-            try:
-                with memuse.gate.room(0.6, functools.partial(_check, cancel)):      # 内存不够时等前面的做完
-                    return self._fit_item(*args)
-            finally:
-                args[6] = None
-                memuse.done(n * 3)          # 贴图解开后比文件大得多
-
-        results, todo, futures = {}, [], {}
-        video_pool = ThreadPoolExecutor(max_workers=2)    # 视频编码一开始就放到后台线程，和模型包处理全程并行
-        try:
-            for k, (a, b, nb, na) in enumerate(plan):
-                late = (a, nb) not in srcs              # 没留在内存里的：算缓存键时读一次，真要生成时再读一次
-                data = source(a, nb) if late else srcs.pop((a, nb))
-                dst = rows[na]
-                if data is None:
-                    results[k] = (None, [f'跳过（来源未下载）：{nb}'], {'skipped': 1})
-                    continue
-                if not self._file_ok(dst):
-                    results[k] = (None, [f'跳过（原皮肤这项没下载）：{na}'], {'skipped': 1})
-                    continue
-                emb = embeds.get((a, nb), [])
-                kv = nb.startswith(HOME_PREFAB) and self.home_voice_borrow(a, b, rows)
-                b_eff = src_ids.get((a, nb), b)
-                key = self._fit_key(a, b_eff, nb, na, dst, data, cab_maps.get(a, {}), [e[1] for e in emb], kv)
-                hit = self._cache_get(key)
-                if hit is not None:
-                    results[k] = hold(k, hit)
-                    hit = None
-                    continue
-                args = (k, total, a, b_eff, nb, na, functools.partial(source, a, nb) if late else data, dst, cab_maps, emb, progress, cancel, kv)
-                if data[:4] == b'CRID':
-                    futures[k] = (key, video_pool.submit(fit, *args))
-                else:
-                    todo.append((k, key, args))
-            data = None
-            item_workers = min(4, max(1, (os.cpu_count() or 2) // 2))
-            free = _free_mem_gb()
-            if free:
-                item_workers = max(1, min(item_workers, int(free)))       # 每项同时处理时大约要几百 MB
-            if len(todo) > 1 and item_workers > 1:
-                done_cnt = 0
-                with ThreadPoolExecutor(max_workers=item_workers) as item_pool:
-                    pending = {item_pool.submit(fit, *args): (k, key) for k, key, args in todo}
-                    todo = args = None
-                    for fut in as_completed(list(pending)):
-                        _check(cancel)
-                        k, key = pending.pop(fut)
-                        res = fut.result()
-                        self._cache_put(key, res)
-                        results[k] = hold(k, res)
-                        del fut, res
-                        done_cnt += 1
-                        if progress:
-                            progress(min(done_cnt, max(0, total - 1)), total, plan[k][3])
-            else:
-                for k, key, args in todo:
-                    _check(cancel)
-                    if progress:
-                        progress(k, total, plan[k][3])
-                    res = fit(*args)
-                    self._cache_put(key, res)
-                    results[k] = hold(k, res)
-            for k, (key, fut) in futures.items():
-                if progress:
-                    progress(len(plan) - 1, total, '等待视频编码完成…')
-                res = fut.result()
-                self._cache_put(key, res)
-                results[k] = hold(k, res)
-        finally:
-            video_pool.shutdown(wait=True)
-            shutdown_pool()
-        srcs = embeds = todo = None
-        memuse.done(memuse.STEP)                     # 普通换皮算完：先还回去，再做后面的
-        return plan, results, total
+        build = SwapBuilder(self, plan, hold, progress, cancel)
+        build.load()
+        return plan.items, build.run(), build.total

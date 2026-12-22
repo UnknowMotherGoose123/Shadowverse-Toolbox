@@ -156,7 +156,7 @@ function onState(st) {
   renderBanners(st);
   const auto = $('#autoRescan');
   if (document.activeElement !== auto) auto.checked = !!st.options.autoRescan;
-  $('#tabTracker').hidden = !!st.game.phone;
+  $('#tabTracker').hidden = !!(st.game.phone && st.game.intl);      // 手机国际服没有能打补丁的热更新代码
   renderFps(st);
   renderIntl(st);
   renderWhatsNew(st);
@@ -197,17 +197,22 @@ function onState(st) {
     } else if (st.result.seq !== S.resultSeq) {
       S.resultSeq = st.result.seq;
       const r = st.result;
-      const nm = { revert: '还原', restore: '恢复', import: '导入', apply: '替换', update: '更新', intlkey: '获取口令', xstyles: '下载联动风格数据包' }[r.kind] || '操作';
+      const nm = { revert: '还原', restore: '恢复', import: '导入', apply: '替换', update: '更新', intlkey: '获取口令', xstyles: '下载联动风格数据包', cache: '清理缓存' }[r.kind] || '操作';
       if (r.ok && r.kind === 'xstyles') reloadStyleCards();
+      if (r.ok && r.kind === 'cache') loadCacheSize();
       if (r.ok && r.cancelled) toast('info', '替换已取消', r.summary, 7000);      // 2026-12-21 取消替换
       else if (r.ok && r.kind === 'update' && r.restart) showRestarting(r.version);
       else if (r.ok && r.kind === 'apply' && r.xstyleMissing > 0) {
         // 复核 2026-12-11：有联动风格卡没换上时别再弹绿色的「替换完成」7 秒就消失、缺包那句还埋在资源统计后面，
-        // 用户只看到「成功」。改成警告：标题直接说没换上，正文先说原因和去哪下载，统计放后面，停久一点（点一下可关）
+        // 界面上只写「成功」。改成警告：标题直接说没换上，正文先说原因和去哪下载，统计放后面，停久一点（点一下可关）
         const why = r.xstyleHave ? '现有的联动风格数据包里没有这些风格，到「卡牌风格」页重新下载最新的数据包'
           : '还没有下载联动风格数据包，到「卡牌风格」页下载';
         toast('warn', `替换完成，但有 ${r.xstyleMissing} 张联动风格卡没换上`,
-          `${why}，下载好后再点「一键替换」。其它的已经换好：${r.baseSummary || r.summary}`, 20000);
+          `${why}，下载好后再点「一键替换」。${r.failedN > 0 ? `另外有 ${r.failedN} 项没换成：${(r.failedWhy || []).join('；')}。结果` : '其它的已经换好'}：${r.baseSummary || r.summary}`, 20000);
+      } else if (r.ok && r.kind === 'apply' && r.failedN > 0) {
+        // 有文件没换成时不弹绿色的「替换完成」：先说原因，停久一点
+        const why = (r.failedWhy || []).join('；');
+        toast('warn', `替换完成，但有 ${r.failedN} 项没换成`, `${why ? `${why}。` : ''}其它的已经换好：${r.summary}`, 20000);
       } else if (r.ok && r.unreverted) toast('warn', `有 ${r.unreverted} 个文件没还原`, r.summary + '（点这里关闭）', 0);
       else if (r.ok) { if (r.kind === 'apply') applyDone(); toast('ok', `${nm}完成`, r.summary + (r.kind === 'apply' ? '。启动游戏即可看到效果。' : ''), 7000); }
       // 复核 2026-12-11：「游戏关闭后自动替换/还原」没能开始（r.auto）时用户多半没盯着工具，

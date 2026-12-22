@@ -107,7 +107,7 @@ function renderSkeleton() {
 function planTargets() { return new Set((S.state ? S.state.plan : []).map((p) => p.target)); }
 
 /* 重名区分（2026-12-11）：游戏原版就有重名的皮肤（伽蓝 1004/1334、埃斯佩兰莎 1006/1316），
-   用了第三方 Mod 或换皮后名字也可能撞（名字来自游戏主数据），用户看到「芙莉莲 → 芙莉莲」分不出是哪两个。
+   用了第三方 Mod 或换皮后名字也可能撞（名字来自游戏主数据），界面上写成「芙莉莲 → 芙莉莲」分不出是哪两个。
    只在「整份列表里（不是筛选结果）」有同名时才带编号，不重名的地方保持原样，免得到处是编号。
    按列表对象缓存：列表重新拉取（换了新数组）时自动重算。 */
 const _dupMemo = new WeakMap();
@@ -375,7 +375,22 @@ function renderPicker() {
 }
 
 /* ------------------------------------------------------------------ 电脑版右栏：替换方案（A 版界面） */
-function rpStatus(ok, st) {
+/* 上次替换时没换成的项（后台 state.failed：{组名: 原因}）。界面各处都从这里查，别再各写各的「已生效」 */
+const FAIL_PRE = { customcard: ['customcard:'], stage: ['stage:', 'stageswap:'], home: ['home:'], sleeve: ['sleeve:'], style: ['cards'], skin: ['skin:'], classic: ['skin:'], mods: ['skin:'] };
+function failedOf(st, tab) {
+  const own = { skin: st.plan, classic: classicPlan(st), mods: st.modPlan }[tab];      // 这三种的组名一样，按目标分开
+  const ids = own && new Set((own || []).map((x) => `skin:${x.target}`));
+  return Object.entries(st.failed || {}).filter(([k]) => (ids ? ids.has(k) : (FAIL_PRE[tab] || []).some((p) => k.startsWith(p)))).map(([, why]) => why);
+}
+/* 各页顶上那句「N 张已生效」：有没换成的就分开说 */
+function doneText(st, tab, n, unit) {
+  const bad = failedOf(st, tab);
+  if (!bad.length) return `<span class="on">${n} ${unit}已生效</span>`;
+  const okN = Math.max(0, n - bad.length);
+  return `${okN ? `<span class="on">${okN} ${unit}已生效</span> · ` : ''}${bad.length} ${unit}没换成：${esc(bad[0])}`;
+}
+function rpStatus(ok, st, why) {
+  if (ok && why) return `<em class="rs redo" title="${esc(why)}">没换成</em>`;
   // 需要重做一次的原因只在上面的状态卡里说一遍（#rpStat）：以前只要有一处要重做，每一条都标「需重新替换」，像是全坏了
   if (!ok) return '<em class="rs wait">未应用</em>';
   return '<em class="rs ok" title="已生效"><svg class="ico"><use href="#i-check"/></svg></em>';
@@ -430,6 +445,10 @@ function rpFeatures(st) {
   const av = st.avatar || [], avd = st.avatarApplied || [];
   const avWait = JSON.stringify(av) !== JSON.stringify(avd);
   if (av.length || avWait) other.push({ tab: 'avatar', icon: 'i-user', title: av.length ? `乐园小人 ${av.length} 个` : '乐园小人 · 已全部取消', ok: !avWait, cnt: av.length });
+  for (const f of card.concat(other)) {
+    const bad = f.ok && !f.warn ? failedOf(st, f.tab) : [];
+    if (bad.length) { f.warn = `${bad.length} 项没换成`; f.warnTip = [...new Set(bad)].join('；'); }
+  }
   return { card, other };
 }
 function renderRightPanel(st) {
@@ -474,7 +493,7 @@ function renderRightPanel(st) {
     return `<div class="rp-item${cur ? ' cur' : ''}" data-skin="${x.target}" data-s="${x.source}" tabindex="0" title="点一下：在上面打开这一组">
       <span class="rp-avs"><img src="${imgSrc('icon', x.target)}" alt="" onerror="this.style.visibility='hidden'"><img src="${imgSrc('icon', x.source)}" alt="" onerror="this.style.visibility='hidden'"></span>
       <span class="rp-txt">${rpPair(rpSide(A ? A.name : x.target, A ? x.target : null), rpSide(B ? B.name : x.source, B ? x.source : null))}<small><span title="${esc(ps)}">${esc(ps)}</span>${evBit}</small></span>
-      ${rpStatus(ok, st)}
+      ${rpStatus(ok, st, (st.failed || {})[`skin:${x.target}`])}
       <button type="button" class="rp-x" data-del-skin="${x.target}" title="从方案中移除" aria-label="移除"><svg class="ico"><use href="#i-close"/></svg></button></div>`;
   });
   const removed = st.applied.filter((x) => !st.plan.some((p) => p.target === x.target && p.source === x.source));
@@ -500,7 +519,7 @@ function renderRightPanel(st) {
       return `<div class="rp-item" data-classic="${i}">
         <span class="rp-avs"><img src="${imgSrc('icon', p.target)}" alt="" onerror="this.style.visibility='hidden'"><img class="c1" src="/classic/head/${p.source}.webp" alt="" onerror="this.style.visibility='hidden'"></span>
         <span class="rp-txt">${rpPair(rpSide(wbName(p.target, true), skinDup(p.target) ? p.target : null), rpSide('一代 ' + classicName(p.source), null))}<small>${frBit}${evBit}</small></span>
-        ${rpStatus(ok, st)}
+        ${rpStatus(ok, st, (st.failed || {})[`skin:${p.target}`])}
         <button type="button" class="rp-x" data-del-c="${i}" title="从方案中移除" aria-label="移除"><svg class="ico"><use href="#i-close"/></svg></button></div>`;
     });
     if (!cpl.length) { wait++; rows.push('<div class="rp-note">一代主战者已全部取消，点「一键替换」恢复原样。</div>'); }
@@ -509,6 +528,11 @@ function renderRightPanel(st) {
     if (cpl.some((p) => !(S.classicById || {})[p.source]) && !S.classicLoading && st.classic && st.classic.pack) loadClassicMeta();
   }
   const heads = [tab !== 'skin' ? skinLine : null, classicLine].filter(Boolean);
+  const mainBad = [...failedOf(st, 'skin'), ...failedOf(st, 'classic')].length;
+  for (const f of heads) {
+    const bad = f.ok ? failedOf(st, f.tab) : [];
+    if (bad.length) { f.warn = `${bad.length} 组没换成`; f.warnTip = [...new Set(bad)].join('；'); }
+  }
   const here = card.concat(other).filter((f) => f.tab === tab);       // 当前这一页的方案放最前面，不用往下翻
   if (here.length) out.unshift(sec('这一页', here.reduce((a, f) => a + (f.cnt || 0), 0), here.map(line).join('')));
   if (heads.length) out.push(sec('主战者', st.plan.length * (tab !== 'skin') + cpl.length * (tab !== 'classic'), heads.map(line).join('')));
@@ -521,7 +545,7 @@ function renderRightPanel(st) {
   const badge = $('#rpBadge');
   const any = st.plan.length || cpl.length || card.length || other.length || removed.length || cap.length;
   const redo = !!(st.health && st.health.need && !st.dirty);
-  const warnN = card.concat(other).filter((f) => f.warn).length;   // 2026-12-11：联动风格缺数据包时别再显示「全部已生效」
+  const warnN = card.concat(other).filter((f) => f.warn).length + mainBad;   // 2026-12-11：联动风格缺数据包时别再显示「全部已生效」
   badge.hidden = true;
   const stat = $('#rpStat');
   stat.hidden = !any;
@@ -830,7 +854,7 @@ function renderPlan() {
       <svg class="ico to"><use href="#i-arrow"/></svg>
       <img class="av b" src="${imgSrc('icon', x.source)}" alt="" onerror="this.style.visibility='hidden'">
       <span class="nm">${esc(B ? B.name : x.source)}<small>#${x.source}${ps ? ` · <span class="parts" title="${esc(ps)}">${esc(ps)}</span>` : ''}</small></span>
-      ${ok ? '<span class="pill pill-ok"><svg class="ico"><use href="#i-check"/></svg>已生效</span>' : '<span class="pill pill-wait">待应用</span>'}
+      ${ok && (st.failed || {})[`skin:${x.target}`] ? `<span class="pill pill-wait" title="${esc(st.failed[`skin:${x.target}`])}">没换成</span>` : ok ? '<span class="pill pill-ok"><svg class="ico"><use href="#i-check"/></svg>已生效</span>' : '<span class="pill pill-wait">待应用</span>'}
       <button class="rm" type="button" title="从方案中移除" aria-label="移除"><svg class="ico"><use href="#i-close"/></svg></button>${evBit}
     </div>`;
   }).join('');
@@ -907,6 +931,10 @@ function renderActions(st) {
   }
   else if (st.dirty) { label = '一键替换'; btn.title = ''; }
   else if (st.health && st.health.need) { label = '重新替换'; btn.title = st.health.reason; }
+  else if (Object.keys(st.failed || {}).length) {
+    label = `重新替换 · 有 ${Object.keys(st.failed).length} 项没换成`;
+    btn.title = [...new Set(Object.values(st.failed))].join('\n');
+  }
   else { label = '已生效 · 重新替换'; btn.title = '替换已生效；游戏更新后也可以点这里重新替换'; }
   // 2026-12-14 增量替换：只重做有变化的项，按钮上写这次要改几项；要整套重做时在提示里说为什么
   const ip = st.incPlan;
@@ -983,6 +1011,7 @@ function renderMbar(st) {
   const state = $('#mbarState');
   if (!parts.length) state.innerHTML = '';
   else if (st.dirty) state.innerHTML = '<span class="wait">有未应用的修改</span>';
+  else if (Object.keys(st.failed || {}).length) state.innerHTML = `<span class="wait">${Object.keys(st.failed).length} 项没换成</span>`;
   else state.innerHTML = '<span class="on">已生效</span>';
   $('#mbarApply').disabled = btn.disabled;
   // 2026-12-11 统一用词：主操作电脑、手机都叫「一键替换」（原来手机叫「应用」，说明里两种叫法混着用）；

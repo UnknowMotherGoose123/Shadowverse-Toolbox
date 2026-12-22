@@ -11,6 +11,16 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def check_no_fmod(exe):
+    """exe 里不能有 FMOD：不能有名字带 fmod 的文件，Python 模块只允许 tools/stubs 里的空壳 fmod_toolkit。"""
+    from PyInstaller.archive.readers import CArchiveReader
+    arc = CArchiveReader(exe)
+    bad = [n for n in arc.toc if 'fmod' in n.lower()]
+    mods = [m for n, e in arc.toc.items() if e[4] == 'z' for m in arc.open_embedded_archive(n).toc if 'fmod' in m.lower()]
+    if bad or mods not in ([], ['fmod_toolkit']):
+        raise SystemExit(f'exe 里的 FMOD 没去干净，不能发布：文件 {bad[:10]}，模块 {mods[:10]}')
+
+
 def build(name, tmp_name, script, extra):
     icon = os.path.join(ROOT, 'tools', 'app_icon.ico')
     if not os.path.exists(icon):
@@ -22,6 +32,7 @@ def build(name, tmp_name, script, extra):
            '--distpath', dist, '--workpath', build_dir, '--specpath', build_dir] + extra + [os.path.join(ROOT, script)]
     subprocess.check_call(cmd, cwd=ROOT)
     src = os.path.join(dist, tmp_name + '.exe')
+    check_no_fmod(src)
     dst = os.path.join(dist, name + '.exe')
     if os.path.exists(dst):
         os.remove(dst)
@@ -116,9 +127,10 @@ def main():
         # etcpak / astc_encoder 只要模块本身；collect-all 会把 .iobj/.ipdb 调试文件（约 11MB）也打进去
         '--collect-submodules', 'etcpak',
         '--collect-submodules', 'astc_encoder',
-        '--collect-all', 'fmod_toolkit',      # UnityPy.export 会顺带加载 fmod.dll
-        '--collect-all', 'pyfmodex',
-        '--collect-all', 'archspec',          # fmod_toolkit 用它判断 CPU 架构（需要其 json 数据）
+        # FMOD 是专有软件，不能和 GPL 的 x264、x265（PyAV 自带）放进同一个 exe：UnityPy.export 导入时要的
+        # fmod_toolkit 换成 tools/stubs 里的空壳，打包后由 check_no_fmod 核对
+        '--paths', os.path.join(ROOT, 'tools', 'stubs'), '--exclude-module', 'pyfmodex',
+        '--collect-all', 'archspec',          # etcpak、astc_encoder 用它判断 CPU 指令集（需要其 json 数据）
         '--collect-all', 'av',                # 视频放不进原文件时重新编码成 VP9（含 FFmpeg/libvpx）
         '--collect-submodules', 'PIL',
         '--collect-submodules', 'svwb_skinswap',

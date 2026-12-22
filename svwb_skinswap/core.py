@@ -10,6 +10,9 @@
   core_meta.py     MetaMixin：读游戏资源：资源索引（只读）、皮肤目录、别的 Mod 改过的文件、官方原版取回、meta 健康检查和一键恢复、国际服
   core_backup.py   BackupMixin：原版备份（卸载重装也不丢的另一份）和还原
   core_apply.py    ApplyMixin：增量替换、中途取消、一键替换的主流程和写入
+  core_run.py      RunMixin：一次替换从头到尾的各个阶段（生成、一代、主数据、代码补丁、写入、存状态）
+  core_swap.py     SwapPlan、SwapBuilder：普通换皮排计划、读来源、并行生成（core_apply._compute 用）
+  core_classic_gen.py  ClassicRunner：一代主战者的并行生成（core_classic._classic_files 用）
   core_compute.py  ComputeMixin：生成替换内容：后台预先计算、逐项生成、结果缓存
   core_classic.py  ClassicMixin：一代（怀旧服）主战者：方案、边框槽位、生成和后台提前生成、标签
   core_cards.py    CardsMixin：卡牌类：主数据改写（名字、字幕、演出）、异画、卡牌风格、联动风格、卡面互换、自定义卡面
@@ -19,6 +22,7 @@
 手机外壳会改写 core.MIRROR、core.game_running（svapp.py）：用到 MIRROR 的 __init__ 留在这个文件里，
 game_running 在 core 里没有调用的地方，所以改写照样生效。
 """
+from . import errlog
 from . import memuse  # noqa: F401  要在 numpy 之前（见 memuse.py）
 from . import core_base as _core_base
 
@@ -34,12 +38,13 @@ from .core_meta import MetaMixin  # noqa: E402
 from .core_backup import BackupMixin  # noqa: E402
 from .core_apply import ApplyMixin  # noqa: E402
 from .core_compute import ComputeMixin  # noqa: E402
+from .core_run import RunMixin  # noqa: E402
 from .core_classic import ClassicMixin  # noqa: E402
 from .core_cards import CardsMixin  # noqa: E402
 from .core_scene import SceneMixin  # noqa: E402
 
 
-class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, ComputeMixin, ClassicMixin, CardsMixin, SceneMixin):
+class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, ClassicMixin, CardsMixin, SceneMixin):
     def __init__(self, game_dir, state_dir, log=print):
         self.persist = find_persistent(game_dir)
         if not self.persist:
@@ -69,13 +74,13 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, ComputeMixin, ClassicMixin
         self.card_quiet = []                    # 卡面异画里关掉入场立绘演出的卡（普通卡 ID），见 _quiet_summons
         self.card_style_keepvoice = []          # 卡牌风格里保留原版语音的卡（普通卡 ID），见 _rewrite_card_styles
         self.card_style_voice = True            # 总开关：风格的语音也一起换；关掉 = 所有风格都保留原版语音
-        self.allow_grow = True                  # 放不进原文件时直接写入更大的文件（不降画质），见 fit_size；2026-12-06 用户实测游戏不核对大小
+        self.allow_grow = True                  # 放不进原文件时直接写入更大的文件（不降画质），见 fit_size；2026-12-06 实测游戏不核对大小
         self.frame_gold_cards = []              # 暗金卡框：要显示官方暗金框的普通卡 ID（逐张选），见 darkframe
         self._gold_rows = 0
         self.card_setfx = []                    # 兑换券专属入场特效：要加上的普通卡 ID（逐张选），见 darkframe.apply_setfx
         self._setfx_rows = 0
         self.foil_scenes = []                   # 普卡显示为闪卡的生效场景（'battle'|'deck'|'collection'）
-        self.card_tracker = False               # 记牌器：自己的卡组和牌写进游戏日志（电脑国服，hotfix._tracker_bodies）
+        self.card_tracker = False               # 记牌器：自己的卡组和牌写进游戏日志（国服，hotfix._tracker_bodies）
         self.diag_battle = False                # 诊断：开局被踢回标题时把被吞掉的异常写进游戏日志（国服，hotfix._diag_bodies）
         self.title_screen = titlescreen.norm_cfg({})   # 登录界面设置（见 titlescreen）；自定义图片的本地路径见 title_image
         self.title_image = ''
@@ -94,10 +99,10 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, ComputeMixin, ClassicMixin
         self.sleeve1 = None                     # 一代卡背数据包（sleeve1.SleevePack），由界面后端设置
         self.classic = []                       # 一代主战者：[[目标皮肤 ID, 一代主战者 ID]]，见 _classic_files
         self.classic_frames = True              # 一代主战者要不要连边框一起换（2026-12-04 用户要开关）
-        # 每一组单独选：这些目标皮肤上的一代主战者不要边框（2026-12-04 用户：有边框的一代主战者可以选要不要边框）
+        # 每一组单独选：这些目标皮肤上的一代主战者不要边框（2026-12-04：有边框的一代主战者可以选要不要边框）
         self.classic_noframe = set()
-        # 一代主战者位置调整：{一代 ID: {'class': {'x','y','s'}, 'vs': {...}}}，只存调过的（2026-12-08 用户：「可以自己调
-        # 主战者的入场立绘和主战者头像在框内位置」），见 classic.place_params
+        # 一代主战者位置调整：{一代 ID: {'class': {'x','y','s'}, 'vs': {...}}}，只存调过的（2026-12-08，
+        # 界面上的「位置调整」：入场立绘和主战者头像在框内的位置），见 classic.place_params
         self.classic_adjust = {}
         # 每一组单独选：这些目标皮肤上的一代主战者进化时卡牌照二代原样放中间；其余放左上角（2026-12-05 用户要开关）
         self.classic_evo1 = set()
@@ -171,7 +176,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, ComputeMixin, ClassicMixin
         if not files:
             return None
         # 游戏下载新版资源时存成新的哈希文件、资源索引改指过去，工具写过的旧文件原样留着——只比文件内容会一直说「仍然有效」。
-        # 2026-12-11 用户转来的截图：游戏登录时悄悄换了主数据（不出更新界面），卡牌风格、异画、名字全变回原版，
+        # 2026-12-11：游戏登录时悄悄换了主数据（不出更新界面），卡牌风格、异画、名字全变回原版，
         # 进化后字幕显示成「ET_excite_1000001306」，工具启动检查却说替换仍然有效。所以先看索引还指不指向写过的文件。
         try:
             cur_rows = self._rows()
@@ -228,23 +233,25 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, ComputeMixin, ClassicMixin
             yield '暗金卡框设置有变化'
         if self.setfx_effective() != sorted(map(int, self.state.get('card_setfx') or [])):
             yield '兑换券专属入场特效设置有变化'
-        foil_sc = norm_foil_scenes(self.foil_scenes)
-        if foil_sc != norm_foil_scenes(self.state.get('foil_scenes')):
+        foil_sc, foil_have = norm_foil_scenes(self.foil_scenes), norm_foil_scenes(self.state.get('foil_scenes'))
+        can_foil = self._can_foil()
+        if can_foil and foil_sc != foil_have:
             yield '普卡显示为闪卡设置有变化'
         need_foil = self.uses_foil_code()
         need_home = self.home_voice_map(want)
         can_gold = self._can_gold()
-        can_foil = self._can_foil()
-        if need_foil or need_home or (self.frame_gold and can_gold) or (foil_sc and can_foil):
+        if need_foil or need_home or (self.frame_gold and can_gold) or (foil_have and can_foil):
             sts = self._code_patch().status(self.data_dir)
+            if not self.is_intl():
+                sts = hotfix.live_copies(sts)
             if need_foil and any(st['state'] in ('orig', 'partial') for st in sts):
                 yield '游戏更新了代码文件，卡面异画需要重新替换一次'
             if need_home and any(st['home'] in ('orig', 'partial') for st in sts):
                 yield '游戏更新了代码文件，主页插画的语音需要重新替换一次'
             if self.frame_gold and can_gold and any(st.get('frame_gold') in ('orig', 'partial') for st in sts):
                 yield '游戏更新了代码文件，暗金卡框修复需要重新应用'
-            if foil_sc and can_foil and any(
-                    st.get('foil') in ('orig', 'partial') or norm_foil_scenes(st.get('foil_scenes')) != foil_sc
+            if foil_have and can_foil and any(
+                    st.get('foil') in ('orig', 'partial') or norm_foil_scenes(st.get('foil_scenes')) != foil_have
                     for st in sts):
                 yield '游戏更新了代码文件，普卡显示为闪卡需要重新替换一次'
             # 2026-12-08 普卡闪卡第 2 版：补了战斗中复制出来的卡金字被刷掉、「查看与编辑牌组」没效果，打的是旧版就提示重打
@@ -254,6 +261,8 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, ComputeMixin, ClassicMixin
         if (any(sleeve1.is_classic(b) for _a, b, _p in have) and self.state.get('sleeve1_algo') != sleeve1.VER):
             # 一代卡背的处理方式更新了（2026-12-02：动态卡背载体贴图丢透明通道出黑斑，修好后要重新生成）
             yield '工具更新了一代卡背的生成方式（修复动态卡背的黑斑和点卡背时游戏崩溃），需要重新替换一次'
+        if stagemod.has_sky(self.state.get('stages')) and self.state.get('stage_algo') != stagemod.VER:
+            yield '工具修复了战场背景选「铺满背景」时画面发黑的问题，需要重新替换一次'
         if self.state.get('classic') and self.applied_noframe() != self.classic_noframe_effective(self.state.get('classic')):
             yield '一代主战者「带不带边框」的选择有变化'
         if self.state.get('classic') and self.applied_adjust() != self.classic_adjust_effective(self.state.get('classic')):
@@ -282,7 +291,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, ComputeMixin, ClassicMixin
                                                   or sorted(st.get('evo_ids') or []) != want_evo) for st in sts):
                         yield '游戏更新了代码文件，一代进化动画需要重新替换一次'
                 except Exception:
-                    pass
+                    errlog.note()
         if (not self.is_intl() and (self.state.get('classic') or self.state.get('applied'))
                 and 'vsown' not in self.state):
             # 2026-12-13 修：换了皮肤（选了进化演出/战斗边框）或放了一代主战者后，对战开场的 VS 画面显示原版立绘
@@ -306,7 +315,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, ComputeMixin, ClassicMixin
                     and self.zevo_applied() is False:
                 yield '一代主战者进化后换立绘和字幕（圣辉女剑士进化后面罩抬起、字幕换成进化形态台词）需要改游戏代码，需要重新替换一次'
         if self.state.get('opp_evo') and not self.is_intl():
-            # 2026-12-07 试过「对手进化也全屏」（hotfix._opp_evo_point，对手主战者出框全屏），用户实测有问题、要求改回游戏原版
+            # 2026-12-07 试过「对手进化也全屏」（hotfix._opp_evo_point，对手主战者出框全屏），实测有问题，改回了游戏原版
             # （对手只在头像框里播）：打过的那次替换记录里有这个补丁点，重新替换时按记录还原、不再打
             yield '对手进化动画改回游戏原版（在对手头像框里播放），需要重新替换一次'
         if self.state.get('park') and not self.is_intl():
@@ -314,12 +323,12 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, ComputeMixin, ClassicMixin
                 if [list(x) for x in parkpatch.applied_rules(self.data_dir)] != [list(x) for x in self.state['park']]:
                     yield '游戏更新了代码文件，乐园小人「无变身套装替换」需要重新替换一次'
             except Exception:
-                pass
+                errlog.note()
         if not self.is_intl() and (self.state.get('applied') is not None or self.state.get('title')):
             try:
                 yield from self._title_reasons()
             except Exception:
-                pass
+                errlog.note()
         if self.state.get('classic') and self.state.get('classic_algo') != classic.ALGO_VER:
             # 一代主战者的生成方式更新了（2026-12-01：换了新版工具后自动检查仍说「替换仍然有效」，游戏里还是旧效果）
             yield '工具更新了一代主战者的生成方式（进化时不再残留原主战者的特效），需要重新替换一次'

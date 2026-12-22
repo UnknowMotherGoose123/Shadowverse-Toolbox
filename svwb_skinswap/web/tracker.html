@@ -85,6 +85,46 @@ footer { display: flex; align-items: center; gap: 10px; min-height: 38px; paddin
 footer span { flex: 1; min-width: 0; }
 footer button { color: var(--gold2); padding: 5px 8px; border-radius: 7px; }
 footer button:hover { background: rgba(255, 255, 255, .07); }
+
+/* 手机悬浮窗（window.SvWin 由安装包的 TrackerOverlayService 提供）：150～210 宽，一屏看十行左右 */
+.mini-only { display: none; }
+.mini .mini-only { display: flex; }
+.mini #pin, .mini #site, .mini #copy, .mini .pr { display: none; }
+.mini body { font-size: 11px; background: #15131a; }
+.mini header { height: 30px; padding: 0 2px 0 8px; gap: 6px; }
+.mini .count b { font-size: 20px; }
+.mini .count span { font-size: 10px; }
+.mini .info b { font-size: 11px; line-height: 13px; }
+.mini .info small { font-size: 9.5px; line-height: 11px; }
+.mini .ib { width: 28px; height: 30px; flex: none; }
+.mini .ib svg { width: 15px; height: 15px; }
+.mini .bar { margin: 0; height: 2px; flex: none; }
+.mini .tabs { padding: 0 8px; gap: 0; }
+.mini .tabs button { flex: 1; height: 26px; padding: 0; }
+.mini main { padding: 3px 4px 4px; scrollbar-width: none; }
+.mini .row { height: 21px; margin-bottom: 1px; gap: 5px; padding: 0 3px 0 6px; border-radius: 4px; }
+.mini .row::before { width: 3px; }
+.mini .row .art { width: 50%; opacity: .6; }
+.mini .gem { width: 16px; height: 17px; font-size: 10.5px; }
+.mini .nm { font-size: 11px; }
+.mini .n { width: 18px; height: 17px; font-size: 12px; border-radius: 4px; }
+.mini .tag { font-size: 9px; padding: 1px 3px; }
+.mini footer { min-height: 0; padding: 3px 8px; font-size: 10px; line-height: 1.4; }
+.mini .empty { margin: 8px 8px 0; line-height: 1.5; }
+.mini .empty b { font-size: 12.5px; margin-bottom: 3px; }
+.mini .go { margin-top: 8px; padding: 7px 14px; }
+.mini .menu { margin: 4px; padding: 4px 8px; gap: 2px; max-height: calc(100% - 40px); overflow-y: auto; flex: none; grid-template-columns: minmax(0, 1fr); }
+.mini .menu label, .mini .menu .mini-only { min-height: 30px; align-items: center; gap: 6px; }
+.mini .menu output { width: 28px; }
+.mini .menu .lnk { min-height: 28px; font-size: 11px; }
+.mbtn { flex: 1; min-height: 26px; padding: 0 4px; border: 1px solid var(--line); border-radius: 6px; background: rgba(255, 255, 255, .06); white-space: nowrap; }
+.mbtn:active { background: var(--gold); color: #241a04; }
+@media (max-width: 160px) { .mini .count span { display: none; } }
+.dot { display: none; }
+@media (max-width: 80px) {          /* 收起后只剩一个圆点 */
+  .mini body > * { display: none !important; }
+  .mini body > .dot { display: grid !important; place-items: center; height: 100vh; font: 600 19px/1 var(--num); color: var(--gold2); background: #1e1b25; box-shadow: inset 0 0 0 2px var(--gold); border-radius: 50%; }
+}
 </style>
 </head>
 <body>
@@ -93,18 +133,24 @@ footer button:hover { background: rgba(255, 255, 255, .07); }
   <div class="info"><b id="line1">记牌器</b><small id="line2"></small></div>
   <button class="ib" id="pin" title="窗口置顶"><svg viewBox="0 0 24 24"><path d="M9 4h6l-.8 6 3.3 3.5H6.5L9.8 10zM12 13.5V21"/></svg></button>
   <button class="ib" id="more" title="透明度和其它设置" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
+  <button class="ib mini-only" id="mSmall" type="button" title="收成小圆点" style="place-items:center;justify-content:center"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
   <div class="wb" id="wb"><button type="button" data-w="min" title="最小化"><svg viewBox="0 0 12 12"><path d="M1.5 6h9"/></svg></button><button type="button" data-w="close" title="关闭"><svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
 </header>
 <div class="bar"><i id="bar"></i></div>
 <div class="menu" id="menu" hidden>
   <label>不透明度<input type="range" id="alpha" min="40" max="100" step="5"><output id="alphaV"></output></label>
   <label><input type="checkbox" id="hide0">隐藏已经抽完的牌</label>
+  <div class="mini-only" id="mSize"><span>大小</span><button class="mbtn" type="button" data-z="150,210">小</button><button class="mbtn" type="button" data-z="176,260">中</button><button class="mbtn" type="button" data-z="210,330">大</button></div>
+  <div class="mini-only"><button class="mbtn" id="mCopy" type="button">复制卡组码</button><button class="mbtn" id="mClose" type="button">关闭小窗</button></div>
   <button class="lnk" id="uninstall" type="button">从游戏里卸下记牌器</button>
 </div>
 <nav class="tabs" id="tabs"><button data-t="deck" class="on">牌库</button><button data-t="plays">已打出<i id="pn"></i></button></nav>
 <main id="list"></main>
 <footer id="foot"><span id="note"></span><button id="copy" type="button" title="复制后在游戏里「输入卡组码」直接粘贴">复制卡组码</button><button id="site" type="button">官网查看</button></footer>
+<div class="dot" id="dot" aria-hidden="true">–</div>
 <script>
+const sv = window.SvWin || null;            // 手机悬浮窗：收起、关闭、大小、透明度、复制都交给安装包
+if (sv) document.documentElement.classList.add('mini');
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const post = async (u, d) => {
@@ -128,9 +174,10 @@ function foot() {
     else if (st.unseen) t = `有 ${st.unseen} 张离开牌库但看不到是哪张`;
     else if (!st.exact) t = '和游戏里的剩余张数对不上，仅供参考';
     if (st.battle && st.partial && (!st.total || t)) t = '记牌器有改进：关掉游戏，在主窗口重新替换一次就会更准';
+    if (sv) t = t.replace('主窗口', '工具箱');
   }
   $('#note').textContent = t || '';
-  $('#foot').hidden = !d && !t;
+  $('#foot').hidden = !t && (!d || !!sv);
 }
 const art = (id) => `<div class="art" style="background-image:url(/img/card/${id})"></div>`;
 function empty(h, p, btn) { return `<div class="empty"><b>${h}</b>${p}${btn ? `<br><button class="go" id="go" type="button">${btn}</button>` : ''}</div>`; }
@@ -139,6 +186,9 @@ function draw() {
   const s = st, ready = s.stage === 'ready', has = ready && (s.battle || s.deck);
   $('#pin').classList.toggle('on', s.win.top);
   $('#pin').title = s.win.top ? '已置顶，点一下取消' : '窗口置顶';
+  if (sv) s.win.alpha = alphaNow;
+  $('#mCopy').hidden = !(ready && s.deck);
+  $('#dot').textContent = has ? s.count : '–';
   if (document.activeElement !== $('#alpha')) { $('#alpha').value = s.win.alpha; $('#alphaV').textContent = s.win.alpha + '%'; }
   $('#uninstall').hidden = !ready || !!s.intl;
   $('#tabs').hidden = !has;
@@ -147,21 +197,23 @@ function draw() {
   $('#tot').textContent = has && s.total ? '/' + s.total : '';
   $('#bar').style.width = has && s.total ? Math.min(100, s.count / s.total * 100) + '%' : '0';
   const cls = ready && s.deck ? s.deck.cls : '';
-  $('#line1').textContent = !has ? '记牌器' : !s.battle ? `${cls}卡组` : s.battle.mulligan ? '换牌中' : `第 ${s.battle.turn} 回合`;
-  $('#line2').textContent = !has ? '' : !s.battle ? '等待开始' : [s.battle.first ? '先手' : '后手', cls].filter(Boolean).join(' · ') + (s.memError ? '（读取出错）' : s.running ? '' : '（上次的记录）');
+  $('#line1').textContent = !has ? '记牌器' : !s.battle ? `${cls}卡组` : s.battle.mulligan ? '换牌中' : sv ? `${s.battle.turn}回合` : `第 ${s.battle.turn} 回合`;
+  $('#line2').textContent = !has ? '' : !s.battle ? '等待开始' : [s.battle.first ? '先手' : '后手', sv ? '' : cls].filter(Boolean).join(' · ') + (s.memError ? sv ? ' 出错' : '（读取出错）' : s.running ? '' : sv ? ' 上次' : '（上次的记录）');
   $('#line2').title = $('#line2').textContent;
   $('#pn').textContent = has && s.plays.length ? s.plays.length : '';
   let h = '';
   if (s.task) {
     h = empty('正在写入游戏…', esc(s.task.text || s.task.label) + (s.task.total ? `<br>${s.task.done} / ${s.task.total}` : ''));
-  } else if (s.stage === 'nogame') h = empty('还没选游戏目录', '先在工具主窗口里选好影之诗的安装目录。');
-  else if (s.stage === 'unsupported') h = empty('这个版本用不了', '记牌器只支持电脑版。');
+  } else if (s.stage === 'nogame') h = empty('还没选游戏目录', sv ? '先回工具箱，等它找到影之诗。' : '先在工具主窗口里选好影之诗的安装目录。');
+  else if (s.stage === 'unsupported') h = empty('用不了记牌器', esc(s.why || '记牌器只支持电脑版。'));
   else if (s.stage === 'install') {
     h = s.waiting ? empty('等游戏关闭', '关掉游戏后会自动装好，<br>再打开游戏就能用。')
+      : sv ? empty('先装进游戏', '装一次就行。会改游戏代码，让游戏把你自己的卡组和牌写进手机的系统日志；不读对手的牌。会和替换方案一起写入。', '装上记牌器')
       : empty('先装进游戏', '装一次就行。会改游戏代码，让游戏把你自己的<br>卡组和牌写进日志；不读对手的牌。<br>会和主窗口里的替换方案一起写入。', '装上记牌器');
   } else if (s.intl && !has) h = s.memError ? empty('暂时读不到对局', esc(s.memError)) : s.mem === 'nogame' || !s.running && s.mem !== 'wait'
       ? empty('游戏没开', '打开国际服进对局就会自动记。<br>只读取你自己的牌，不改游戏文件。<br>国际服是测试功能，可能不准。')
       : empty('等对局开始', '在选卡组的界面停几秒，工具会记住你的卡组，<br>开打后自动认出是哪副。<br>只读取你自己的牌，不改游戏文件。<br>国际服是测试功能，可能不准。');
+  else if (!has && s.memError) h = empty('暂时读不到对局', esc(s.memError));
   else if (!has) h = empty(s.running ? '等你选卡组' : '游戏没开', s.running ? '在匹配或练习界面选好卡组，<br>这里就会显示整副牌。' : '打开游戏，选好卡组就会显示。');
   else if (tab === 'deck') {
     h = s.total ? (s.picked ? '<button class="repick" id="repick" type="button">不是这副？重新选</button>' : '') + s.cards.map((c) => {
@@ -196,25 +248,34 @@ async function tick() {
     st = j; draw();
   } catch (e) {
     $('#line2').textContent = e instanceof TypeError ? '工具已关闭' : String(e.message || e);
+    if (sv && !st) { $('#tabs').hidden = true; $('#list').innerHTML = empty('记牌器读不到数据', esc($('#line2').textContent)); shown = ''; }
   }
   setTimeout(tick, st && st.battle ? 500 : 900);
 }
 $('#tabs').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; tab = b.dataset.t; document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x === b)); $('#list').scrollTop = 0; if (st) draw(); };
+let alphaNow = sv ? sv.alpha(0) : 100;
 const win = async (d) => { try { st.win = await post('/api/tracker/win', d); draw(); } catch (e) { tell(e.message); } };
 $('#pin').onclick = () => st && win({ top: !st.win.top });
 $('#more').onclick = () => { const m = $('#menu'); m.hidden = !m.hidden; $('#more').setAttribute('aria-expanded', String(!m.hidden)); $('#more').classList.toggle('on', !m.hidden); };
 let aT = 0;
-$('#alpha').oninput = (e) => { $('#alphaV').textContent = e.target.value + '%'; clearTimeout(aT); aT = setTimeout(() => st && win({ alpha: Number(e.target.value) }), 60); };
+$('#alpha').oninput = (e) => { $('#alphaV').textContent = e.target.value + '%'; clearTimeout(aT); if (sv) { alphaNow = sv.alpha(Number(e.target.value)); return; } aT = setTimeout(() => st && win({ alpha: Number(e.target.value) }), 60); };
 $('#alpha').onchange = (e) => e.target.blur();
 $('#hide0').onchange = (e) => { try { localStorage.setItem('hide0', e.target.checked ? '1' : '0'); } catch (x) { /* 忽略 */ } if (st) draw(); };
 $('#uninstall').onclick = async () => {
   const b = $('#uninstall');
   if (!confirmOff) { confirmOff = true; b.textContent = '再点一次确认卸下'; setTimeout(() => { confirmOff = false; b.textContent = '从游戏里卸下记牌器'; }, 3000); return; }
-  try { st = await post('/api/tracker/install', { on: false }); draw(); } catch (e) { tell(e.message); }
+  try { st = await post('/api/tracker/install', { on: false }); closeMenu(); draw(); } catch (e) { closeMenu(); tell(e.message); }
 };
 $('#copy').onclick = async () => { try { await navigator.clipboard.writeText(st.deck.code); tell('已复制卡组码'); } catch (e) { tell('复制失败'); } };
 $('#site').onclick = () => window.open(st.deck.url, '_blank');
 window.addEventListener('pagehide', () => { for (const u of ['/api/tracker/stop', '/api/bye']) { try { fetch(u, { method: 'POST', keepalive: true, headers: { 'X-SVWB': '1' } }); } catch (e) { /* 忽略 */ } } });
+const closeMenu = () => { if (sv && !$('#menu').hidden) $('#more').click(); };       // 小窗里菜单会挡住页脚的提示
+if (sv) {
+  $('#mSmall').onclick = () => sv.small();
+  $('#mSize').onclick = (e) => { const z = e.target.dataset.z; if (z) sv.size(...z.split(',').map(Number)); };
+  $('#mCopy').onclick = () => { closeMenu(); tell(sv.copy(st.deck.code) ? '已复制卡组码' : '复制失败'); };
+  $('#mClose').onclick = () => sv.close();
+}
 // 没有系统标题栏的窗口（webwin.py）：顶上空白处按住拖动，右边两个是最小化、关闭；用 Edge 打开时没有这些
 const host = window.chrome && window.chrome.webview;
 if (host) {

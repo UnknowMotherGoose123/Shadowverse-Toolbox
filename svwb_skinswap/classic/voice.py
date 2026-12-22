@@ -8,6 +8,7 @@ import os
 import re
 import zipfile
 
+from .. import errlog
 from ._base import (_PKG_DIR)
 
 
@@ -20,7 +21,7 @@ VOICE_MAP = {
     # 称赞（05）↔ 一代 3 号「謝罪」、道歉（06）↔ 一代 4 号「賞賛」：照游戏官方的怀旧皮肤（100001 烈焰·琉璃、100002 叮当天使、
     # 100003 路西法、100012 巴巴洛丝都是一代原声），它们的 05_1/06_1 语音时长分别等于一代 3、4 号，ET_good/ET_sorry 字幕也是一代 3、4 号
     # 的台词。以前按名字对成 05→4、06→3，放在怀旧皮肤上时字幕和官方对调；游戏主数据被换回官方时字幕和语音也对不上
-    # （2026-12-08 用户：「巴巴洛丝主战者语音字幕不对」）。动作（anim_source）也按这里取，三样一起换
+    # （2026-12-08 巴巴洛丝主战者语音字幕不对）。动作（anim_source）也按这里取，三样一起换
     '03_1': [1], '04_1': [2], '05_1': [3], '06_1': [4], '07_1': [5], '08_1': [6], '09_1': [8],
     '10_1': [17], '10_2': [18, 17], '10_3': [19, 17],
     # 胜利（11_result_win）：一代的胜利台词没写进台词表（没有文字），是 14 号语音（用户确认巴巴洛丝的胜利台词是「真不愧是我」；
@@ -29,7 +30,7 @@ VOICE_MAP = {
     '11_1': [14, 19, 8], '12_1': [12], '13_1': [13], '14_1': [14],
 }
 
-# 双形态语音（2026-12-08 用户：「圣辉的女剑士应该是双形态语音，切换立绘后是使用另一个版本的语音」）。
+# 双形态语音（2026-12-08 圣辉女剑士是双形态语音，切换立绘后用另一个版本的语音）。
 # 一代台词表里把语音写成「普通:进化」两种形态的（voice_id = 3917_000_001:3917_000_001_evo），全部 281 位里只有 3917 圣辉女剑士：
 # 打招呼、感谢、道歉、称赞、惊讶、困惑、挑衅、14 号胜利、败北、投降败北这 10 句有进化形态（进化 1～3 本来就只有进化形态）。
 # 数据包当时只收了普通形态，进化形态的 10 段 acb 放在随工具分发的 data/classic_evo_voice.zip
@@ -47,7 +48,6 @@ _EVO_VOICE_INDEX = None
 
 def _classic_evo_voice_zip():
     """随工具分发的 data/classic_evo_voice.zip（双形态语音的进化形态）；没有时返回 None。"""
-    import os
     import sys
     here = _PKG_DIR
     cands = [os.path.join(here, 'data', EVO_VOICE_ZIP)]
@@ -74,7 +74,6 @@ def _evo_voice_index():
 
 
 def _evo_voice_bytes(name):
-    import zipfile
     with zipfile.ZipFile(_classic_evo_voice_zip()) as z:
         return z.read(name)
 
@@ -299,6 +298,7 @@ def shrink_voice_pck(data, limit, log=None):
         try:
             sr, x = wwvorbis.decode(streamed[mid])
         except Exception:
+            errlog.note()
             continue
         # 去掉首尾静音（各留 20 毫秒，和一代语音一样），腾出空间给更高的采样率
         pcm[mid] = (np.asarray(_voice_samples(x, sr), np.float64), sr)

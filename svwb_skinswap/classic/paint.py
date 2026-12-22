@@ -10,6 +10,7 @@ import re
 import threading
 import zipfile
 
+from .. import errlog
 from ._base import (_PKG_DIR, _jcopy, _par_filter)
 
 
@@ -27,7 +28,6 @@ def _premultiply(img):
 
 def _set_textures(env, todo):
     """todo: [(Texture2D 对象(已 read), PIL 图, pma[, 要改的属性])]。图的尺寸就是新纹理尺寸（可以和原来不同）。"""
-    import math
     from .. import texfit
     bufs = texfit._resS_bufs(env)
     texs = [o.read() for o in env.objects if o.type.name == 'Texture2D']
@@ -71,7 +71,7 @@ def _set_textures(env, todo):
         else:
             t.image_data = new
         # 尺寸没变但格式变了（DXT1→DXT5 数据翻倍）时也要更新：记录的大小和实际数据对不上，游戏一加载就崩溃
-        # （2026-12-02 用户：「一点更换卡背游戏会直接崩溃」）
+        # （2026-12-02 一点更换卡背游戏会直接崩溃）
         t.m_CompleteImageSize = len(new)
         t.save()
     if resized:
@@ -133,7 +133,6 @@ def _upscale_nonstatic_img(img, target_wh):
 
 def _nonstatic_target_wh(img, kind, has_bg, tex_fmt, budget, hq=False):
     """估算非静态贴图在不超出 budget 与 8192 单页上限下的安全超分尺寸；不适合放大则返回 None。"""
-    import math
     w0, h0 = img.size
     if max(w0, h0) > 4096 or min(w0, h0) < 512:
         return None
@@ -158,7 +157,7 @@ def _nonstatic_target_wh(img, kind, has_bg, tex_fmt, budget, hq=False):
 # 摆放参数（FRAMES、VS_TOP、VS_CLIP_X）是按二代普通皮肤的预制体标定的：骨骼单位 × SkeletonDataAsset.scale(0.01)
 # × 节点缩放连乘 + 节点位移 = 预制体里的位置。二代普通皮肤基本一样（战斗模型 Spine 节点 0.15，入场立绘 Scale 节点
 # 0.84 位移 (0.19, -0.26) 再乘 0.15），但怀旧皮肤（100000 起）完全不同：class_100012 是 Offset 0.8 上移 0.21 再乘 0.1，
-# 一代主战者照二代的数值摆进去只剩一半大（2026-12-06 用户反馈「巴巴洛丝（怀旧）被错误地缩小」）。
+# 一代主战者照二代的数值摆进去只剩一半大（2026-12-06 现象：巴巴洛丝（怀旧）被错误地缩小）。
 # 写进去时按目标预制体的实际比例换算，显示出来就和放进二代普通皮肤一样大、一样的位置。
 SPINE_REF = {'class': (0.0015, 0.0, 0.0), 'vs': (0.00126, 0.19, -0.26)}
 
@@ -166,7 +165,7 @@ SPINE_REF = {'class': (0.0015, 0.0, 0.0), 'vs': (0.00126, 0.19, -0.26)}
 def enable_clipping(env, skel):
     """骨骼里有剪裁附件时，把模型的 SkeletonAnimation.useClipping 打开（2026-12-08）。有的二代皮肤的模型组件
     关掉了剪裁（精灵 1001、巫师 1003、怀旧皮肤、1303、1305…；1003 是巫师特殊皮肤借底子的默认选择），一代骨骼
-    靠剪裁遮罩藏住的部分会整条露出来（用户截图：洛拉米亚放在 1203 上，进化时长枪那里两条绿色长条）。返回改了几个组件。"""
+    靠剪裁遮罩藏住的部分会整条露出来（现象：洛拉米亚放在 1203 上，进化时长枪那里两条绿色长条）。返回改了几个组件。"""
     has_clip = any(isinstance(a, dict) and a.get('type') == 'clipping'
                    for sk in (skel.get('skins') or []) if isinstance(sk, dict)
                    for aa in (sk.get('attachments') or {}).values() for a in aa.values())
@@ -179,6 +178,7 @@ def enable_clipping(env, skel):
         try:
             tt = o.read_typetree()
         except Exception:
+            errlog.note()
             continue
         if 'useClipping' in tt and not tt['useClipping']:
             tt['useClipping'] = 1
@@ -196,7 +196,7 @@ def spine_chain(env, skel_obj):
             try:
                 mbs.append((o, o.read_typetree()))
             except Exception:
-                pass
+                errlog.note()
     sda = next(((o.path_id, float(tt.get('scale') or 0.01)) for o, tt in mbs
                 if isinstance(tt.get('skeletonJSON'), dict) and tt['skeletonJSON'].get('m_PathID') == skel_obj.path_id), None)
     if not sda:
@@ -210,6 +210,7 @@ def spine_chain(env, skel_obj):
             try:
                 tt = o.read_typetree()
             except Exception:
+                errlog.note()
                 continue
             trs[o.path_id] = tt
             by_go[tt['m_GameObject']['m_PathID']] = o.path_id
@@ -307,7 +308,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
     skel, img, page_text, bgd, bg_n, place, wide_bg, cutin_center = _prepare_skel_and_img(budget)
     if kind == 'vs' and VS_TRIM and not leader.get('static'):
         # 入场立绘只播待机、还被立绘框裁掉下半身，却装着整张战斗模型贴图（进化部件、特效都在）：
-        # 要放进二代原文件大小，只能整张缩小（2026-12-05 全量测试：83 位缩到 63%～95%，用户反馈入场立绘糊）。
+        # 要放进二代原文件大小，只能整张缩小（2026-12-05 全量测试：83 位缩到 63%～95%，入场立绘明显变糊）。
         # 去掉用不到的附件、剩下的图块排紧，省出来的空间让纹理保持原尺寸甚至放大
         try:
             tr = trim_vs_atlas(skel, img, page_text)
@@ -356,7 +357,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
                 except Exception as ex:          # 特效拼不上不影响主体
                     print(f'[一代主战者] 二代进化特效移植失败：{ex!r}', flush=True)
         # 赛马娘进化背景用原版整帧时（不是宽幅的模糊背景层），整帧画面里已经画着一代的光斑等特效，不再叠一代粒子特效：
-        # 粒子按一代镜头范围铺开，比整帧大好几倍，会在画面外糊一大片（2026-12-08 用户：「背景重了一层很糊的」）
+        # 粒子按一代镜头范围铺开，比整帧大好几倍，会在画面外糊一大片（2026-12-08 背景重了一层很糊的）
         uma_full_frame = bool(cutin) and not wide_bg and str(leader.get('id') or '') in UMA_IDS
         if kind == 'class' and not uma_full_frame:
             pf = classic_pfx(leader, place, list(cur_skel.get('animations', {})), cutin_box=cutin_box)
@@ -668,8 +669,8 @@ def image_for(asset_name, leader, pack, vs_adjust=None, class_adjust=None):
             return face_crop(base, face, (w, h), FACE_LAYOUT[kind], adjust=adjust)
         return fn
     if '/LeaderSkinLow/' in n:                         # 战斗低配模式的静态立绘（胸像）
-        # 低画质时对战里显示这张图而不是骨骼：跟着「位置调整」的战斗头像框那套值走（2026-12-17 用户：「游戏内实际情况
-        # 跟功能里面调整完的位置不一样」——以前只调了骨骼，低画质下调了等于没调）。没调过的输出逐像素和以前一样
+        # 低画质时对战里显示这张图而不是骨骼：跟着「位置调整」的战斗头像框那套值走（2026-12-17 游戏内实际情况
+        # 跟功能里面调整完的位置不一样——以前只调了骨骼，低画质下调了等于没调）。没调过的输出逐像素和以前一样
         return maker(by_face('low', 0.55, adjust=norm_adjust(class_adjust)))
     if '/LeaderSkinVs' in n:                           # 低画质对战开场（VsLow）、卡组详情的立绘图（近景）
         return maker(by_face('vs', 0.56, adjust=norm_adjust(vs_adjust)))
@@ -691,7 +692,7 @@ def image_for(asset_name, leader, pack, vs_adjust=None, class_adjust=None):
 
 
 # ------------------------------------------------------------------ 主战者选择界面的边框（2026-12-08）
-# 用户：「在选择主战者界面，如果替换后的主战者有自己的专属边框用专属的，没有的就用游戏默认边框」。
+# 在选择主战者界面，如果替换后的主战者有自己的专属边框用专属的，没有的就用游戏默认边框。
 # 游戏（View.dll BtnLeaderSkinChoice.GetSprite / DeckEditUtil.GetLeaderSkinPath）选主战者、换皮肤列表直接显示
 # UI/ClassChar/utx_btn_leader_skin_{id}（580×580 圆章）和 utx_btn_class_leader_{id}（200×200 方形头像），
 # 边框是画在这两张图里的，不按 SkinType 另加：豪华/专属边框皮肤的圆章画的是它的战斗边框（≈战斗边框 ×1.02，
@@ -855,7 +856,6 @@ def frame_key(cid: str) -> str:
 
 def _classic_frames_zip():
     """查找随工具打包的一代边框包 data/classic_frames.zip；没有时返回 None。"""
-    import os
     import sys
     here = _PKG_DIR
     cands = [os.path.join(here, 'data', 'classic_frames.zip')]
@@ -864,7 +864,7 @@ def _classic_frames_zip():
     return next((p for p in cands if os.path.isfile(p)), None)
 
 
-# 附加一代边框（2026-12-13 用户给的「路西法1530_进化与主战边框资源包」）：classic_frames.zip 是外壳自带的大文件，
+# 附加一代边框（2026-12-13 素材来自「路西法1530_进化与主战边框资源包」）：classic_frames.zip 是外壳自带的大文件，
 # 更新包只记校验值、改了它旧外壳就得重下安装包；新加的边框放这个小包，随更新包下发。读边框时先查它、再查 classic_frames.zip。
 # 结构和 classic_frames.zip 一样（leader/<编号>.png 500×480 主战圆环），另可带 evo/<编号>_active.png、
 # evo/<编号>_super_active.png：自己画好的进化点/超进化点外圈层（中间镂空，叠在游戏原来的光球上，见 _overlay_evo_bezel）。
@@ -876,7 +876,6 @@ _ADD_KEYS = None
 
 def _frames_add_zip():
     """附加一代边框包 data/classic_frames_add.zip；没有时返回 None。"""
-    import os
     import sys
     here = _PKG_DIR
     cands = [os.path.join(here, 'data', FRAMES_ADD)]
@@ -900,7 +899,7 @@ def _add_frame_keys():
                         if m:
                             keys.add(m.group(1))
             except Exception:
-                pass
+                errlog.note()
         _ADD_KEYS = frozenset(keys)
     return _ADD_KEYS
 
@@ -909,7 +908,6 @@ def frame_sig(cid) -> str:
     """一代主战者用到的附加边框的指纹（进生成缓存键：附加边框换了图，已经替换过的也会重画）；
     不用附加边框时返回 ''（键和以前一样，旧缓存照用）。"""
     import hashlib
-    import zipfile
     fk = frame_key(cid)
     if fk not in _add_frame_keys():
         return ''
@@ -927,8 +925,6 @@ def frame_sig(cid) -> str:
 
 def _read_frame_asset(subpath: str):
     """从附加边框包或 classic_frames.zip 读出一张 RGBA Image（附加包优先）；都没有返回 None。"""
-    import io
-    import threading
     import zipfile
     from PIL import Image
     global _FRAME_ZIP_LOCK
@@ -944,6 +940,7 @@ def _read_frame_asset(subpath: str):
                         continue
                     return Image.open(io.BytesIO(zf.read(subpath))).convert('RGBA')
             except Exception:
+                errlog.note()
                 continue
     return None
 

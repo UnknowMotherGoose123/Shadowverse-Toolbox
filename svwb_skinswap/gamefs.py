@@ -7,6 +7,7 @@ App 自己读写不了，要经 Shizuku 文件服务，启动时用 set_backend(
 import os
 import shutil
 import sys
+from . import errlog
 
 
 class LocalFS:
@@ -248,7 +249,7 @@ def _ensure_android_fs(force=False):
         if (force or not g.ready()) and g.shizukuGranted():
             g.bind(8000)
     except Exception:
-        pass
+        errlog.note()
 
 
 def set_backend(fs):

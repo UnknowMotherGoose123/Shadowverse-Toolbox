@@ -2,6 +2,7 @@
 
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
+from . import errlog, phonelog
 from .core_base import (FIT_CACHE_VER, fit_size, hashlib, HOME_BANK, HOME_PREFAB, hotfix, io, json, MASTER_NAME,
     MasterMemory, memuse, os, parkpatch, re, short, sleeve1, SLEEVE_PARTS, stagemod, swap_list, thirdmod,
     titlescreen, UnityPy, wants, xor_file)
@@ -93,8 +94,8 @@ class SceneMixin:
             yield '登录界面不再用自己的图，需要重新替换一次把原版画面放回去'
 
     def tracker_wanted(self):
-        """记牌器要不要打：开了开关，且是电脑国服（国际服没有热更新代码；手机读不到游戏日志）。"""
-        return bool(self.card_tracker) and os.name == 'nt' and not self.is_intl()
+        """记牌器要不要打：开了开关，且是国服（国际服没有热更新代码）；手机要安装包能读系统日志（v2.6.9 起）。"""
+        return bool(self.card_tracker) and (os.name == 'nt' or phonelog.OPEN is not None) and not self.is_intl()
 
     def _tracker_status(self, key):
         try:
@@ -301,7 +302,7 @@ class SceneMixin:
                 na, nb = (len(orig[k][3]) if isinstance(orig[k][3], list) else 1 for k in (a, b))
                 if nb < na and self.is_intl():
                     # 游戏按「模型名 + 正在穿的配色编号」找贴图包（p2_<模型>_00N_packages）。要显示成的套装配色少，
-                    # 穿着第 nb+1 种以后的配色就找不到贴图，小人全白、眼睛没颜色（2026-12-04 用户：c_zoe01 5 色 → c_fr01 1 色）。
+                    # 穿着第 nb+1 种以后的配色就找不到贴图，小人全白、眼睛没颜色（2026-12-04：c_zoe01 5 色 → c_fr01 1 色）。
                     # 国服由 parkpatch 的配色修正自动改成默认配色（见 park_rules），国际服没有热更新代码只能提醒
                     self.log(f'乐园小人：{orig[a][1]} 有 {na} 种配色，换成的 {orig[b][1]} 只有 {nb} 种。'
                              f'游戏里穿的如果是第 {nb + 1} 种及以后的配色，小人会因为找不到贴图显示成全白——'
@@ -541,7 +542,7 @@ class SceneMixin:
 
     # ---------- 卡背中文名 ----------
     # 二代主数据 Sleeve 表的名字（SN_ 后面）大多是日文（卡牌风格卡背直接用日文卡名），文本表里也查不到 SN_ 键。
-    # 2026-12-04 用户：「有些卡背用的是日文名，看看能不能用中文」。只翻含假名的名字（本来就是中文的不动），按这个顺序找：
+    # 2026-12-04 有些卡背是日文名，尽量换成中文。只翻含假名的名字（本来就是中文的不动），按这个顺序找：
     #   1. 文本表 ENT_<卡背编号>（编号会和别的东西撞号，格式对不上的不要）；
     #   2. 卡背编号 ÷10 = 卡牌编号 → CN_<基础卡>_2（联动/异画的别名）、CN_<基础卡>（同样要格式对得上：
     #      直接用 ÷10 会配错，比如「ハルウララ」配成了「叮当天使·莉亚」，所以不能无条件用）；
@@ -621,13 +622,13 @@ class SceneMixin:
                         if cn:
                             jp2cn[nm] = cn
             except Exception:
-                pass
+                errlog.note()
         try:
             for s in self.catalogue():
                 if s.get('nameJp') and s.get('name') and kana.search(s['nameJp']):
                     jp2cn.setdefault(s['nameJp'], s['name'])
         except Exception:
-            pass
+            errlog.note()
         for jp, cn in list(jp2cn.items()):           # 「称号・名字」→ 也记下名字本身
             j, c = jp.replace('＝', '・'), cn
             if '・' in j and '·' in c:
@@ -762,7 +763,7 @@ class SceneMixin:
                 mm = MasterMemory(self._read_orig(rows[MASTER_NAME]))
                 anim_of = {str(r[0]): bool(r[4]) if len(r) > 4 else False for r in mm.table('Sleeve')}
             except Exception:
-                pass
+                errlog.note()
             self._sleeve_anim = anim_of
         ext = lambda i: f'Assets/_Wizard2Resources/Sleeve/Textures/sleeve_{i}' in rows  # noqa: E731
         want = bool(want_anim)
@@ -788,19 +789,27 @@ class SceneMixin:
             out.append({'slot': slot, 'label': label, 'table': table, 'models': models})
         return out
 
+    def _stage_camera(self, rows, sid, scene):
+        """这个场地的战场相机：有预设（国服）就读预设，没有（国际服）用固定数值。返回 (世界变换, 视角, 近裁剪面)。"""
+        ov = stagemod.field_override(scene)
+        row = rows.get(stagemod.CAMERA.format(sid))
+        plain = self._read_orig(row) if row is not None else None
+        return stagemod.camera_world(plain, ov) if plain else stagemod.camera_fixed(ov)
+
     def _stage_files(self, rows, files, groups, stats, report, progress=None, total=1):
-        """战场背景：两个对战场景（天空盒换成图片、其它渲染器关掉）+ 低画质用的两张 2D 预渲染图。"""
+        """战场背景：两个对战场景（铺满：原场景全关、换成围着镜头的面片；中间一块：加一块面片）+ 低画质用的两张 2D 预渲染图。"""
         st = stagemod.norm_stages(self.stages)
         if not st:
             return
         from PIL import Image
-        shader_ref = panel_ref = None
+        shader_ref = None
         for sid_s, item in st.items():
             sid = item['sid']
             ipath = os.path.join(self.stages_dir, item['file'])
             if not os.path.isfile(ipath):
                 report.append(f'战场背景 {sid} 号场地：图片文件不见了，请重新选一次图片')
-                self._inc_note_skip(f'stage:{sid_s}')
+                stats['failed'] = stats.get('failed', 0) + 1
+                self._note_failed(f'stage:{sid_s}', '图片文件不见了，请重新选一次图片')
                 continue
             recipe = stagemod.norm_recipe(item)
             names = [(f.format(sid), 'scene') for f in stagemod.SCENES] + [(f.format(sid), 'flat') for f in stagemod.FLATS]
@@ -812,7 +821,7 @@ class SceneMixin:
                 continue
             if progress:
                 progress(max(0, total - 1), total, f'正在生成 {sid} 号场地的战场背景…')
-            img, cam, pcam, face_cache, done = None, None, None, {}, 0
+            img, cam, face_cache, done, scenes = None, None, {}, 0, 0
             for n, kind in names:
                 dst = rows[n]
                 key = hashlib.sha1('\0'.join([FIT_CACHE_VER, stagemod.VER, n, dst['h'], str(dst['l']), item['sha1'],
@@ -828,32 +837,20 @@ class SceneMixin:
                         if img is None:
                             with Image.open(ipath) as im:
                                 img = im.convert('RGB')
+                        if kind == 'scene':
+                            if cam is None:             # 2026-12-13 起按场景给的实际镜头算（芙莉莲 502 等场地和预制体不一样）
+                                cam = self._stage_camera(rows, sid, data_a)
+                            if shader_ref is None:
+                                shader_ref = stagemod.find_shader(self._read_orig(rows[stagemod.SHADER]),
+                                                                  stagemod.PANEL_SHADER)
                         if kind == 'scene' and stagemod.is_panel(recipe):
                             # 中间一块（2026-12-13）：原场景不动，加一块正对战场相机的面片
-                            if pcam is None:
-                                cam_key = stagemod.CAMERA.format(sid)
-                                if cam_key not in rows:
-                                    raise RuntimeError('游戏里没有这个场地的相机预设')
-                                pcam = stagemod.camera_world(self._read_orig(rows[cam_key]),
-                                                             stagemod.field_override(data_a))
-                            if panel_ref is None:
-                                panel_ref = stagemod.find_shader(self._read_orig(rows[stagemod.SHADER]),
-                                                                 stagemod.PANEL_SHADER)
-                            out = stagemod.add_panel(data_a, img, pcam[0], pcam[1], pcam[2], panel_ref, recipe)
+                            out = stagemod.add_panel(data_a, img, cam[0], cam[1], cam[2], shader_ref, recipe)
                             fitted = fit_size('bundle', out, dst['l'], self.allow_grow)
                             if fitted is None:
                                 notes.append(f'战场背景 {sid} 号场地：{short(n)} 改完比原文件大，'
                                              '要在设置里打开「允许写入比原文件大的文件」')
                         elif kind == 'scene':
-                            if cam is None:
-                                # 2026-12-13 起按场景给的实际相机算朝向（芙莉莲 502 等场地和预制体不一样）
-                                cam_key = stagemod.CAMERA.format(sid)
-                                if cam_key not in rows:
-                                    raise RuntimeError('游戏里没有这个场地的相机预设')
-                                cam = stagemod.camera(self._read_orig(rows[cam_key]),
-                                                      stagemod.field_override(data_a))
-                            if shader_ref is None:
-                                shader_ref = stagemod.sky_shader(self._read_orig(rows[stagemod.SHADER]))
                             src = stagemod.crop(img, self.STAGE_ASPECT, recipe)
                             fitted = None
                             for size in ((None,) if self.allow_grow else (2048, 1024)):
@@ -889,15 +886,18 @@ class SceneMixin:
                 for sk, v in add.items():
                     stats[sk] = stats.get(sk, 0) + v
                 if fitted is None:
-                    self._inc_note_skip(f'stage:{sid_s}')
+                    self._note_failed(f'stage:{sid_s}', notes[-1] if notes else short(n))
                 if fitted is not None:
                     files[dst['h']] = (n, xor_file(fitted, dst['e']))
                     groups[dst['h']] = f'stage:{sid_s}'
                     done += 1
+                    scenes += kind == 'scene'
                 data_a = src = out = t = fitted = res = None      # 这一项的大图都放掉再做下一项
                 memuse.done(memuse.STEP)
-            if done:
+            if scenes:
                 report.append(f'战场背景：{sid} 号场地换成了自定义图片（{done} 个文件）')
+            elif done:
+                report.append(f'战场背景：{sid} 号场地只换了低画质用的图，对战场景没换成')
 
     def scenes_downloaded(self, rows=None):
         """已经下载、能当来源的场景编号（两个 _Reduction 场景都在）。"""

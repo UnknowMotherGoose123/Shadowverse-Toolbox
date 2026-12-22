@@ -17,6 +17,7 @@ import os
 import re
 import zipfile
 
+from . import errlog
 from . import gamefs
 
 CARRIER = 10000                      # 自定义图片借用的画面：结构最简单
@@ -88,7 +89,7 @@ def catalog(data_dir, game_dir=None):
             if m:
                 snds.add(int(m.group(1)))
     except Exception:
-        pass
+        errlog.note()
     if imgs:
         return {'images': sorted(imgs), 'sounds': sorted(snds) or list(FALLBACK_SOUNDS), 'source': 'game'}
     apk = _apk(game_dir) if game_dir else None
