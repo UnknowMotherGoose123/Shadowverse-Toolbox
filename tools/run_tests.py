@@ -91,6 +91,15 @@ def show_coverage(hit):
     return pct
 
 
+def why_failed(text):
+    """没通过的那几行和最后的报错，写进 GitHub 的提示里（完整日志要登录才能看）。"""
+    lines = text.splitlines()
+    pick = [x.strip() for x in lines if re.match(r'\s*(失败|不通过|没通过)', x)]
+    at = max((i for i, x in enumerate(lines) if x.startswith('Traceback')), default=None)
+    pick += lines[at:at + 40] if at is not None else [] if pick else lines[-12:]
+    return '\n'.join(pick)[:3000].replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+
+
 def main(argv):
     only = {re.sub(r'^test_|\.py$', '', os.path.basename(a)) for a in argv}
     tests = [t for t in sorted(glob.glob(os.path.join(ROOT, 'tools', 'test_*.py')))
@@ -115,7 +124,7 @@ def main(argv):
             if r.returncode:
                 bad.append(name)
                 if grouped:
-                    print(f'::error::{name} 退出码 {r.returncode}', flush=True)
+                    print(f'::error::{name} 退出码 {r.returncode}%0A{why_failed(text)}', flush=True)
                 else:
                     print(text, flush=True)
             if counting and os.path.isfile(out):
