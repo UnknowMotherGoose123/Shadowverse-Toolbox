@@ -38,7 +38,7 @@ def _code_id():
     here = os.path.dirname(os.path.abspath(__file__))
     sub = os.path.join(here, 'hotfix')          # 2026-12-21 hotfix.py 拆成了子包：里面每个文件都算
     names = [os.path.join('hotfix', f) for f in sorted(os.listdir(sub)) if f.endswith('.py')] if os.path.isdir(sub) else []
-    for fn in names + ['parkpatch.py', 'hotfix_intl.py', 'filememo.py', 'gamefs.py']:
+    for fn in names + ['parkpatch.py', 'petpatch.py', 'hotfix_intl.py', 'filememo.py', 'gamefs.py']:
         p = os.path.join(here, fn)
         try:
             st = os.stat(p)

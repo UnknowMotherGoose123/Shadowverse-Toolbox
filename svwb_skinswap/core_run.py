@@ -369,15 +369,16 @@ class RunMixin:
         return [text for ok, text in rows if ok]
 
     def _run_park_title(self, r):
-        """乐园小人的变身规则、登录界面：同一个代码文件（Presentation.bytes）的补丁；登录界面的图片也在这里写。"""
+        """乐园小人的变身规则、登录界面、伙伴显示：同一个代码文件（Presentation.bytes）的补丁；登录界面的图片也在这里写。"""
         report = r.report
+        pet, self._pet_done = self.pet_code(), None
         park_rules = [] if self.is_intl() else self.park_rules()
         if self.avatar_morph_rules() and self.is_intl():
             report.append('乐园小人：国际服没有热更新代码，「无变身套装替换」这次没有生效')
         if not self.is_intl():
             try:
                 title = self.title_code()
-                n_pk, pk_bad, pk_skip = filememo.call('park.apply', parkpatch.apply, self.data_dir, park_rules, title)
+                n_pk, pk_bad, pk_skip = filememo.call('park.apply', parkpatch.apply, self.data_dir, park_rules, title, pet)
                 for p0, why in pk_bad:
                     report.append(f'乐园小人：认不出游戏代码 {p0}（{why}），「无变身套装替换」没生效')
                 for p0, why in pk_skip:
@@ -394,12 +395,17 @@ class RunMixin:
                     report.append(self._title_report(title_done))
                 elif title:
                     report.append('登录界面：游戏代码没改成（' + ('；'.join(w for _p, w in pk_bad) or '认不出游戏代码') + '）')
+                if pet:
+                    self._pet_done = parkpatch.applied_pet(self.data_dir)
+                    report.append(self._pet_report(pet, '；'.join(w for _p, w in pk_bad)))
             except Exception as ex:
                 park_done, title_done = [], None
                 if park_rules:
                     report.append(f'乐园小人：「无变身套装替换」写入游戏代码失败（{ex}）')
                 if self.title_code():
                     report.append(f'登录界面：写入游戏代码失败（{ex}）')
+                if pet:
+                    report.append(f'伙伴显示：写入游戏代码失败（{ex}）')
         else:
             park_done, title_done = [], None
             if titlescreen.norm_cfg(self.title_screen)['mode'] != 'off':
@@ -508,6 +514,9 @@ class RunMixin:
                       'frame_gold': bool(self.frame_gold),
                       'frame_gold_cards': sorted(int(c) for c in self.frame_gold_cards),
                       'card_setfx': self.setfx_effective() if has_master else [],
+                      # 部分替换时没重做的卡背还是上次的亮度
+                      'sleeve_fx': {a: v for src, new in ((r.prev.get('sleeve_fx') or {}, False), (self.sleeve_fx_effective(r.swaps), True))
+                                    for a, v in src.items() if (r.only is None or f'sleeve:{a}' in r.only) == new},
                       'names': {str(k): str(v) for k, v in (self.names or {}).items()},
                       'avatar': [list(x) for x in (self.avatar or [])]
                       if has_master
@@ -515,6 +524,7 @@ class RunMixin:
                       'park': [list(x) for x in (getattr(self, '_park_done', None) or [])],
                       'title': list(getattr(self, '_title_done', None) or []) or None,
                       'title_custom': bool(getattr(self, '_title_custom_done', False)),
+                      'pet': getattr(self, '_pet_done', None),
                       # 写进游戏时的登录界面设置指纹（界面据此显示「已生效 / 未应用」）；没写成记 'failed'
                       'title_sig': self.title_sig() if self._title_ok() else 'failed',
                       'classic': [list(x) for x in r.classic_done],

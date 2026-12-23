@@ -37,6 +37,7 @@ from . import wwise  # noqa: E402
 from . import spine  # noqa: E402
 from . import usm  # noqa: E402
 from . import hotfix  # noqa: E402
+from . import petpatch  # noqa: E402   伙伴显示的代码补丁（和 parkpatch 同一个文件）
 from . import parkpatch  # noqa: E402   乐园小人「无变身套装替换」的代码补丁（Presentation.bytes）
 from . import hotfix_intl  # noqa: E402  国际服没有 Hotfix 程序集，异画补丁要打在 GameAssembly.dll 的原生代码上
 from . import gamefs  # noqa: E402   游戏目录的读写都经过它（手机版换成走 Shizuku 的实现）
@@ -1120,7 +1121,7 @@ UPGRADE_INFO = (
      '换了皮肤（选了进化演出/战斗边框）或放了一代主战者', '开场 VS 画面仍然显示原版立绘'),
     ('低画质时一代主战者', '低画质时一代主战者（对战开场立绘、对战里的主战者）不跟着「位置调整」走',
      '调过位置的一代主战者', '低画质时开场立绘、对战里的主战者还在原来的位置'),
-    ('一代卡背的生成方式', '动态一代卡背有黑斑、点卡背时游戏可能崩溃', '一代卡背', '一代卡背还是旧的做法'),
+    ('一代卡背的生成方式', '一代动态卡背的特效比一代暗，有的脸上有黑斑', '一代卡背', '一代卡背还是旧的做法'),
     ('国际服读错主战者皮肤数据', '国际服读错主战者皮肤数据', '国际服的换皮和一代主战者',
      '专属边框、豪华进化、一代边框可能出错'),
     ('一代主战者的生成方式', '一代主战者进化时会残留被替换的主战者的特效', '一代主战者', '进化时还会看到原主战者的特效'),

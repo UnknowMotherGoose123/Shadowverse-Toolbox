@@ -19,13 +19,15 @@ AvatarDataMpo / 衣柜编辑数据 / NPC 都走它）。补丁在它结尾 Recal
 
 同一个文件里还有「登录界面（标题画面）」补丁（2026-12-15）：TitlePresenter.SelectNextTitleData 原本按服务器下发的
 列表轮换标题画面，补丁把它换成直接返回 new TitleData { image_id = 画面, sound_id = 音乐 }（画面 Prefab/UI/Title_编号、
-音乐 mx_title_编号，都在游戏本体里）。两种补丁都把新方法体追加在最后一个节末尾，后追加的压在先追加的后面，
-所以每次改动都先按「后追加的先拆」全部拆掉，再按 乐园 → 标题 的顺序装回去，谁也不会把谁截断。
+音乐 mx_title_编号，都在游戏本体里）。「伙伴显示」补丁（2026-12-23）也在这个文件，见 petpatch。
+几种补丁都把新方法体追加在最后一个节末尾，后追加的压在先追加的后面，
+所以每次改动都先按「后追加的先拆」全部拆掉，再按 乐园 → 标题 → 伙伴 的顺序装回去，谁也不会把谁截断。
 """
 import struct
 
 from . import errlog
 from . import gamefs
+from . import petpatch
 from .contentmemo import by_content
 from .hotfix import (HotfixError, _Asm, _plain, _encode_like, _align, _parse_method_blob, _pack_method_blob,
                      _decode_il, _body_ok, _copy_ver, _active_copy, _tok_name, copies as _hf_copies)
@@ -333,11 +335,11 @@ def _undo(raw, info):
 
 
 def _unpatch_raw(raw):
-    """去掉这个文件里的全部补丁（乐园小人 + 登录界面），后追加的先拆。返回 (bytes, 是否改了)。"""
+    """去掉这个文件里的全部补丁（乐园小人 + 登录界面 + 伙伴显示），后追加的先拆。返回 (bytes, 是否改了)。"""
     changed = False
     for _ in range(8):
         a = _Asm(bytearray(raw))
-        found = [x for x in (_find_footer(a), _find_title_footer(a)) if x]
+        found = [x for x in (_find_footer(a), _find_title_footer(a), petpatch.find_footer(a)) if x]
         if not found:
             break
         raw = _undo(raw, max(found, key=lambda x: x['blob_off']))
@@ -379,17 +381,16 @@ def _append(raw, row, orig_rva, body, beg, extra, end):
 
 
 def _current(a):
-    """(乐园规则, 登录界面 (画面, 音乐) 或 None, 都完好)。"""
-    pk, tt = _find_footer(a), _find_title_footer(a)
-    ok = all(_entry_ok(a, x) for x in (pk, tt) if x)
-    return (pk['rules'] if pk else ()), (tt['title'] if tt else None), ok
+    """(乐园规则, 登录界面 (画面, 音乐) 或 None, 伙伴编号或 None, 都完好)。"""
+    pk, tt, pt = _find_footer(a), _find_title_footer(a), petpatch.find_footer(a)
+    ok = all(_entry_ok(a, x) for x in (pk, tt, pt) if x)
+    return tuple(pk['rules'] if pk else ()), (tt['title'] if tt else None), (pt['pet'] if pt else None), ok
 
 
-def _apply_raw(raw, rules, title=None):
-    """把补丁写进明文 PE，返回 (新字节, 是否改了)。rules 空且 title 为 None 就是全部去掉。"""
-    norm, title = norm_rules(rules), norm_title(title) if title else None
-    cur_rules, cur_title, ok = _current(_Asm(bytearray(raw)))
-    if ok and tuple(cur_rules) == norm and cur_title == title:
+def _apply_raw(raw, rules, title=None, pet=None):
+    """把补丁写进明文 PE，返回 (新字节, 是否改了)。rules 空、title 和 pet 为 None 就是全部去掉。"""
+    norm, title, pet = norm_rules(rules), norm_title(title) if title else None, petpatch.norm_pet(pet)
+    if _current(_Asm(bytearray(raw))) == (norm, title, pet, True):
         return bytes(raw), False
     raw, changed = _unpatch_raw(raw)
     if norm:
@@ -401,26 +402,28 @@ def _apply_raw(raw, rules, title=None):
         row, orig_rva, body = _title_body(_Asm(bytearray(raw)), title)
         raw = _append(raw, row, orig_rva, body, TITLE_BEG, struct.pack('<II', *title), TITLE_END)
         changed = True
-    chk_rules, chk_title, chk_ok = _current(_Asm(bytearray(raw)))
-    if not chk_ok or tuple(chk_rules) != norm or chk_title != title:
-        raise HotfixError('乐园小人 / 登录界面补丁写完校验没通过')
+    if pet:
+        row, orig_rva, body = petpatch.body(_Asm(bytearray(raw)), pet)
+        raw = _append(raw, row, orig_rva, body, petpatch.BEG, struct.pack('<I', pet), petpatch.END)
+        changed = True
+    if _current(_Asm(bytearray(raw))) != (norm, title, pet, True):
+        raise HotfixError('乐园小人 / 登录界面 / 伙伴显示补丁写完校验没通过')
     return bytes(raw), changed
 
 
 @by_content()
 def state_of(raw):
-    """{'state': 'orig'|'patched'|'partial'|'unknown', 'rules': [...], 'title': [画面, 音乐] 或 None, 'why': ''}"""
+    """{'state': 'orig'|'patched'|'partial'|'unknown', 'rules': [...], 'title': [画面, 音乐] 或 None, 'pet': 编号或 None, 'why': ''}"""
     try:
         a = _Asm(_plain(raw))
-        pk, tt = _find_footer(a), _find_title_footer(a)
-        if not pk and not tt:
+        rules, title, pet, ok = _current(a)
+        if not rules and not title and not pet:
             _site(a)
-            return {'state': 'orig', 'rules': [], 'title': None}
-        ok = all(_entry_ok(a, x) for x in (pk, tt) if x)
-        return {'state': 'patched' if ok else 'partial', 'rules': [list(r) for r in (pk['rules'] if pk else ())],
-                'title': list(tt['title']) if tt else None}
+            return {'state': 'orig', 'rules': [], 'title': None, 'pet': None}
+        return {'state': 'patched' if ok else 'partial', 'rules': [list(r) for r in rules],
+                'title': list(title) if title else None, 'pet': pet}
     except HotfixError as ex:
-        return {'state': 'unknown', 'rules': [], 'title': None, 'why': str(ex)}
+        return {'state': 'unknown', 'rules': [], 'title': None, 'pet': None, 'why': str(ex)}
 
 
 def status(data_dir):
@@ -429,7 +432,7 @@ def status(data_dir):
         try:
             info = state_of(gamefs.FS.read(p))
         except Exception as ex:
-            info = {'state': 'unknown', 'rules': [], 'title': None, 'why': str(ex)}
+            info = {'state': 'unknown', 'rules': [], 'title': None, 'pet': None, 'why': str(ex)}
         out.append({'path': p, **info})
     return out
 
@@ -455,6 +458,12 @@ def applied_title(data_dir):
     return tuple(s['title']) if s and s.get('title') else None
 
 
+def applied_pet(data_dir):
+    """游戏会加载的那份副本里现在打着的伙伴编号；没打返回 None。"""
+    s = _active_state(data_dir)
+    return s.get('pet') if s else None
+
+
 def title_supported(data_dir):
     """游戏代码里认得出登录界面补丁要改的地方吗：(能, 原因)。"""
     act = _active_copy(copies(data_dir))
@@ -469,23 +478,24 @@ def title_supported(data_dir):
         return False, f'读不了游戏代码（{ex}）'
 
 
-def apply(data_dir, rules, title=None):
-    """给所有副本按规则打补丁（rules 空、title 为 None = 去掉）。返回 (改了的副本数, 失败 [(路径, 原因)], 跳过的旧副本 [(路径, 原因)])。"""
-    norm, title = norm_rules(rules), norm_title(title) if title else None
+def apply(data_dir, rules, title=None, pet=None):
+    """给所有副本按规则打补丁（rules 空、title 和 pet 为 None = 去掉）。返回 (改了的副本数, 失败 [(路径, 原因)], 跳过的旧副本 [(路径, 原因)])。"""
+    norm, title, pet = norm_rules(rules), norm_title(title) if title else None, petpatch.norm_pet(pet)
+    want = bool(norm or title or pet)
     n, bad, skipped = 0, [], []
     sts = status(data_dir)
     active = _active_copy([s['path'] for s in sts])
     for st in sts:
         p = st['path']
         stale = active is not None and p != active
-        if st['state'] == 'unknown' and (norm or title):
+        if st['state'] == 'unknown' and want:
             (skipped if stale else bad).append((p, st.get('why', '')))
             continue
-        if st['state'] == 'orig' and not norm and not title:
+        if st['state'] == 'orig' and not want:
             continue
         try:
             cur = gamefs.FS.read(p)
-            new_plain, changed = _apply_raw(bytes(_plain(cur)), norm, title)
+            new_plain, changed = _apply_raw(bytes(_plain(cur)), norm, title, pet)
             if changed:
                 gamefs.FS.write_atomic(p, _encode_like(cur, new_plain))
                 n += 1
@@ -495,7 +505,7 @@ def apply(data_dir, rules, title=None):
 
 
 def revert(data_dir):
-    """所有副本去掉补丁（乐园小人 + 登录界面），返回去掉的份数。"""
+    """所有副本去掉补丁（乐园小人 + 登录界面 + 伙伴显示），返回去掉的份数。"""
     n = 0
     for p in copies(data_dir):
         try:
@@ -510,5 +520,5 @@ def revert(data_dir):
     return n
 
 
-__all__ = ['norm_rules', 'norm_title', 'copies', 'status', 'applied_rules', 'applied_title', 'title_supported',
+__all__ = ['norm_rules', 'norm_title', 'copies', 'status', 'applied_rules', 'applied_title', 'applied_pet', 'title_supported',
            'apply', 'revert', 'state_of', 'HotfixError', '_copy_ver']

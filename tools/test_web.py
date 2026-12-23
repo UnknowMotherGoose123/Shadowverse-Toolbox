@@ -60,7 +60,7 @@ const toasts = (p) => [...p.d.querySelectorAll('#toasts .toast')].map((t) => [t.
 async function pages(name, ui, w, h) {
   const p = await open(ui, w, h);
   const bad = [];
-  for (const t of ['skin', 'classic', 'avatar', 'mods', 'art', 'face', 'card1', 'customcard', 'style', 'name', 'sleeve', 'home', 'stage', 'title', 'plan', 'checkup', 'settings']) {
+  for (const t of ['skin', 'classic', 'avatar', 'mods', 'art', 'face', 'card1', 'customcard', 'style', 'name', 'sleeve', 'home', 'stage', 'title', 'pet', 'plan', 'checkup', 'settings']) {
     p.ev(`setTab(${JSON.stringify(t)})`);
     await sleep(120);
     if (!shown(t === 'skin' ? p.$('#grid') : p.$('#pane-' + t))) bad.push(t);
@@ -114,6 +114,28 @@ async function flow() {
   ok(p.$('#rpStat').textContent.includes('1 项需要处理') && p.$('#applyText').textContent.includes('1 项没换成'), `右侧面板和主按钮也不说「全部已生效」：${p.$('#rpStat').textContent} / ${p.$('#applyText').textContent}`);
   p.ev("setTab('customcard')");
   await until(() => p.$('#customCardSum').textContent.includes('1 张没换成'), '自定义卡面页写明没换成');
+
+  // 特效亮度：网页预览和写进游戏（sleeve1.shade）算法一样；没有一代动态卡背时这一栏不出现
+  const sh = (c, r, lv, b) => p.ev(`JSON.stringify(sfxShade({color:${JSON.stringify(c)},render:${r},blink:${!!b}},${lv}))`);
+  ok(sh([0.5, 0.4, 0.3, 0.8], 3, 50) === '[0.5,0.4,0.3,0.4]' && sh([0.5, 0.4, 0.3, 0.8], 3, 200) === '[1,0.8,0.6,0.8]' && sh([0.5, 0.25, 0, 1], 1, 50) === '[0.25,0.125,0,1]'
+    && sh([0.5, 0.5, 0.5, 1], 3, 0, true) === '[0.5,0.5,0.5,1]', '卡背特效亮度：预览和写进游戏的算法一样');
+  p.ev("setTab('sleeve')");
+  await until(() => p.ev('S.sleeves') && !p.$('#sleeveGrid .spinner'), '卡背列表');
+  ok(!shown(p.$('#sleeveFx')), '没有一代动态卡背时不出现亮度栏');
+  ok(p.ev(`JSON.stringify([...sleeveNamesOf([{ id: '1', name: '甲' }, { id: '2', name: '乙' }, { id: '3', name: '乙' },
+    { id: 'c1_4', name: '丙' }, { id: 'c1_5', name: '丙', anim: true }]).values()])`) === JSON.stringify(['甲', '乙（2）', '乙（3）', '丙', '丙（动态）']),
+  '同名的卡背标出动态或编号，不同名的不标');
+
+  // 伙伴显示：资源没下载的不能选；选中的标出来
+  p.ev("setTab('pet')");
+  await until(() => p.ev('S.pets'), '伙伴列表');
+  ok(p.d.querySelectorAll('#petGrid [data-pet]').length > 1 && [...p.d.querySelectorAll('#petGrid [data-pet]')].slice(1).every((x) => x.disabled), '伙伴显示：游戏里没下载资源时都不能选，「不显示」可以选');
+  p.ev(`S.petsWhy = ''; S.pets = [{ id: 1000100, name: '甲', downloaded: true }, { id: 1000200, name: '乙', downloaded: false }];
+    window.__st = S.state; S.state = Object.assign({}, S.state, { petShow: { ok: true, id: 1000100, applied: 0, pending: true } }); renderPets()`);
+  const tiles = [...p.d.querySelectorAll('#petGrid [data-pet]')];
+  ok(tiles.length === 3 && tiles[1].classList.contains('is-b') && tiles[2].disabled && p.$('#petSum').textContent.includes('已选「甲」')
+    && p.ev('planCounts(S.state).plan - planCounts(window.__st).plan') === 1, '伙伴显示：选中的标出来，没下载的不能选，算进替换方案');
+  p.ev('S.state = window.__st; S.pets = null; S.petsWhy = ""');
 
   // 一代卡面页：默认只有二代卡；勾「显示一代卡面」右边列出全部一代，先挑一代、再点二代就换上
   await fetch('/__pack', { method: 'POST', headers: { 'X-SVWB': '1' }, body: '' });
@@ -349,7 +371,7 @@ def main_test(tmp, browser):
             check(ok, what)
         check(b.cfg['game_dir'] == os.path.normpath(game), '在第一份假游戏上测的')
         check(b.revert() and wait_idle(b) and tree(game) == origin, '全部还原后，游戏目录和一开始一样')
-        check(len(got) >= 34, f'每一项都跑到了（{len(got)} 项）')
+        check(len(got) >= 36, f'每一项都跑到了（{len(got)} 项）')
     finally:
         close_browser(p, tmp)
         if getattr(b, '_c1pack', None):

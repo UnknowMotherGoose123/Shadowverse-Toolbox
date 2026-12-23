@@ -545,17 +545,18 @@ def test_revert_plan(new_dir):
 
 def test_title_only(new_dir):
     from svwb_skinswap import server
-    for phone, intl, mode, want in ((False, False, 'custom', 'apply'), (False, False, 'off', 'revert'),
-                                    (True, False, 'custom', 'revert'), (False, True, 'custom', 'revert')):
+    for phone, intl, mode, pet, want in ((False, False, 'custom', None, 'apply'), (False, False, 'off', None, 'revert'),
+                                         (True, False, 'custom', None, 'revert'), (False, True, 'custom', None, 'revert'),
+                                         (False, False, 'off', 1000100, 'apply')):
         got = []
         b = backend(server, new_dir(), cfg={'swaps': [], 'title_screen': {'mode': mode}}, is_phone=lambda p=phone: p)
-        b.sw = types.SimpleNamespace(state={}, tracker_wanted=lambda: False, is_intl=lambda i=intl: i)
+        b.sw = types.SimpleNamespace(state={}, tracker_wanted=lambda: False, is_intl=lambda i=intl: i, pet_code=lambda p=pet: p)
         b._sync_sw, b._engine_swaps = lambda sw: None, lambda: []
         b._classic_plan = b._avatar = lambda: []
         b._stages = lambda: {}
         b._start_task = lambda kind, label, fn, user=False: got.append(kind)
         b.apply()
-        ok(f'只设了登录界面（{"手机" if phone else "国际服" if intl else "电脑国服"}，{mode}）→ {want}', got == [want], got)
+        ok(f'只设了{"伙伴显示" if pet else "登录界面"}（{"手机" if phone else "国际服" if intl else "电脑国服"}，{mode}）→ {want}', got == [want], got)
 
 
 def test_double_click(new_dir):

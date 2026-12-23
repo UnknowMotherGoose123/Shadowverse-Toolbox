@@ -518,6 +518,8 @@ class TasksMixin:
             w, h = want.get(key), have.get(key)
             st = 'done' if w and h == w else 'new' if w and not h else 'changed' if w else 'remove'
             kind, a, b, parts = w or h
+            if st == 'done' and kind == 'sleeve' and self._sleeve_fx_want().get(a) != self.sw.applied_sleeve_fx().get(a):
+                st = 'changed'                     # 只调了特效亮度
             out.append({'key': key, 'kind': kind, 'status': st, 'label': self._group_label(kind, a, b, parts),
                         'was': self._group_label(h[0], h[1], h[2], h[3]) if h and st == 'changed' else ''})
         # 卡面类设置（异画、风格、互换、普卡变闪卡）算一组
@@ -666,6 +668,7 @@ class TasksMixin:
             self.cfg['frame_gold_cards'] = []
             self.cfg['card_setfx'] = []
             self.cfg['card_tracker'] = False
+            self.cfg['pet_show'] = 0
             self.cfg['foil_scenes'] = []
             self.cfg['names'] = {}
             self.cfg['custom_cards'] = {}
@@ -677,6 +680,7 @@ class TasksMixin:
                 self.sw.frame_gold_cards = []
                 self.sw.card_setfx = []
                 self.sw.card_tracker = False
+                self.sw.pet_show = 0
                 self.sw.foil_scenes = []
                 self.sw.names = {}
                 self.sw.card_style = {}

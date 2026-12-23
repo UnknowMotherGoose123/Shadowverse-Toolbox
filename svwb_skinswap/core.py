@@ -84,6 +84,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
         self.diag_battle = False                # 诊断：开局被踢回标题时把被吞掉的异常写进游戏日志（国服，hotfix._diag_bodies）
         self.title_screen = titlescreen.norm_cfg({})   # 登录界面设置（见 titlescreen）；自定义图片的本地路径见 title_image
         self.title_image = ''
+        self.pet_show = 0                       # 伙伴显示：没带伙伴时对战里自己这边显示的伙伴编号，0 = 不改，见 petpatch
         self.names = {}                         # 卡牌改名：{基础卡 ID: 新名字}，见 _rewrite_master
         # 乐园小人：[(槽位, 原来的模型名, 显示成的模型名)]，只改 master 表里对应行的模型名，
         # 让同一个装扮部件直接加载另一个已有模型；见 _rewrite_master / AVATAR_SLOTS
@@ -97,6 +98,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
         self.mods_dir = os.path.join(state_dir, 'mods')
         self.classic_pack = None                # 一代主战者数据包（classic.Pack），由界面后端设置
         self.sleeve1 = None                     # 一代卡背数据包（sleeve1.SleevePack），由界面后端设置
+        self.sleeve_fx = {}                     # 一代动态卡背的特效亮度 {'c1_编号': 百分数}，只存不是 100 的
         self.classic = []                       # 一代主战者：[[目标皮肤 ID, 一代主战者 ID]]，见 _classic_files
         self.classic_frames = True              # 一代主战者要不要连边框一起换（2026-12-04 用户要开关）
         # 每一组单独选：这些目标皮肤上的一代主战者不要边框（2026-12-04：有边框的一代主战者可以选要不要边框）
@@ -274,7 +276,9 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
                 yield '工具修复了普卡显示为闪卡（战斗中复制出来的卡卡名不是金色、查看与编辑牌组没效果），需要重新替换一次'
         if (any(sleeve1.is_classic(b) for _a, b, _p in have) and self.state.get('sleeve1_algo') != sleeve1.VER):
             # 一代卡背的处理方式更新了（2026-12-02：动态卡背载体贴图丢透明通道出黑斑，修好后要重新生成）
-            yield '工具更新了一代卡背的生成方式（修复动态卡背的黑斑和点卡背时游戏崩溃），需要重新替换一次'
+            yield '工具更新了一代卡背的生成方式（动态卡背的特效恢复成一代的亮度），需要重新替换一次'
+        if self.sleeve_fx_effective(want) != self.applied_sleeve_fx():
+            yield '一代动态卡背的特效亮度有变化'
         if stagemod.has_sky(self.state.get('stages')) and self.state.get('stage_algo') != stagemod.VER:
             yield '工具修复了战场背景选「铺满背景」时画面发黑的问题，需要重新替换一次'
         if custom_cards_stale(self.state):
@@ -340,9 +344,10 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
                     yield '游戏更新了代码文件，乐园小人「无变身套装替换」需要重新替换一次'
             except Exception:
                 errlog.note()
-        if not self.is_intl() and (self.state.get('applied') is not None or self.state.get('title')):
+        if not self.is_intl() and (self.state.get('applied') is not None or self.state.get('title') or self.state.get('pet')):
             try:
                 yield from self._title_reasons()
+                yield from self._pet_reasons()
             except Exception:
                 errlog.note()
         if self.state.get('classic') and self.state.get('classic_algo') != classic.ALGO_VER:

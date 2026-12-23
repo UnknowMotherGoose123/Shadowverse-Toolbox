@@ -9,7 +9,7 @@ from .server_base import (ApiError, APP_ID, APP_NAME, CLS_RANK, deque, find_pers
     hotfix_intl, json, known_dirs_file, MASTER_NAME, custom_card_paths, norm_custom_cards, norm_faces, norm_foil_scenes, norm_styles,
     note_known_dir, os, other_data_dirs, played_game_dirs, re, same_dir, SkinSwapper, stagemod, swap_list,
     swap_record, sys, threading, time, titlescreen, traceback, trackerwin, VERSION)
-from .core_base import (aside_name, read_json, StateBusy)
+from .core_base import (aside_name, petpatch, read_json, StateBusy)
 from .server_hooks import (detect_game_dirs, game_running)
 
 
@@ -621,6 +621,7 @@ class ConfigMixin:
         sw.card_tracker = bool(self.cfg.get('card_tracker', False))
         sw.title_screen = titlescreen.norm_cfg(self.cfg.get('title_screen'))
         sw.title_image = self.title_image_path() if os.path.isfile(self.title_image_path()) else ''
+        sw.pet_show = 0 if self.is_phone() else petpatch.norm_pet(self.cfg.get('pet_show')) or 0      # 手机版没测过，先只给电脑版
         sw.names = {str(k): str(v) for k, v in (self.cfg.get('names') or {}).items()}
         sw.avatar = [tuple(x) for x in (self.cfg.get('avatar') or []) if len(x) == 3]
         sw.card_faces = norm_faces(self.cfg.get('card_faces'))
@@ -674,9 +675,9 @@ class ConfigMixin:
     PROFILE_KEYS = ('swaps', 'home_swaps', 'sleeves', 'card_art', 'card_quiet', 'card_style', 'card_style_keepvoice',
                     'card_style_voice', 'card_faces', 'classic', 'fps120', 'auto_rescan', 'ui',
                     'frame_gold_cards', 'card_setfx', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_evo1', 'swap_evo1',
-                    'classic_adjust', 'stage_swaps', 'avatar', 'custom_cards', 'stages', 'mods')
+                    'classic_adjust', 'sleeve_fx', 'stage_swaps', 'avatar', 'custom_cards', 'stages', 'mods', 'pet_show')
     # 2026-12-14 才加进配置的几项：以前存的配置里没有，载入旧配置时这几项保持现状（不清空），比较「当前是不是这份」时也跳过
-    PROFILE_LATE_KEYS = ('avatar', 'custom_cards', 'stages', 'mods', 'card_setfx')
+    PROFILE_LATE_KEYS = ('avatar', 'custom_cards', 'stages', 'mods', 'card_setfx', 'sleeve_fx', 'pet_show')
 
     def _profiles_path(self):
         return os.path.join(self.data_dir, 'profiles.json')
@@ -761,6 +762,8 @@ class ConfigMixin:
         n = len(d.get('stage_swaps') or []) + len(d.get('stages') or [])
         if n:
             parts.append(f'战场 {n}')
+        if d.get('pet_show'):
+            parts.append('伙伴显示')
         if d.get('foil_scenes'):
             parts.append('普卡闪卡')
         if d.get('fps120'):

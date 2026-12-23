@@ -215,7 +215,8 @@ def cmd_check(opt):
     stop_if_bad()
 
     before = real_files(datas)
-    tests = [[f'tools/{os.path.basename(f)}'] + ([view] if f.endswith('test_tracker_patch.py') else [])
+    need = {'test_tracker_patch.py': view, 'test_pet_patch.py': os.path.join(os.path.dirname(view), 'Presentation.bytes')}
+    tests = [[f'tools/{os.path.basename(f)}'] + [need[k] for k in (os.path.basename(f),) if k in need]
              for f in sorted(glob.glob(os.path.join(ROOT, 'tools', 'test_*.py')))]
     tracked = set(git('ls-files', 'tools').split('\n'))
     ok('测试文件都在要发的代码里', all(t[0] in tracked for t in tests), '、'.join(t[0] for t in tests if t[0] not in tracked))

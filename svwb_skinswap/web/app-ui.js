@@ -4,7 +4,7 @@
    共用全局函数和变量（普通脚本，不是 ES 模块，cinema.js / mobile.js 照旧直接调用）。
    加载时就会执行的语句只能用到它前面（同一个或更早的文件里）定义的东西。 */
 /* ------------------------------------------------------------------ 选项卡 */
-const TAB_PANES = { stage: '#stageOverlay', title: '#titleOverlay', art: '#cardOverlay', style: '#styleOverlay', name: '#nameOverlay', face: '#faceOverlay', customcard: '#customCardOverlay', card1: '#card1Overlay', home: '#homeOverlay', sleeve: '#sleeveOverlay', mods: '#modsOverlay', classic: '#classicOverlay', avatar: '#avatarOverlay', morph: '#morphOverlay' };
+const TAB_PANES = { stage: '#stageOverlay', title: '#titleOverlay', pet: '#petOverlay', art: '#cardOverlay', style: '#styleOverlay', name: '#nameOverlay', face: '#faceOverlay', customcard: '#customCardOverlay', card1: '#card1Overlay', home: '#homeOverlay', sleeve: '#sleeveOverlay', mods: '#modsOverlay', classic: '#classicOverlay', avatar: '#avatarOverlay', morph: '#morphOverlay' };
 function mountPanes() {
   // 卡面异画 / 卡牌风格 / 主页插画原来是弹窗：把内容搬进主区域左栏，作为选项卡页面
   for (const [k, sel] of Object.entries(TAB_PANES)) {
@@ -161,7 +161,7 @@ function openTrackerPhone() {
 }
 
 function setTab(t) {
-  if (!['skin', 'art', 'style', 'name', 'avatar', 'morph', 'face', 'customcard', 'card1', 'home', 'sleeve', 'mods', 'classic', 'stage', 'title', 'settings', 'plan', 'checkup'].includes(t)) t = 'skin';
+  if (!['skin', 'art', 'style', 'name', 'avatar', 'morph', 'face', 'customcard', 'card1', 'home', 'sleeve', 'mods', 'classic', 'stage', 'title', 'pet', 'settings', 'plan', 'checkup'].includes(t)) t = 'skin';
   if ((t === 'plan' || t === 'checkup') && S.tab && S.tab !== t && S.tab !== 'plan' && S.tab !== 'checkup') S.prevTab = S.tab;      // 「返回」回到点开前的那一页
   const enterCk = t === 'checkup' && S.tab !== 'checkup';
   S.tab = t;
@@ -191,6 +191,7 @@ function setTab(t) {
     else if (t === 'card1') openCard1();
     else if (t === 'stage') openStages();
     else if (t === 'title') renderTitle();
+    else if (t === 'pet') openPets();
     else if (t === 'mods') openMods();
     else if (t === 'classic') openClassic();
   }
@@ -482,7 +483,7 @@ async function onProfileFile(e) {
 }
 
 /* ------------------------------------------------------------------ 主页插画 */
-function pairKey(list) { return JSON.stringify((list || []).map((p) => [p.target, p.source]).sort()); }
+function pairKey(list) { return JSON.stringify((list || []).map((p) => [p.target, p.source, p.fx]).sort()); }      // fx 只有卡背有（特效亮度）
 // 主页插画名字：有同名插画时后面带「 #编号」（2026-12-11，同 wbName，见 dupNames）
 function homeName(id) {
   const h = (S.homes || []).find((x) => x.id === String(id));
@@ -553,7 +554,19 @@ async function saveHomes() {
 }
 
 /* ------------------------------------------------------------------ 卡背 */
-function sleeveName(id) { const x = (S.sleeves || []).find((v) => v.id === String(id)); return x ? x.name : String(id); }
+// 有的卡背名字一样（两张「影之诗：超凡世界」图案也几乎一样；一代的静态和动态版同名）：动态的标「动态」，还分不出的标编号
+let sleeveNameSrc = null, sleeveNameMap = new Map();
+function sleeveNamesOf(list) {
+  const cnt = new Map(), hit = (k) => cnt.set(k, (cnt.get(k) || 0) + 1);
+  const key = (x) => JSON.stringify([x.name, !!x.anim]);
+  for (const x of list) { hit(x.name); hit(key(x)); }
+  return new Map(list.map((x) => [x.id, cnt.get(x.name) < 2 ? x.name
+    : x.name + (x.anim && !x.name.includes('动态') ? '（动态）' : '') + (cnt.get(key(x)) > 1 ? `（${x.id.replace(/^c1_/, '')}）` : '')]));
+}
+function sleeveName(id) {
+  if (S.sleeves !== sleeveNameSrc) { sleeveNameSrc = S.sleeves; sleeveNameMap = sleeveNamesOf(S.sleeves || []); }
+  return sleeveNameMap.get(String(id)) || String(id);
+}
 function renderSleeveBar(st) {
   const sel = st.sleeves || [], done = st.sleevesApplied || [];
   const sum = $('#sleeveSum');
@@ -628,7 +641,7 @@ function renderSleeves() {
   const ok = pk.a.filter((x) => x !== pk.b);
   $('#sleeveAdd').disabled = !ok.length || !pk.b;
   $('#sleeveAdd').textContent = ok.length > 1 && pk.b ? `加入方案（${ok.length} 组）` : '加入方案';   // 统一叫「加入方案」（复核 2026-12-11）
-  $('#sleevePairs').innerHTML = S.sleeveSel.map((p, i) => `<span class="home-pair">${esc(sleeveName(p.target))} → ${esc(sleeveName(p.source))}<button type="button" data-del="${i}" title="移除">×</button></span>`).join('');
+  $('#sleevePairs').innerHTML = S.sleeveSel.map((p, i) => `<span class="home-pair"${sfxCan(p.source) ? ` data-fx="${esc(p.source)}" title="点一下看预览、调特效亮度"` : ''}>${esc(sleeveName(p.target))} → ${esc(sleeveName(p.source))}${sfxCan(p.source) && sfxLevelOf(p.source) !== 100 ? `（特效 ${sfxLevelOf(p.source)}%）` : ''}<button type="button" data-del="${i}" title="移除">×</button></span>`).join('');
   const q = $('#sleeveSearch').value.trim();
   const animOnly = $('#sleeveAnimOnly').checked;
   const gen = $('#sleeveGen').value;          // '' 全部 / 'wb' 二代 / 'c1' 一代
@@ -637,12 +650,13 @@ function renderSleeves() {
     && (!animOnly || x.anim) && (!gen || (gen === 'mod' ? !!x.mod : (gen === 'c1') === !!x.classic && !x.mod)));
   const used = new Set(S.sleeveSel.map((p) => p.target));
   setTiles($('#sleeveGrid'), S.sleeves, list.map((x) => `<button type="button" class="home-tile sleeve-tile${pk.a.includes(x.id) ? ' is-a' : ''}${pk.b === x.id ? ' is-b' : ''}" data-id="${x.id}"${x.downloaded ? '' : ' disabled title="这个卡背还没下载"'} title="${esc(x.name)}${x.nameJp ? '（日文名：' + esc(x.nameJp) + '）' : ''}（${x.id}${x.cat ? ' · ' + esc(x.cat) : ''}）">
-      <img src="${x.mod ? esc(x.thumbUrl || '') : '/img/sleeve/' + x.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(x.id) ? '<i class="face-mark">已换</i>' : ''}${x.anim || x.classic || x.mod ? `<i class="home-vo${x.classic || x.mod ? ' gen-c1' : ''}">${[x.classic && '一代', x.mod && 'Mod', x.anim && '动态'].filter(Boolean).join(' · ')}</i>` : ''}<span>${esc(x.name)}</span></button>`),
+      <img src="${x.mod ? esc(x.thumbUrl || '') : '/img/sleeve/' + x.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(x.id) ? '<i class="face-mark">已换</i>' : ''}${x.anim || x.classic || x.mod ? `<i class="home-vo${x.classic || x.mod ? ' gen-c1' : ''}">${[x.classic && '一代', x.mod && 'Mod', x.anim && '动态'].filter(Boolean).join(' · ')}</i>` : ''}<span>${esc(sleeveName(x.id))}</span></button>`),
     `<div class="plan-empty">${gen === 'c1' && !all.some((x) => x.classic) ? '还没有导入一代卡背数据包：点上面的「导入一代卡背…」'
       : gen === 'mod' && !all.some((x) => x.mod) ? '还没有导入卡背 Mod：点上面的「导入卡背 Mod…」' : '没有找到这个卡背'}</div>`);
   const nC1 = all.filter((x) => x.classic || x.mod).length;
   $('#sleeveGen').querySelector('option[value="wb"]').textContent = `只看二代卡背（${all.length - nC1}）`;
   $('#sleeveCount').textContent = `已选 ${S.sleeveSel.length} 组 · 显示 ${list.length} / ${all.length}`;
+  renderSleeveFx();
 }
 
 async function saveSleeves() {

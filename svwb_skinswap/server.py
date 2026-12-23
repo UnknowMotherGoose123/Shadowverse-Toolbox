@@ -328,6 +328,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                 'options': {'autoRescan': bool(self.cfg.get('auto_rescan', True)),
                             'diagBattle': bool(self.cfg.get('diag_battle', False))},
                 'titleScreen': self._title_info(),
+                'petShow': self._pet_info(),
                 'ui': dict(self.cfg.get('ui') or {}, bg=self._bg_ver()),
                 'server': self.server_info(),
                 'plan': [self._plan_item(x) for x in swap_list(plan)],
@@ -349,6 +350,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                           or custom_cards_sig(self._custom_cards()) != custom_cards_sig(self._custom_cards_applied())
                           or stagemod.stages_sig(self._stages()) != stagemod.stages_sig(self._stages_applied())
                           or self._stage_swaps_want() != self._stage_swaps_applied()
+                          or self._sleeve_fx_want() != (self.sw.applied_sleeve_fx() if self.sw and not self.demo else {})
                           or (self.sw.keepvoice_effective() if self.sw and not self.demo else [])
                           != (sorted(map(int, self.sw.state.get('card_style_keepvoice') or [])) if self.sw and not self.demo else [])
                           or self._classic_plan() != self._classic_applied()
@@ -360,7 +362,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                           or bool(self.sw and not self.demo
                                   and (self.sw.applied_evo1() or []) != self.sw.evo1_ids(eng, self._classic_plan()))
                           or bool(self.sw and not self.demo and self.sw.logic_stale())
-                          or bool(self.sw and not self.demo and self.sw.title_pending())),
+                          or bool(self.sw and not self.demo and (self.sw.title_pending() or self.sw.pet_pending()))),
                 'classic': self._classic_state(),
                 'cardArt': self._card_art(),
                 'cardArtApplied': self._card_art_applied(),
@@ -375,9 +377,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                 'barPad': self.bar_pad(),
                 'homeSwaps': [{'target': a, 'source': b} for a, b in self._home_pairs()],
                 'homeApplied': [{'target': a, 'source': b} for a, b in self._home_applied()],
-                'sleeves': [{'target': a, 'source': b} for a, b in self._sleeve_pairs()],
-                'sleevesApplied': [{'target': a, 'source': b} for a, b in self._sleeve_applied()],
-                'sleeve1': self._sleeve1_state(),
+                **self._sleeves_state(),
                 'cards1': self._cards1_state(),
                 'cardStyleKeepVoice': [int(c) for c in self.cfg.get('card_style_keepvoice') or []],
                 'cardStyleVoice': self.cfg.get('card_style_voice', True) is not False,
@@ -633,6 +633,7 @@ class Handler(BaseHTTPRequestHandler):
         '/api/skins': 'skins_payload',
         '/api/homes': 'homes_payload',
         '/api/sleeve_list': 'sleeves_payload',
+        '/api/pets': 'pets_payload',
         '/api/stage_list': 'stage_list',
         '/api/stage_swap_list': 'stage_swap_list',
         '/api/card_styles': 'card_styles_payload',
@@ -722,6 +723,11 @@ class Handler(BaseHTTPRequestHandler):
                     if data is None:
                         return self._send(404, b'', 'image/jpeg', {'Cache-Control': 'no-store'})
                     return self._send(200, data, 'image/jpeg', {'Cache-Control': 'max-age=3600'})
+                if path == '/api/sleeve_fx':          # 一代动态卡背特效亮度的预览：参数；带 &tex= 是贴图原始数据
+                    sid, tex = (qs.get('id') or [''])[0], (qs.get('tex') or [''])[0]
+                    if not tex:
+                        return self._json(b.sleeve_fx_payload(sid))
+                    return self._send(200, b.sleeve_fx_texture(sid, tex), 'application/octet-stream', {'Cache-Control': 'max-age=3600'})
                 if path == '/api/classic/adjust_geom':
                     # 位置调整预览图的几何信息（2026-12-14）：拖动像素 ↔ 调整值换算用
                     return self._json(b.classic_adjust_geom((qs.get('id') or [''])[0]))
@@ -872,6 +878,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.set_background(body))
             if path == '/api/title':
                 return self._json(b.set_title(body))
+            if path == '/api/pet':
+                return self._json(b.set_pet(body))
             if path == '/api/title/image':
                 return self._json(b.set_title_image(body))
             if path == '/api/server':
@@ -896,6 +904,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.set_home_swaps(body.get('pairs')))
             if path == '/api/sleeves':
                 return self._json(b.set_sleeves(body.get('pairs')))
+            if path == '/api/sleeve_fx':
+                return self._json(b.set_sleeve_fx(body.get('id'), body.get('level')))
             if path == '/api/sleeve1/import':
                 return self._json(b.import_sleeve1(None))          # 路径只来自系统对话框（2026-12-15 安全修复）
             if path == '/api/cards1/import':

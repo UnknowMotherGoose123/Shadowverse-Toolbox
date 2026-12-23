@@ -132,6 +132,7 @@
       <button class="tab" type="button" data-tab="home" title="主页的看板插画换成别的插画"><svg class="ico"><use href="#i-home"/></svg><span class="tab-label">主页插画</span><i class="tab-dot" id="dotHome" hidden></i><b class="tab-n" data-n="home" hidden></b></button>
       <button class="tab" type="button" data-tab="stage" title="对战场地换成别的场景，或用自己的图片"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">战场背景</span><i class="tab-dot" id="dotStage" hidden></i><b class="tab-n" data-n="stage" hidden></b></button>
       <button class="tab" type="button" data-tab="title" title="游戏打开时的登录界面：固定成某一套，或换成自己的图"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">登录界面</span><i class="tab-dot" id="dotTitle" hidden></i></button>
+      <button class="tab" type="button" data-tab="pet" title="没带伙伴时，对战里自己这边也显示一个伙伴（只有自己看得到）"><svg class="ico"><use href="#i-orb"/></svg><span class="tab-label">伙伴显示</span><i class="tab-dot" id="dotPet" hidden></i></button>
       <button class="tab" type="button" data-tab="mods" title="导入别人做的主战者 Mod，套到你装备的皮肤上"><svg class="ico"><use href="#i-puzzle"/></svg><span class="tab-label">第三方 Mod</span><i class="tab-dot" id="dotMods" hidden></i><b class="tab-n" data-n="mods" hidden></b></button>
       <button class="tab" type="button" data-tab="tracker" id="tabTracker" title="打开记牌器小窗：看牌库还剩哪些牌、打出过哪些牌"><svg class="ico"><use href="#i-deck"/></svg><span class="tab-label">记牌器</span></button>
       <button class="tab tab-settings" type="button" data-tab="settings" title="120 帧、配置方案、更新、外观、导出日志"><svg class="ico"><use href="#i-sliders"/></svg><span class="tab-label">设置</span></button>
@@ -1173,6 +1174,20 @@
     </div>
   </div>
 
+  <!-- ================= 伙伴显示（2026-12-23，见 petpatch.py） ================= -->
+  <div class="overlay" id="petOverlay" hidden>
+    <div class="dialog dialog-cards dialog-home" role="dialog" aria-modal="true" aria-labelledby="petTitle">
+      <h2 id="petTitle">伙伴显示</h2>
+      <p class="dialog-sub" data-intro="pet" data-short="选一个伙伴，没带伙伴时对战里自己这边会显示它。只有自己看得到，点「一键替换」生效。">选一个伙伴：没带伙伴（或没有伙伴）时，对战里自己这边会显示它，登场、进化、攻击、受击和结算的动作照常播放。只改自己屏幕上的画面，不会获得这个伙伴，对手也看不到；已经带了伙伴的牌组照旧显示你带的那个。匹配画面和乐园里不显示。改动自动保存，点「一键替换」生效。</p>
+      <p class="tt-note" id="petNote" hidden></p>
+      <div class="pet-body" id="petBody">
+        <p class="pet-warn">这是测试功能，还没有在真实对战里试过，建议先打一局练习对战看看；有问题就选「不显示」再一键替换。它会修改游戏代码，有违反游戏规则的风险。</p>
+        <p class="pet-sum" id="petSum"></p>
+        <div class="home-grid pet-grid" id="petGrid"><div class="detected-loading"><div class="spinner"></div>正在读取伙伴…</div></div>
+      </div>
+    </div>
+  </div>
+
   <!-- ================= 战场背景 ================= -->
   <div class="overlay" id="stageOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-stage" role="dialog" aria-modal="true" aria-labelledby="stageTitle">
@@ -1259,7 +1274,7 @@
   <div class="overlay" id="sleeveOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-sleeve" role="dialog" aria-modal="true" aria-labelledby="sleeveTitle">
       <h2 id="sleeveTitle">卡背换成其它卡背</h2>
-      <p class="dialog-sub" data-intro="sleeve" data-short="先点你装备的卡背（可多选），再点「换成」选想显示成的那个，点「加入方案」。">先在游戏里给卡组装备一个你有的卡背，再在这里点它（「我装备的」，可以连点多个），然后点「换成」、再点想显示成的那个，点「加入方案」。整个卡背都会换成那个的：动态卡背的光效、遮罩也一起换过来（格子上标「动态」）。只改你电脑上的显示，对手看到的仍是你实际装备的卡背。改动自动保存，点「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="sleeve" data-short="先点你装备的卡背（可多选），再点「换成」选想显示成的那个，点「加入方案」。">先在游戏里给卡组装备一个你有的卡背，再在这里点它（「我装备的」，可以连点多个），然后点「换成」、再点想显示成的那个，点「加入方案」。整个卡背都会换成那个的：动态卡背的光效、遮罩也一起换过来（格子上标「动态」）。一代动态卡背的特效亮度可以自己调：点一下它，右边有预览和滑条。只改你电脑上的显示，对手看到的仍是你实际装备的卡背。改动自动保存，点「一键替换」生效。</p>
       <div class="home-pick">
         <button type="button" class="home-slot" id="sleeveSlotA" data-slot="a"><small>我装备的</small><b>点下面的卡背</b></button>
         <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
@@ -1283,7 +1298,17 @@
         <label class="sleeve-anim-only"><input type="checkbox" id="sleeveAnimOnly"> 只看动态卡背</label>
         <span class="card-count" id="sleeveCount"></span>
       </div>
-      <div class="home-grid sleeve-grid" id="sleeveGrid"><div class="detected-loading"><div class="spinner"></div>正在读取卡背…</div></div>
+      <div class="c1-split sfx-split">
+        <div class="home-grid sleeve-grid" id="sleeveGrid"><div class="detected-loading"><div class="spinner"></div>正在读取卡背…</div></div>
+        <section class="sfx" id="sleeveFx" aria-label="特效亮度" hidden>
+          <b class="sfx-name" id="sfxName"></b>
+          <div class="sfx-row"><label for="sfxRange">特效亮度</label><b id="sfxValue">100%</b><button type="button" class="btn btn-sm btn-ghost" id="sfxReset">恢复 100%</button></div>
+          <input type="range" id="sfxRange" min="0" max="200" step="5" value="100" list="sfxMarks">
+          <datalist id="sfxMarks"><option value="100"></option></datalist>
+          <canvas id="sfxView" width="360" height="480" role="img" aria-label="特效亮度预览"></canvas>
+          <p class="sfx-note" id="sfxNote"></p>
+        </section>
+      </div>
       <div class="dialog-actions">
         <button class="btn btn-ghost" id="sleeveClear" type="button">全部清空</button>
       </div>
@@ -1462,6 +1487,8 @@
 <script src="app-flow.js"></script>
 <script src="app-cards.js"></script>
 <script src="app-ui.js"></script>
+<script src="app-sleevefx.js"></script>
+<script src="app-pet.js"></script>
 <script src="app-classic.js"></script>
 <script src="app-pages.js"></script>
 <script src="app-system.js"></script>

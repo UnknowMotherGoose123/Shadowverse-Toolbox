@@ -919,6 +919,7 @@ class CardsMixin:
     # Card/Textures/{TextureName}（进化后 +1）、材质 Card/Materials/{TextureName}_M（闪卡的 TextureName 指向闪卡材质）
     FACE_COLS = (1, 2) + tuple(range(26, 38))
     TEX_PREFIX = 'Assets/_Wizard2Resources/Card/Textures/'
+    CREST_ICON = 'Card/IconCrest/CRT_'
 
     def faces_effective(self):
         """实际生效的卡面互换：同一张卡也选了卡面异画或卡牌风格时以那两个为准（这组不生效）。"""
@@ -993,11 +994,24 @@ class CardsMixin:
             out.append(e)
         return {'cards': out, 'classes': classes}
 
+    @staticmethod
+    def _crest_resources(mm, cm):
+        """纹章、信仰、加护这类在战场上显示成小图标的条目用的卡面资源 ID（BaseCardMaster[1] 卡种：1～4 是能打出的牌）。"""
+        kind = {r[0]: r[1] for r in mm.original_table('BaseCardMaster')}
+        ids = {c for c, r in cm.items() if kind.get(r[1], 0) > 4}
+        return {cm[c][2] for c in ids} | {r[2] for r in mm.original_table('CardStyleResource') if r[1] in ids}
+
+    def _crest_icon_ok(self, rows, tex):
+        row = rows.get(f'{self.CREST_ICON}{tex}')
+        return bool(row) and self._file_ok(row)
+
     def _rewrite_card_faces(self, mm):
         """card_faces 里的每组 [A, B, 语音]：A 的普通版/闪卡版显示 B 对应版本的卡面插画（贴图、横条图、裁切），
         语音为真时连 B 的语音一起换。改的是 A 自己的资源行（和共用 A 这张贴图的激奏版等资源行），
         卡 ID、CardMaster 都不变，B 本身不受影响；数值都从原版读，A↔B 互换也不会串。
-        A 是随从（有进化后卡面）而 B 没有进化卡面时跳过（进化后会找不到贴图）。"""
+        A 是随从（有进化后卡面）而 B 没有进化卡面时跳过（进化后会找不到贴图）。
+        A 的纹章和 A 共用贴图编号，战场上的纹章图标按这个编号读 Card/IconCrest/CRT_<编号>，只有本来带纹章的卡才有；
+        B 没有这张图标时纹章保持原样，不然图标是一个白框（2026-12-23）。"""
         self.faces_skipped = []
         pairs = self.faces_effective()
         if not pairs:
@@ -1009,6 +1023,7 @@ class CardsMixin:
         by_tex = {}
         for rid, r in ocrm.items():
             by_tex.setdefault(r[1], []).append(rid)
+        crests = self._crest_resources(mm, cm)
         crt = mm.table('CardResourceMaster')
         crm = {r[0]: r for r in crt}
         n = 0
@@ -1028,7 +1043,8 @@ class CardsMixin:
                     continue
                 for rid in by_tex.get(ocrm[ra][1], [ra]):
                     dst = crm.get(rid)
-                    if dst is None:
+                    if dst is None or (rid in crests and self._crest_icon_ok(rows, ocrm[ra][1])
+                                       and not self._crest_icon_ok(rows, src[1])):
                         continue
                     cols = self.FACE_COLS + (self.VOICE_COLS if voice and rid in own else ())
                     for i in cols:

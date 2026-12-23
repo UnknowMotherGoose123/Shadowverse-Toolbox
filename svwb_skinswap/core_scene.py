@@ -4,7 +4,7 @@
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
 from . import errlog, phonelog
 from .core_base import (FIT_CACHE_VER, fit_size, hashlib, HOME_BANK, HOME_PREFAB, hotfix, io, json, MASTER_NAME,
-    MasterMemory, memuse, os, parkpatch, re, short, sleeve1, SLEEVE_PARTS, stagemod, swap_list, thirdmod,
+    MasterMemory, memuse, os, parkpatch, petpatch, re, short, sleeve1, SLEEVE_PARTS, stagemod, swap_list, thirdmod,
     titlescreen, UnityPy, wants, xor_file)
 
 
@@ -92,6 +92,50 @@ class SceneMixin:
                 yield '登录界面换成自己的图，需要重新替换一次'
         elif st == 'applied':
             yield '登录界面不再用自己的图，需要重新替换一次把原版画面放回去'
+
+    # ---------- 伙伴显示（petpatch） ----------
+    PET_MODEL = 'Prefabs/chr/netease/pet/'
+    PET_COLOR = '3d/difftexture/ply/pets/battle_'
+    PET_ICON = 'UI/Netease/Pet/nt_deck_'
+
+    def pet_list(self):
+        """国服的伙伴：[{id, name, base（原色的编号）, downloaded}]；没有这个系统的（国际服、旧版本）返回 []。"""
+        rows = self._rows()
+        mm = self._master(rows)
+        if not mm or 'PetMaster' not in mm.header or 'PetTransform' not in mm.header:
+            return []
+        model = {r[0]: str(r[2]).strip() for r in mm.table('PetTransform')}     # 10001 → dragon（伙伴编号去掉末两位）
+        out = []
+        for r in mm.table('PetMaster'):                     # [0]编号（末两位是配色）[1]名字 [2]原色的编号
+            name = model.get(r[0] // 100)
+            files = [f'{self.PET_MODEL}{name}_lod{i}' for i in range(4)]
+            color = f'{self.PET_COLOR}{name}_{r[0] % 100 + 1:03d}_'
+            tex = [n for n in rows if n.startswith(color)]
+            out.append({'id': r[0], 'name': str(r[1]), 'base': r[2],
+                        'downloaded': bool(name and tex) and all(n in rows and self._file_ok(rows[n]) for n in files + tex)})
+        return out
+
+    def pet_code(self):
+        """要打进游戏代码的伙伴编号；不改返回 None。国际服没有伙伴，也没有热更新代码。"""
+        return None if self.is_intl() else petpatch.norm_pet(self.pet_show)
+
+    def pet_pending(self):
+        """伙伴显示的设置和上次写进游戏的不一样（要点一键替换）。"""
+        return self.pet_code() != (self.state or {}).get('pet')
+
+    def _pet_report(self, pet, why):
+        if self._pet_done != pet:
+            return f'伙伴显示：游戏代码没改成（{why or "认不出游戏代码"}）'
+        name = next((x['name'] for x in self.pet_list() if x['id'] == pet), pet)
+        return f'伙伴显示：没带伙伴时，对战里自己这边显示「{name}」（只有自己的屏幕上看得到）'
+
+    def _pet_reasons(self):
+        """伙伴显示的设置和游戏里的不一样 → 需要重新替换的原因。"""
+        want, have = self.pet_code(), parkpatch.applied_pet(self.data_dir)
+        if want and not have and self.state.get('pet'):
+            yield '游戏更新了代码文件，伙伴显示需要重新替换一次'
+        elif want != have:
+            yield '伙伴显示的设置改了，需要重新替换一次'
 
     def tracker_wanted(self):
         """记牌器要不要打：开了开关，且是国服（国际服没有热更新代码）；手机要安装包能读系统日志（v2.6.9 起）。"""
@@ -339,13 +383,13 @@ class SceneMixin:
         return out
 
     def avatar_icon(self, kind, item_id):
-        """乐园界面用的小图标 PNG：kind='tops' 上衣（优先默认配色那张）、'emote' 动作。没有返回 None。
+        """乐园界面用的小图标 PNG：kind='tops' 上衣（优先默认配色那张）、'emote' 动作、'pet' 伙伴。没有返回 None。
         从游戏资源里解出来，缓存在 state_dir/avatar_icons。"""
         item_id = str(item_id)
         if kind == 'costume':                       # id = <套装>_<配色>
             if not re.match(r'^\d{1,10}_\d{1,3}$', item_id):
                 return None
-        elif kind not in ('tops', 'emote') or not item_id.isdigit():
+        elif kind not in ('tops', 'emote', 'pet') or not item_id.isdigit():
             return None
         cache = os.path.join(self.state_dir, 'avatar_icons', f'{kind}_{item_id}.png')
         if os.path.isfile(cache):
@@ -366,6 +410,8 @@ class SceneMixin:
         elif kind == 'costume':
             cid, col = item_id.split('_')
             names = [self.COSTUME_ICON_FMT.format(int(cid), int(col))]
+        elif kind == 'pet':
+            names = [n for n in rows if n.startswith(self.PET_ICON) and n.endswith(f'_{item_id}')]
         else:
             names = [self.EMOTE_ICON_FMT.format(int(item_id))]
         from PIL import Image
@@ -730,6 +776,19 @@ class SceneMixin:
                         'anim': bool((m.get('sleeve') or {}).get('anim')), 'downloaded': True, 'mod': True,
                         'thumbUrl': f'/img/mod/{m["id"]}' if m.get('thumb') else ''})
         return out
+
+    def sleeve_level(self, b):
+        """来源卡背 b（c1_编号）的特效亮度；静态的、没调过的是 100。"""
+        fx = self.sleeve1.fx(b) if self.sleeve1 and sleeve1.is_classic(b) else None
+        return sleeve1.norm_level((self.sleeve_fx or {}).get(str(b), 100)) if fx else 100
+
+    def sleeve_fx_effective(self, swaps):
+        """方案里用到的特效亮度 {目标卡背: 百分数}（只含不是 100 的），存进状态、判断要不要重新替换用。"""
+        lv = {str(a): self.sleeve_level(b) for a, b, parts in swap_list(swaps) if parts == SLEEVE_PARTS}
+        return {a: v for a, v in lv.items() if v != 100}
+
+    def applied_sleeve_fx(self):
+        return dict(self.state.get('sleeve_fx') or {})
 
     def _sleeve_fx_plan(self, fx, rows):
         """一代豪华卡背用到的特效贴图怎么放进二代包：二代有同名闪卡贴图（Card/Common/Foil/Textures/）就并进那个包直接用，

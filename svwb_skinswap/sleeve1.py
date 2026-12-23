@@ -8,11 +8,12 @@
 import io
 import json
 import os
+import struct
 import threading
 import zipfile
 
 KIND = 'sv1-sleeves'
-VER = 'sleeve1-2026.12.22-1'      # 一代卡背的处理方式有变化时改这里，让结果缓存失效
+VER = 'sleeve1-2026.12.22-2'      # 一代卡背的处理方式有变化时改这里，让结果缓存失效
 PREFIX = 'c1_'
 
 
@@ -147,16 +148,43 @@ def is_blink(fx, s1):
 
 
 def to_srgb(c):
-    """着色器里要拿到的颜色值 → 二代材质里该填的值（二代会把它当 sRGB 转成线性）。"""
+    """着色器里要拿到的颜色值 → 二代材质里该填的值（二代会把它当 sRGB 转成线性，超过 1 的按 2.2 次方转）。"""
+    if c > 1:
+        return c ** (1 / 2.2)
     return 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+
+
+# 特效亮度（2026-12-22 用户要能自己调）：每张一代动态卡背一个百分数，100 = 一代原来的亮度，0 = 不显示特效。
+# 以前颜色照搬、没补线性空间那一步，比一代暗一半以上
+LEVEL_MAX = 200
+
+
+def norm_level(v):
+    try:
+        return max(0, min(LEVEL_MAX, int(round(float(v)))))
+    except (TypeError, ValueError, OverflowError):
+        return 100
+
+
+def shade(rgba, render, level, blink=False):
+    """按亮度算一层在着色器里该用的颜色 (r, g, b, a)。叠加、减淡的层直接乘；透明混合的层（花瓣之类）调暗是变透明，
+    乘颜色会变成黑块。眨眼是人物的脸，不跟着调。web/app-sleevefx.js 的 sfxShade 是同一个算法。"""
+    r, g, b, a = rgba
+    if blink:
+        return r, g, b, a
+    k = level / 100
+    if render == 3:
+        a, k = a * min(k, 1), max(k, 1)
+    return r * k, g * k, b * k, a
 
 
 def _empty_tex():
     return {'m_Texture': {'m_FileID': 0, 'm_PathID': 0}, 'm_Scale': {'x': 1.0, 'y': 1.0}, 'm_Offset': {'x': 0.0, 'y': 0.0}}
 
 
-def fx_params(T, F, C, fx, pid_of):
-    """把一代豪华卡背的材质参数填进二代材质的贴图槽 T、数值 F、颜色 C（直接改）；pid_of {一代贴图名: 包里的编号}。返回要开的关键字。"""
+def fx_params(T, F, C, fx, pid_of, level=100):
+    """把一代豪华卡背的材质参数填进二代材质的贴图槽 T、数值 F、颜色 C（直接改）；pid_of {一代贴图名: 包里的编号}。
+    level：特效亮度（百分数）。返回要开的关键字。"""
     sf, sc, st = fx['f'], fx['c'], fx['t']
     kw = set(fx.get('kw') or [])
     on = fx_layers(fx)
@@ -184,10 +212,8 @@ def fx_params(T, F, C, fx, pid_of):
             if f'_{L}_ColorType' in F:
                 F[f'_{L}_ColorType'] = 1.0
             if f'_{s1}Color' in sc and f'_{L}Color' in C:
-                r, g, b, a = sc[f'_{s1}Color']
-                if is_blink(fx, s1):             # 闭眼贴图要和脸的颜色接得上
-                    r, g, b = to_srgb(r), to_srgb(g), to_srgb(b)
-                C[f'_{L}Color'] = {'r': r, 'g': g, 'b': b, 'a': a}
+                r, g, b, a = shade(sc[f'_{s1}Color'], sf.get(f'_{s1}_RenderType'), level, is_blink(fx, s1))
+                C[f'_{L}Color'] = {'r': to_srgb(r), 'g': to_srgb(g), 'b': to_srgb(b), 'a': a}
             if f'_{L}ColorSub' in C:
                 C[f'_{L}ColorSub'] = dict(zero)
             # 一代着色器真正看的是 _Flag…Flash（718541011 的背层两个对不上，一代不闪）
@@ -223,7 +249,39 @@ def fx_params(T, F, C, fx, pid_of):
     return valid
 
 
-def apply_fx(bundle, target_id, template_id, img, mask, fx, texmap):
+_VIEW_KEYS = ('_Flash', 'FlashMin', 'FlashMax', 'FlashSpeed', '_MoveType', '_RenderType', '_Distortion', 'ScrollU', 'ScrollV', 'ScrollAngle',
+              'Rotate', 'FixedRotate', 'Spiral', 'IntensityU', 'IntensityV')
+
+
+def fx_view(fx, wraps):
+    """网页动态预览用的参数：[{slot, tex, wrap, st, color, blink, render, move, …}]。走和写进游戏一样的 fx_params，两边不会各算各的；
+    颜色给没调过亮度的，拖滑条时网页自己乘。wraps {贴图名: (环绕U, 环绕V)}。"""
+    T = {f'_{x}Tex': {} for x in FX_LAYERS}
+    F = {f'_{x}{k}': 0.0 for x in FX_LAYERS for k in _VIEW_KEYS}
+    F.update({f'_Flag{x}{k}': 0.0 for x in FX_LAYERS for k in ('Flash', 'Distortion')})
+    fx_params(T, F, {}, fx, {n: 1 for n in fx_textures(fx)})
+    out = []
+    for x, s1 in fx_layers(fx).items():
+        name, *st = fx['t'][f'_{s1}Tex']
+        v = {k: F[f'_{x}{k}'] for k in _VIEW_KEYS}
+        out.append({'slot': x, 'tex': name, 'wrap': list(wraps.get(name) or (0, 0)), 'st': st,
+                    'color': list(fx['c'].get(f'_{s1}Color') or (0, 0, 0, 0)), 'blink': is_blink(fx, s1),
+                    'render': int(v['_RenderType']), 'move': int(v['_MoveType']), 'dist': F[f'_Flag{x}Distortion'] >= 0.5,
+                    'scroll': [v['ScrollU'], v['ScrollV'], v['ScrollAngle']], 'turn': [v['Rotate'], v['FixedRotate'], v['Spiral']],
+                    'flash': [F[f'_Flag{x}Flash'], v['FlashMin'], v['FlashMax'], v['FlashSpeed']],
+                    'power': [v['IntensityU'], v['IntensityV']]})
+    return out
+
+
+def raw_texture(im, side=512):
+    """给网页 WebGL 用的贴图：宽、高（各 4 字节）+ 自下而上的 RGBA。不走图片格式：浏览器解码时会按透明度动颜色，遮罩四个通道各管各的，不能动。"""
+    from PIL import Image
+    if max(im.size) > side:
+        im = im.resize([max(1, round(n * side / max(im.size))) for n in im.size], Image.LANCZOS)
+    return struct.pack('<II', *im.size) + im.convert('RGBA').transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes()
+
+
+def apply_fx(bundle, target_id, template_id, img, mask, fx, texmap, level=100):
     """二代动态卡背的材质包（编号已改成目标的、需要的闪卡贴图包已并进来）→ 一代豪华卡背：
     主图、遮罩画成一代的；texmap {一代贴图名: (二代包里的贴图名, None 或 (PIL, 环绕U, 环绕V))}：
     None = 直接用二代同名贴图，否则把一代贴图画进这张（借来当载体的）贴图；材质参数按一代的改。返回新的包。"""
@@ -267,7 +325,7 @@ def apply_fx(bundle, target_id, template_id, img, mask, fx, texmap):
         work.append((texo[pid].read(), im.resize((w2, h2), Image.LANCZOS) if (w2, h2) != (w, h) else im, False, attrs))
     classic._set_textures(env, work)
     F, C = dict(sp['m_Floats']), dict(sp['m_Colors'])
-    valid = fx_params(T, F, C, fx, pid_of)
+    valid = fx_params(T, F, C, fx, pid_of, level)
     if '_MaskTexSub' in T:
         T['_MaskTexSub'] = _empty_tex()
     T['_MainTex'] = dict(T['_MainTex'], m_Texture={'m_FileID': 0, 'm_PathID': main})

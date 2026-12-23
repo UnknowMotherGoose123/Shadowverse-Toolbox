@@ -7,6 +7,7 @@ from .server_base import (_drive_of, _free_gb, _is_classic_patch, ApiError, app_
     CLASSIC_ENABLED, custom_card_paths, CUSTOM_FITS, exe_replaced, EXE_REPLACED_MSG, find_persistent, LOW_SPACE_GB, MASTER_NAME, memuse,
     norm_custom_cards, norm_faces, norm_foil_scenes, norm_styles, os, re, SkinSwapper, sleeve1, stagemod,
     swap_list, swap_record, thirdmod, threading, time, titlescreen)
+from .core_base import petpatch
 from .server_hooks import (game_running)
 
 
@@ -144,6 +145,46 @@ class ContentMixin:
             if self.sw:
                 self._sync_sw(self.sw)
         self.log(f'已选好登录界面图片（{im.width}×{im.height}），一键替换后生效', 'info')
+        return self.state()
+
+    # ---------- 伙伴显示（见 petpatch） ----------
+    def _pet_info(self):
+        info = {'id': petpatch.norm_pet(self.cfg.get('pet_show')) or 0, 'applied': 0, 'pending': False, 'ok': False, 'why': ''}
+        if not self.sw or self.demo:
+            return info
+        if self.is_phone():
+            info['why'] = '手机版暂不支持'
+        elif self.sw.is_intl():
+            info['why'] = '国际服没有伙伴系统，这一项只有国服能用'
+        else:
+            info.update(ok=True, applied=self.sw.state.get('pet') or 0, pending=self.sw.pet_pending())
+        return info
+
+    def pets_payload(self):
+        info = self._pet_info()
+        if not info['ok']:
+            return {'pets': [], 'why': info['why']}
+        try:
+            pets = self.sw.pet_list()
+        except Exception as ex:
+            raise ApiError(f'读取伙伴失败：{ex}')
+        return {'pets': pets, 'why': '' if pets else '游戏里没有找到伙伴的数据，可能要先把游戏更新到最新'}
+
+    def set_pet(self, body):
+        """保存伙伴显示的设置（下次一键替换时生效）。id 为 0 = 关掉。"""
+        pet = petpatch.norm_pet(body.get('id'))
+        if body.get('id') not in (0, None) or pet:
+            got = self.pets_payload()
+            hit = next((x for x in got['pets'] if x['id'] == pet), None)
+            if not hit:
+                raise ApiError(got['why'] or '没有这个伙伴')
+            if not hit['downloaded']:
+                raise ApiError('游戏里还没下载这个伙伴的资源，先在游戏里下载完整资源')
+        with self.lock:
+            self.cfg['pet_show'] = pet or 0
+            self._save_cfg()
+            if self.sw:
+                self._sync_sw(self.sw)
         return self.state()
 
     def _bg_ver(self):
@@ -1371,12 +1412,12 @@ class ContentMixin:
         return self.state()
 
     def _extra_wanted(self):
-        """不算「替换方案」、但也要写进游戏的设置：记牌器、登录界面。只设了这些时「一键替换」不能当成空方案去还原
+        """不算「替换方案」、但也要写进游戏的设置：记牌器、登录界面、伙伴显示。只设了这些时「一键替换」不能当成空方案去还原
         （2026-12-19：以前漏了登录界面，只换登录画面的人点了一直不生效）。"""
         sw = self.sw
         if not sw:
             return False
-        return bool(sw.tracker_wanted() or (titlescreen.norm_cfg(self.cfg.get('title_screen'))['mode'] != 'off'
+        return bool(sw.tracker_wanted() or sw.pet_code() or (titlescreen.norm_cfg(self.cfg.get('title_screen'))['mode'] != 'off'
                                             and not self.is_phone() and not sw.is_intl()))
 
     def _has_cards(self):
@@ -1545,6 +1586,7 @@ class ContentMixin:
         sw.classic_evo1 = set(self._classic_evo1())
         sw.swap_evo1 = set(self._swap_evo1())
         sw.sleeve1 = self._sleeve1_pack()
+        sw.sleeve_fx = self._sleeve_fx()
 
     # ------------------------------------------------------------ 一代卡背数据包（卡背选项卡里当来源用）
     def _sleeve1_pack(self):
@@ -1560,6 +1602,57 @@ class ContentMixin:
             self.log(f'一代卡背数据包读不了：{ex}', 'error')
             self._s1pack = None
         return self._s1pack
+
+    def _sleeve_fx(self):
+        """一代动态卡背的特效亮度 {'c1_编号': 百分数}，只含不是 100 的。"""
+        got = self.cfg.get('sleeve_fx')
+        lv = {str(k): sleeve1.norm_level(v) for k, v in (got if isinstance(got, dict) else {}).items() if sleeve1.is_classic(k)}
+        return {k: v for k, v in lv.items() if v != 100}
+
+    def _sleeve_fx_want(self):
+        """方案里每个目标卡背的特效亮度 {目标: 百分数}（只含不是 100 的）。"""
+        return self.sw.sleeve_fx_effective(self._engine_swaps()) if self.sw and not self.demo else {}
+
+    def _sleeves_state(self):
+        """给界面的卡背方案；fx = 特效亮度，「有没有改动」连它一起比。"""
+        want, done = self._sleeve_fx_want(), self.sw.applied_sleeve_fx() if self.sw and not self.demo else {}
+        return {'sleeves': [{'target': a, 'source': b, 'fx': want.get(a, 100)} for a, b in self._sleeve_pairs()],
+                'sleevesApplied': [{'target': a, 'source': b, 'fx': done.get(a, 100)} for a, b in self._sleeve_applied()],
+                'sleeveFx': self._sleeve_fx(), 'sleeve1': self._sleeve1_state()}
+
+    def _anim_sleeve(self, sid):
+        """(数据包, 动态参数)；不是一代动态卡背就报错。"""
+        pk = self._sleeve1_pack()
+        fx = pk.fx(sid) if pk and sleeve1.is_classic(sid) else None
+        if not fx:
+            raise ApiError('这不是一代动态卡背', 404)
+        return pk, fx
+
+    def sleeve_fx_payload(self, sid):
+        """特效亮度的动态预览要用的参数，贴图走 sleeve_fx_texture。"""
+        pk, fx = self._anim_sleeve(sid)
+        return {'id': sid, 'ver': pk.ident, 'max': sleeve1.LEVEL_MAX, 'layers': sleeve1.fx_view(fx, pk.meta.get('fx_tex') or {})}
+
+    def sleeve_fx_texture(self, sid, name):
+        """预览贴图的原始数据：main 主图 / mask 遮罩 / 这张卡背用到的特效贴图名。"""
+        pk, fx = self._anim_sleeve(sid)
+        if name not in ('main', 'mask') and name not in sleeve1.fx_textures(fx):
+            raise ApiError('没有这张贴图', 404)
+        return sleeve1.raw_texture(pk.image(sid) if name == 'main' else pk.mask(sid) if name == 'mask' else pk.fx_texture(name)[0])
+
+    def set_sleeve_fx(self, sid, level):
+        """保存一张一代动态卡背的特效亮度（百分数）。点「替换」生效。"""
+        self._anim_sleeve(sid)
+        with self.lock:
+            cur = {**self._sleeve_fx(), str(sid): sleeve1.norm_level(level)}
+            cur = {k: v for k, v in cur.items() if v != 100}
+            if cur:
+                self.cfg['sleeve_fx'] = cur
+            else:
+                self.cfg.pop('sleeve_fx', None)
+            self._save_cfg()
+        self._sync_classic(self.sw)
+        return self.state()
 
     def _sleeve1_state(self):
         pk = self._sleeve1_pack()

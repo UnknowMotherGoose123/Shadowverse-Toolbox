@@ -576,7 +576,7 @@ def _link_tree(src, dst):
 
 STATE_KEYS = ('applied', 'card_art', 'card_style', 'xstyles', 'card_style_keepvoice', 'card_quiet', 'card_faces',
               'foil_scenes', 'classic_evo1', 'classic_zevo', 'vsown', 'frame_gold', 'frame_gold_cards', 'card_setfx', 'names',
-              'avatar', 'park', 'classic', 'classic_noframe', 'classic_adjust', 'classic_vsimg_adj', 'custom_cards',
+              'avatar', 'park', 'title', 'pet', 'classic', 'classic_noframe', 'classic_adjust', 'classic_vsimg_adj', 'sleeve_fx', 'custom_cards',
               'stages', 'stage_swaps', 'classic_algo', 'classic_ident', 'hotfix', 'grow', 'logic')
 
 
@@ -878,6 +878,11 @@ def inc_equivalence(game, data_dir, tmp, no_guard=False):
     else:
         print('（没有生效的联动风格，跳过「自定义卡面占联动风格的卡」组合）')
     voice_cases(T, cfg, rows)
+    c1s = next((b for _a, b in cfg0.get('sleeves') or [] if sw.sleeve1 and str(b).startswith('c1_') and sw.sleeve1.fx(b)), None)
+    if c1s:
+        T.case(f'只调一代动态卡背的特效亮度：{c1s}', cfg(sleeve_fx={c1s: 60}), expect='inc')
+    if not sw.is_intl():
+        T.case('只开伙伴显示', cfg(pet_show=1000100), expect='inc')
     # 5b. 一个文件由两项共写（状态记录里标成两项），只改其中一项：另一项也要一起重做（共享输出闭包）
     if len(swaps0) >= 2:
         A, B = str(swaps0[0][0]), str(swaps0[1][0])

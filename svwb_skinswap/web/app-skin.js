@@ -448,6 +448,10 @@ function rpFeatures(st) {
       other.push(f);
     }
   }
+  {
+    const p = petCfg(st);
+    if (p.ok && (p.id || p.pending)) other.push({ tab: 'pet', icon: 'i-orb', title: p.id ? `伙伴显示${petName(p.id) ? ` · ${petName(p.id)}` : ''}` : '伙伴显示 · 已关闭', ok: !p.pending, cnt: p.id ? 1 : 0 });
+  }
   const av = st.avatar || [], avd = st.avatarApplied || [];
   const avWait = JSON.stringify(av) !== JSON.stringify(avd);
   if (av.length || avWait) other.push({ tab: 'avatar', icon: 'i-user', title: av.length ? `乐园小人 ${av.length} 个` : '乐园小人 · 已全部取消', ok: !avWait, cnt: av.length });
@@ -911,11 +915,13 @@ function planCounts(st) {
   const plan = st.plan.length + n(st.cardArt) + n(st.cardStyle) + n(st.homeSwaps) + n(st.sleeves) + (n(st.foilScenes) ? 1 : 0)
     + n(st.cardFaces) + n(st.customCards) + n(st.modPlan) + classicPlan(st).length
     + n(st.stages) + n(st.stageSwaps) + n(st.avatar) + n(st.names) + n(st.frameGoldCards) + n(st.cardSetfx)
-    + (st.titleScreen && st.titleScreen.ok && st.titleScreen.mode === 'custom' ? 1 : 0);
+    + (st.titleScreen && st.titleScreen.ok && st.titleScreen.mode === 'custom' ? 1 : 0)
+    + (petCfg(st).ok && petCfg(st).id ? 1 : 0);
   const applied = st.applied.length + n(st.cardArtApplied) + n(st.cardStyleApplied) + n(st.homeApplied) + n(st.sleevesApplied)
     + (n(st.foilScenesApplied) ? 1 : 0) + n(st.cardFacesApplied) + n(st.customCardsApplied) + n(st.modApplied) + classicApplied(st).length
     + n(st.stagesApplied) + n(st.stageSwapsApplied) + n(st.avatarApplied) + n(st.namesApplied) + n(st.frameGoldApplied) + n(st.cardSetfxApplied)
-    + (st.titleScreen && (st.titleScreen.applied || st.titleScreen.appliedCustom) ? 1 : 0);
+    + (st.titleScreen && (st.titleScreen.applied || st.titleScreen.appliedCustom) ? 1 : 0)
+    + (petCfg(st).applied ? 1 : 0);
   return { plan, applied };
 }
 
@@ -1013,6 +1019,7 @@ function renderMbar(st) {
   ].filter(([n]) => n).map(([n, t]) => `${n} ${t}`);
   if ((st.foilScenes || []).length) extra.push(`普卡闪卡(${foilFmt(st.foilScenes)})`);
   if (st.titleScreen && st.titleScreen.ok && st.titleScreen.mode === 'custom') extra.push('登录界面');
+  if (petCfg(st).ok && petCfg(st).id) extra.push('伙伴显示');
   const parts = names.concat(extra);
   $('#mbarPlan').textContent = parts.length ? parts.join('，') : '还没有替换方案，先在下面选皮肤';
   const btn = $('#btnApply');

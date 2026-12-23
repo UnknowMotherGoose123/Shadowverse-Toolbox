@@ -396,6 +396,7 @@ function bind() {
     undoToast('已全部清空', `${cnt} 个卡背`, () => { S.sleeveSel = was; renderSleeves(); saveSleeves(); });
   });
   $('#sleeveSearch').addEventListener('input', renderSleeves);
+  bindSleeveFx();
   $('#sleeveAnimOnly').addEventListener('change', renderSleeves);
   $('#sleeveGen').addEventListener('change', renderSleeves);
   $('#sleeveModImport').addEventListener('click', async () => {
@@ -433,8 +434,8 @@ function bind() {
     saveSleeves();
   });
   $('#sleevePairs').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-del]');
-    if (!b) return;
+    const b = e.target.closest('[data-del]'), fx = e.target.closest('[data-fx]');
+    if (!b) { if (fx) { S.sfxId = fx.dataset.fx; renderSleeveFx(); } return; }
     S.sleeveSel.splice(Number(b.dataset.del), 1);
     renderSleeves();
     saveSleeves();
@@ -443,6 +444,7 @@ function bind() {
     const t = e.target.closest('.home-tile');
     if (!t || t.disabled) return;
     const pk = S.sleevePick, id = t.dataset.id;
+    if (sfxCan(id)) S.sfxId = id;
     if (pk.slot === 'a' && (id.startsWith('c1_') || id.startsWith('mod:'))) {
       // 一代卡背、卡背 Mod 游戏里装备不了，只能当「换成」
       pk.b = id;

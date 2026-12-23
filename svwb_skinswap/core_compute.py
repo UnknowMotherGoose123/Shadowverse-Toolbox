@@ -199,7 +199,8 @@ class ComputeMixin:
                         c1id = b[len(sleeve1.PREFIX):]
                         if spec:
                             texmap = {n: (wb, self.sleeve1.fx_texture(n) if carrier else None) for n, (wb, carrier) in spec.items()}
-                            out = sleeve1.apply_fx(out, a, tid, self.sleeve1.image(b), self.sleeve1.mask(b), self.sleeve1.fx(b), texmap)
+                            out = sleeve1.apply_fx(out, a, tid, self.sleeve1.image(b), self.sleeve1.mask(b), self.sleeve1.fx(b), texmap,
+                                                   self.sleeve_level(b))
                             notes.append(f'{short(na)}：换成一代卡背 {c1id}（带动态效果，特效贴图 {len(spec)} 张）')
                         else:
                             out = sleeve1.paint(out, a, self.sleeve1.image(b), tid)
@@ -303,7 +304,7 @@ class ComputeMixin:
         for part in (FIT_CACHE_VER, a, b, nb, na, dst['h'], dst['l'], sorted(cab_map.items())):
             h.update(repr(part).encode('utf-8') + b'\0')
         if sleeve1.is_classic(b) and self.sleeve1:
-            h.update((self.sleeve1.ident + sleeve1.VER).encode('utf-8') + b'\0')
+            h.update((self.sleeve1.ident + sleeve1.VER + str(self.sleeve_level(b))).encode('utf-8') + b'\0')
         if keep_voice:
             h.update(b'keep_voice\0')
         if self.allow_grow:

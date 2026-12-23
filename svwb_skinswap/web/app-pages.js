@@ -163,6 +163,7 @@ function renderStageBar(st) {
   if (S.tab === 'stage' && S.stageList) { renderStageGrid(); renderStageEditor(); }
   renderTitleDot(st);
   if (S.tab === 'title') renderTitle();
+  renderPetBar(st);
 }
 function ssKey(map) {
   return JSON.stringify(Object.keys(map || {}).sort().map((k) => { const v = map[k] || {}; return [k, v.scene, v.bgm || '']; }));

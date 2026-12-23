@@ -102,7 +102,7 @@ class ApplyMixin:
                     fxd = self.sleeve1.fx(b)
                     # 豪华卡背的特效贴图放进哪个包（同名的、借来当载体的、缺的）取决于下载了哪些闪卡贴图：整个方案进签名
                     spec, merge = self._sleeve_fx_plan(fxd, rows) if fxd else ({}, [])
-                    put(g, 'sleeve1', self._sleeve_template(a, rows, anim=bool(fxd)), bool(fxd),
+                    put(g, 'sleeve1', self._sleeve_template(a, rows, anim=bool(fxd)), bool(fxd), self.sleeve_level(b),
                         sorted((k, list(v)) for k, v in spec.items()), sorted(merge))
             elif not _inc_guard():
                 pass
@@ -145,7 +145,7 @@ class ApplyMixin:
                         sorted(int(c) for c in self.frame_gold_cards), bool(self.frame_gold), bool(self.diag_battle), bool(self.tracker_wanted()),
                         sorted(int(c) for c in self.card_setfx),
                         sorted(map(str, self.swap_evo1)), sorted(map(str, self.classic_evo1)),
-                        self.title_sig()])
+                        self.title_sig(), self.pet_code()])
 
     def _file_sig(self, groups, sigs, glob):
         """一个文件的指纹：它的贡献组按 sigs 的签名（主数据用全局签名）。"""

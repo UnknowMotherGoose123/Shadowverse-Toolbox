@@ -107,6 +107,51 @@ def check_custom_styles(tmp):
           and not run(ok=False)[0], '同一张卡选了异画、风格、互换，或卡图没下载时不改')
 
 
+def check_crest_faces():
+    """带纹章的卡换成没有纹章的卡面：纹章的贴图编号不动（不然图标是白框）；来源卡也有纹章图标的一起换。"""
+    from types import SimpleNamespace
+
+    from svwb_skinswap.core_cards import CardsMixin
+
+    def res(rid, tex):
+        r = [0] * 53
+        r[0], r[1], r[2] = rid, tex, tex
+        return r
+
+    class Tables(dict):
+        new = {}
+
+        def original_table(self, name):
+            return json.loads(json.dumps(self[name]))
+
+        table = original_table
+
+        def set_table(self, name, rows, high=False):
+            self.new = {r[0]: r for r in rows}
+
+    def card(cid, tex):
+        return [cid, cid, tex, 0, 0, 0, cid, 0, 0]
+    # 1 带纹章 2（风格里的纹章资源 104）和激奏版 3，共用贴图 100；5 没有纹章，6 有纹章图标
+    data = {'CardMaster': [card(1, 100), card(2, 102), card(3, 103), card(5, 500), card(6, 600)],
+            'BaseCardMaster': [[1, 1], [2, 5], [3, 4], [5, 1], [6, 1]],
+            'CardResourceMaster': [res(100, 100), res(102, 100), res(103, 100), res(104, 100), res(500, 500), res(600, 600)],
+            'CardStyleResource': [[9, 2, 104, 104, 0, 0]], 'MasterTextLabel': []}
+    rows = {'Card/IconCrest/CRT_100': {'h': '100'}, 'Card/IconCrest/CRT_600': {'h': '600'}}
+
+    def run(src, missing=None):
+        sw = SimpleNamespace(faces_effective=lambda: [[1, src, False, False]], _rows=lambda: rows, _file_ok=lambda row: row['h'] != missing,
+                             TEX_PREFIX='T/', FACE_COLS=CardsMixin.FACE_COLS, VOICE_COLS=CardsMixin.VOICE_COLS,
+                             CREST_ICON=CardsMixin.CREST_ICON, _face_variants=CardsMixin._face_variants,
+                             _crest_resources=CardsMixin._crest_resources, _has_evo=lambda rows, tex: False)
+        sw._crest_icon_ok = lambda rows, tex: CardsMixin._crest_icon_ok(sw, rows, tex)
+        mm = Tables(data)
+        CardsMixin._rewrite_card_faces(sw, mm)
+        return [mm.new[i][1] for i in (100, 103, 102, 104)]
+    check(run(5) == [500, 500, 100, 100], '卡面互换：来源卡没有纹章图标时，纹章保持原样，卡和激奏版照换')
+    check(run(6) == [600, 600, 600, 600], '卡面互换：来源卡有纹章图标时，纹章一起换')
+    check(run(6, missing='600') == [600, 600, 100, 100], '卡面互换：来源卡的纹章图标没下载时，纹章保持原样')
+
+
 def voice_pck(bank, suffixes):
     """合成一个和游戏同样结构的卡牌语音包：每个事件一个动作、一个流式声音。"""
     import struct
@@ -146,26 +191,37 @@ def sleeve_blink_tests():
     from svwb_skinswap import sleeve1
     layers = ('Back1', 'Front1', 'Middle1', 'Distortion1')
 
-    def run(kw, face='tx_face_1', flash=1.0):
+    def run(kw, face='tx_face_1', flash=1.0, level=100):
         """一代材质：中层是闭眼贴图、背层是普通特效；返回二代材质的 (贴图槽, 数值, 颜色, 关键字)。"""
         fx = {'kw': kw, 't': {'_MiddleTex': [face, 6.8, 7.3, -3.0, -5.3], '_Back1Tex': ['tx_foil_dust', 1, 1, 0, 0]},
               'f': {'_Middle_Flash': flash, '_MiddleFlashMin': 0.001, '_MiddleFlashMax': 0.0035, '_MiddleFlashSpeed': 2.1, '_Middle_RenderType': 3.0},
               'c': {'_MiddleColor': [0.5, 0.5, 0.5, 1.0], '_Back1Color': [0.5, 0.2, 0.1, 1.0]}}
+        fx['f']['_Back1_RenderType'] = 1.0
         T = {f'_{x}Tex': {} for x in layers}
         F = {f'{p}{x}{k}': 9.0 for x in layers for p, ks in (('_', ('_Flash', 'FlashMin', 'FlashMax', 'FlashSpeed', '_RenderType', 'IntensityU')),
                                                              ('_Flag', ('Flash', 'RenderType'))) for k in ks}
         C = {f'_{x}Color': {} for x in layers}
-        return T, F, C, sleeve1.fx_params(T, F, C, fx, {face: 7, 'tx_foil_dust': 8})
+        return T, F, C, sleeve1.fx_params(T, F, C, fx, {face: 7, 'tx_foil_dust': 8}, level)
     T, F, C, kw = run(['USE_MIDDLE', 'USE_BACK1', 'USE_FRONT_1_2_FLASH'])
     check([F[k] for k in ('_FlagMiddle1Flash', '_Middle1_Flash', '_Middle1FlashMin', '_Middle1FlashMax', '_Middle1FlashSpeed', '_FlagMiddle1RenderType')]
           == [1.0, 1.0, 0.001, 0.0035, 2.1, 1.0] and 'USE_FLASH' in kw, '眨眼的参数原样照搬，闪烁打开（以前关掉了，闭眼贴图一直盖在脸上）')
-    x = C['_Middle1Color']['r']
-    check(abs(((x + 0.055) / 1.055) ** 2.4 * 2 - 1) < 1e-6 and C['_Middle1Color']['a'] == 1.0 and C['_Back1Color']['r'] == 0.5,
-          '闭眼贴图按原来的亮度显示，不发黑；别的特效层颜色不动')
+    lin = lambda x: x ** 2.2 if x > 1 else ((x + 0.055) / 1.055) ** 2.4                                # noqa: E731
+    mid = lambda lv: lin(run(['USE_MIDDLE', 'USE_BACK1'], level=lv)[2]['_Middle1Color']['r'])             # noqa: E731
+    back = lambda lv: lin(run(['USE_MIDDLE', 'USE_BACK1'], level=lv)[2]['_Back1Color']['r'])             # noqa: E731
+    check(all(abs(mid(v) - 0.5) < 1e-6 for v in (0, 100, 200)), '闭眼贴图按原来的亮度显示、不发黑，也不跟着特效亮度变')
+    check(all(abs(back(v) - 0.5 * v / 100) < 1e-6 for v in (50, 100, 200)), '特效亮度：100% 和一代一样亮，写进材质的颜色补过线性空间')
+    check([sleeve1.shade((0.5, 0.4, 0.3, 0.8), 3, v) for v in (50, 200)] == [(0.5, 0.4, 0.3, 0.4), (1.0, 0.8, 0.6, 0.8)]
+          and [sleeve1.norm_level(v) for v in (-5, 999, '60', None, 'x')] == [0, 200, 60, 100, 100], '透明混合的层调暗是变透明，不变黑；亮度限制在 0～200')
     check(kw == ['USE_MIDDLE1_2', 'USE_DISTORTION1', 'USE_FLASH'] and F['_Distortion1IntensityU'] == 0 and F['_FlagBack1Flash'] == 9.0 - 9.0,
           '没有扭曲层时也用二代编译过的组合，扭曲强度是 0')
     T, F, C, kw = run(['USE_MIDDLE', 'USE_BACK1'])
     check(F['_FlagMiddle1Flash'] == 0 and 'USE_FLASH' not in kw, '一代没开闪烁的照旧不闪')
+    from svwb_skinswap.core_scene import SceneMixin
+    from types import SimpleNamespace
+    sw = SimpleNamespace(sleeve1=SimpleNamespace(fx=lambda b: {'t': 1} if b != 'c1_3' else None), sleeve_fx={'c1_1': 60, 'c1_3': 60})
+    sw.sleeve_level = lambda b: SceneMixin.sleeve_level(sw, b)
+    got = SceneMixin.sleeve_fx_effective(sw, [['11', 'c1_1', ['sleeve']], ['12', 'c1_2', ['sleeve']], ['13', 'c1_3', ['sleeve']], ['14', '15', ['sleeve']]])
+    check(got == {'11': 60}, '只有方案里调过亮度的一代动态卡背才算数')
 
 
 def cardvoice_tests(tmp):
@@ -229,7 +285,8 @@ def settings_tests(c):
                        ('/api/foil_scenes', {'scenes': 'battle'}), ('/api/card_style', {'styles': []}),
                        ('/api/custom_cards', {'cid': 'x'}), ('/api/custom_cards', {'cid': CARD, 'data': ''}),
                        ('/api/custom_cards', {'cid': CARD, 'data': base64.b64encode(b'not an image').decode()}),
-                       ('/api/stage_swap', {'target': 'x'}), ('/api/profiles', {'action': 'save', 'name': ' '}),
+                       ('/api/stage_swap', {'target': 'x'}), ('/api/pet', {'id': 1000100}), ('/api/pet', {'id': 'x'}),
+                       ('/api/profiles', {'action': 'save', 'name': ' '}),
                        ('/api/profiles', {'action': 'load', 'name': '没有'}), ('/api/profiles', {'action': 'import', 'file': {'a': 1}}),
                        ('/api/dir', {'path': os.path.join(TMP_ROOT, '没有这个目录')})):
         code, r = c.call(path, body)
@@ -317,6 +374,7 @@ def cards1_tests(c, b, tmp):
           and not core_base.custom_cards_stale({'custom_cards': mine, 'custom_algo': core_base.CUSTOM_VER})
           and not core_base.custom_cards_stale(None), '旧版做的自定义卡面会提示重新替换，一代卡面和新做的不提示')
     check_custom_styles(tmp)
+    check_crest_faces()
     cardvoice_tests(tmp)
     sleeve_blink_tests()
     h = cards1.header_image(Image.new('RGB', cards1.TEX, (200, 0, 0)))

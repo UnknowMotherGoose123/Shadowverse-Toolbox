@@ -1255,8 +1255,21 @@ img { user-select: none; -webkit-user-drag: none; }
 .c1-all { display: flex; flex-direction: column; padding-left: 16px; border-left: 1px solid var(--line); }
 .c1-all .card-tools input { min-width: 80px; }
 .c1-all .face-class { max-width: 120px; }
+.sfx { flex: 0 0 250px; display: flex; flex-direction: column; gap: 8px; padding-left: 16px; border-left: 1px solid var(--line); }
+.sfx[hidden] { display: none; }
+.sfx-split:has(.sfx:not([hidden])) { flex-basis: 490px; }      /* 滑条和整张预览要放得下 */
+.sfx-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sfx canvas { width: 210px; align-self: center; aspect-ratio: 3 / 4; border-radius: 10px; background: var(--bg3); }
+.sfx canvas[hidden] { display: none; }
+.sfx-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.sfx-row .btn { margin-left: auto; }
+.sfx input[type="range"] { width: 100%; accent-color: var(--violet); }
+.sfx-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text3); }
+.home-pair[data-fx] { cursor: pointer; }
 @media (max-width: 720px) {
   .c1-split { flex-direction: column; }
+  .sfx { flex: none; padding: 12px 0 0; border-left: 0; border-top: 1px solid var(--line); }
+  .sfx canvas { width: 200px; align-self: center; }
   .c1-all { padding: 12px 0 0; border-left: 0; border-top: 1px solid var(--line); }
 }
 .face-tile.is-cc { border-color: rgba(var(--acc-rgb), .8); box-shadow: 0 0 0 1px rgba(var(--acc-rgb), .35); }
@@ -1994,6 +2007,16 @@ img { user-select: none; -webkit-user-drag: none; }
 .tt-tip { opacity: .65; }
 .tt-sound { display: flex; align-items: center; gap: 10px; }
 .tt-opts { display: flex; flex-direction: column; gap: 8px; }
+
+/* ---------- 伙伴显示（2026-12-23） ---------- */
+.pet-body { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.pet-body[hidden] { display: none; }
+.pet-warn, .pet-sum { margin: 0 0 10px; font-size: 13px; color: var(--text2); }
+.pet-warn { padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line2, var(--line)); background: var(--bg3); }
+.pet-sum .on { color: var(--gold-text2); }
+.home-grid.pet-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
+.pet-grid .home-tile img, .pet-off { aspect-ratio: 4 / 3; min-height: 0; object-fit: contain; object-position: center; padding: 10px; box-sizing: border-box; }
+.pet-off { display: grid; place-items: center; font-style: normal; font-size: 22px; color: var(--text3); }
 
 /* ==========================================================================
    2026-12-18 易用性 + 小动效
