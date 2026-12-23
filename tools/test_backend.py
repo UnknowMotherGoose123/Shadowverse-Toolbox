@@ -141,6 +141,33 @@ def wav(freq, sec=0.2):
     return b.getvalue()
 
 
+def sleeve_blink_tests():
+    print('[一代动态卡背的眨眼]')
+    from svwb_skinswap import sleeve1
+    layers = ('Back1', 'Front1', 'Middle1', 'Distortion1')
+
+    def run(kw, face='tx_face_1', flash=1.0):
+        """一代材质：中层是闭眼贴图、背层是普通特效；返回二代材质的 (贴图槽, 数值, 颜色, 关键字)。"""
+        fx = {'kw': kw, 't': {'_MiddleTex': [face, 6.8, 7.3, -3.0, -5.3], '_Back1Tex': ['tx_foil_dust', 1, 1, 0, 0]},
+              'f': {'_Middle_Flash': flash, '_MiddleFlashMin': 0.001, '_MiddleFlashMax': 0.0035, '_MiddleFlashSpeed': 2.1, '_Middle_RenderType': 3.0},
+              'c': {'_MiddleColor': [0.5, 0.5, 0.5, 1.0], '_Back1Color': [0.5, 0.2, 0.1, 1.0]}}
+        T = {f'_{x}Tex': {} for x in layers}
+        F = {f'{p}{x}{k}': 9.0 for x in layers for p, ks in (('_', ('_Flash', 'FlashMin', 'FlashMax', 'FlashSpeed', '_RenderType', 'IntensityU')),
+                                                             ('_Flag', ('Flash', 'RenderType'))) for k in ks}
+        C = {f'_{x}Color': {} for x in layers}
+        return T, F, C, sleeve1.fx_params(T, F, C, fx, {face: 7, 'tx_foil_dust': 8})
+    T, F, C, kw = run(['USE_MIDDLE', 'USE_BACK1', 'USE_FRONT_1_2_FLASH'])
+    check([F[k] for k in ('_FlagMiddle1Flash', '_Middle1_Flash', '_Middle1FlashMin', '_Middle1FlashMax', '_Middle1FlashSpeed', '_FlagMiddle1RenderType')]
+          == [1.0, 1.0, 0.001, 0.0035, 2.1, 1.0] and 'USE_FLASH' in kw, '眨眼的参数原样照搬，闪烁打开（以前关掉了，闭眼贴图一直盖在脸上）')
+    x = C['_Middle1Color']['r']
+    check(abs(((x + 0.055) / 1.055) ** 2.4 * 2 - 1) < 1e-6 and C['_Middle1Color']['a'] == 1.0 and C['_Back1Color']['r'] == 0.5,
+          '闭眼贴图按原来的亮度显示，不发黑；别的特效层颜色不动')
+    check(kw == ['USE_MIDDLE1_2', 'USE_DISTORTION1', 'USE_FLASH'] and F['_Distortion1IntensityU'] == 0 and F['_FlagBack1Flash'] == 9.0 - 9.0,
+          '没有扭曲层时也用二代编译过的组合，扭曲强度是 0')
+    T, F, C, kw = run(['USE_MIDDLE', 'USE_BACK1'])
+    check(F['_FlagMiddle1Flash'] == 0 and 'USE_FLASH' not in kw, '一代没开闪烁的照旧不闪')
+
+
 def cardvoice_tests(tmp):
     print('[一代卡牌语音]')
     from types import SimpleNamespace
@@ -291,6 +318,7 @@ def cards1_tests(c, b, tmp):
           and not core_base.custom_cards_stale(None), '旧版做的自定义卡面会提示重新替换，一代卡面和新做的不提示')
     check_custom_styles(tmp)
     cardvoice_tests(tmp)
+    sleeve_blink_tests()
     h = cards1.header_image(Image.new('RGB', cards1.TEX, (200, 0, 0)))
     check(h.size == (512, 128) and h.getpixel((100, 64))[3] == 0 and h.getpixel((500, 64)) == (200, 0, 0, 255), '牌组横条左边透明、右边是画')
     clear = Image.new('RGBA', (600, 900), (255, 0, 255, 0))

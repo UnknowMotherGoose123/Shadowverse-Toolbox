@@ -12,7 +12,7 @@ import threading
 import zipfile
 
 KIND = 'sv1-sleeves'
-VER = 'sleeve1-2026.12.02-3'      # 一代卡背的处理方式有变化时改这里，让结果缓存失效
+VER = 'sleeve1-2026.12.22-1'      # 一代卡背的处理方式有变化时改这里，让结果缓存失效
 PREFIX = 'c1_'
 
 
@@ -106,9 +106,14 @@ def paint(bundle, target_id, img, template_id=None):
 # 一代、二代的卡背都用闪卡着色器 Wizard/VariantCardShader：一代是 Back1-2 / Front1-2 / Middle / Distortion 各一层，
 # 二代扩成 Back1-4 / Front1-4 / Middle1-4 / Distortion1-2。参数名一一对应（渲染方式 1 叠加 2 减淡 3 透明、
 # 移动方式 1 固定 2 滚动 3 旋转 4 极坐标），二代多了颜色类型（1 = 默认，一代就是这种）和隐藏的 _Flag* 参数
-# （= 对应设置值 − 2，开关原样）。遮罩通道一样：R = Back、G = Front、B = 扭曲、A = Middle，二代 1-2 层用 _MaskTex，
+# （= 对应设置值 − 2，开关原样）。遮罩通道一样：R = Front、G = Back、B = 扭曲、A = Middle，二代 1-2 层用 _MaskTex，
 # 3-4 层用 _MaskTexSub。一代层的开关看关键字（USE_BACK1…），闪烁、扭曲也各有成组开关。没用到的层贴图置空（默认黑 = 没有）。
 # 2026-12-02 一代的卡背是有动态效果的。
+# 2026-12-22 对照两代着色器的反汇编（闪烁公式两代一样，参数原样照搬）：
+#   s = 0.5 + 0.5·sin(速度·秒)，闪烁 = clamp((1 − (1 − s)/Max) / (1 − Min))。Max 是「门槛」：很小的 Max（0.0035）= 平时完全看不见，
+#   每个周期只露一下——一代的眨眼就是这么做的（tx_face_* 一小块闭眼贴图，透明混合）。中层的闪烁在一代跟着 USE_FRONT_1_2_FLASH 一起开。
+#   以前中层闪烁一律关掉，闭眼贴图就一直盖在脸上；颜色又偏暗，看着是两块黑斑（奇幻之梦·爱丽丝）。
+# 颜色：着色器里都是 贴图 × 颜色 × 2，一代填 0.5 = 原色；二代是线性空间，材质颜色会先从 sRGB 转成线性（0.5 → 0.214），要反着补回来。
 FX_LAYERS = {'Back1': 'Back1', 'Back2': 'Back2', 'Front1': 'Front1', 'Front2': 'Front2', 'Middle1': 'Middle', 'Distortion1': 'Distortion'}
 WB_LAYERS = [f'{g}{i}' for g in ('Back', 'Front', 'Middle') for i in (1, 2, 3, 4)] + ['Distortion1', 'Distortion2']
 
@@ -136,8 +141,86 @@ def fx_textures(fx):
     return seen
 
 
+def is_blink(fx, s1):
+    """一代的这一层是不是眨眼（盖在脸上的闭眼贴图）。"""
+    return 'face' in fx['t'].get(f'_{s1}Tex', ('',))[0].lower()
+
+
+def to_srgb(c):
+    """着色器里要拿到的颜色值 → 二代材质里该填的值（二代会把它当 sRGB 转成线性）。"""
+    return 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+
+
 def _empty_tex():
     return {'m_Texture': {'m_FileID': 0, 'm_PathID': 0}, 'm_Scale': {'x': 1.0, 'y': 1.0}, 'm_Offset': {'x': 0.0, 'y': 0.0}}
+
+
+def fx_params(T, F, C, fx, pid_of):
+    """把一代豪华卡背的材质参数填进二代材质的贴图槽 T、数值 F、颜色 C（直接改）；pid_of {一代贴图名: 包里的编号}。返回要开的关键字。"""
+    sf, sc, st = fx['f'], fx['c'], fx['t']
+    kw = set(fx.get('kw') or [])
+    on = fx_layers(fx)
+    flash_ok = {'Back': 'USE_BACK_1_2_FLASH' in kw, 'Front': 'USE_FRONT_1_2_FLASH' in kw,
+                'Middle': 'USE_FRONT_1_2_FLASH' in kw, 'Distortion': 'USE_DISTORTION_FLASH' in kw}
+    dist_ok = 'USE_FRONT_BACK_1_2_DISTORTION' in kw and 'Distortion1' in on
+    any_flash = False
+    zero = {'r': 0.0, 'g': 0.0, 'b': 0.0, 'a': 0.0}
+    for L in WB_LAYERS:
+        s1 = on.get(L)
+        slot = f'_{L}Tex'
+        if slot not in T:
+            continue
+        group = L.rstrip('1234')
+        if s1:
+            name, sx, sy, ox, oy = st[f'_{s1}Tex']
+            T[slot] = {'m_Texture': {'m_FileID': 0, 'm_PathID': pid_of[name]}, 'm_Scale': {'x': sx, 'y': sy},
+                       'm_Offset': {'x': ox, 'y': oy}}
+            pre = f'_{L}'
+            for k in list(F):
+                if k.startswith(pre):
+                    src = f'_{s1}' + k[len(pre):]
+                    if src in sf:
+                        F[k] = float(sf[src])
+            if f'_{L}_ColorType' in F:
+                F[f'_{L}_ColorType'] = 1.0
+            if f'_{s1}Color' in sc and f'_{L}Color' in C:
+                r, g, b, a = sc[f'_{s1}Color']
+                if is_blink(fx, s1):             # 闭眼贴图要和脸的颜色接得上
+                    r, g, b = to_srgb(r), to_srgb(g), to_srgb(b)
+                C[f'_{L}Color'] = {'r': r, 'g': g, 'b': b, 'a': a}
+            if f'_{L}ColorSub' in C:
+                C[f'_{L}ColorSub'] = dict(zero)
+            # 一代着色器真正看的是 _Flag…Flash（718541011 的背层两个对不上，一代不闪）
+            if f'_{L}_Flash' in F and not (flash_ok.get(group) and sf.get(f'_Flag{s1}Flash', sf.get(f'_{s1}_Flash', 0)) >= 0.5):
+                F[f'_{L}_Flash'] = 0.0
+            if f'_{L}_Distortion' in F and not dist_ok:
+                F[f'_{L}_Distortion'] = 0.0
+            any_flash = any_flash or F.get(f'_{L}_Flash', 0) >= 0.5
+        else:
+            T[slot] = _empty_tex()
+            for k in (f'_{L}_Flash', f'_{L}_Distortion'):
+                if k in F:
+                    F[k] = 0.0
+        # 隐藏的 _Flag*：设置值 − 2，开关原样
+        for key in ('MoveType', 'RenderType', 'ColorType'):
+            if f'_Flag{L}{key}' in F and f'_{L}_{key}' in F:
+                F[f'_Flag{L}{key}'] = F[f'_{L}_{key}'] - 2
+        for key in ('Flash', 'Distortion'):
+            if f'_Flag{L}{key}' in F and f'_{L}_{key}' in F:
+                F[f'_Flag{L}{key}'] = F[f'_{L}_{key}']
+    valid = []
+    if 'Middle1' in on:
+        valid.append('USE_MIDDLE1_2')
+    # 二代没有编译「有中层或闪烁、却没有扭曲」的版本：一律带上，真没有扭曲层的把强度设成 0
+    if 'Distortion1' in on or valid or any_flash:
+        valid.append('USE_DISTORTION1')
+    if 'Distortion1' not in on:
+        for k in ('_Distortion1IntensityU', '_Distortion1IntensityV'):
+            if k in F:
+                F[k] = 0.0
+    if any_flash:
+        valid.append('USE_FLASH')
+    return valid
 
 
 def apply_fx(bundle, target_id, template_id, img, mask, fx, texmap):
@@ -183,67 +266,11 @@ def apply_fx(bundle, target_id, template_id, img, mask, fx, texmap):
         w2, h2 = max(4, w + (-w % 4)), max(4, h + (-h % 4))
         work.append((texo[pid].read(), im.resize((w2, h2), Image.LANCZOS) if (w2, h2) != (w, h) else im, False, attrs))
     classic._set_textures(env, work)
-    # 材质参数
-    F = dict(sp['m_Floats'])
-    C = dict(sp['m_Colors'])
-    sf, sc, st = fx['f'], fx['c'], fx['t']
-    kw = set(fx.get('kw') or [])
-    on = fx_layers(fx)
-    flash_ok = {'Back': 'USE_BACK_1_2_FLASH' in kw, 'Front': 'USE_FRONT_1_2_FLASH' in kw,
-                'Middle': False, 'Distortion': 'USE_DISTORTION_FLASH' in kw}
-    dist_ok = 'USE_FRONT_BACK_1_2_DISTORTION' in kw and 'Distortion1' in on
-    any_flash = False
-    zero = {'r': 0.0, 'g': 0.0, 'b': 0.0, 'a': 0.0}
-    for L in WB_LAYERS:
-        s1 = on.get(L)
-        slot = f'_{L}Tex'
-        if slot not in T:
-            continue
-        group = L.rstrip('1234')
-        if s1:
-            name, sx, sy, ox, oy = st[f'_{s1}Tex']
-            T[slot] = {'m_Texture': {'m_FileID': 0, 'm_PathID': pid_of[name]}, 'm_Scale': {'x': sx, 'y': sy},
-                       'm_Offset': {'x': ox, 'y': oy}}
-            pre = f'_{L}'
-            for k in list(F):
-                if k.startswith(pre):
-                    src = f'_{s1}' + k[len(pre):]
-                    if src in sf:
-                        F[k] = float(sf[src])
-            if f'_{L}_ColorType' in F:
-                F[f'_{L}_ColorType'] = 1.0
-            if f'_{s1}Color' in sc and f'_{L}Color' in C:
-                r, g, b, a = sc[f'_{s1}Color']
-                C[f'_{L}Color'] = {'r': r, 'g': g, 'b': b, 'a': a}
-            if f'_{L}ColorSub' in C:
-                C[f'_{L}ColorSub'] = dict(zero)
-            if f'_{L}_Flash' in F and not flash_ok.get(group):
-                F[f'_{L}_Flash'] = 0.0
-            if f'_{L}_Distortion' in F and not dist_ok:
-                F[f'_{L}_Distortion'] = 0.0
-            any_flash = any_flash or F.get(f'_{L}_Flash', 0) >= 0.5
-        else:
-            T[slot] = _empty_tex()
-            for k in (f'_{L}_Flash', f'_{L}_Distortion'):
-                if k in F:
-                    F[k] = 0.0
-        # 隐藏的 _Flag*：设置值 − 2，开关原样
-        for key in ('MoveType', 'RenderType', 'ColorType'):
-            if f'_Flag{L}{key}' in F and f'_{L}_{key}' in F:
-                F[f'_Flag{L}{key}'] = F[f'_{L}_{key}'] - 2
-        for key in ('Flash', 'Distortion'):
-            if f'_Flag{L}{key}' in F and f'_{L}_{key}' in F:
-                F[f'_Flag{L}{key}'] = F[f'_{L}_{key}']
+    F, C = dict(sp['m_Floats']), dict(sp['m_Colors'])
+    valid = fx_params(T, F, C, fx, pid_of)
     if '_MaskTexSub' in T:
         T['_MaskTexSub'] = _empty_tex()
     T['_MainTex'] = dict(T['_MainTex'], m_Texture={'m_FileID': 0, 'm_PathID': main})
-    valid = []
-    if 'Middle1' in on:
-        valid.append('USE_MIDDLE1_2')
-    if 'Distortion1' in on:
-        valid.append('USE_DISTORTION1')
-    if any_flash:
-        valid.append('USE_FLASH')
     tt['m_ValidKeywords'] = valid
     sp['m_TexEnvs'] = [(k, T[k]) for k, _ in sp['m_TexEnvs']]
     sp['m_Floats'] = [(k, F[k]) for k, _ in sp['m_Floats']]
