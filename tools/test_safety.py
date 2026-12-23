@@ -373,7 +373,7 @@ def test_need(new_dir):
     for name, cfg in (('一代主战者', {'classic': [['1001', '3101']]}), ('战场背景', {'stages': stage}), ('改名', {'names': {'1': '甲'}})):
         b, ran = make(cfg, done)
         ok(f'只换了{name}：检查认得出要更新', b._needs_update([]) == (True, MOVED), b._needs_update([]))
-        ok(f'    游戏更新冲掉了：启动时自动重新替换', b.auto_check() is True and ran == ['apply'] and b.health['game'], (ran, b.logs))
+        ok('    游戏更新冲掉了：启动时自动重新替换', b.auto_check() is True and ran == ['apply'] and b.health['game'], (ran, b.logs))
         b, ran = make(cfg, done)
         b.cfg['auto_rescan'] = False
         ok('    没开自动的：只提醒', b.auto_check(allow_apply=False) is False and not ran and b.health['need'] and '一键替换' in b.logs[-1], b.logs)
