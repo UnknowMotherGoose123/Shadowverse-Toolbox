@@ -92,6 +92,8 @@ svwb_skinswap/
   remote.py              从官方资源服务器取回资源原版（国服）
   classic/               一代（怀旧服）主战者移植到二代：convert 骨骼转换、pack 数据包、paint 贴图和边框、uma 赛马娘、fx 特效、voice 语音
   sleeve1.py             一代卡背数据包的读取
+  cards1.py              一代卡面数据包的读取
+  cardvoice.py           一代卡牌语音写进二代卡牌语音包
   thirdmod.py            第三方主战者 Mod 扫描、识别、导入
   modexport.py           把被别的 Mod 改过的主战者导出成 Mod 包
   modformat.py           Mod 包格式

@@ -5,13 +5,13 @@
   const VIEW_KEY = 'svwb.mview';
   const GROUPS = [
     ['leaders', '主战者', ['skin', 'classic', 'avatar', 'mods']],
-    ['cards', '卡牌定制', ['art', 'face', 'customcard', 'style', 'name', 'sleeve']],
+    ['cards', '卡牌定制', ['art', 'face', 'card1', 'customcard', 'style', 'name', 'sleeve']],
     ['scenes', '场景扩展', ['home', 'stage', 'title', 'tracker']],
     ['system', '系统设置', ['plan', 'checkup', 'settings']],
   ];
   const LABEL = {
     skin: '二代换皮', classic: '一代怀旧', avatar: '乐园小人', mods: '第三方 Mod',
-    art: '卡面异画', face: '卡面互换', customcard: '自定义卡面', style: '卡牌风格', name: '卡牌改名', sleeve: '卡背',
+    art: '卡面异画', face: '卡面互换', customcard: '自定义卡面', card1: '一代卡面', style: '卡牌风格', name: '卡牌改名', sleeve: '卡背',
     home: '主页插画', stage: '战场背景', title: '登录界面', tracker: '记牌器',
     plan: '替换方案', checkup: '系统体检', settings: '设置',
   };

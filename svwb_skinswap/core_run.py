@@ -11,8 +11,8 @@
     _run_save_state     存状态记录（中途出错也要存，不然以后没法还原）
 
 各阶段共用的数据放在 _Run 里，不再靠一长串局部变量。外层（取消、增量的取舍、临时设置的恢复）在 core_apply。"""
-from .core_base import (_each, _GroupLog, _inc_guard, APPLY_LOGIC, classic, CLASSIC_VSIMG_ADJ, filememo, fit_size, FOIL_SCENE_LABELS,
-    gamefs, is_skin_asset, LSM_COLS_FIX, MASTER_NAME, memuse, NeedFull, norm_custom_cards,
+from .core_base import (_each, _GroupLog, _inc_guard, APPLY_LOGIC, classic, CLASSIC_VSIMG_ADJ, CUSTOM_VER, filememo, fit_size,
+    FOIL_SCENE_LABELS, gamefs, is_skin_asset, LSM_COLS_FIX, MASTER_NAME, memuse, NeedFull, norm_custom_cards,
     norm_foil_scenes, os, parkpatch, sha1, short, sleeve1, SLEEVE_PARTS, stagemod, swap_record, time,
     titlescreen, wants, xor_file, xstyle)
 
@@ -187,6 +187,7 @@ class RunMixin:
         """自定义卡面、联动风格、战场背景。"""
         rows, files, groups, stats, report = r.rows, r.files, r.groups, r.stats, r.report
         self._custom_card_files(rows, files, groups, stats, report, r.progress, r.total)
+        self._custom_card_voices(rows, files, groups, stats, report)
         before_x = dict(files)
         if self.card_style:
             r.tell('卡牌风格：准备要写的文件…')
@@ -539,7 +540,7 @@ class RunMixin:
                       # 部分替换时没重做的一代主战者还是旧生成方式做的，版本号沿用之前的
                       'classic_algo': (r.prev.get('classic_algo', '') if r.kept else classic.ALGO_VER) if r.classic_done else '',
                       'classic_ident': (r.prev.get('classic_ident', '') if r.kept else (self.classic_pack.ident if self.classic_pack else '')) if r.classic_done else '',
-                      'sleeve1_algo': sleeve1.VER, 'stage_algo': stagemod.VER,
+                      'sleeve1_algo': sleeve1.VER, 'stage_algo': stagemod.VER, 'custom_algo': CUSTOM_VER,
                       'lsm_cols': LSM_COLS_FIX,
                       # 增量替换的记录（_apply_locked 正常写完后更新、清掉 inc_dirty）和耗时
                       'failed': self._failed_now(r.only, r.prev),
@@ -560,5 +561,5 @@ class RunMixin:
         if stats['no_target']:
             report.append(f'{stats["no_target"]} 项来源资源在原皮肤里没有对应位置（多为其它模式的图片），保持原样')
         if self._stuck:
-            report.append(f'{len(self._stuck)} 个文件的原版备份丢了或不完整、也没能取回原版，这次没动它们，保持现在的样子')
+            report.append(f'{len(self._stuck)} 个文件这次没动，保持现在的样子（原版备份丢了又没能取回，或者正被别的程序占用）')
         r.tell('完成', last=0)

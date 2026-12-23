@@ -376,10 +376,14 @@ function renderPicker() {
 
 /* ------------------------------------------------------------------ 电脑版右栏：替换方案（A 版界面） */
 /* 上次替换时没换成的项（后台 state.failed：{组名: 原因}）。界面各处都从这里查，别再各写各的「已生效」 */
-const FAIL_PRE = { customcard: ['customcard:'], stage: ['stage:', 'stageswap:'], home: ['home:'], sleeve: ['sleeve:'], style: ['cards'], skin: ['skin:'], classic: ['skin:'], mods: ['skin:'] };
+const FAIL_PRE = { customcard: ['customcard:'], card1: ['customcard:'], stage: ['stage:', 'stageswap:'], home: ['home:'], sleeve: ['sleeve:'], style: ['cards'], skin: ['skin:'], classic: ['skin:'], mods: ['skin:'] };
 function failedOf(st, tab) {
   const own = { skin: st.plan, classic: classicPlan(st), mods: st.modPlan }[tab];      // 这三种的组名一样，按目标分开
   const ids = own && new Set((own || []).map((x) => `skin:${x.target}`));
+  if (tab === 'customcard' || tab === 'card1') {            // 两页的组名一样，按图是不是来自一代数据包分开
+    const mine = ccPart(st.customCards, tab === 'card1');
+    return Object.entries(st.failed || {}).filter(([k]) => k.startsWith('customcard:') && k.slice(11) in mine).map(([, why]) => why);
+  }
   return Object.entries(st.failed || {}).filter(([k]) => (ids ? ids.has(k) : (FAIL_PRE[tab] || []).some((p) => k.startsWith(p)))).map(([, why]) => why);
 }
 /* 各页顶上那句「N 张已生效」：有没换成的就分开说 */
@@ -408,7 +412,9 @@ function rpFeatures(st) {
   push(card, 'art', 'i-cardplus', `卡面异画 ${n(st.cardArt)} 张${n(st.foilScenes) ? ` · 普卡闪卡（${foilFmt(st.foilScenes)}）` : ''}${n(st.cardSetfx) ? ` · 入场特效 ${n(st.cardSetfx)} 张` : ''}`,
     n(st.cardArt) + n(st.foilScenes) + n(st.cardSetfx), '#dotArt');
   push(card, 'face', 'i-swap', `卡面互换 ${n(st.cardFaces)} 张`, n(st.cardFaces), '#dotFace');
-  push(card, 'customcard', 'i-image', `自定义卡面 ${n(st.customCards)} 张`, n(st.customCards), '#dotCustomCard');
+  const nC1 = n(ccPart(st.customCards, true)), nCc = n(st.customCards) - nC1;
+  push(card, 'card1', 'i-history', `一代卡面 ${nC1} 张`, nC1, '#dotCard1');
+  push(card, 'customcard', 'i-image', `自定义卡面 ${nCc} 张`, nCc, '#dotCustomCard');
   const nSty = n(st.cardStyle), nGold = n(st.frameGoldCards);
   push(card, 'style', 'i-frame', nSty || !nGold ? `卡牌风格 ${nSty} 张${nGold ? ` · 暗金框 ${nGold} 张` : ''}` : `卡牌风格 · 暗金框 ${nGold} 张`,
     nSty + nGold, '#dotStyle');
@@ -592,10 +598,10 @@ async function rpClassicEdit(fn) {
 function renderSideCounts(st) {
   const n = (x) => (Array.isArray(x) ? x.length : Object.keys(x || {}).length);
   const cnt = { skin: st.plan.length, classic: classicPlan(st).length, avatar: n(st.avatar), art: n(st.cardArt), face: n(st.cardFaces),
-    customcard: n(st.customCards), style: n(st.cardStyle), name: n(st.names), sleeve: n(st.sleeves), home: n(st.homeSwaps), mods: n(st.modPlan), stage: n(st.stages) + n(st.stageSwaps) };
+    customcard: n(ccPart(st.customCards, false)), card1: n(ccPart(st.customCards, true)), style: n(st.cardStyle), name: n(st.names), sleeve: n(st.sleeves), home: n(st.homeSwaps), mods: n(st.modPlan), stage: n(st.stages) + n(st.stageSwaps) };
   const sig = (x) => `${x.target}>${x.source}>${JSON.stringify(x.parts || null)}`;
   const skinWait = !!st.dirty && JSON.stringify(st.plan.map(sig).sort()) !== JSON.stringify(st.applied.map(sig).sort());
-  const dotOf = { classic: '#dotClassic', art: '#dotArt', face: '#dotFace', customcard: '#dotCustomCard', style: '#dotStyle', name: '#dotName', sleeve: '#dotSleeve', home: '#dotHome', mods: '#dotMods', stage: '#dotStage' };
+  const dotOf = { classic: '#dotClassic', art: '#dotArt', face: '#dotFace', customcard: '#dotCustomCard', card1: '#dotCard1', style: '#dotStyle', name: '#dotName', sleeve: '#dotSleeve', home: '#dotHome', mods: '#dotMods', stage: '#dotStage' };
   $$('#tabs .tab-n').forEach((b) => {
     const k = b.dataset.n, v = cnt[k] || 0;
     const d = dotOf[k] && $(dotOf[k]);
@@ -879,7 +885,9 @@ function planSumParts(st) {
   if (n(st.foilScenes)) parts.push(`普卡闪卡（${foilFmt(st.foilScenes)}）`);
   if (n(st.cardStyle)) parts.push(`风格 ${n(st.cardStyle)} 张`);
   if (n(st.cardFaces)) parts.push(`卡面互换 ${n(st.cardFaces)} 张`);
-  if (n(st.customCards)) parts.push(`自定义卡面 ${n(st.customCards)} 张`);
+  const nC1 = n(ccPart(st.customCards, true)), nCc = n(st.customCards) - nC1;
+  if (nC1) parts.push(`一代卡面 ${nC1} 张`);
+  if (nCc) parts.push(`自定义卡面 ${nCc} 张`);
   if (n(st.homeSwaps)) parts.push(`主页插画 ${n(st.homeSwaps)} 张`);
   if (n(st.sleeves)) parts.push(`卡背 ${n(st.sleeves)} 个`);
   if (n(st.modPlan)) parts.push(`第三方 Mod ${n(st.modPlan)} 组`);
@@ -995,7 +1003,7 @@ function renderMbar(st) {
   const names = st.plan.map((x) => `${wbName(x.target)}→${wbName(x.source)}`);   // 重名时带编号
   const extra = [
     [(st.cardArt || []).length, '张卡面异画'], [Object.keys(st.cardStyle || {}).length, '张卡牌风格'],
-    [(st.cardFaces || []).length, '张卡面互换'], [Object.keys(st.customCards || {}).length, '张自定义卡面'],
+    [(st.cardFaces || []).length, '张卡面互换'], [Object.keys(ccPart(st.customCards, true)).length, '张一代卡面'], [Object.keys(ccPart(st.customCards, false)).length, '张自定义卡面'],
     [(st.modPlan || []).length, '个第三方 Mod'], [(st.homeSwaps || []).length, '组主页插画'],
     [classicPlan(st).length, '个一代主战者'],
     // 复核 2026-12-11：只设置了战场背景、乐园小人（以及卡背、改名）时底栏不再说「还没有替换方案」，和 planCounts 算的一致

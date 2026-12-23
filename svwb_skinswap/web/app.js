@@ -146,9 +146,21 @@ async function poll() {
   setTimeout(poll, fast ? 400 : 1000);
 }
 
+/* 换了游戏目录（切国服 / 国际服、重新选目录）：各页的列表都是按上一个游戏读的，全部作废，下次打开时重新读。
+   2026-12-22 以前只有战场背景页会重新读，别的页还显示上一个游戏的卡牌、卡背。一代主战者页每次打开都重新读，不用清 */
+function resetGameLists() {
+  for (const k of ['cards', 'setfx', 'nameCards', 'styleCards', 'faces', 'faceById', 'homes', 'sleeves',
+    'stageList', 'stSwapList', 'stSid', 'ccCid', 'c1Cid', 'c1From']) S[k] = null;
+  if (S.c1Slot) showCards1('');
+  avatarInit();
+}
+
 function onState(st) {
   const first = !S.state;
   S.state = st;
+  const gk = `${st.game.dir}|${!!st.game.ok}`, switched = S.gameKey !== undefined && S.gameKey !== gk;
+  S.gameKey = gk;
+  if (switched) resetGameLists();
 
   $('#demoBadge').hidden = !st.app.demo;
   renderVersion(st);
@@ -185,6 +197,7 @@ function onState(st) {
   renderRightPanel(st);
   renderTask(st.task);
   renderXPack(st);
+  if (switched && st.game.ok && S.paneInit) setTab(S.tab);       // 开着的那一页按新的游戏重新读
   document.documentElement.style.setProperty('--sbar', `${Number(st.barPad) || 0}px`);
 
   if (st.logSeq !== S.logSeq) loadLogs();

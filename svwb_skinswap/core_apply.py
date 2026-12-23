@@ -4,7 +4,7 @@
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
 from . import errlog
 from .core_base import (_code_fp, _content_sig, _dir_stat, _each, _inc_guard, _sig_of, APPLY_LOGIC, ApplyCancelled, Cancelled, classic,
-    CLASSIC_VSIMG_ADJ, contextlib, filememo, FIT_CACHE_VER, gamefs, hashlib, HOME_ASSET, hotfix, INC_VER,
+    CLASSIC_VSIMG_ADJ, contextlib, custom_cards_stale, CUSTOM_VER, filememo, FIT_CACHE_VER, gamefs, hashlib, HOME_ASSET, hotfix, INC_VER,
     is_skin_asset, json, LSM_COLS_FIX, MASTER_NAME, memuse, NeedFull, norm_custom_cards, norm_faces,
     norm_foil_scenes, norm_styles, os, parkpatch, PART_KEYS, sha1, short, sleeve1, SLEEVE_PARTS, stagemod,
     swap_list, thirdmod, threading, ThreadPoolExecutor, time, wants, xstyle)
@@ -67,7 +67,7 @@ class ApplyMixin:
         bg = rows.get('UI/BattleLeaderSkinBG/utx_base_btl_leader_100000_bg')
         return {'ver': INC_VER, 'code': _code_fp(), 'rows': self._rows_fp(rows),
                 'logic': [APPLY_LOGIC, classic.ALGO_VER, sleeve1.VER, CLASSIC_VSIMG_ADJ, LSM_COLS_FIX, FIT_CACHE_VER,
-                          getattr(stagemod, 'VER', ''), filememo.VER],
+                          getattr(stagemod, 'VER', ''), filememo.VER, CUSTOM_VER],
                 'grow': bool(self.allow_grow), 'intl': bool(self.is_intl()), 'plat': self._platform(),
                 'classic': getattr(pk, 'ident', '') if pk else '', 'sleeve1': getattr(s1, 'ident', '') if s1 else '',
                 'frames': bool(self.classic_frames),
@@ -237,6 +237,8 @@ class ApplyMixin:
             out.append('工具更新了一代卡背的生成方式')
         if stagemod.has_sky(st.get('stages')) and st.get('stage_algo') != stagemod.VER:
             out.append('工具修复了战场背景「铺满背景」画面发黑的问题')
+        if custom_cards_stale(st):
+            out.append('工具修复了自定义卡面在游戏里被拉长、牌组横条挡住卡名的问题')
         if st.get('classic') and st.get('classic_algo') != classic.ALGO_VER:
             out.append('工具更新了一代主战者的生成方式')
         if st.get('classic') and self.classic_pack and st.get('classic_ident') != self.classic_pack.ident:
@@ -515,7 +517,7 @@ class ApplyMixin:
 
     def _settle_files(self):
         """整体替换前核对上次写进游戏的文件：游戏里还是工具写的那份、备份也在的，返回它们的哈希（留着不还原）；
-        被游戏换掉或备份丢了的，和整体还原时一样：不拷回、删备份、去掉记录。"""
+        被游戏换掉或备份丢了的，和整体还原时一样：不拷回、删备份、去掉记录。正被别的程序占用读不了的，停下来报错。"""
         files = self.state.get('files', {})
         intact = set()
 
@@ -528,34 +530,27 @@ class ApplyMixin:
         for h, rec in list(files.items()):
             p, bp = self._path(h), self._backup_path(h)
             ok = False
-            good = self._backup_ok(h, rec)
-            if not good:
+            good, st = self._backup_ok(h, rec), rec.get('stat')
+            if good and st and list(gamefs.FS.stat_key(p) or []) == list(st):
+                ok = True                   # 修改时间和大小都和写完时一样：不用读整个文件算校验值
+            else:
                 try:
-                    if gamefs.FS.getsize(p) >= 0 and sha1(gamefs.FS.read(p)) == rec.get('new'):
-                        good = self._recover_backup(h, rec)
-                        if not good and self.is_intl():
-                            # 国际服下载不到原版：等多久都一样，别拦住其它替换；这个文件保持现在的样子，记录留着
-                            self.log(f'{rec.get("name") or h} 的原版备份丢了或不完整，国际服取不回原版，这个文件保持现在的样子', 'warn')
-                            self._stuck[h] = rec
-                            continue
-                        if not good:
-                            # 取不回原版：不能删记录（删了下次会把改过的文件当原版存成备份），这次替换先停下
-                            raise RuntimeError(f'{rec.get("name") or h} 是本工具改过的，原版备份丢了或不完整（卸载重装过工具、或备份时磁盘满了），'
-                                               '从官方资源服务器也没取回原版。请连上网络后再替换。')
-                except OSError:
-                    pass
-            if good:
-                try:
-                    st = rec.get('stat')
-                    if st and list(gamefs.FS.stat_key(p) or []) == list(st):
-                        ok = True           # 修改时间和大小都和写完时一样：不用读整个文件算校验值
-                    else:
-                        exp = rec.get('size')
-                        n = gamefs.FS.getsize(p)
-                        if n >= 0 and (exp is None or n == exp):
-                            ok = sha1(gamefs.FS.read(p)) == rec.get('new')
-                except OSError:
-                    ok = False
+                    cur = self._read_game(p)
+                except OSError as ex:
+                    raise RuntimeError(f'{rec.get("name") or h} 正被别的程序占用，读不了（{ex}）。请关掉可能占用它的程序'
+                                       '（杀毒软件、网盘同步、别的 Mod 工具）后再替换。') from ex
+                ok = cur is not None and sha1(cur) == rec.get('new')
+                if ok and not good:
+                    good = self._recover_backup(h, rec)
+                    if not good and self.is_intl():
+                        # 国际服下载不到原版：等多久都一样，别拦住其它替换；这个文件保持现在的样子，记录留着
+                        self.log(f'{rec.get("name") or h} 的原版备份丢了或不完整，国际服取不回原版，这个文件保持现在的样子', 'warn')
+                        self._stuck[h] = rec
+                        continue
+                    if not good:
+                        # 取不回原版：不能删记录（删了下次会把改过的文件当原版存成备份），这次替换先停下
+                        raise RuntimeError(f'{rec.get("name") or h} 是本工具改过的，原版备份丢了或不完整（卸载重装过工具、或备份时磁盘满了），'
+                                           '从官方资源服务器也没取回原版。请连上网络后再替换。')
             if ok:
                 intact.add(h)
                 continue
@@ -624,16 +619,31 @@ class ApplyMixin:
         """把本工具改过的文件还原成替换前的样子（备份原样拷回；替换前是别的 Mod 改过的，就回到 Mod 版）。"""
         gamefs.FS.copy_in(bp, p)
 
+    def _read_game(self, p):
+        """游戏里这个文件现在的内容；真的没有这个文件才返回 None。
+        2026-12-22：以前读不了（正被杀毒、网盘同步、别的 Mod 工具占着）也当成「文件没了」，接着把备份和记录删掉，
+        游戏里留着改过的文件，原版却找不回来了。现在等一下再试，还不行就抛 OSError，由调用方留着备份。"""
+        for left in (3, 2, 1, 0):
+            try:
+                return gamefs.FS.read(p)
+            except OSError as ex:
+                # 手机上打开失败一律报「找不到文件」，所以再看一眼目录里到底有没有
+                if isinstance(ex, (FileNotFoundError, NotADirectoryError)) and gamefs.FS.getsize(p) < 0:
+                    return None
+                if not left:
+                    raise
+            time.sleep(0.25)
+
     def _put_back(self, items):
         """[(h, 记录)] 里还是工具写的那份、备份也完整的，拷回原版。按顺序返回 'back' 拷回了 /
-        'gone' 被游戏换掉或没了，不动 / 'bad' 备份丢了或不完整，还没处理。"""
+        'gone' 被游戏换掉或没了，不动 / 'busy' 正被占用读不了，备份和记录要留着 / 'bad' 备份丢了或不完整，还没处理。"""
         def one(it):
             h, rec = it
             p, bp = self._path(h), self._backup_path(h)
             try:
-                cur = gamefs.FS.read(p) if gamefs.FS.getsize(p) >= 0 else None
+                cur = self._read_game(p)
             except OSError:
-                cur = None
+                return 'busy'
             if cur is None or sha1(cur) != rec['new']:
                 return 'gone'
             if not self._backup_ok(h, rec):
@@ -682,6 +692,10 @@ class ApplyMixin:
             p, bp = self._path(h), self._backup_path(h)
             if got == 'back':
                 n += 1
+            elif got == 'busy':
+                self.log(f'{rec.get("name") or h} 正被别的程序占用，读不了，这个文件没还原（备份留着，下次再试）', 'warn')
+                self._stuck[h] = rec
+                continue
             elif got == 'bad':
                 if not self._recover_backup(h, rec):
                     self.log(f'{rec.get("name") or h} 的原版备份丢了或不完整，也没能取回原版，这个文件没还原', 'warn')

@@ -76,9 +76,9 @@ class BackupMixin:
                 continue                              # 索引里已经没有这个资源（游戏更新换掉了），用不上
             name, row = hit
             try:
-                cur = gamefs.FS.read(p) if gamefs.FS.getsize(p) >= 0 else None
+                cur = self._read_game(p)
             except OSError:
-                cur = None
+                continue                              # 暂时读不了：看不出是不是原版，保留的备份先留着
             # 原版核对用 _verify：主数据、语音、视频不按内容命名，只能比校验值。以前一律比 content_name，
             # 主数据的保留副本永远被当成「不完整」跳过（2026-12-18 手机体检包：43 个只接回 39 个，主数据原版没接回来）
             if cur is None or self._verify(row, cur):
@@ -99,6 +99,46 @@ class BackupMixin:
             self._save_state()
             self.log(f'找回了卸载前保留的 {n} 份原版备份：皮肤列表显示原版，「全部还原」也能把它们还原')
         return n
+
+    def repair_state(self):
+        """替换记录坏了：对照备份目录和游戏里现在的文件，把「哪些是工具改过的」补全（2026-12-22）。
+        备份只在写游戏文件前才建，所以有备份、游戏里又不是原版的，就是工具写的。返回这样的文件有几个。"""
+        why, old = self.state_broken, self.state.get('files') or {}
+        by_h = {r['h']: (name, r) for name, r in self._rows().items()}
+        try:
+            names = [h for h in os.listdir(self.backup_dir) if re.fullmatch(r'[A-Z2-7]{26}', h)]
+        except OSError:
+            names = []
+        files = {}
+        for h in dict.fromkeys(list(old) + names):
+            rec, (name, row), bp = old.get(h), by_h.get(h, ('', None)), self._backup_path(h)
+            cur = self._read_game(self._path(h))             # 被占用读不了的抛出去：不能漏掉一个就算修好
+            if cur is None or (row and self._verify(row, cur)):
+                continue                                     # 没了，或者已经是原版
+            if not os.path.isfile(bp):
+                if rec:
+                    files[h] = rec
+                continue
+            with open(bp, 'rb') as fp:
+                raw = fp.read()
+            if cur == raw:
+                continue
+            new = sha1(cur)
+            if rec and rec.get('new') == new:
+                files[h] = rec
+                continue
+            files[h] = {'name': name or (rec or {}).get('name') or '', 'new': new}
+            if row and len(raw) != row['l'] and (len(raw) >= row['l'] or self._foreign_check(row, raw) is not None):
+                files[h]['foreign'] = True                   # 底子是别的 Mod 改过的，见 _make_backup
+            if row and len(cur) != row['l']:
+                files[h]['size'] = len(cur)
+        self.state['files'] = files
+        self.state['inc_dirty'] = True                       # 设置记录可能是旧的：下次替换整套重做
+        self.state.pop('fp', None)
+        self._save_state()
+        self.log(f'工具的替换记录读不了（{why}），已经对照备份重新核对：游戏里有 {len(files)} 个文件是工具改过的。'
+                 '请退出游戏后点一次「全部重新替换」（不想要了就点「全部还原」）。坏掉的那份另存在工具的数据目录里', 'warn')
+        return len(files)
 
     def untracked_changes(self, rows=None):
         """被改过、但工具既没有记录也没有备份的皮肤缩略图（多半是卸载了旧版工具）。返回 [(皮肤 ID, 资源名)]。
@@ -125,12 +165,17 @@ class BackupMixin:
             return self._revert_locked()
 
     def _revert_locked(self):
-        reverted, skipped, left = 0, 0, {}
+        reverted, skipped, left, busy = 0, 0, {}, 0
         files = dict(self.state.get('files', {}))
         for (h, rec), got in zip(files.items(), self._put_back(files.items())):
             p, bp = self._path(h), self._backup_path(h)
             if got == 'back':
                 reverted += 1
+            elif got == 'busy':                          # 读不了：不知道是不是自己写的那份，备份和记录都留着，下次再还原
+                self.log(f'{rec.get("name") or h} 正被别的程序占用，读不了，这个文件没还原（备份留着，可以再点一次「全部还原」）', 'warn')
+                left[h] = rec
+                busy += 1
+                continue
             elif got == 'bad':
                 if not self._recover_backup(h, rec):     # 备份丢了、不完整：先从官方取回原版
                     # 记录要留着：删掉的话工具以后认不出这是自己改的，会把它当原版备份（2026-12-19）
@@ -152,11 +197,13 @@ class BackupMixin:
             except Exception:
                 errlog.note()
             self._phone_sync()
+        title_left = False
         try:
             if titlescreen.revert_custom(self.data_dir, self.title_backup_dir()):
                 reverted += 1
         except Exception as ex:
-            self.log(f'登录界面：放回原版画面失败（{ex}）', 'warn')
+            title_left = True
+            self.log(f'登录界面：放回原版画面失败（{ex}），备份留着，可以再点一次「全部还原」', 'warn')
         try:
             # 旧版（v2.3.4）先打异画补丁、后开 120 帧时，还原会把判断高级异画的入口弄坏（游戏打开牌组/手牌卡死），
             # 没有记录也查一遍所有代码副本，坏了就指回原版
@@ -165,7 +212,10 @@ class BackupMixin:
         except Exception:
             errlog.note()
         self.state = {'engine': 'inplace', 'files': left, 'applied': []}
-        self.last_unreverted = len(left)
+        if title_left:
+            self.state['title_left'] = True
+        self.last_unreverted = len(left) + title_left
+        self.last_busy = busy + title_left            # 其中有几个是被占用、写不进去（不是备份丢了）
         self._save_state()
         return reverted, skipped
 

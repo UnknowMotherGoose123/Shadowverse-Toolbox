@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import fps, fps_intl, updates
 from . import classic
 from . import sleeve1
+from . import cards1, cardvoice
 from . import thirdmod
 from . import stage as stagemod
 from . import gamefs
@@ -53,7 +54,7 @@ from . import hotfix
 from . import hotfix_intl
 from .core import (
     SkinSwapper, detect_game_dirs, find_persistent, game_running, is_game_proc_name, played_game_dirs, same_dir,
-    norm_faces, norm_styles, norm_parts, norm_custom_cards, custom_cards_sig, norm_foil_scenes, xstyles_missing_pack,
+    norm_faces, norm_styles, norm_parts, norm_custom_cards, custom_card_paths, custom_cards_sig, CUSTOM_FITS, norm_foil_scenes, xstyles_missing_pack,
     FOIL_SCENE_LABELS, swap_list, swap_record, PART_KEYS, SLEEVE_PARTS, MASTER_NAME,
     NeedFull, ApplyCancelled, reason_kind, upgrade_info,
 )

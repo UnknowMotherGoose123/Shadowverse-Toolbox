@@ -648,6 +648,7 @@ function bind() {
       toast('ok', '已换成游戏实际在用的目录', '点「一键替换」把方案写进这一份游戏。');
     } catch (err) { fail(err); }
   });
+  bindCard1();
   $('#ccPickNorm').addEventListener('click', () => $('#ccFileNorm').click());
   $('#ccPickEvo').addEventListener('click', () => $('#ccFileEvo').click());
   $('#ccFileNorm').addEventListener('change', async (e) => {
@@ -688,10 +689,10 @@ function bind() {
     } catch (err) { fail(err); }
   });
   $('#ccClearAll').addEventListener('click', async () => {
-    const nCc = Object.keys((S.state && S.state.customCards) || {}).length;
+    const nCc = Object.keys(ccPart(S.state && S.state.customCards, false)).length;
     if (!nCc || !confirm(`清空 ${nCc} 张自定义卡面？\n自己上传的图片没存进配置的话，之后找不回来。`)) return;
     try {
-      onState(await api('/api/custom_cards', { action: 'clear' }));
+      onState(await api('/api/custom_cards', { action: 'clear', kind: 'own' }));
       renderCustomCardGrid();
       renderCustomCardEditor();
     } catch (err) { fail(err); }

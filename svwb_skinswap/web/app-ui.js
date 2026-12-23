@@ -4,7 +4,7 @@
    共用全局函数和变量（普通脚本，不是 ES 模块，cinema.js / mobile.js 照旧直接调用）。
    加载时就会执行的语句只能用到它前面（同一个或更早的文件里）定义的东西。 */
 /* ------------------------------------------------------------------ 选项卡 */
-const TAB_PANES = { stage: '#stageOverlay', title: '#titleOverlay', art: '#cardOverlay', style: '#styleOverlay', name: '#nameOverlay', face: '#faceOverlay', customcard: '#customCardOverlay', home: '#homeOverlay', sleeve: '#sleeveOverlay', mods: '#modsOverlay', classic: '#classicOverlay', avatar: '#avatarOverlay', morph: '#morphOverlay' };
+const TAB_PANES = { stage: '#stageOverlay', title: '#titleOverlay', art: '#cardOverlay', style: '#styleOverlay', name: '#nameOverlay', face: '#faceOverlay', customcard: '#customCardOverlay', card1: '#card1Overlay', home: '#homeOverlay', sleeve: '#sleeveOverlay', mods: '#modsOverlay', classic: '#classicOverlay', avatar: '#avatarOverlay', morph: '#morphOverlay' };
 function mountPanes() {
   // 卡面异画 / 卡牌风格 / 主页插画原来是弹窗：把内容搬进主区域左栏，作为选项卡页面
   for (const [k, sel] of Object.entries(TAB_PANES)) {
@@ -161,7 +161,7 @@ function openTrackerPhone() {
 }
 
 function setTab(t) {
-  if (!['skin', 'art', 'style', 'name', 'avatar', 'morph', 'face', 'customcard', 'home', 'sleeve', 'mods', 'classic', 'stage', 'title', 'settings', 'plan', 'checkup'].includes(t)) t = 'skin';
+  if (!['skin', 'art', 'style', 'name', 'avatar', 'morph', 'face', 'customcard', 'card1', 'home', 'sleeve', 'mods', 'classic', 'stage', 'title', 'settings', 'plan', 'checkup'].includes(t)) t = 'skin';
   if ((t === 'plan' || t === 'checkup') && S.tab && S.tab !== t && S.tab !== 'plan' && S.tab !== 'checkup') S.prevTab = S.tab;      // 「返回」回到点开前的那一页
   const enterCk = t === 'checkup' && S.tab !== 'checkup';
   S.tab = t;
@@ -188,6 +188,7 @@ function setTab(t) {
     else if (t === 'sleeve') openSleeves();
     else if (t === 'face') openFaces();
     else if (t === 'customcard') openCustomCards();
+    else if (t === 'card1') openCard1();
     else if (t === 'stage') openStages();
     else if (t === 'title') renderTitle();
     else if (t === 'mods') openMods();

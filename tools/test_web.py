@@ -21,6 +21,7 @@ warnings.filterwarnings('ignore', module='UnityPy')
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
+import build_classic_cards  # noqa: E402
 import test_minigame as mini  # noqa: E402
 from test_minigame import CARD, FAILS, TMP_ROOT, check, make_game, tree  # noqa: E402
 
@@ -59,7 +60,7 @@ const toasts = (p) => [...p.d.querySelectorAll('#toasts .toast')].map((t) => [t.
 async function pages(name, ui, w, h) {
   const p = await open(ui, w, h);
   const bad = [];
-  for (const t of ['skin', 'classic', 'avatar', 'mods', 'art', 'face', 'customcard', 'style', 'name', 'sleeve', 'home', 'stage', 'title', 'plan', 'checkup', 'settings']) {
+  for (const t of ['skin', 'classic', 'avatar', 'mods', 'art', 'face', 'card1', 'customcard', 'style', 'name', 'sleeve', 'home', 'stage', 'title', 'plan', 'checkup', 'settings']) {
     p.ev(`setTab(${JSON.stringify(t)})`);
     await sleep(120);
     if (!shown(t === 'skin' ? p.$('#grid') : p.$('#pane-' + t))) bad.push(t);
@@ -114,12 +115,66 @@ async function flow() {
   p.ev("setTab('customcard')");
   await until(() => p.$('#customCardSum').textContent.includes('1 张没换成'), '自定义卡面页写明没换成');
 
+  // 一代卡面页：默认只有二代卡；勾「显示一代卡面」右边列出全部一代，先挑一代、再点二代就换上
+  await fetch('/__pack', { method: 'POST', headers: { 'X-SVWB': '1' }, body: '' });
+  await until(() => p.ev('S.state.cards1'), '导入一代卡面数据包');
+  p.ev("setTab('card1')");
+  await until(() => p.ev('S.cards1 && S.faces') && p.$('#c1WbGrid .face-tile'), '一代卡面页的二代列表');
+  const n2 = p.$('#c1WbGrid').children.length, tiles1 = () => [...p.d.querySelectorAll('#c1AllGrid .face-tile')];
+  const off = !shown(p.$('#c1All'));
+  p.$('#c1ShowAll').click();
+  await until(() => shown(p.$('#c1All')) && tiles1().length, '右边的一代卡面');
+  ok(off && tiles1().length === p.ev('S.state.cards1.count') && p.$('#c1WbGrid').children.length === n2, `一代卡面页：默认只有二代卡，勾上右边多出全部 ${tiles1().length} 张一代卡面，二代那边不变`);
+  tiles1()[1].click();
+  await until(() => p.$('#c1Empty').textContent.includes('再点左边一张二代卡'), '挑了一代卡面的提示');
+  const cid = p.$('#c1WbGrid .face-tile').dataset.id;
+  p.$('#c1WbGrid .face-tile').click();
+  await until(() => (p.ev('S.state.customCards')[cid] || {}).normalSrc, '换上');
+  ok(p.ev('S.state.customCards')[cid].normalSrc === tiles1()[1].dataset.key && !p.ev('S.c1Slot') && !p.ev('S.c1From'), '先挑一代卡面，再点二代卡：直接换上，不再弹挑选页');
+  p.$('#c1ShowAll').click();
+  ok(!shown(p.$('#c1All')), '取消勾选，一代卡面收起来');
+
   p.ev("setTab('settings')");
   await until(() => p.$('#cacheSize').textContent.includes('现在占'), '显示缓存大小');
   p.$('#btnCacheClear').click();
   await until(() => toasts(p).some(([, x]) => x.includes('清理缓存完成')), '清理缓存的提示');
   ok(true, '设置页显示缓存大小，点「清理缓存」有结果');
   ok(!errs(p).length, `整个过程没有脚本报错${errs(p).length ? '：' + errs(p).slice(0, 3).join(' | ') : ''}`);
+}
+
+// 换游戏目录（切国服 / 国际服）：开着的那一页和其它页的列表都要按新目录重新读
+async function switchGame() {
+  const p = await open('new', 1280, 860);
+  const LISTS = { art: 'cards', name: 'nameCards', style: 'styleCards', face: 'faces', customcard: 'faces', card1: 'faces', home: 'homes', sleeve: 'sleeves', stage: 'stageList' };
+  await until(() => p.ev('AVATAR.costumes'), '乐园小人载入');
+  let bad = [];
+  for (const [tab, key] of Object.entries(LISTS)) {
+    p.ev(`setTab('${tab}')`);
+    await until(() => p.ev(`S.${key}`), `${tab} 页的列表`);
+    p.ev(`S.${key}.old = 1; S.homes && (S.homes.old = 1); AVATAR.slots.old = 1`);
+    const dir = p.ev('S.state.game.dir');
+    await fetch('/__swap', { method: 'POST', headers: { 'X-SVWB': '1' }, body: '' });
+    await until(() => p.ev('S.state.game.ok && S.state.game.dir') !== dir, '换了目录');
+    try {
+      await until(() => p.ev(`S.${key} && !S.${key}.old && !(S.homes && S.homes.old) && !AVATAR.slots.old`), tab, 6000);
+    } catch (e) { bad.push(tab); }
+  }
+  ok(!bad.length, `换游戏目录后，${Object.keys(LISTS).length} 个页面都重新读列表${bad.length ? '，没重读的：' + bad : ''}`);
+  // 后面的测试要在第一份上做：换了单数次就再换一次
+  if (Object.keys(LISTS).length % 2) {
+    const dir = p.ev('S.state.game.dir');
+    await fetch('/__swap', { method: 'POST', headers: { 'X-SVWB': '1' }, body: '' });
+    await until(() => p.ev('S.state.game.dir') !== dir, '换回第一份');
+  }
+  p.ev("setTab('avatar')");
+  let n = 0;
+  const real = p.win.fetch;
+  p.win.fetch = (u, o) => { if (String(u).includes('/api/groups')) n += 1; return real.call(p.win, u, o); };
+  p.$('#avatarApplyOnly').click();
+  await sleep(500);
+  p.win.fetch = real;
+  ok(n === 1, `重新初始化好几次后，乐园小人页的按钮点一下还是只算一下（${n}）`);
+  ok(!errs(p).length, `换目录没有脚本报错${errs(p).length ? '：' + errs(p).slice(0, 3).join(' | ') : ''}`);
 }
 
 // 手机记牌器小窗：假的安装包接口 + 编的对局，几种大小都看一遍；电脑上的小窗不能受影响
@@ -183,7 +238,7 @@ async function tracker() {
 }
 
 (async () => {
-  for (const job of [() => pages('新界面', 'new', 1280, 860), () => pages('经典界面', 'old', 1280, 860), () => pages('手机宽度', 'old', 390, 844), tracker, flow]) {
+  for (const job of [() => pages('新界面', 'new', 1280, 860), () => pages('经典界面', 'old', 1280, 860), () => pages('手机宽度', 'old', 390, 844), tracker, switchGame, flow]) {
     try { await job(); } catch (e) {
       const d = document.querySelector('iframe').contentDocument;
       const tip = [...d.querySelectorAll('#toasts .toast')].map((t) => t.textContent).join(' | ');
@@ -219,6 +274,8 @@ def main_test(tmp, browser):
     game, data = os.path.join(tmp, 'game'), os.path.join(tmp, 'data')
     os.makedirs(data)
     make_game(game)
+    other = os.path.join(tmp, 'game2')
+    shutil.copytree(game, other)
     origin = tree(game)
     updates._request = mini.no_network
     server.game_running = lambda: None
@@ -235,6 +292,21 @@ def main_test(tmp, browser):
                 got.extend(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
                 self._json({})
                 return done.set()
+            if self.path == '/__swap':         # 在两份一样的假游戏之间换；最后换回第一份
+                wait_idle(b)
+                b.choose_dir(other if b.cfg['game_dir'] == os.path.normpath(game) else game)
+                return self._json({})
+            if self.path == '/__pack':         # 导入一份只有两张卡的一代卡面数据包
+                src, meta, pack = (os.path.join(tmp, n) for n in ('c1img', 'c1.json', 'c1.svcards'))
+                os.makedirs(src)
+                ids = ('100011010', '100012010')
+                for i in ids:
+                    mini.Image.new('RGB', (848, 1024), (0, 90, 200)).save(os.path.join(src, i + '0.webp'), 'WEBP')
+                with open(meta, 'w', encoding='utf-8') as fp:
+                    json.dump([{'id': i, 'name': '一代' + i, 'jp': '', 'cls': 0, 'set': '基础卡', 'type': 2, 'rar': 1, 'cost': 1, 'token': False} for i in ids], fp)
+                build_classic_cards.main(src, meta, pack)
+                b._import_cards1_file(pack)
+                return self._json({})
             if self.path == '/__break':        # 设一张自定义卡面，再把存好的图片删掉
                 b.set_custom_cards({'cid': CARD, 'fit': 'cover', 'data': base64.b64encode(png).decode()})
                 for f in os.listdir(b._custom_cards_dir()):
@@ -275,10 +347,13 @@ def main_test(tmp, browser):
             check(False, '4 分钟内没有跑完')
         for ok, what in got:
             check(ok, what)
+        check(b.cfg['game_dir'] == os.path.normpath(game), '在第一份假游戏上测的')
         check(b.revert() and wait_idle(b) and tree(game) == origin, '全部还原后，游戏目录和一开始一样')
-        check(len(got) >= 28, f'每一项都跑到了（{len(got)} 项）')
+        check(len(got) >= 34, f'每一项都跑到了（{len(got)} 项）')
     finally:
         close_browser(p, tmp)
+        if getattr(b, '_c1pack', None):
+            b._c1pack.close()              # 不关的话 Windows 删不掉临时目录
         b.quit_event.set()
         httpd.shutdown()
 

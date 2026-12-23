@@ -51,3 +51,6 @@ svwb_skinswap/_build.py
 
 # 更新包签名的私钥（只放在仓库外，绝不提交）
 *.key
+
+# 一代卡面数据包（约 1.5GB，由 tools/build_classic_cards.py 生成）
+*.svcards

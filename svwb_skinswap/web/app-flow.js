@@ -281,7 +281,7 @@ function initMex() {
 
 /* ------------------------------------------------------------------ 只替换选中的 */
 const PICK_ST = { done: '已生效', failed: '没换成', new: '待应用', changed: '有改动', remove: '待取消' };
-const PICK_KIND = { stage: '战场背景', stageswap: '场景互换', skin: '换皮', classic: '一代主战者', home: '主页插画', cards: '卡面', sleeve: '卡背', customcard: '自定义卡面', mod: '第三方 Mod', avatar: '乐园小人' };
+const PICK_KIND = { stage: '战场背景', stageswap: '场景互换', skin: '换皮', classic: '一代主战者', home: '主页插画', cards: '卡面', sleeve: '卡背', customcard: '自定义 / 一代卡面', mod: '第三方 Mod', avatar: '乐园小人' };
 async function openPick() {
   const st = S.state;
   if (st && st.game && st.game.running && !st.game.canWait) { toast('warn', '游戏正在运行', '替换前请先完全退出游戏。', 5000); return; }

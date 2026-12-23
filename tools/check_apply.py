@@ -612,6 +612,8 @@ class IncTester:
         self.sw.stages_dir = os.path.join(data_dir, 'stages')
         self.sw.mods_dir = os.path.join(data_dir, 'mods')
         self.sw.custom_cards_dir = os.path.join(tmp, 'test_custom_cards')
+        if os.path.isdir(os.path.join(data_dir, 'custom_cards')):
+            shutil.copytree(os.path.join(data_dir, 'custom_cards'), self.sw.custom_cards_dir)
         self.b = backend_for(data_dir)
         self.cfg0 = copy.deepcopy(self.b.cfg)
         self.no_guard = no_guard
@@ -746,6 +748,65 @@ def short_name(n):
     return n if len(n) < 60 else '…' + n[-57:]
 
 
+def tone(freq, sec=0.4):
+    """测试用的一小段声音（WAV 字节）。"""
+    import io
+    import math
+    import struct
+    import wave
+    b = io.BytesIO()
+    with wave.open(b, 'wb') as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(22050)
+        w.writeframes(b''.join(struct.pack('<h', int(9000 * math.sin(6.2832 * freq * i / 22050)))
+                               for i in range(int(22050 * sec))))
+    return b.getvalue()
+
+
+def voice_cases(T, cfg, rows):
+    """5a. 2026-12-22 一代卡面连语音一起换：两张卡（一张在游戏里有卡牌风格、一张没有），增量和整套要一样，语音包要真的写了；
+    之后只替换别的项，装了风格的那张不能被改回风格图（主数据是整份重算的）。"""
+    import copy
+    import hashlib
+    from PIL import Image
+    from svwb_skinswap import cardvoice
+    from svwb_skinswap.core_base import MASTER_NAME
+    from svwb_skinswap.master import MasterMemory
+    sw = T.sw
+    mm = MasterMemory(sw._read_orig(rows[MASTER_NAME]))
+    crm = {r[0]: r[38] for r in mm.table('CardResourceMaster')}
+    bank = {r[0]: crm.get(r[2]) for r in mm.table('CardMaster')}
+    have = sw._card_banks(rows, {b for b in bank.values() if b})
+    busy = sw._custom_hidden() | {int(k) for k in T.cfg0.get('custom_cards') or {}}       # 工具里另选了风格、异画的以那边为准
+    free = [c for c, b in sorted(bank.items()) if c not in busy and any(sw._file_ok(d) for _n, d in have.get(b) or [])]
+    styled = {r[1] for r in mm.table('CardStyleResource')}                  # 游戏里有风格的卡
+    picks = [next((c for c in free if (c in styled) == w), None) for w in (True, False)]
+    picks = [c for c in picks if c]
+    if not picks:
+        print('（没有能换语音的卡，跳过「一代卡牌语音」组合）')
+        return
+    d = sw.custom_cards_dir
+    os.makedirs(d, exist_ok=True)
+    Image.new('RGB', (600, 800), (200, 90, 30)).save(os.path.join(d, 'voice_test.png'))
+    with open(os.path.join(d, 'voice_test.zip'), 'wb') as fp:
+        fp.write(cardvoice.pack_lines({'1': tone(400), '2': tone(500), '3': tone(600), '4': tone(700)}))
+
+    def ref(f):
+        with open(os.path.join(d, f), 'rb') as fp:
+            return {'file': f, 'sha1': hashlib.sha1(fp.read()).hexdigest(), 'src': '1000110100'}
+    cc = copy.deepcopy(T.cfg0.get('custom_cards') or {})
+    for c in picks:
+        cc[str(c)] = {'cid': c, 'fit': 'cover', 'evoSame': True, 'normal': ref('voice_test.png'), 'voice': ref('voice_test.zip')}
+    c5 = cfg(custom_cards=cc)
+    T.case(f'一代卡面连语音一起换：{"、".join(map(str, picks))}', c5, expect='inc')
+    want = {dst['h'] for c in picks for _n, dst in have[bank[c]] if sw._file_ok(dst)}
+    miss = want - set(sw.state.get('files') or {})
+    print(f'  {"✗" if miss else "✓"} 应该换的 {len(want)} 个卡牌语音包，写了 {len(want) - len(miss)} 个', flush=True)
+    T.results.append(('一代卡牌语音包真的写了', not miss, f'少写 {len(miss)} 个' if miss else ''))
+    c6 = copy.deepcopy(c5)
+    c6['card_art'] = list(c6.get('card_art') or [])[:-1] or [10174110]
+    T.case('有风格的卡换了一代卡面：之后只改别的项', c6, prep=lambda t: t.run(c5, True), expect='inc')
+
+
 def inc_equivalence(game, data_dir, tmp, no_guard=False):
     """增量替换和整套替换等价检查。返回有问题的组合数。"""
     import copy
@@ -816,6 +877,7 @@ def inc_equivalence(game, data_dir, tmp, no_guard=False):
         T.case(f'共用输出只改一项：联动风格卡 {xs[0]} 换成自定义卡面', cfg(custom_cards=cc), expect='inc')
     else:
         print('（没有生效的联动风格，跳过「自定义卡面占联动风格的卡」组合）')
+    voice_cases(T, cfg, rows)
     # 5b. 一个文件由两项共写（状态记录里标成两项），只改其中一项：另一项也要一起重做（共享输出闭包）
     if len(swaps0) >= 2:
         A, B = str(swaps0[0][0]), str(swaps0[1][0])

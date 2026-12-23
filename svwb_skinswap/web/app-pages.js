@@ -159,8 +159,6 @@ function bindTitle() {
   });
 }
 function renderStageBar(st) {
-  const gk = (st.game && st.game.dir) || '';
-  if (S.stGame !== gk) { S.stGame = gk; S.stageList = null; S.stSwapList = null; S.stSid = null; if (S.tab === 'stage' && st.game && st.game.ok) openStages(); }
   $('#dotStage').hidden = stKey(st.stages) === stKey(st.stagesApplied) && ssKey(st.stageSwaps) === ssKey(st.stageSwapsApplied);
   if (S.tab === 'stage' && S.stageList) { renderStageGrid(); renderStageEditor(); }
   renderTitleDot(st);
@@ -597,11 +595,11 @@ function bindStages() {
 function ccKey(map) {
   return JSON.stringify(Object.keys(map || {}).sort().map((k) => {
     const v = map[k] || {};
-    return [k, v.fit || 'cover', !!v.evoSame, v.normalSha1 || '', v.evoSha1 || ''];
+    return [k, v.fit || 'cover', !!v.evoSame, v.normalSha1 || '', v.evoSha1 || '', v.voiceSha1 || ''];
   }));
 }
 function renderCustomCardBar(st) {
-  const cur = st.customCards || {}, done = st.customCardsApplied || {};
+  const cur = ccPart(st.customCards, false), done = ccPart(st.customCardsApplied, false);
   const n = Object.keys(cur).length, m = Object.keys(done).length;
   const sum = $('#customCardSum');
   if (!n && !m) sum.textContent = '用自己上传的图片替换指定卡牌的原图卡面';
@@ -609,6 +607,7 @@ function renderCustomCardBar(st) {
   else if (!n) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原样';
   else sum.innerHTML = `<span class="on">已设置 ${n} 张</span> · 点「一键替换」生效`;
   $('#btnCustomCard').disabled = !st.game.ok || !!st.task;
+  renderCard1Bar(st);
   $('#dotCustomCard').hidden = ccKey(cur) === ccKey(done);
   if (S.tab === 'customcard' && S.faces) {
     renderCustomCardPairs();
@@ -616,29 +615,32 @@ function renderCustomCardBar(st) {
   }
 }
 
-async function openCustomCards() {
-  $('#ccGrid')._tiles = null;
+async function loadFaces() {           // 二代卡牌列表：卡面互换、自定义卡面、一代卡面共用
   if (!S.faces) {
     try {
       const r = await api('/api/card_faces');
       S.faces = r.cards;
       S.faceById = {};
       r.cards.forEach((c) => { S.faceById[c.id] = c; });
-      const opts = '<option value="">全部职业</option>'
+      $('#faceClass').innerHTML = '<option value="">全部职业</option>'
         + Object.entries(r.classes || {}).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
-      $('#faceClass').innerHTML = opts;
-      $('#ccClass').innerHTML = opts;
-    } catch (e) { fail(e); return; }
-  } else if (!$('#ccClass').options.length || $('#ccClass').options.length === 1) {
-    $('#ccClass').innerHTML = $('#faceClass').innerHTML;
+    } catch (e) { fail(e); return false; }
   }
+  for (const id of ['#ccClass', '#c1WbClass']) {
+    if ($(id).options.length <= 1) $(id).innerHTML = $('#faceClass').innerHTML;
+  }
+  return true;
+}
+async function openCustomCards() {
+  $('#ccGrid')._tiles = null;
+  if (!await loadFaces()) return;
   renderCustomCardPairs();
   renderCustomCardGrid();
   renderCustomCardEditor();
 }
 
 function renderCustomCardPairs() {
-  const cc = (S.state && S.state.customCards) || {};
+  const cc = ccPart(S.state && S.state.customCards, false);
   const keys = Object.keys(cc).sort((a, b) => Number(a) - Number(b));
   $('#ccPairs').innerHTML = keys.map((k) => {
     const nm = (S.faceById && S.faceById[Number(k)]) ? S.faceById[Number(k)].name : k;
@@ -659,6 +661,7 @@ function renderCustomCardEditor() {
   const notes = [];
   if (card.also && card.also.length) notes.push(`同一卡面共用：${card.also.join('、')}`);
   if (over) notes.push('提示：该卡已选异画/风格/卡面互换，游戏中以那边为准');
+  if (cc && cc.normalSrc) notes.push('现在用的是「一代卡面」里选的图，上传图片会换掉它');
   $('#ccCardMeta').textContent = notes.join(' · ') || `ID ${card.id}`;
   $('#ccRemoveCard').hidden = !cc;
 
@@ -666,8 +669,12 @@ function renderCustomCardEditor() {
   const evoSame = cc ? cc.evoSame !== false : true;
   $('#ccFit').value = fit;
   $('#ccEvoSame').checked = evoSame;
-  $('#ccBoxNorm').classList.toggle('is-contain', fit === 'contain');
-  $('#ccBoxEvo').classList.toggle('is-contain', fit === 'contain');
+  const box = (el, src) => {                  // 一代卡面存的就是压扁的方图，和「拉伸铺满」一样显示
+    el.classList.toggle('is-contain', !src && fit === 'contain');
+    el.classList.toggle('is-stretch', !!src || fit === 'stretch');
+  };
+  box($('#ccBoxNorm'), cc && cc.normalSrc);
+  box($('#ccBoxEvo'), cc && (cc.evoUrl ? cc.evoSrc : cc.normalSrc));
 
   $('#ccOrigNorm').src = `/img/cardtex/${card.tex}`;
   if (cc && cc.normalUrl) {
@@ -701,7 +708,7 @@ function renderCustomCardEditor() {
 function renderCustomCardGrid() {
   const q = $('#ccSearch').value.trim(), cls = $('#ccClass').value;
   const tok = $('#ccToken').checked, onlySet = $('#ccOnlySet').checked;
-  const cc = (S.state && S.state.customCards) || {};
+  const cc = ccPart(S.state && S.state.customCards, false);
   const list = (S.faces || []).filter((c) => (tok || !c.token) && (!cls || String(c.cls) === cls)
     && (!onlySet || String(c.id) in cc)
     && (!q || c.name.includes(q) || String(c.id).includes(q) || c.also.some((n) => n.includes(q))));
@@ -712,6 +719,228 @@ function renderCustomCardGrid() {
       <img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${has ? '<i class="cc-badge">已改</i>' : ''}<span>${esc(c.name)}</span></button>`;
   }), '<div class="plan-empty">没有找到符合条件的卡牌</div>');
   $('#ccCount').textContent = `已自定义 ${Object.keys(cc).length} 张 / 共 ${(S.faces || []).length} 张`;
+}
+
+/* ------------------------------------------------------------------ 一代卡面（卡面 + 语音，数据包 .svcards） */
+// 设置和自定义卡面存在一起（st.customCards）：主卡面来自一代数据包的算「一代卡面」，自己上传的算「自定义卡面」，两页各看各的
+function ccPart(map, c1) {
+  return Object.fromEntries(Object.entries(map || {}).filter(([, v]) => !!v.normalSrc === c1));
+}
+function c1Name(id) {
+  const c = S.cards1ById && S.cards1ById[id];
+  return c ? c.name : id;
+}
+function renderCard1Bar(st) {
+  const cur = ccPart(st.customCards, true), done = ccPart(st.customCardsApplied, true);
+  const n = Object.keys(cur).length, m = Object.keys(done).length, same = ccKey(cur) === ccKey(done);
+  const sum = $('#card1Sum');
+  if (!n && !m) sum.textContent = '把二代的卡换成一代的卡面和语音';
+  else if (same) sum.innerHTML = doneText(st, 'card1', n, '张');
+  else if (!n) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原样';
+  else sum.innerHTML = `<span class="on">已设置 ${n} 张</span> · 点「一键替换」生效`;
+  $('#btnCard1').disabled = !st.game.ok || !!st.task;
+  $('#dotCard1').hidden = same;
+  const pk = st.cards1;
+  $('#cards1Pack').hidden = !!S.c1Slot;                      // 挑图时让出地方
+  $('#cards1Text').textContent = pk
+    ? `已导入一代卡面数据包：${pk.count} 张卡${pk.voiced ? `，${pk.voiced} 张带语音` : '，这一份没有语音'}（${Math.round(pk.size / 1048576)} MB）`
+    : IN_APP ? '手机版暂时不能导入一代卡面数据包，请在电脑版里使用' : '还没有导入一代卡面数据包（.svcards 文件）：导入后才能挑一代卡面';
+  $('#cards1Import').textContent = pk ? '换一个数据包…' : '导入一代卡面…';
+  $('#cards1Import').hidden = IN_APP;
+  $('#cards1Import').disabled = !!st.task;
+  if (S.cards1 && S.cards1Ident !== (pk ? pk.ident : '')) {     // 换了数据包：重新读列表
+    S.cards1 = S.c1From = null;
+    if (S.c1Slot) showCards1('');
+    if (S.tab === 'card1' && pk) loadCards1().then(() => { renderCard1Editor(); renderCard1All(); });
+  }
+  if (S.tab === 'card1' && S.faces) { renderCard1Pairs(); renderCard1Editor(); }
+}
+async function openCard1() {
+  $('#c1WbGrid')._tiles = null;
+  if (!await loadFaces()) return;
+  if (S.state && S.state.cards1) await loadCards1();
+  if (!S.c1Slot) showCards1('');
+  renderCard1Pairs(); renderCard1Grid(); renderCard1Editor(); renderCard1All();
+}
+function renderCard1Pairs() {
+  const cc = ccPart(S.state && S.state.customCards, true);
+  $('#c1Pairs').innerHTML = Object.keys(cc).sort((a, b) => a - b).map((k) => `<span class="home-pair${S.c1Cid === Number(k) ? ' is-sel' : ''}" data-c1-pick="${k}">${esc(faceName(Number(k)))} → 一代 ${esc(c1Name(cc[k].normalSrc.slice(0, 9)))}${cc[k].voiceSha1 ? '（含语音）' : ''}<button type="button" data-c1-del="${k}" title="移除">×</button></span>`).join('');
+}
+function renderCard1Grid() {
+  const q = $('#c1WbSearch').value.trim(), cls = $('#c1WbClass').value;
+  const tok = $('#c1WbToken').checked, onlySet = $('#c1WbOnlySet').checked;
+  const cc = ccPart(S.state && S.state.customCards, true);
+  const list = (S.faces || []).filter((c) => (tok || !c.token) && (!cls || String(c.cls) === cls)
+    && (!onlySet || String(c.id) in cc)
+    && (!q || c.name.includes(q) || String(c.id).includes(q) || c.also.some((n) => n.includes(q))));
+  setTiles($('#c1WbGrid'), S.faces, list.map((c) => {
+    const has = String(c.id) in cc;
+    return `<button type="button" class="home-tile face-tile${has ? ' is-cc' : ''}${S.c1Cid === c.id ? ' is-a' : ''}" data-id="${c.id}" title="${esc(c.name + (c.also.length ? '\n同一卡面：' + c.also.join('、') : ''))}">
+      <img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${has ? '<i class="cc-badge">一代</i>' : ''}<span>${esc(c.name)}</span></button>`;
+  }), '<div class="plan-empty">没有找到符合条件的卡牌</div>');
+  $('#c1WbCount').textContent = `已换 ${Object.keys(cc).length} 张 / 共 ${(S.faces || []).length} 张`;
+}
+function renderCard1Editor() {
+  // 右边先挑了一代卡面：等着点二代卡，编辑区先让出来写提示
+  const card = !S.c1From && S.c1Cid && S.faceById ? S.faceById[S.c1Cid] : null, st = S.state || {};
+  $('#c1Empty').hidden = !!card;
+  $('#c1Empty').innerHTML = S.c1From ? `已挑一代「<b>${esc(c1Name(S.c1From))}</b>」，再点左边一张二代卡就换上（再点一下它取消）` : '在下面点一张想换的二代卡';
+  $('#c1Panel').hidden = !card;
+  if (!card) return;
+  const all = (st.customCards || {})[String(card.id)], cc = all && all.normalSrc ? all : null;
+  const over = (st.cardArt || []).includes(card.id) || String(card.id) in (st.cardStyle || {})
+    || (st.cardFaces || []).some((p) => p.target === card.id);
+  const notes = [];
+  if (cc) notes.push(`一代「${[...new Set([cc.normalSrc, cc.evoSrc].filter(Boolean).map((k) => c1Name(k.slice(0, 9))))].join('、')}」`);
+  if (all && !cc) notes.push('现在用的是「自定义卡面」里上传的图，选了一代卡面会换掉它');
+  if (over) notes.push('提示：这张卡也选了异画/风格/卡面互换，游戏中以那边为准');
+  if (card.also && card.also.length) notes.push(`同一卡面共用：${card.also.join('、')}`);
+  $('#c1CardName').textContent = card.name;
+  $('#c1CardMeta').textContent = notes.join(' · ') || `ID ${card.id}`;
+  $('#c1Remove').hidden = !cc;
+  $('#c1PickNorm').disabled = $('#c1PickEvo').disabled = !st.cards1;
+  $('#c1PickNorm').textContent = cc ? '换一张一代卡面…' : '选一代卡面…';
+  const show = (img, url) => { img.hidden = !url; if (url && img.getAttribute('src') !== url) img.src = url; };
+  show($('#c1OrigNorm'), `/img/cardtex/${card.tex}`);
+  show($('#c1NewNorm'), cc ? cc.normalUrl : '');
+  $('#c1HintNorm').hidden = !!cc;
+  $('#c1EvoSlot').hidden = !card.evo;
+  $('#c1PickEvo').hidden = !cc;
+  if (card.evo) {
+    show($('#c1OrigEvo'), `/img/cardtex/${card.tex + 1}`);
+    show($('#c1NewEvo'), cc ? cc.evoUrl || cc.normalUrl : '');
+  }
+  // 语音：已经选了卡面的按这张卡的设置，还没选的按上次勾没勾
+  const c1 = cc && S.cards1ById && S.cards1ById[cc.normalSrc.slice(0, 9)], pk = st.cards1;
+  const why = !card.voice ? '这张二代卡本来就没有语音' : pk && !pk.voiced ? '这份数据包没有语音，导入带语音的新版数据包后再勾'
+    : c1 && !(c1.voice || []).length ? '这张一代卡没有语音，保留二代的' : '';
+  const box = $('#c1Voice');
+  box.checked = !why && (cc ? !!cc.voiceSha1 : S.c1VoiceOn !== false);
+  box.disabled = !!why || (!!cc && !pk);
+  $('#c1VoiceNote').textContent = why;
+}
+function showCards1(slot) {          // slot：'normal' / 'evo' = 挑一代卡面；'' = 回到二代卡牌列表
+  S.c1Slot = slot;
+  document.querySelectorAll('[data-c1-view]').forEach((el) => { el.hidden = (el.dataset.c1View === 'pick') !== !!slot; });
+  $('#cards1Pack').hidden = !!slot;
+}
+async function loadCards1() {
+  if (S.cards1) return true;
+  try {
+    const r = await api('/api/cards1_list');
+    S.cards1 = r.cards;
+    S.cards1Ident = r.ident;
+    S.cards1ById = {};
+    r.cards.forEach((c) => { S.cards1ById[c.id] = c; });
+    $('#c1Class').innerHTML = $('#c1AllClass').innerHTML = '<option value="">全部职业</option>' + [...new Set(r.cards.map((c) => c.cls))].sort((a, b) => a - b)
+      .map((k) => `<option value="${k}">${esc(r.classes[k] || k)}</option>`).join('');
+    $('#c1Set').innerHTML = $('#c1AllSet').innerHTML = '<option value="">全部卡包</option>' + [...new Set(r.cards.map((c) => c.set))]
+      .map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+async function openCards1(slot) {
+  if (!S.c1Cid || !await loadCards1()) return;
+  showCards1(slot);
+  renderCards1Grid();
+}
+function pickCard1Target(cid) {        // 点二代卡：还没换过的直接去挑一代卡面，少点一下
+  S.c1Cid = cid;
+  if (S.c1From) { const key = `${S.c1From}0`; S.c1From = null; pickCards1(key).then(renderCard1All); return; }     // 右边已经挑好了一代卡面
+  renderCard1Pairs(); renderCard1Grid(); renderCard1Editor();
+  const cc = ((S.state && S.state.customCards) || {})[String(cid)];
+  if (!(cc && cc.normalSrc) && S.state.cards1) openCards1('normal');
+}
+function renderCards1Grid() {
+  const card = S.faceById && S.faceById[S.c1Cid];
+  if (!S.c1Slot || !S.cards1 || !card) return;
+  const evo = S.c1Slot === 'evo';
+  $('#c1Title').textContent = `给「${card.name}」${evo ? '的进化后' : ''}选一张一代卡面`;
+  $('#c1Count').textContent = `${fillCards1('#c1', $('#c1Type').value, evo)} 张`;
+}
+// 把符合条件的一代卡面排进 <前缀>Grid，返回张数：挑选页（#c1）和右边的全部一代卡面（#c1All）共用
+function fillCards1(pre, type, evo) {
+  const q = $(`${pre}Search`).value.trim().toLowerCase(), cls = $(`${pre}Class`).value, set = $(`${pre}Set`).value;
+  const list = S.cards1.filter((c) => (!cls || String(c.cls) === cls) && (!set || c.set === set) && (!type || String(c.type) === type)
+    && (!q || c.name.toLowerCase().includes(q) || (c.jp || '').toLowerCase().includes(q) || c.id.includes(q)));
+  setTiles($(`${pre}Grid`), S.cards1, list.map((c) => {
+    const key = c.id + (evo && c.evo ? 1 : 0);
+    return `<button type="button" class="home-tile face-tile${S.c1From === c.id ? ' is-a' : ''}" data-key="${key}" title="${esc(`${c.name}\n${c.jp || ''}\n${c.set} · ${c.id}${(c.voice || []).length ? '\n有语音' : ''}`)}">
+      <img src="/img/card1/${key}?v=${encodeURIComponent(S.cards1Ident)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"><span>${esc(c.name)}</span></button>`;
+  }), '<div class="plan-empty">没有找到符合条件的一代卡面</div>');
+  return list.length;
+}
+function renderCard1All() {            // 「显示一代卡面」：右边列出全部一代卡面，默认不显示
+  const on = $('#c1ShowAll').checked && !!S.cards1;
+  $('#c1All').hidden = !on;
+  if (on) $('#c1AllCount').textContent = `${fillCards1('#c1All', '', false)} 张`;
+}
+async function pickCards1(key) {
+  const evo = S.c1Slot === 'evo', card = S.faceById[S.c1Cid];
+  const old = ((S.state && S.state.customCards) || {})[String(S.c1Cid)];
+  const voice = !!card.voice && (old && old.normalSrc && (S.cards1ById[old.normalSrc.slice(0, 9)] || {}).voice ? !!old.voiceSha1 : S.c1VoiceOn !== false);
+  try {
+    onState(await api('/api/custom_cards', { action: 'set1', cid: S.c1Cid, src: key, slot: evo ? 'evo' : 'normal', voice }));
+    showCards1('');
+    renderCard1Pairs(); renderCard1Grid(); renderCard1Editor();
+    const cur = S.state.customCards[String(S.c1Cid)] || {};
+    toast('ok', `已换成一代「${c1Name(key.slice(0, 9))}」的卡面${!evo && cur.voiceSha1 ? '和语音' : ''}`, '点右下角「一键替换」写进游戏即可生效。');
+  } catch (err) { fail(err); }
+}
+async function act1(body) {
+  try {
+    onState(await api('/api/custom_cards', body));
+    renderCard1Pairs(); renderCard1Grid(); renderCard1Editor();
+  } catch (err) { fail(err); renderCard1Editor(); }
+}
+function bindCard1() {
+  $('#cards1Import').addEventListener('click', async () => {
+    try { onState(await api('/api/cards1/import', {})); } catch (e) { fail(e); }
+  });
+  $('#c1PickNorm').addEventListener('click', () => openCards1('normal'));
+  $('#c1PickEvo').addEventListener('click', () => openCards1('evo'));
+  $('#c1Back').addEventListener('click', () => showCards1(''));
+  $('#c1Search').addEventListener('input', renderCards1Grid);
+  ['#c1Class', '#c1Set', '#c1Type'].forEach((s) => $(s).addEventListener('change', renderCards1Grid));
+  $('#c1Grid').addEventListener('click', (e) => {
+    const t = e.target.closest('.face-tile');
+    if (t) pickCards1(t.dataset.key);
+  });
+  $('#c1ShowAll').addEventListener('change', async (e) => {
+    if (!e.target.checked) S.c1From = null;
+    else if (!S.state.cards1) { e.target.checked = false; toast('info', '还没有一代卡面', '先点上面的「导入一代卡面…」导入数据包。'); return; }
+    else await loadCards1();
+    renderCard1All(); renderCard1Editor();
+  });
+  $('#c1AllSearch').addEventListener('input', renderCard1All);
+  ['#c1AllClass', '#c1AllSet'].forEach((s) => $(s).addEventListener('change', renderCard1All));
+  $('#c1AllGrid').addEventListener('click', (e) => {
+    const t = e.target.closest('.face-tile'), id = t && t.dataset.key.slice(0, 9);
+    if (!t) return;
+    S.c1From = S.c1From === id ? null : id;
+    renderCard1All(); renderCard1Editor();
+  });
+  $('#c1WbSearch').addEventListener('input', renderCard1Grid);
+  ['#c1WbClass', '#c1WbOnlySet', '#c1WbToken'].forEach((s) => $(s).addEventListener('change', renderCard1Grid));
+  $('#c1WbGrid').addEventListener('click', (e) => {
+    const t = e.target.closest('.face-tile');
+    if (t) pickCard1Target(Number(t.dataset.id));
+  });
+  $('#c1Pairs').addEventListener('click', (e) => {
+    const del = e.target.closest('[data-c1-del]'), p = e.target.closest('[data-c1-pick]');
+    if (del) act1({ action: 'remove', cid: Number(del.dataset.c1Del) });
+    else if (p) { S.c1From = null; renderCard1All(); S.c1Cid = Number(p.dataset.c1Pick); renderCard1Pairs(); renderCard1Grid(); renderCard1Editor(); }
+  });
+  $('#c1Voice').addEventListener('change', (e) => {
+    const cc = ((S.state && S.state.customCards) || {})[String(S.c1Cid)];
+    if (cc && cc.normalSrc) act1({ action: 'update', cid: S.c1Cid, voice: e.target.checked });
+    else S.c1VoiceOn = e.target.checked;
+  });
+  $('#c1Remove').addEventListener('click', () => act1({ action: 'remove', cid: S.c1Cid }));
+  $('#c1ClearAll').addEventListener('click', () => {
+    const n = Object.keys(ccPart(S.state && S.state.customCards, true)).length;
+    if (n && confirm(`清空 ${n} 张一代卡面？`)) act1({ action: 'clear', kind: 'c1' });
+  });
 }
 
 async function uploadCustomCardImage(file, slot) {

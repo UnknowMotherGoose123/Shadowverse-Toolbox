@@ -150,6 +150,243 @@ def test_backup(new_dir):
        and read(sw._path(fs[0][0])) == other, sw.logs)
 
 
+def test_busy(new_dir):
+    """2026-12-22：游戏文件正被别的程序占着读不了，不能当成「文件没了」去删备份；登录界面、配置文件同理。"""
+    from svwb_skinswap import core, core_apply, gamefs, server, titlescreen
+    core_apply.time = types.SimpleNamespace(**{**vars(time), 'sleep': lambda s: None})
+    locked, real = set(), gamefs.LocalFS.read
+
+    def locked_read(self, p):
+        if os.path.normcase(str(p)) in locked:
+            raise PermissionError(13, '文件被占用')
+        return real(self, p)
+    gamefs.LocalFS.read = locked_read
+    try:
+        for how in ('全部还原', '只还原一部分', '替换前整理'):
+            sw, fs = fake_sw(new_dir())
+            mods = [put_mod(sw, i, h) for i, (h, _r) in enumerate(fs)]
+            h, raw = fs[1]
+            locked.add(os.path.normcase(sw._path(h)))
+            if how == '全部还原':
+                right = sw._revert_locked() == (2, 0) and (sw.last_unreverted, sw.last_busy) == (1, 1) and list(sw.state['files']) == [h]
+            elif how == '只还原一部分':
+                right = sw._revert_files([x for x, _r in fs]) == 2 and list(sw.state['files']) == [h] and list(sw._stuck) == [h]
+            else:
+                try:
+                    sw._settle_files()
+                    right = False
+                except RuntimeError as ex:
+                    right = '占用' in str(ex) and len(sw.state['files']) == 3
+            locked.clear()
+            ok(f'{how}时文件被占用：备份和记录都留着，游戏里的没动', right and read(sw._backup_path(h)) == raw and read(sw._path(h)) == mods[1], sw.logs)
+            sw._stuck = {}
+            sw._revert_locked()
+            ok('    不占用以后再还原一次就好', all(read(sw._path(x)) == r for x, r in fs) and not sw.state['files'] and not sw.last_unreverted)
+        sw, fs = fake_sw(new_dir())
+        put_mod(sw, 0, fs[0][0])
+        os.remove(sw._path(fs[0][0]))
+        ok('文件真的没了：照旧清掉记录和备份', sw._revert_locked() == (0, 1) and not sw.state['files'] and not os.listdir(sw.backup_dir))
+        n = [0]
+
+        def once(self, p):
+            n[0] += 1
+            if n[0] == 1:
+                raise PermissionError(13, '一下子')
+            return real(self, p)
+        sw, fs = fake_sw(new_dir(), n=1)
+        put_mod(sw, 0, fs[0][0])
+        gamefs.LocalFS.read = once
+        ok('只被占用一下：等一等就读到了，正常还原', sw._revert_locked() == (1, 0) and read(sw._path(fs[0][0])) == fs[0][1])
+        gamefs.LocalFS.read = locked_read
+
+        # 登录界面
+        sw, fs = fake_sw(new_dir())
+        p, bk = titlescreen.carrier_path(sw.data_dir), sw.title_backup_dir()
+        write(p, b'MINE')
+        write(titlescreen._bak_path(bk), b'ORIG')
+        titlescreen._save_rec(bk, {'orig': core.sha1(b'ORIG'), 'new': core.sha1(b'MINE')})
+        w, gamefs.LocalFS.write_atomic = gamefs.LocalFS.write_atomic, lambda self, p, d: (_ for _ in ()).throw(PermissionError(13, '写不进去'))
+        try:
+            sw._revert_locked()
+        finally:
+            gamefs.LocalFS.write_atomic = w
+        ok('登录界面放不回去：备份留着，提示有没还原的', read(titlescreen._bak_path(bk)) == b'ORIG' and sw.last_unreverted == 1 and sw.state.get('title_left'), sw.state)
+        ok('    再还原一次就放回去了，备份清掉', sw._revert_locked() == (1, 0) and read(p) == b'ORIG' and not os.listdir(bk) and 'title_left' not in sw.state)
+    finally:
+        gamefs.LocalFS.read, core_apply.time = real, time
+
+    # 还原结果的说明
+    for left, busy, want, no in ((2, 2, '占用', '原版备份丢了'), (3, 1, '2 个的原版备份丢了', '没有这句')):
+        out = []
+        b = backend(server, new_dir(), cfg={'swaps': []})
+        b.sw = types.SimpleNamespace(state={}, revert_all=lambda: (1, 0), last_unreverted=left, last_busy=busy, is_intl=lambda: False)
+        b._start_task = lambda kind, label, fn, user=False: out.append(fn())                       # noqa: B023
+        b.revert()
+        ok(f'还原结果：{busy} 个被占用、{left - busy} 个备份丢了，分开说', want in out[0][0] and no not in out[0][0] and out[0][1] == {'unreverted': left}, out)
+
+
+def test_cfg(new_dir):
+    """2026-12-22：配置文件读不了时，不能当成没有设置、再把原来的覆盖掉。"""
+    from svwb_skinswap import core_base, server
+    core_base.time = types.SimpleNamespace(**{**vars(time), 'sleep': lambda s: None})
+    try:
+        for old in (True, False):
+            tmp = new_dir()
+            b = backend(server, tmp)
+            b.cfg = b._load_cfg()
+            ok('第一次运行没有配置：不报问题', not b._cfg_trouble and b.cfg['swaps'] == [])
+            b.cfg['names'] = {'1': '第一版'}
+            b._save_cfg()
+            b.cfg = b._load_cfg()
+            if old:
+                b._keep_good_cfg()
+            pic = os.path.join(tmp, 'custom_cards', 'mine.png')
+            write(pic, b'x')
+            write(b.cfg_path, b'\0' * 300)                         # 断电后常见：全是 0
+            b.cfg = b._load_cfg()
+            ok(f'配置坏了、{"有" if old else "没有"}上次的副本：{"用副本" if old else "按没有设置打开"}，写明原因',
+               (b.cfg.get('names') == {'1': '第一版'}) == old and '读不了' in b._cfg_trouble, (b.cfg, b._cfg_trouble))
+            b.sw = None
+            b._prune_custom_card_files()
+            b._save_cfg()
+            aside = [f for f in os.listdir(tmp) if '读不了的' in f]
+            ok('    存新设置时原来那份另存，不覆盖；用不到的图先不删', len(aside) == 1 and read(os.path.join(tmp, aside[0])) == b'\0' * 300
+               and json.loads(read(b.cfg_path)) and os.path.exists(pic), os.listdir(tmp))
+            b._save_cfg()
+            ok('    只另存一次', len([f for f in os.listdir(tmp) if '读不了的' in f]) == 1)
+        n, real = [0], open
+
+        def busy(p, *a, **k):
+            if str(p).endswith('config.json') and n[0] < 2:
+                n[0] += 1
+                raise PermissionError(13, '占用')
+            return real(p, *a, **k)
+        core_base.open = busy
+        try:
+            got = b._load_cfg()
+        finally:
+            del core_base.open
+        ok('配置只被占用一下：等一等照常读到', n[0] == 2 and not b._cfg_trouble and got['game_dir'] == '')
+    finally:
+        core_base.time = time
+
+
+def test_state(new_dir):
+    """2026-12-22：替换记录读不了时，不能当成空记录接着用（改过的文件认不出来，以后没法还原）。"""
+    from svwb_skinswap import core, core_base, server
+    core_base.time = types.SimpleNamespace(**{**vars(time), 'sleep': lambda s: None})
+    old_open = open
+
+    def fresh(n=4):
+        """换好 n - 1 个文件、存过记录的工具；返回 (sw, 文件, 重新打开后的 sw)。"""
+        tmp = new_dir()
+        sw, fs = fake_sw(tmp, n=n, online=False)
+        sw.state_path, sw.state_broken = os.path.join(tmp, 'state_x.json'), ''
+        del sw._save_state
+        for i, (h, _r) in enumerate(fs[:-1]):
+            put_mod(sw, i, h)
+        sw.state.update(engine='inplace', time=1, hotfix={'View.bytes': [1]})
+        sw._save_state()
+
+        def again():
+            sw.state = sw._load_state()
+            return sw
+        return sw, fs, again
+    try:
+        sw, fs, again = fresh()
+        ok('记录正常：照旧读到，不算坏', len(again().state['files']) == 3 and not sw.state_broken)
+        for bak in (True, False):
+            sw, fs, again = fresh()
+            if not bak:
+                os.remove(sw.state_path + '.bak')
+            else:                                  # 最近一次替换多写了一个文件，还没存进副本就坏了
+                write(sw._path(fs[3][0]), b'MOD3' * 500)
+                write(sw._backup_path(fs[3][0]), fs[3][1])
+                write(sw._path(fs[0][0]), fs[0][1])          # 这个已经被游戏换回原版
+            write(sw.state_path, b'\0' * 500)
+            again()
+            sw.repair_state()
+            want = {h for h, _r in (fs[1:] if bak else fs[:3])}
+            aside = [f for f in os.listdir(sw.state_dir) if '读不了的' in f]
+            ok(f'记录坏了、{"有" if bak else "没有"}副本：对照备份补全，坏的那份另存', set(sw.state['files']) == want and len(aside) == 1
+               and sw.state['inc_dirty'] and bool(sw.state.get('hotfix')) == bak and set(again().state['files']) == want and not sw.state_broken,
+               (sw.state, aside))
+            sw._code_patch = lambda: types.SimpleNamespace(revert=lambda rec: 0)
+            sw._revert_locked()
+            ok('    补全以后「全部还原」能还原干净', all(read(sw._path(h)) == r for h, r in fs) and not sw.state['files'])
+
+        def busy(p, *a, **k):
+            if str(p).endswith('state_x.json'):
+                raise PermissionError(13, '占用')
+            return old_open(p, *a, **k)
+        sw, fs, again = fresh()
+        was = read(sw.state_path)
+        core_base.open = busy
+        try:
+            again()
+            e = ''
+        except core.StateBusy as ex:
+            e = str(ex)
+        finally:
+            del core_base.open
+        ok('记录被占用：报出来，不当成空记录，文件没动', '占用' in e and read(sw.state_path) == was, e)
+
+        def boom(*a, **k):
+            raise core.StateBusy(e)
+        from svwb_skinswap import server_config
+        old_sw, old_find, server_config.SkinSwapper, server_config.find_persistent = (
+            server_config.SkinSwapper, server_config.find_persistent, boom, lambda p: p)
+        try:
+            b = backend(server, new_dir(), cfg={'swaps': []}, sw=None, is_phone=lambda: False)
+            b.set_game_dir(b.data_dir)
+            got = None
+        except server.ApiError as ex:
+            got = ex
+        finally:
+            server_config.SkinSwapper, server_config.find_persistent = old_sw, old_find
+        ok('    界面上说明原因', got is not None and '占用' in str(got) and b.sw is None, got)
+        sw, fs, again = fresh()
+        sw.state['inc_dirty'] = True
+        sw.state['files'].popitem()
+        sw._save_state()
+        ok('替换做到一半：副本还是上一份完整的', len(json.loads(read(sw.state_path + '.bak'))['files']) == 3)
+    finally:
+        core_base.time = time
+
+
+def test_need(new_dir):
+    """2026-12-22：只换了一代主战者、战场背景、卡面的人，检查和启动时也要认。"""
+    from svwb_skinswap import server
+    MOVED = '游戏更新替换了已改的资源'
+
+    def make(cfg, state, why=MOVED):
+        b, ran = backend(server, new_dir(), cfg={'swaps': [], 'auto_rescan': True, **cfg}, health=None, upgrade_notice=None), []
+        b.sw = types.SimpleNamespace(state=state, tracker_wanted=lambda: False, is_intl=lambda: False, update_reasons=lambda s: [why] if why else [],
+                                     needs_update=lambda s: (bool(why), why or '没有变化'), estimate_seconds=lambda x: 1)
+        b._engine_swaps = lambda: list(b.cfg['swaps'])
+        b._classic_plan = lambda: [tuple(x) for x in b.cfg.get('classic') or []]
+        b._do_apply, b.is_phone = (lambda *a, **k: None), lambda: False
+        b._start_task = lambda kind, label, fn, user=False: ran.append(kind)
+        return b, ran
+    done = {'time': 1, 'files': {'H': {}}}
+    stage = {'1': {'file': 'a.png', 'sha1': '0' * 40, 'pos': 'fill'}}
+    for name, cfg in (('一代主战者', {'classic': [['1001', '3101']]}), ('战场背景', {'stages': stage}), ('改名', {'names': {'1': '甲'}})):
+        b, ran = make(cfg, done)
+        ok(f'只换了{name}：检查认得出要更新', b._needs_update([]) == (True, MOVED), b._needs_update([]))
+        ok(f'    游戏更新冲掉了：启动时自动重新替换', b.auto_check() is True and ran == ['apply'] and b.health['game'], (ran, b.logs))
+        b, ran = make(cfg, done)
+        b.cfg['auto_rescan'] = False
+        ok('    没开自动的：只提醒', b.auto_check(allow_apply=False) is False and not ran and b.health['need'] and '一键替换' in b.logs[-1], b.logs)
+        b, ran = make(cfg, done, '登录界面的设置改了，需要重新替换一次')
+        ok('    只是改了设置：不自己动手', b.auto_check() is False and not ran, ran)
+        b, ran = make(cfg, {'files': {}, 'applied': []})
+        ok('    全部还原过：不会自己写回去', b.auto_check() is False and not ran, ran)
+    b, ran = make({}, {'files': {}, 'applied': []})
+    ok('什么都没设：没有设置替换', b._needs_update([]) == (False, '没有设置替换') and not b._written())
+    b, ran = make({'swaps': [['1001', '1003']]}, {'files': {}, 'applied': []})
+    ok('有换皮的和以前一样', b.auto_check() is True and ran == ['apply'])
+
+
 def test_parallel(new_dir):
     """同时读写几个文件（电脑版）和逐个处理（手机版）：结果、顺序、出错时的规则都一样。"""
     from svwb_skinswap import core
@@ -533,7 +770,7 @@ if __name__ == '__main__':
         os.makedirs(made[-1])
         return made[-1]
     try:
-        for t in (test_backup, test_parallel, test_revert_plan, test_title_only, test_double_click, test_takeover, test_phone_key,
+        for t in (test_backup, test_busy, test_cfg, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_takeover, test_phone_key,
                   test_cancel):
             t(new_dir)
     finally:

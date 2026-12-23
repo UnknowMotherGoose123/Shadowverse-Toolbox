@@ -55,6 +55,125 @@ class Client:
         raise SystemExit('等了太久，任务还没做完')
 
 
+def check_custom_styles(tmp):
+    """自定义卡面的卡在游戏里装备了卡牌风格时，风格资源行也要用原版那张贴图；语音不动，选了异画/风格/互换的不改。"""
+    from types import SimpleNamespace
+
+    from svwb_skinswap.core_cards import CardsMixin
+
+    def res(rid, tex, head):
+        r = [0] * 53
+        r[0], r[1], r[2], r[26], r[38] = rid, tex, head, tex / 1000, f'voice{rid}'
+        return r
+
+    class Tables(dict):
+        def __init__(self):
+            super().__init__(CardMaster=[[1, 1, 100, 0, 0, 0, 1, 2], [2, 1, 110, 0, 0, 1, 1, 2], [5, 5, 500, 0, 0, 0, 5, 5]],
+                             CardResourceMaster=[res(100, 100, 100), res(110, 110, 100), res(102, 102, 102), res(112, 112, 102),
+                                                 res(500, 500, 500), res(502, 502, 502)],
+                             CardStyleResource=[[9, 1, 102, 0, 0, 0], [9, 2, 112, 0, 0, 0], [0, 1, 100, 0, 101, 0], [8, 5, 502, 0, 0, 0]])
+            self.new = {}
+
+        def original_table(self, name):
+            return json.loads(json.dumps(self[name]))
+
+        table = original_table
+
+        def set_table(self, name, rows, high=False):
+            self.new[name] = {r[0]: r for r in rows}
+
+    open(os.path.join(tmp, 'cc.png'), 'wb').close()
+
+    def run(ok=True, **kw):
+        sw = SimpleNamespace(custom_cards={'1': {'cid': 1, 'normal': {'file': 'cc.png', 'sha1': 'x'}}}, card_art=[], card_style={},
+                             custom_cards_dir=tmp, TEX_PREFIX='T/', FACE_COLS=CardsMixin.FACE_COLS, faces_effective=lambda: [],
+                             _rows=lambda: {'T/100': {'h': 'x'}, 'sound/Windows/d/Japanese(JP)/voice100.pck': {'h': 'v'}},
+                             _file_ok=lambda row: ok, VOICE_COLS=CardsMixin.VOICE_COLS, _card_banks=CardsMixin._card_banks)
+        sw._custom_hidden, sw._custom_all = (lambda: CardsMixin._custom_hidden(sw)), (lambda: sw.custom_cards)
+        sw.__dict__.update(kw)
+        mm = Tables()
+        n = CardsMixin._rewrite_custom_styles(sw, mm)
+        return n, mm.new.get('CardResourceMaster') or {}
+    n, new = run()
+    check(n and new[102][1:3] == [100, 100] and new[112][1:3] == [110, 100] and new[102][26] == new[100][26],
+          '装备了卡牌风格的卡（普通、闪卡）也显示自定义卡面')
+    check(new[102][38] == 'voice102' and new[502][1] == 502, '风格的语音不变，别的卡的风格不动')
+    every = {'1': {'cid': 1, 'normal': {'file': 'cc.png', 'sha1': 'x'}}}
+    check(run(custom_cards={}, _custom_all=lambda: every)[0] == n, '增量替换没轮到这张卡时，风格也照样用自定义卡面')
+    pic = {'file': 'cc.png', 'sha1': 'x', 'src': '1000110100'}
+    new = run(custom_cards={'1': {'cid': 1, 'normal': pic, 'voice': pic}})[1]
+    check(new[102][38] == new[100][38] and new[502][38] == 'voice502', '连一代语音一起换的，装备了风格也用这张卡自己的语音包')
+    check(not run(card_art=[1])[0] and not run(card_style={'1': 9})[0] and not run(faces_effective=lambda: [[1, 5]])[0]
+          and not run(ok=False)[0], '同一张卡选了异画、风格、互换，或卡图没下载时不改')
+
+
+def voice_pck(bank, suffixes):
+    """合成一个和游戏同样结构的卡牌语音包：每个事件一个动作、一个流式声音。"""
+    import struct
+
+    from svwb_skinswap import wwise
+
+    def item(t, iid, body):
+        return bytes([t]) + struct.pack('<II', 4 + len(body), iid) + body
+    items = []
+    for i, x in enumerate(suffixes, 1):
+        items.append(item(2, i, struct.pack('<IBIIIB', 0x40001, 2, 900 + i, 0, 10, 1) + b'\0' * 8))
+        items.append(item(3, 100 + i, struct.pack('<HI', 0x403, i) + b'\0' * 6))
+        items.append(item(4, wwise.fnv1(f'Play_{bank}_{x}'), b'\x01' + struct.pack('<I', 100 + i)))
+    hirc = struct.pack('<I', len(items)) + b''.join(items)
+    bkhd = struct.pack('<II', 154, wwise.fnv1(bank)) + b'\0' * 12
+    pk = wwise.Pck.__new__(wwise.Pck)
+    pk.ver, pk.lang_blob, pk.exts = 1, b'\0' * 4, []
+    pk.banks = [{'id': wwise.fnv1(bank), 'block': 1, 'lang': 0,
+                 'payload': b''.join(t + struct.pack('<I', len(b)) + b for t, b in ((b'BKHD', bkhd), (b'HIRC', hirc)))}]
+    pk.sounds = [{'id': 900 + i, 'block': 1, 'lang': 0, 'payload': b'old%d' % i} for i in range(1, len(suffixes) + 1)]
+    return pk.build()
+
+
+def wav(freq, sec=0.2):
+    import math
+    import struct
+    import wave
+    b = io.BytesIO()
+    with wave.open(b, 'wb') as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(22050)
+        w.writeframes(b''.join(struct.pack('<h', int(9000 * math.sin(6.2832 * freq * i / 22050))) for i in range(int(22050 * sec))))
+    return b.getvalue()
+
+
+def cardvoice_tests(tmp):
+    print('[一代卡牌语音]')
+    from types import SimpleNamespace
+
+    from svwb_skinswap import cardvoice as cv, core_base, wwise
+    from svwb_skinswap.core_cards import CardsMixin
+    have = {'1', '2', '3', '4', '2_evo', '1_enh'}
+    got = [cv.line_for(x, have) for x in ('1_mode2', '9_10133130', '1_enh', '2_evo', '4_evo', '3_sp', '5_skill_1', '10', 'zz')]
+    check(got == ['1', '1', '1_enh', '2_evo', '4', '3', '', '', None], '二代事件和一代语音按编号对上，一代没有的静音，认不出的不动')
+    lines = {'1': wav(400), '2': wav(500), '3': wav(600), '4': wav(700)}
+    data = voice_pck('dx_1', ['1', '2', '3', '3_sp', '5', '1_mode1', 'odd'])
+    out, n, mute = cv.rewrite(data, 'dx_1', ['Play_dx_1_1,Play_dx_1_1_mode1'], lines)
+    pk = wwise.Pck(out)
+    ev, sounds = cv._bank_events(pk.banks[0]['payload'])
+    media = {x: sounds[ev[wwise.fnv1(f'Play_dx_1_{x}')][0]] for x in ('1', '1_mode1', '2', '3', '3_sp')}
+    secs = {t: b for t, b in wwise.bnk_sections(pk.banks[0]['payload'])}
+    check((n, mute) == (5, 1) and media['1'] == media['1_mode1'] and media['3'] == media['3_sp'] and len(secs[b'DIDX']) == 36,
+          '同一句只存一份，几个事件共用')
+    check(ev[wwise.fnv1('Play_dx_1_5')] == [] and [x['id'] for x in pk.sounds] == [907], '没有的那句静音，不认识的事件连声音一起保留')
+    check(cv.rewrite(data, 'dx_other', [], lines) == (None, 0, 0), '一个事件都对不上时不改')
+    zp = os.path.join(tmp, 'v.zip')
+    with open(zp, 'wb') as fp:
+        fp.write(cv.pack_lines(lines))
+    check(cv.read_lines(zp) == lines and cv.pack_lines(lines) == cv.pack_lines(dict(reversed(lines.items()))), '语音小包存取一致')
+    raw = core_base.xor_file(data, 7)
+    dst = {'h': 'V', 'l': len(raw), 'c': core_base.checksum(raw), 'e': 7}
+    sw = SimpleNamespace(custom_cards_dir=tmp, allow_grow=True, _cache_get=lambda k: None, _cache_put=lambda k, v: None,
+                         _read_orig=lambda row: data)
+    made, note = CardsMixin._custom_voice_pck(sw, {'file': 'v.zip', 'sha1': 'x'}, 'dx_1', [], dst)
+    check(made and '静音' in note and core_base.checksum(core_base.xor_file(made, 7)) == dst['c'], '写好的语音包校验值和资源索引一致')
+    check(CardsMixin._custom_voice_pck(sw, {'file': 'no.zip', 'sha1': 'x'}, 'dx_1', [], dst)[0] is None, '语音文件丢了会说明，不会写坏')
+
+
 def png(color):
     from PIL import Image
     b = io.BytesIO()
@@ -101,6 +220,92 @@ def settings_tests(c):
                  '/api/classic', '/api/mods', '/api/checkup'):
         code, r = c.call(path)
         check(code == 200 and isinstance(r, (dict, list)), f'{path} 读得出来' + ('' if code == 200 else f'：{r}'))
+
+
+def cards1_tests(c, b, tmp):
+    print('[一代卡面数据包]')
+    import build_classic_cards
+    from PIL import Image
+    from svwb_skinswap import cards1
+    check(c.call('/api/cards1_list')[1]['cards'] == [], '没导入时列表是空的')
+    check(c.call('/api/custom_cards', {'action': 'set1', 'cid': CARD, 'src': '1000110100'})[0] == 400, '没导入时不能选')
+    src, meta, pack = (os.path.join(tmp, n) for n in ('c1img', 'c1.json', 'c1.svcards'))
+    os.makedirs(src)
+    for k, col in (('1000110100', (200, 0, 0)), ('1000110101', (0, 200, 0)), ('1000120100', (0, 0, 200))):
+        Image.new('RGB', cards1.ART, col).save(os.path.join(src, k + '.webp'), 'WEBP')
+    with open(meta, 'w', encoding='utf-8') as fp:
+        json.dump([{'id': i, 'name': n, 'jp': '', 'cls': 0, 'set': '基础卡', 'type': t, 'rar': 1, 'cost': 1, 'token': False}
+                   for i, n, t in (('100011010', '随从', 1), ('100012010', '法术', 2), ('100013010', '缺图', 1))], fp)
+    vo = os.path.join(tmp, 'c1vo')
+    os.makedirs(vo)
+    for k in ('100011010_1', '100011010_2_evo', '100013010_1'):
+        with open(os.path.join(vo, k + '.mp3'), 'wb') as fp:
+            fp.write(k.encode())
+    build_classic_cards.main(src, meta, pack, vo)
+    b._import_cards1_file(pack)
+    b._import_cards1_file(pack)                      # 再导入一次：换成新的一份，旧的删掉
+    st = c.call('/api/state')[1]
+    check(st['cards1']['count'] == 2 and len(os.listdir(os.path.join(b.data_dir, 'cards1'))) == 1, '导入成功，缺图的不收，旧包清掉了')
+    lst = c.call('/api/cards1_list')[1]['cards']
+    check([x['evo'] for x in lst] == [True, False] and [x.get('voice') for x in lst] == [['1', '2_evo'], None] and st['cards1']['voiced'] == 1,
+          '列表里标出了有没有进化图、有没有语音')
+    code, img = c.call('/img/card1/1000110101', raw=True)
+    check(code == 200 and Image.open(io.BytesIO(img)).size == (212, 256), '小图读得出来')
+    check(c.call('/img/card1/1000120101', raw=True)[0] == 404, '没有的进化图返回 404')
+
+    def pick(src_key, slot='normal', **kw):
+        code, st = c.call('/api/custom_cards', {'action': 'set1', 'cid': CARD, 'src': src_key, 'slot': slot, **kw})
+        return code, (st.get('customCards') or {}).get(str(CARD)) or {}
+
+    check(pick('1000120101')[0] == 400 and pick('../../x')[0] == 400, '数据包里没有的卡号拒绝')
+    code, it = pick('1000110100')
+    check(code == 200 and (it['normalSrc'], it['evoSrc']) == ('1000110100', '1000110101'), '选随从：进化前后一起换')
+    from svwb_skinswap import cardvoice, core_base
+    vfile = os.path.join(b.data_dir, 'custom_cards', b._custom_cards()[str(CARD)]['voice']['file'])
+    check(it['voiceSha1'] and cardvoice.read_lines(vfile) == {'1': b'100011010_1', '2_evo': b'100011010_2_evo'}, '语音默认一起换')
+    sig = core_base.custom_cards_sig(b._custom_cards())
+    off = c.call('/api/custom_cards', {'action': 'update', 'cid': CARD, 'voice': False})[1]['customCards'][str(CARD)]
+    check(off['voiceSha1'] == '' and not os.path.exists(vfile) and core_base.custom_cards_sig(b._custom_cards()) != sig,
+          '能单独关掉语音，没用的文件清掉，会提示重新替换')
+    on = c.call('/api/custom_cards', {'action': 'update', 'cid': CARD, 'voice': True})[1]['customCards'][str(CARD)]
+    check(on['voiceSha1'] == it['voiceSha1'] and pick('1000110100', voice=False)[1]['voiceSha1'] == '', '能再打开；选卡时也能不要语音')
+    os.remove(os.path.join(b.data_dir, 'custom_cards', pick('1000110100') and b._custom_cards()[str(CARD)]['voice']['file']))
+    check(b._drop_missing_images() == 1 and b._custom_cards()[str(CARD)]['normal'], '只丢了语音文件时卡面还在')
+    left = [len(c.call('/api/custom_cards', {'action': 'clear', 'kind': k})[1]['customCards']) for k in ('own', 'c1')]
+    check(left == [1, 0], '自定义卡面和一代卡面分开清空')
+    it = pick('1000110100')[1]
+    with Image.open(b.custom_card_file(it['normalUrl'].rsplit('/', 1)[1])) as im:
+        check(im.size == cards1.TEX, '存成和游戏卡图一样的方图')
+    code, it = pick('1000120100', 'evo')
+    check((it['normalSrc'], it['evoSrc']) == ('1000110100', '1000120100'), '只换进化图，主图不动')
+    code, it = pick('1000120100')
+    check((it['normalSrc'], it['evoSrc'], it['evoSame'], it['voiceSha1']) == ('1000120100', '', True, ''), '选没有进化图、没有语音的卡：进化后也用主图，不换语音')
+    code, st = c.call('/api/custom_cards', {'cid': CARD, 'data': base64.b64encode(png((9, 9, 9))).decode()})
+    check(st['customCards'][str(CARD)]['normalSrc'] == '', '改成自己上传的图后不再算一代卡面')
+    for fit in ('stretch', 'contain', 'cover'):
+        code, st = c.call('/api/custom_cards', {'action': 'update', 'cid': CARD, 'fit': fit})
+        check(code == 200 and st['customCards'][str(CARD)]['fit'] == fit, f'适配方式能选 {fit}')
+    mine, theirs = ({str(CARD): {'cid': CARD, 'normal': {'file': 'a', 'sha1': 'b', **x}}} for x in ({}, {'src': '1000110100'}))
+    check(core_base.custom_cards_stale({'custom_cards': mine}) and not core_base.custom_cards_stale({'custom_cards': theirs})
+          and not core_base.custom_cards_stale({'custom_cards': mine, 'custom_algo': core_base.CUSTOM_VER})
+          and not core_base.custom_cards_stale(None), '旧版做的自定义卡面会提示重新替换，一代卡面和新做的不提示')
+    check_custom_styles(tmp)
+    cardvoice_tests(tmp)
+    h = cards1.header_image(Image.new('RGB', cards1.TEX, (200, 0, 0)))
+    check(h.size == (512, 128) and h.getpixel((100, 64))[3] == 0 and h.getpixel((500, 64)) == (200, 0, 0, 255), '牌组横条左边透明、右边是画')
+    clear = Image.new('RGBA', (600, 900), (255, 0, 255, 0))
+    check(cards1.header_image(clear).getpixel((500, 64)) == (0, 0, 0, 255), '上传的图带透明时横条垫黑底')
+    c.call('/api/custom_cards', {'action': 'clear'})
+    bad = os.path.join(tmp, 'bad.svcards')
+    with open(bad, 'wb') as fp:
+        fp.write(b'not a zip')
+    try:
+        b._import_cards1_file(bad)
+        check(False, '坏的数据包要拒绝')
+    except Exception as ex:
+        check('不是一代卡面数据包' in str(ex) and c.call('/api/state')[1]['cards1']['count'] == 2, '坏的数据包拒绝，原来的还能用')
+    check(len(os.listdir(os.path.join(b.data_dir, 'cards1'))) == 1, '坏包没有留在数据目录里')
+    b._c1pack.close()                    # 不关的话 Windows 删不掉临时目录
 
 
 def mod_zip(path, base, assets, kind='leader', labels=None):
@@ -227,6 +432,8 @@ def main_test(tmp):
         c.wait()
         check(tree(game) == origin, '还原后游戏目录和一开始逐字节一样')
         check(not b.cfg['names'] and not b._custom_cards(), '方案清空了')
+
+        cards1_tests(c, b, tmp)
 
         print('[清理缓存]')
         keep = os.path.join(b.data_dir, 'backup', 'keep.bin')

@@ -2,11 +2,14 @@
 
 2026-12-21 从 server.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 server_base 取；
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
+import shutil
+
 from . import errlog, privacy
 from .server_base import (ApiError, APP_ID, APP_NAME, CLS_RANK, deque, find_persistent, game_kind, gamefs, hotfix,
-    hotfix_intl, json, known_dirs_file, MASTER_NAME, norm_custom_cards, norm_faces, norm_foil_scenes, norm_styles,
+    hotfix_intl, json, known_dirs_file, MASTER_NAME, custom_card_paths, norm_custom_cards, norm_faces, norm_foil_scenes, norm_styles,
     note_known_dir, os, other_data_dirs, played_game_dirs, re, same_dir, SkinSwapper, stagemod, swap_list,
     swap_record, sys, threading, time, titlescreen, traceback, trackerwin, VERSION)
+from .core_base import (aside_name, read_json, StateBusy)
 from .server_hooks import (detect_game_dirs, game_running)
 
 
@@ -14,13 +17,15 @@ class ConfigMixin:
     # ------------------------------------------------------------ config / log
     def _load_cfg(self):
         cfg = {'game_dir': '', 'auto_rescan': True, 'swaps': []}
-        try:
-            with open(self.cfg_path, encoding='utf-8') as fp:
-                cfg.update(json.load(fp))
-        except FileNotFoundError:
-            pass  # 第一次运行，还没有配置文件
-        except Exception:
-            errlog.note()
+        self._cfg_trouble, self._cfg_aside = '', False       # 给用户看的说明；原来那份还没挪开
+        got, why, _busy = read_json(self.cfg_path)
+        if got is None and why:
+            self._cfg_aside = True
+            got = read_json(self.cfg_path + '.bak')[0]
+            self._cfg_trouble = (f'工具的配置文件读不了（{why}）。' + ('先用了上次打开工具时的那份，之后改过的设置可能没有。'
+                                                                  if got is not None else '这次先按没有设置打开。')
+                                 + f'原来的文件会另存在 {os.path.dirname(self.cfg_path)}，不会被覆盖')
+        cfg.update(got or {})
         if not cfg.get('parts_home'):
             for x in cfg.get('swaps', []):
                 if len(x) > 2 and isinstance(x[2], list) and 'other' in x[2] and 'home' not in x[2]:
@@ -32,12 +37,24 @@ class ConfigMixin:
         cfg.pop('frame_gold', None)
         return cfg
 
+    def _keep_good_cfg(self):
+        """这次读得出来的配置留一份，下次读不了时用（检查脚本只借 _load_cfg，不会走到这里、不写用户的目录）。"""
+        if not self._cfg_trouble and os.path.isfile(self.cfg_path):
+            try:
+                shutil.copyfile(self.cfg_path, self.cfg_path + '.bak')
+            except OSError:
+                errlog.note()
+
     def _save_cfg(self):
         os.makedirs(self.data_dir, exist_ok=True)
         tmp = self.cfg_path + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as fp:
             json.dump(self.cfg, fp, ensure_ascii=False, indent=1)
+        if getattr(self, '_cfg_aside', False) and os.path.exists(self.cfg_path):
+            # 打开时没读出来的那份先挪开再写新的；挪不开（还被占着）就报错，不覆盖
+            os.replace(self.cfg_path, aside_name(self.cfg_path))
         os.replace(tmp, self.cfg_path)
+        self._cfg_aside = False
 
     def _append_log_file(self, line):
         try:
@@ -533,7 +550,10 @@ class ConfigMixin:
                            '请选择游戏安装目录，例如 E:\\shadowverse')
         if self.task:
             raise ApiError('正在执行：' + self.task['label'] + '，完成后再更换目录', 409)
-        sw = SkinSwapper(path, self.data_dir, log=lambda m, level='info': self.log(m, level))
+        try:
+            sw = SkinSwapper(path, self.data_dir, log=lambda m, level='info': self.log(m, level))
+        except StateBusy as ex:
+            raise ApiError(str(ex), 409) from ex
         # 2026-12-14：一创建就按游戏是否在运行设好 hold_meta，不等监视线程下一轮（最多 4 秒）。游戏运行中打开工具时，
         # 第一次读资源索引改读副本（core._meta_snapshot），不在游戏的 meta 上加锁（12-13 那次 30GB 的成因）
         if not self.demo:
@@ -541,6 +561,11 @@ class ConfigMixin:
                 sw.hold_meta = bool(game_running())
             except Exception:
                 errlog.note()
+        if sw.state_broken and not self.demo:
+            try:
+                sw.repair_state()              # 要在上面设好 hold_meta 之后：会读资源索引
+            except (StateBusy, OSError) as ex:
+                raise ApiError(f'工具的替换记录坏了，核对游戏文件时又没读成：{ex}。请过一会儿再打开', 409) from ex
         self._sync_sw(sw)
         with self.lock:
             self.sw = sw
@@ -676,8 +701,11 @@ class ConfigMixin:
         lost = 0
         cc = norm_custom_cards(self.cfg.get('custom_cards'))
         for k in list(cc):
-            files = [cc[k]['normal']['file']] + ([cc[k]['evo']['file']] if cc[k].get('evo') else [])
-            if not all(os.path.isfile(os.path.join(self._custom_cards_dir(), f)) for f in files):
+            voice = cc[k].get('voice')
+            if voice and not os.path.isfile(os.path.join(self._custom_cards_dir(), voice['file'])):
+                cc[k].pop('voice')               # 只丢了语音：卡面照换
+                lost += 1
+            if not all(os.path.isfile(os.path.join(self._custom_cards_dir(), f)) for f in custom_card_paths(cc[k])):
                 cc.pop(k)
                 lost += 1
         if 'custom_cards' in self.cfg:
@@ -700,9 +728,7 @@ class ConfigMixin:
             v = p['data'].get(key)
             if key == 'custom_cards':
                 for item in norm_custom_cards(v).values():
-                    out.add(item['normal']['file'])
-                    if item.get('evo'):
-                        out.add(item['evo']['file'])
+                    out.update(custom_card_paths(item))
             else:
                 out.update(x['file'] for x in stagemod.norm_stages(v).values())
         return out
@@ -909,7 +935,7 @@ class ConfigMixin:
                 except Exception as ex:
                     self.log(f'检查游戏代码时出错：{ex}', 'debug')
             started = False
-            if sw is self.sw and (self._engine_swaps() or self._applied_all()) \
+            if sw is self.sw and (self._engine_swaps() or self._written()) \
                     and not (self.meta_info and self.meta_info.get('broken')):
                 started = self.auto_check(allow_apply=auto_check and self.cfg.get('auto_rescan', True))
             if sw is self.sw:

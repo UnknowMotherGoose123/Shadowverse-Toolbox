@@ -124,6 +124,7 @@
       <button class="tab" type="button" data-tab="art" title="卡牌换成官方的动态异画（会动的卡面和专属登场演出）"><svg class="ico"><use href="#i-cardplus"/></svg><span class="tab-label">卡面异画</span><i class="tab-dot" id="dotArt" hidden></i><b class="tab-n" data-n="art" hidden></b></button>
       <button class="tab" type="button" data-tab="face" title="让一张卡显示成另一张卡的卡面（游戏里现成的卡面）"><svg class="ico"><use href="#i-swap"/></svg><span class="tab-label">卡面互换</span><i class="tab-dot" id="dotFace" hidden></i><b class="tab-n" data-n="face" hidden></b></button>
       <button class="tab" type="button" data-tab="customcard" title="用你自己的图片当某张卡的卡面"><svg class="ico"><use href="#i-image"/></svg><span class="tab-label">自定义卡面</span><i class="tab-dot" id="dotCustomCard" hidden></i><b class="tab-n" data-n="customcard" hidden></b></button>
+      <button class="tab" type="button" data-tab="card1" title="把二代的卡换成一代（影之诗初代）的卡面和语音"><svg class="ico"><use href="#i-history"/></svg><span class="tab-label">一代卡面</span><i class="tab-dot" id="dotCard1" hidden></i><b class="tab-n" data-n="card1" hidden></b></button>
       <button class="tab" type="button" data-tab="style" title="卡牌换成官方出过的其它风格（联动版、暗金框等）"><svg class="ico"><use href="#i-frame"/></svg><span class="tab-label">卡牌风格</span><i class="tab-dot" id="dotStyle" hidden></i><b class="tab-n" data-n="style" hidden></b></button>
       <button class="tab" type="button" data-tab="name" title="把卡名改成你想要的文字"><svg class="ico"><use href="#i-pen"/></svg><span class="tab-label">卡牌改名</span><i class="tab-dot" id="dotName" hidden></i><b class="tab-n" data-n="name" hidden></b></button>
       <button class="tab" type="button" data-tab="sleeve" title="卡背显示成别的卡背（二代、一代或卡背 Mod）"><svg class="ico"><use href="#i-layers"/></svg><span class="tab-label">卡背</span><i class="tab-dot" id="dotSleeve" hidden></i><b class="tab-n" data-n="sleeve" hidden></b></button>
@@ -469,6 +470,10 @@
           <div class="cardart-bar" id="customCardBar">
             <div class="cardart-text"><b>自定义卡面</b><span id="customCardSum">用自己上传的图片替换指定卡牌的原图卡面</span></div>
             <button class="btn btn-ghost btn-sm" id="btnCustomCard" type="button" data-goto="customcard">去设置</button>
+          </div>
+          <div class="cardart-bar" id="card1Bar">
+            <div class="cardart-text"><b>一代卡面</b><span id="card1Sum">把二代的卡换成一代的卡面和语音</span></div>
+            <button class="btn btn-ghost btn-sm" id="btnCard1" type="button" data-goto="card1">去设置</button>
           </div>
           <div class="cardart-bar" id="homeBar">
             <div class="cardart-text"><b>主页插画</b><span id="homeSum">把你装备的主页插画显示成其它任意一张</span></div>
@@ -986,7 +991,7 @@
   <div class="overlay" id="customCardOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-customcard" role="dialog" aria-modal="true" aria-labelledby="customCardTitle">
       <h2 id="customCardTitle">自定义卡面</h2>
-      <p class="dialog-sub" data-intro="customcard" data-short="用你自己的图片当卡面：点一张卡上传图片；随从可以另外传进化后的图。">选择下面的任意卡牌，把自己的图片（JPG / PNG / WebP / BMP）直接画进它的高清原图、低配卡图和牌组横条里。随从支持分别为「进化前」与「进化后」传图；只传一张主图时，默认进化后也自动使用这张图。改动自动保存，点「一键替换」写进游戏。</p>
+      <p class="dialog-sub" data-intro="customcard" data-short="用你自己的图片当卡面：点一张卡上传图片；随从可以另外换进化后的图。">选择下面的任意卡牌，把自己的图片（JPG / PNG / WebP / BMP）直接画进它的高清原图、低配卡图和牌组横条里。随从支持分别为「进化前」与「进化后」传图；只传一张主图时，默认进化后也自动使用这张图。想换成一代（影之诗初代）的卡面，用旁边的「一代卡面」。改动自动保存，点「一键替换」写进游戏。</p>
       <div class="cc-editor" id="ccEditor">
         <div class="cc-empty" id="ccEmpty">先在下方搜索并点击一张想要自定义卡面的卡牌</div>
         <div class="cc-panel" id="ccPanel" hidden>
@@ -1023,11 +1028,12 @@
             </div>
           </div>
           <div class="cc-opts">
-            <label title="居中或聚焦裁切填满目标框，比例不会变形；完整留边则会把整张图完整放进去（两侧/上下留黑边）">
+            <label title="裁切填满：按卡面的竖图比例裁，不会变形；完整显示：整张图放进去，空的地方留黑边；拉伸铺满：给从游戏里解出来的方形卡图用（那种图本来就是压扁的）。一代卡面不用选">
               <span>适配方式：</span>
               <select id="ccFit" class="face-class">
                 <option value="cover">居中裁切填满（推荐）</option>
                 <option value="contain">完整显示留黑边</option>
+                <option value="stretch">拉伸铺满（游戏里解出来的方形卡图）</option>
               </select>
             </label>
             <label id="ccEvoSameWrap" title="没有单独传进化图时，进化后自动也换成本图">
@@ -1047,6 +1053,94 @@
       <div class="home-grid face-grid" id="ccGrid"><div class="detected-loading"><div class="spinner"></div>正在读取卡牌…</div></div>
       <div class="dialog-actions">
         <button class="btn btn-ghost" id="ccClearAll" type="button">全部清空</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 一代卡面（2026-12-22，见 cards1.py、cardvoice.py） ================= -->
+  <div class="overlay" id="card1Overlay" hidden>
+    <div class="dialog dialog-cards dialog-home dialog-customcard" role="dialog" aria-modal="true" aria-labelledby="card1Title">
+      <h2 id="card1Title">一代卡面</h2>
+      <p class="dialog-sub" data-intro="card1" data-short="把二代的卡换成一代（影之诗初代）的卡面和语音：先点一张二代卡，再挑一张一代卡面。">先在下面点一张二代的卡，再从一代（影之诗初代）的卡面里挑一张；也可以勾「显示一代卡面」，在右边先挑好一代卡面，再点要换成它的二代卡。随从会连进化后的图一起换；勾着「语音也换成一代的」时，出场、攻击、进化、破坏的语音也换成那张一代卡的日语语音，一代没有的那句会静音。法术和护符大多没有语音，只换卡面。第一次使用要先导入一代卡面数据包（.svcards 文件）。</p>
+      <div class="classic-pack" id="cards1Pack">
+        <span id="cards1Text">还没有导入一代卡面数据包（.svcards 文件）</span>
+        <button type="button" class="btn btn-violet btn-sm" id="cards1Import">导入一代卡面…</button>
+      </div>
+      <div class="cc-editor" id="c1Editor" data-c1-view="list">
+        <div class="cc-empty" id="c1Empty">在下面点一张想换的二代卡</div>
+        <div class="cc-panel" id="c1Panel" hidden>
+          <div class="cc-head">
+            <b id="c1CardName">-</b>
+            <span class="cc-meta" id="c1CardMeta"></span>
+            <button type="button" class="btn btn-sm btn-danger-ghost" id="c1Remove" hidden>撤销这张卡</button>
+          </div>
+          <div class="cc-slots">
+            <div class="cc-slot">
+              <div class="cc-slot-title">未进化 / 主卡面</div>
+              <div class="cc-compare">
+                <div class="cc-imgbox"><span>二代</span><img id="c1OrigNorm" alt=""></div>
+                <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
+                <div class="cc-imgbox cc-imgbox-new is-stretch"><span>一代</span><img id="c1NewNorm" alt="" hidden><em id="c1HintNorm">还没选</em></div>
+              </div>
+              <div class="cc-slot-acts"><button type="button" class="btn btn-sm btn-violet" id="c1PickNorm" title="随从会连进化后的图一起换">选一代卡面…</button></div>
+            </div>
+            <div class="cc-slot" id="c1EvoSlot" hidden>
+              <div class="cc-slot-title">进化后卡面（随从）</div>
+              <div class="cc-compare">
+                <div class="cc-imgbox"><span>二代</span><img id="c1OrigEvo" alt=""></div>
+                <svg class="ico home-arrow"><use href="#i-arrow"/></svg>
+                <div class="cc-imgbox cc-imgbox-new is-stretch"><span>一代</span><img id="c1NewEvo" alt="" hidden><em>和主卡面一起换</em></div>
+              </div>
+              <div class="cc-slot-acts"><button type="button" class="btn btn-sm btn-violet" id="c1PickEvo" title="只换进化后的图，主卡面和语音不动">进化后另选一张…</button></div>
+            </div>
+          </div>
+          <div class="cc-opts">
+            <label><input type="checkbox" id="c1Voice" checked> 语音也换成一代的</label>
+            <span class="cc-meta" id="c1VoiceNote"></span>
+          </div>
+        </div>
+      </div>
+      <!-- data-c1-view：list = 编辑区和二代卡牌列表，pick = 挑一代卡面，两组只显示一组 -->
+      <div class="c1-head" data-c1-view="pick" hidden>
+        <b id="c1Title">选一张一代卡面</b>
+        <button type="button" class="btn btn-sm btn-ghost" id="c1Back">返回二代卡牌列表</button>
+      </div>
+      <div class="card-tools" data-c1-view="pick" hidden>
+        <input id="c1Search" type="text" placeholder="搜索一代卡名（中文 / 日文）/ 编号" spellcheck="false">
+        <select id="c1Class" class="face-class" aria-label="一代职业"><option value="">全部职业</option></select>
+        <select id="c1Set" class="face-class" aria-label="一代卡包"><option value="">全部卡包</option></select>
+        <select id="c1Type" class="face-class" aria-label="一代卡牌类型">
+          <option value="">全部类型</option>
+          <option value="1">随从</option>
+          <option value="2">法术</option>
+          <option value="3">护符</option>
+        </select>
+        <span class="card-count" id="c1Count"></span>
+      </div>
+      <div class="home-grid face-grid c1-grid" id="c1Grid" data-c1-view="pick" hidden></div>
+      <div class="home-pairs" id="c1Pairs" data-c1-view="list"></div>
+      <div class="card-tools" data-c1-view="list">
+        <input id="c1WbSearch" type="text" placeholder="搜索二代卡名 / 编号" spellcheck="false">
+        <select id="c1WbClass" class="face-class" aria-label="二代职业"><option value="">全部职业</option></select>
+        <label class="style-only"><input type="checkbox" id="c1WbOnlySet">只看已换的</label>
+        <label class="style-only" title="衍生卡（骑士、妖精、物证等）和剧情/活动专用卡"><input type="checkbox" id="c1WbToken" checked>含衍生卡</label>
+        <label class="style-only" title="在右边列出全部一代卡面：先挑一张一代卡面，再点要换成它的二代卡"><input type="checkbox" id="c1ShowAll">显示一代卡面</label>
+        <span class="card-count" id="c1WbCount"></span>
+      </div>
+      <div class="c1-split" data-c1-view="list">
+        <div class="home-grid face-grid" id="c1WbGrid"><div class="detected-loading"><div class="spinner"></div>正在读取卡牌…</div></div>
+        <section class="c1-all" id="c1All" aria-label="全部一代卡面" hidden>
+          <div class="card-tools">
+            <input id="c1AllSearch" type="text" placeholder="搜索一代卡名（中文 / 日文）/ 编号" spellcheck="false">
+            <select id="c1AllClass" class="face-class" aria-label="一代职业"><option value="">全部职业</option></select>
+            <select id="c1AllSet" class="face-class" aria-label="一代卡包"><option value="">全部卡包</option></select>
+            <span class="card-count" id="c1AllCount"></span>
+          </div>
+          <div class="home-grid face-grid c1-grid" id="c1AllGrid"></div>
+        </section>
+      </div>
+      <div class="dialog-actions" data-c1-view="list">
+        <button class="btn btn-ghost" id="c1ClearAll" type="button">全部清空</button>
       </div>
     </div>
   </div>

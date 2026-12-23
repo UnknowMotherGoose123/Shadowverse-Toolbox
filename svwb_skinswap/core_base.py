@@ -25,7 +25,7 @@ import UnityPy  # noqa: E402
 import math  # noqa: E402
 
 from .crypto import xor_file, checksum  # noqa: E402
-from .texfit import repaint_bundle, repaint_bundle_image, shrink_bundle, merge_cabs, has_textures, can_resize, has_bg_texture, shutdown_pool  # noqa: E402
+from .texfit import repaint_bundle, repaint_bundle_image, to_aspect, shrink_bundle, merge_cabs, has_textures, can_resize, has_bg_texture, shutdown_pool  # noqa: E402
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait as wait_futures, FIRST_COMPLETED  # noqa: E402
 from concurrent.futures import BrokenExecutor  # noqa: E402  （手机版没有多进程模块，别在开头导入 futures.process）
 from .texfit import estimate_lzma_size  # noqa: E402
@@ -43,6 +43,7 @@ from . import gamefs  # noqa: E402   游戏目录的读写都经过它（手机�
 from . import intl  # noqa: E402     国际服：meta 是加密的，先解出一份普通 SQLite 副本再读
 from . import classic  # noqa: E402  初代（怀旧服）主战者移植
 from . import sleeve1  # noqa: E402  一代卡背
+from . import cards1  # noqa: E402  一代卡面
 from . import xstyle  # noqa: E402   国际服独有的卡牌风格（data/xstyles.zip）
 from . import xxforge  # noqa: E402  语音包要让整个文件的 xxHash64 和资源索引里记的一样，游戏才会用
 from . import darkframe  # noqa: E402  暗金卡框：把默认卡框资源换成暗金框的
@@ -184,9 +185,33 @@ def norm_foil_scenes(x):
     return [k for k in hotfix.FOIL_SCENES if k in s]
 
 
+# 自定义卡面的适配方式：裁切填满 / 完整显示留黑边 / 拉伸铺满（从游戏里解出来的方形卡图本来就是压扁的，用这个）
+CUSTOM_FITS = ('cover', 'contain', 'stretch')
+# 自定义卡面的生成方式有变化时改这里。2026-12-22：游戏把 848:1024 的卡面压扁成方图存，以前直接按方图裁，
+# 上传的图进游戏后会竖向拉长约 20%；改成先配成卡面比例再压扁
+# 同一天又把上传图的牌组横条改成官方的样子（左边透明放卡名）
+CUSTOM_VER = 'custom-2026.12.22-2'
+
+
+def custom_cards_stale(state):
+    """上次替换里有按旧方式生成的自定义卡面（自己上传的图；一代卡面不受影响）。"""
+    st = state or {}
+    return st.get('custom_algo') != CUSTOM_VER and any(
+        not pic.get('src') for v in norm_custom_cards(st.get('custom_cards')).values() for pic in (v['normal'], v['evo']) if pic)
+
+
 def norm_custom_cards(d):
-    """自定义卡面设置统一成 {str 卡 ID: {'cid': int, 'fit': 'cover'|'contain', 'evoSame': bool,
-    'normal': {'file': str, 'sha1': str}, 'evo': {'file': str, 'sha1': str}|None}}。"""
+    """自定义卡面设置统一成 {str 卡 ID: {'cid': int, 'fit': CUSTOM_FITS 之一, 'evoSame': bool,
+    'normal': {'file': str, 'sha1': str}, 'evo': {'file': str, 'sha1': str}|None}}。
+    图片来自一代卡面数据包的多一个 'src'（一代卡号 + 0/1，见 cards1.py），牌组横条要另外生成。
+    一代卡面连语音一起换的再多一项 'voice'（同样的三个键，文件是 cardvoice.pack_lines 的小 zip）；主卡面不是一代的没有这项。"""
+    def slot(x):
+        if not isinstance(x, dict) or not x.get('file') or not x.get('sha1'):
+            return None
+        r = {'file': str(x['file']), 'sha1': str(x['sha1'])}
+        if cards1.KEY_RE.fullmatch(str(x.get('src') or '')):
+            r['src'] = str(x['src'])
+        return r
     out = {}
     if not isinstance(d, dict):
         return out
@@ -198,27 +223,33 @@ def norm_custom_cards(d):
             cid = int(v.get('cid', k))
         except (TypeError, ValueError):
             continue
-        norm = v.get('normal')
-        if not isinstance(norm, dict) or not norm.get('file') or not norm.get('sha1'):
+        norm = slot(v.get('normal'))
+        if not norm:
             continue
-        evo = v.get('evo')
-        evo_clean = {'file': str(evo['file']), 'sha1': str(evo['sha1'])} if (
-            isinstance(evo, dict) and evo.get('file') and evo.get('sha1')) else None
-        fit = 'contain' if v.get('fit') == 'contain' else 'cover'
+        fit = v.get('fit') if v.get('fit') in CUSTOM_FITS else 'cover'
         out[str(cid)] = {
             'cid': cid,
             'fit': fit,
             'evoSame': bool(v.get('evoSame', True)),
-            'normal': {'file': str(norm['file']), 'sha1': str(norm['sha1'])},
-            'evo': evo_clean,
+            'normal': norm,
+            'evo': slot(v.get('evo')),
         }
+        voice = slot(v.get('voice'))
+        if voice and norm.get('src'):
+            out[str(cid)]['voice'] = voice
     return out
+
+
+def custom_card_paths(item):
+    """一项自定义卡面设置用到的文件名（主图、进化图、语音）。"""
+    return [item[k]['file'] for k in ('normal', 'evo', 'voice') if item.get(k)]
 
 
 def custom_cards_sig(d):
     """返回自定义卡面的不可变比较签名列表，忽略本地路径变化，仅比对配置与图片摘要。"""
     nc = norm_custom_cards(d)
-    return [(k, v['fit'], v['evoSame'], v['normal']['sha1'], v['evo']['sha1'] if v['evo'] else '')
+    return [(k, v['fit'], v['evoSame'], v['normal']['sha1'], v['evo']['sha1'] if v['evo'] else '',
+             v['voice']['sha1'] if v.get('voice') else '')
             for k, v in nc.items()]
 
 
@@ -864,6 +895,35 @@ INC_NO_GUARD_ENV = 'SVWB_INC_NO_GUARD'
 
 
 IO_WORKERS = 6
+
+
+class StateBusy(RuntimeError):
+    """替换记录正被别的程序占用，读不了：不能当成没有记录接着用。"""
+
+
+def read_json(path):
+    """读一份设置 / 记录：(内容, '', False)；没有这个文件 (None, '', False)；有却读不了 (None, 原因, 是不是被占用)。
+    被占用的等一下再试。2026-12-22：以前读不了就当没有，下次存盘把原来的覆盖掉。"""
+    why = ''
+    for k in range(5):
+        if k:
+            time.sleep(0.3)
+        try:
+            with open(path, encoding='utf-8') as fp:
+                got = json.load(fp)
+            return (got, '', False) if isinstance(got, dict) else (None, '内容不对', False)
+        except FileNotFoundError:
+            return None, '', False
+        except ValueError as ex:                # 内容坏了（断电时常见），再读也一样
+            return None, f'内容坏了：{ex}', False
+        except OSError as ex:
+            why = str(ex)
+    return None, why, True
+
+
+def aside_name(path):
+    """读不了的那份另存成什么名字。"""
+    return f'{path[:-5]}-读不了的-{time.strftime("%Y%m%d-%H%M%S")}.json'
 
 
 def _each(fn, items, least=4):

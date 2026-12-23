@@ -47,6 +47,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
         self.demo = demo
         self.lock = threading.RLock()
         self.cfg = self._load_cfg()
+        self._keep_good_cfg()
         keeps = [p for p in ([self.cfg.get('classic_pack')] + list(self.cfg.get('classic_patches') or [])) if p and os.path.isfile(p)]
         if keeps:
             self._clean_classic_dir(keeps)          # 上次换数据包时没删掉的旧包（当时还被打开着）
@@ -119,6 +120,9 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
             self.launcher = find_launcher(self.cfg.get('launcher_path')) if os.name == 'nt' and not demo else None
         except Exception:
             self.launcher = None
+        if self._cfg_trouble:       # 配置读不了（_load_cfg 时还不能写日志）
+            self.env_problem = {'level': 'danger', 'text': self._cfg_trouble}
+            self.log(self._cfg_trouble, 'error')
         self.whats_new = None       # 刚升级过：这次要弹出的更新公告
         self.upgrade_notice = None  # 工具升级后要重做替换：合并成一条提示（见 _upgrade_check）
         self._inc_plan = None       # 「一键替换」这次要改哪几项（后台算，见 _inc_plan_info）
@@ -316,7 +320,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                          'canWait': self.can_wait, 'canClose': self.can_close(), 'phone': self.is_phone(),
                          'intl': bool(self.sw and not self.demo and self.sw.is_intl()),
                          # 全部还原以后还留着记录 = 有文件没还原成（备份丢了），按钮要还能再点
-                         'unreverted': (len(self.sw.state.get('files') or {}) if self.sw and not self.demo
+                         'unreverted': (len(self.sw.state.get('files') or {}) + bool(self.sw.state.get('title_left')) if self.sw and not self.demo
                                         and not self.sw.state.get('time') else 0),
                          'goldOk': bool(not self.sw or self.demo or self.sw._can_gold()),
                          'foilOk': bool(not self.sw or self.demo or self.sw._can_foil()),
@@ -374,6 +378,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                 'sleeves': [{'target': a, 'source': b} for a, b in self._sleeve_pairs()],
                 'sleevesApplied': [{'target': a, 'source': b} for a, b in self._sleeve_applied()],
                 'sleeve1': self._sleeve1_state(),
+                'cards1': self._cards1_state(),
                 'cardStyleKeepVoice': [int(c) for c in self.cfg.get('card_style_keepvoice') or []],
                 'cardStyleVoice': self.cfg.get('card_style_voice', True) is not False,
                 'frameGoldCards': self._frame_gold(),
@@ -634,6 +639,7 @@ class Handler(BaseHTTPRequestHandler):
         '/api/names': 'names_payload',
         '/api/avatar': 'avatar_payload',
         '/api/card_faces': 'card_faces_payload',
+        '/api/cards1_list': 'cards1_payload',
         '/api/tracker': 'tracker',
         '/api/cards': 'cards_payload',
         '/api/checkup': 'checkup',
@@ -775,6 +781,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(404, b'', 'image/png', {'Cache-Control': 'no-cache'})
                 with open(p, 'rb') as fp:
                     return self._send(200, fp.read(), 'image/png', {'Cache-Control': 'max-age=86400'})
+            m = re.fullmatch(r'/img/card1/(\d{10})', path)
+            if m:
+                data = b.cards1_thumb(m.group(1))
+                if not data:
+                    return self._send(404, b'', 'image/jpeg', {'Cache-Control': 'no-cache'})
+                return self._send(200, data, 'image/jpeg', {'Cache-Control': 'max-age=86400'})
             m = re.fullmatch(r'/img/([a-z]+)/((?:c1_)?\d{1,10})(?:\.webp)?', path)
             if m:
                 return self._image(m.group(1), m.group(2))
@@ -886,6 +898,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.set_sleeves(body.get('pairs')))
             if path == '/api/sleeve1/import':
                 return self._json(b.import_sleeve1(None))          # 路径只来自系统对话框（2026-12-15 安全修复）
+            if path == '/api/cards1/import':
+                return self._json(b.import_cards1())               # 路径只来自系统对话框
             if path == '/api/card_faces':
                 return self._json(b.set_card_faces(body.get('pairs')))
             if path == '/api/custom_cards':

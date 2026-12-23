@@ -466,9 +466,13 @@ class TasksMixin:
             left = getattr(self.sw, 'last_unreverted', 0)
             summary = (f'还原了 {reverted} 个条目，还有 {left} 个没能还原' if left else f'已全部还原：{reverted} 个条目') \
                 + (f'（{skipped} 个已被游戏更新，无需还原）' if skipped else '')
-            if left:
-                summary += ('：它们的原版备份丢了或不完整，' + ('国际服取不回原版，要让游戏重新下载资源才能恢复' if self.sw.is_intl()
-                                                        else '也没能从官方取回。请连上网络后再点一次「全部还原」'))
+            busy = min(left, getattr(self.sw, 'last_busy', 0))
+            if busy:
+                summary += (f'：{busy} 个正被别的程序占用。请完全退出游戏，关掉可能占用它们的程序（杀毒软件、网盘同步、别的 Mod 工具），'
+                            '再点一次「全部还原」')
+            if left > busy:
+                summary += (f'：{left - busy} 个的原版备份丢了或不完整，' + ('国际服取不回原版，要让游戏重新下载资源才能恢复' if self.sw.is_intl()
+                                                                  else '也没能从官方取回。请连上网络后再点一次「全部还原」'))
         if clear_plan:
             self._clear_plan()
         unreverted = 0 if self.demo else getattr(self.sw, 'last_unreverted', 0)
@@ -548,7 +552,7 @@ class TasksMixin:
                 'key': f'customcard:{cid_s}',
                 'kind': 'customcard',
                 'status': st,
-                'label': f'自定义卡面：{self._card_name(cid_s)}',
+                'label': f'{"一代卡面" if (w_item or h_item)["normal"].get("src") else "自定义卡面"}：{self._card_name(cid_s)}',
                 'was': '',
             })
         st_w, st_h = self._stages(), self._stages_applied()
@@ -598,8 +602,7 @@ class TasksMixin:
         swaps = self._engine_swaps()
         # 2026-12-14 复核：以配置为准把全部设置同步给替换引擎（上次替换期间界面改的自定义卡面、战场背景等都带上）
         self._sync_sw(self.sw)
-        if (not swaps and not self._has_cards() and not self._classic_plan() and not self._avatar()
-                and not self._stages() and not self._extra_wanted()):
+        if not self._has_plan(swaps) and not self._extra_wanted():
             return self._start_task('revert', '还原', self._do_revert, user=not from_pending)
         art = self._card_art()
         sty = self._card_style()
@@ -959,11 +962,28 @@ class TasksMixin:
         if self.demo:
             need = sorted(map(list, swaps)) != sorted(self.demo_applied)
             return need, ('替换方案有变化' if need else '没有变化')
-        if (not swaps and not self._has_cards() and not self._applied_all() and not self._foil_scenes_applied()
-                and not self._avatar() and not self._avatar_applied()
-                and not self.sw.tracker_wanted() and not self.sw.state.get('title')):     # 登录界面：写进过游戏的才查，全部还原后不再催
+        if not self._has_plan(swaps) and not self._written() and not self.sw.tracker_wanted():   # 登录界面：写进过游戏的才查，全部还原后不再催
             return False, '没有设置替换'
         return self.sw.needs_update(swaps)
+
+    def _has_plan(self, swaps):
+        """方案里有没有任何一项（换皮、卡牌类、一代主战者、乐园小人、战场背景）。只列一处：以前几个地方各写各的，
+        只换一代主战者或战场背景的人检查时总是「没有设置替换」（2026-12-22）。"""
+        return bool(swaps or self._has_cards() or self._classic_plan() or self._avatar() or self._stages())
+
+    def _written(self):
+        """游戏里现在有没有工具写进去的东西（全部还原后没有）。"""
+        if self.demo or not self.sw:
+            return bool(self._applied_all())
+        st = self.sw.state
+        return bool(self._applied_all() or self._foil_scenes_applied() or self._avatar_applied() or st.get('title')
+                    or (st.get('time') and (st.get('files') or st.get('hotfix') or st.get('park'))))
+
+    def _can_auto(self, swaps, why):
+        """「启动时自动重新扫描」能不能自己重新替换。有换皮的和以前一样；没有换皮、只换了卡面这类的（2026-12-22 以前不管），
+        要写进过游戏、现在是被游戏更新冲掉或工具升级，才自动重做：全部还原过、只是改了设置的不自己动手。"""
+        return bool(swaps or (self._has_plan(swaps) and self._written()
+                              and (str(why).startswith('游戏') or reason_kind(why) == 'upgrade')))
 
     def _set_health(self, need, reason):
         with self.lock:
@@ -1016,7 +1036,7 @@ class TasksMixin:
             return
         if not str(why).startswith('游戏'):
             return                  # 只是设置改了还没替换：界面本来就显示「有改动」，不用在游戏退出时再说一遍
-        if swaps and self.cfg.get('auto_rescan', True):
+        if self._can_auto(swaps, why) and self.cfg.get('auto_rescan', True):
             self.log(f'游戏退出后检查：{why}，自动重新替换', 'warn')
             try:
                 self._start_task('apply', '自动更新', lambda: self._do_apply(swaps))
@@ -1051,7 +1071,7 @@ class TasksMixin:
         if not need:
             with self.lock:
                 self.upgrade_notice = None
-            if swaps:
+            if swaps or self._written():
                 self.log('启动检查：替换仍然有效，没有新增资源', 'ok')
             return False
         # 2026-12-14：工具升级后要重做的原因可能有好几条（以前每条各弹一次「需要重新替换一次」）：合并成一条提示，
@@ -1065,7 +1085,7 @@ class TasksMixin:
             est = self.sw.estimate_seconds(None)
             note = {'items': items, 'est': est, 'version': VERSION, 'auto': False, 'time': time.time(),
                     'text': self._upgrade_text(items, est)}
-            if allow_apply and swaps and not (self.running and not self.demo):
+            if allow_apply and self._can_auto(swaps, ups[0]) and not (self.running and not self.demo):
                 note['auto'] = True
                 with self.lock:
                     self.upgrade_notice = note
@@ -1084,7 +1104,7 @@ class TasksMixin:
                      + ('（游戏正在运行，先退出游戏）' if self.running and not self.demo else ''), 'warn')
             return False
         self.log(f'启动检查：{why}', 'warn')
-        if not allow_apply or not swaps:
+        if not allow_apply or not self._can_auto(swaps, why):
             self.log('点“一键替换”即可重新应用', 'warn')
             return False
         if self.running and not self.demo:

@@ -399,7 +399,7 @@ function openConfirm() {
   $('#confirmList').innerHTML = items.map((t) => `<span>${esc(t)}</span>`).join('');
   const n = (x) => (Array.isArray(x) ? x.length : Object.keys(x || {}).length);
   const kept = [nc ? '一代主战者' : '', n(st.avatar) ? '乐园小人' : ''].filter(Boolean);
-  const pics = n(st.customCards) || n(st.stages);
+  const pics = n(ccPart(st.customCards, false)) || n(st.stages);
   $('#confirmNote').textContent = `选好的方案也会清空${kept.length ? `（${kept.join('、')}的选择会留着）` : ''}${pics ? '，自己上传的卡面、战场图片不存配置就找不回来' : ''}。以后还想用，先存一份配置。`;
   $('#confirmOverlay').hidden = false;
   $('#confirmNo').focus();

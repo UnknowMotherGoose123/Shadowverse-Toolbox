@@ -1235,14 +1235,30 @@ img { user-select: none; -webkit-user-drag: none; }
 }
 .stage-grid, .pane .home-grid.stage-grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); flex: none; min-height: 120px; max-height: 32vh; margin-bottom: 10px; }
 .stage-grid .home-tile img { aspect-ratio: 544 / 192; min-height: 0; object-fit: cover; }
-.cc-imgbox { position: relative; width: 88px; height: 88px; border-radius: 8px; border: 1px solid var(--line2); background: rgba(0, 0, 0, .3); overflow: hidden; display: grid; place-items: center; flex: none; }
-.cc-imgbox img { width: 100%; height: 100%; object-fit: cover; }
-.cc-imgbox.is-contain img { object-fit: contain; background: #000; }
+/* 游戏里的卡面是 848:1024 的竖图，贴图存成压扁的方图：原图在这里拉回竖图显示，和进游戏后的样子一致 */
+.cc-imgbox { position: relative; width: 88px; height: 106px; border-radius: 8px; border: 1px solid var(--line2); background: rgba(0, 0, 0, .3); overflow: hidden; display: grid; place-items: center; flex: none; }
+.cc-imgbox img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
+.cc-imgbox-new:not(.is-stretch) img { object-fit: cover; }
+.cc-imgbox-new.is-contain img { object-fit: contain; background: #000; }
 .cc-imgbox span { position: absolute; left: 4px; top: 3px; z-index: 2; font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(0, 0, 0, .65); color: #fff; }
 .cc-imgbox em { font-style: normal; font-size: 11px; color: var(--text3); text-align: center; padding: 4px; }
 .cc-slot-acts { display: flex; gap: 6px; flex-wrap: wrap; }
 .cc-opts { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--text2); padding-top: 2px; }
 .cc-opts label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+/* 从一代卡面选：原画是 848:1024 的竖图 */
+.c1-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 0 8px; }
+.c1-grid .home-tile img { aspect-ratio: 848 / 1024; object-fit: cover; }
+/* 一代卡面页：左边二代卡，右边（勾了「显示一代卡面」才有）全部一代卡面，各滚各的 */
+.c1-split { display: flex; gap: 16px; flex: 1 0 260px; min-height: 0; }
+.c1-split[hidden], .c1-all[hidden] { display: none; }
+.c1-split > .home-grid, .c1-all { flex: 1 1 0; min-width: 0; min-height: 0; }
+.c1-all { display: flex; flex-direction: column; padding-left: 16px; border-left: 1px solid var(--line); }
+.c1-all .card-tools input { min-width: 80px; }
+.c1-all .face-class { max-width: 120px; }
+@media (max-width: 720px) {
+  .c1-split { flex-direction: column; }
+  .c1-all { padding: 12px 0 0; border-left: 0; border-top: 1px solid var(--line); }
+}
 .face-tile.is-cc { border-color: rgba(var(--acc-rgb), .8); box-shadow: 0 0 0 1px rgba(var(--acc-rgb), .35); }
 .cc-badge { position: absolute; right: 5px; top: 5px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 700; background: var(--violet); color: #fff; font-style: normal; }
 

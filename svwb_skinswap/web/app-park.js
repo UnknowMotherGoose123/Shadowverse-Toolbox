@@ -109,11 +109,14 @@ function avatarThumb(c, on) {
   const short = avatarShort(c.id);
   return `<div class="avatar-thumb${on ? ' on' : ''}${c.hidden ? ' hidden-costume' : ''}" data-id="${c.id}" title="${esc(c.name)}（${esc(c.model)}，${c.colors} 种配色）">${img}<span>${esc(short)}</span>${c.hidden ? '<i>未上架</i>' : ''}</div>`;
 }
+let avatarOn = null, avatarSeq = 0;       // 换游戏目录后会再初始化一次：先解绑上一次的按钮，不然点一下算两下
 async function avatarInit() {
+  const seq = ++avatarSeq;
   const sel = $('#avatarSlot'), src = $('#avatarSrc'), dst = $('#avatarDst');
   if (!sel || !src || !dst) return;
   try {
     const d = await api('/api/avatar');
+    if (seq !== avatarSeq) return;         // 等的时候又换了目录：这份是旧的
     AVATAR.slots = d.slots || [];
     AVATAR.costumes = d.costumes || [];
     AVATAR.thumbs = d.thumbs || {};
@@ -123,6 +126,9 @@ async function avatarInit() {
     AVATAR.dedicated = d.dedicated || [];
     AVATAR.intl = !!d.intl;
   } catch (e) { fail(e); return; }
+  if (avatarOn) avatarOn.abort();
+  avatarOn = new AbortController();
+  const once = { signal: avatarOn.signal };
   const paintGrids = () => {
     const cs = AVATAR.costumes;
     if (!cs.length) {
@@ -181,7 +187,7 @@ async function avatarInit() {
     if (dst.options.length > 1) dst.selectedIndex = 1;
   };
   fill();
-  sel.addEventListener('change', fill);
+  sel.addEventListener('change', fill, once);
   const add = async (slot, a, b) => {
     if (!slot || !a || !b) return;
     if (a === b) { toast('warn', '乐园小人', '原来的和要显示成的不能一样。'); return; }
@@ -198,7 +204,7 @@ async function avatarInit() {
     AVATAR.list = AVATAR.list.filter(([s, x]) => !(s === 'costcolor' && x === a));
     if (AVATAR.pickCol !== '0') AVATAR.list.push(['costcolor', a, AVATAR.pickCol]);
     add('costume', a, b);
-  });
+  }, once);
   // 没有套装也变身：穿指定上衣时显示成套装（改游戏代码）；专属动作：普通动作播成专属动作（改动作表）
   const MP = { top: '', cos: '', col: '1', emo: '', ded: '' };
   const topGrid = $('#morphTopGrid');
@@ -268,20 +274,20 @@ async function avatarInit() {
       }).join('') || '<p class="dialog-sub">读不到专属动作。</p>';
       pick(g, 'ded', () => { paintDed(); paintText(); });
     };
-    $('#morphTopSearch').addEventListener('input', paintTops);
+    $('#morphTopSearch').addEventListener('input', paintTops, once);
     paintTops(); paintCos(); paintEmo(); paintDed(); paintText();
     $('#morphAdd').addEventListener('click', () => {
       if (!MP.top || !MP.cos) return;
       add('morph', MP.top, `${MP.cos}:${MP.col || 1}`);
-    });
+    }, once);
     $('#emoteAdd').addEventListener('click', () => {
       if (!MP.emo || !MP.ded) return;
       add('emote', MP.emo, MP.ded);
-    });
+    }, once);
   }
-  $('#avatarPartAdd').addEventListener('click', () => add(sel.value, src.value, dst.value));
-  $('#morphOpen').addEventListener('click', () => setTab('morph'));
-  $('#morphBack').addEventListener('click', () => setTab('avatar'));
+  $('#avatarPartAdd').addEventListener('click', () => add(sel.value, src.value, dst.value), once);
+  $('#morphOpen').addEventListener('click', () => setTab('morph'), once);
+  $('#morphBack').addEventListener('click', () => setTab('avatar'), once);
   // 只重新替换乐园小人这一组，其它替换保持游戏里现在的样子
   $('#avatarApplyOnly').addEventListener('click', async () => {
     try {
@@ -289,14 +295,14 @@ async function avatarInit() {
       if (!(d.groups || []).some((g) => g.key === 'avatar')) { toast('info', '乐园小人', '还没有乐园小人的替换，也没有要取消的。'); return; }
       await runOrWait('apply', { groups: ['avatar'] });
     } catch (e) { fail(e); }
-  });
+  }, once);
   $('#avatarClear').addEventListener('click', async () => {
     const was = AVATAR.list;
     if (!was.length) return;
     const put = async (list) => { AVATAR.list = list; avatarRender(); try { onState(await api('/api/avatar', { list })); } catch (e) { fail(e); } };
     await put([]);
     undoToast('已全部清空', `${was.length} 处乐园小人`, () => put(was));
-  });
+  }, once);
   avatarRender();
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', avatarInit); else avatarInit();

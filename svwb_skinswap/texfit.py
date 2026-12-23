@@ -570,9 +570,12 @@ def can_resize(data_a: bytes, data_b: bytes) -> bool:
 
 
 def _fit_user_image(img: Image.Image, size, fit: str = 'cover', centering=(0.5, 0.5)) -> Image.Image:
-    """将用户图片按 cover（居中/指定焦点等比裁切填满）或 contain（等比完整放入黑底）适配为指定 RGBA 尺寸。"""
+    """将用户图片按 cover（居中/指定焦点等比裁切填满）、contain（等比完整放入黑底）或 stretch（不管比例直接铺满）
+    适配为指定 RGBA 尺寸。"""
     w, h = int(size[0]), int(size[1])
     src = img.convert('RGBA')
+    if fit == 'stretch':
+        return src.resize((w, h), Image.LANCZOS)
     if fit == 'contain':
         tw, th = src.size
         ratio = min(w / max(1, tw), h / max(1, th))
@@ -585,6 +588,22 @@ def _fit_user_image(img: Image.Image, size, fit: str = 'cover', centering=(0.5, 
     if fitted.mode != 'RGBA':
         fitted = fitted.convert('RGBA')
     return fitted
+
+
+def to_aspect(img: Image.Image, aspect, fit: str = 'cover', centering=(0.5, 0.5)) -> Image.Image:
+    """把图配成 宽:高 = aspect 的比例，只裁切（cover）或补黑边（contain），不缩放；stretch 原样返回。"""
+    w, h = img.size
+    if fit == 'stretch' or abs(w / h - aspect) < 1e-3:
+        return img
+    if fit == 'contain':
+        nw, nh = max(w, round(h * aspect)), max(h, round(w / aspect))
+        out = Image.new('RGBA', (nw, nh), (0, 0, 0, 255))
+        src = img.convert('RGBA')
+        out.paste(src, ((nw - w) // 2, (nh - h) // 2), src)
+        return out
+    nw, nh = max(1, min(w, round(h * aspect))), max(1, min(h, round(w / aspect)))
+    x, y = round((w - nw) * centering[0]), round((h - nh) * centering[1])
+    return img.crop((x, y, x + nw, y + nh))
 
 
 def repaint_bundle_image(data_a: bytes, img: Image.Image, fit: str = 'cover',

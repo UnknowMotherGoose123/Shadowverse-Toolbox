@@ -256,22 +256,21 @@ def apply_custom(data_dir, bk_dir, img_path, logo=True, fx=False):
 
 
 def revert_custom(data_dir, bk_dir):
-    """放回原版。返回 True = 放回了；游戏文件已经被换掉（游戏更新）就只清记录。"""
+    """放回原版。返回 True = 放回了；游戏文件已经被换掉（游戏更新）就只清记录。
+    读不了、写不进去时抛异常，备份和记录都留着（2026-12-22：以前失败了也删，原版画面就找不回来了）。"""
     rec = _load_rec(bk_dir)
     if not rec:
         return False
     done = False
     p = carrier_path(data_dir)
-    try:
-        if rec.get('new') and gamefs.FS.isfile(p) and _sha(gamefs.FS.read(p)) == rec['new'] \
-                and os.path.isfile(_bak_path(bk_dir)):
-            with open(_bak_path(bk_dir), 'rb') as fp:
-                gamefs.FS.write_atomic(p, fp.read())
-            done = True
-    finally:
-        for f in (_rec_path(bk_dir), _bak_path(bk_dir)):
-            try:
-                os.remove(f)
-            except OSError:
-                pass
+    if rec.get('new') and gamefs.FS.isfile(p) and _sha(gamefs.FS.read(p)) == rec['new'] \
+            and os.path.isfile(_bak_path(bk_dir)):
+        with open(_bak_path(bk_dir), 'rb') as fp:
+            gamefs.FS.write_atomic(p, fp.read())
+        done = True
+    for f in (_rec_path(bk_dir), _bak_path(bk_dir)):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
     return done

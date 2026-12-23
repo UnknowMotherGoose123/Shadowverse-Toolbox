@@ -3,8 +3,8 @@
 2026-12-21 从 server.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 server_base 取；
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
 from . import errlog
-from .server_base import (_drive_of, _free_gb, _is_classic_patch, ApiError, app_dir, check_components, classic,
-    CLASSIC_ENABLED, exe_replaced, EXE_REPLACED_MSG, find_persistent, LOW_SPACE_GB, MASTER_NAME, memuse,
+from .server_base import (_drive_of, _free_gb, _is_classic_patch, ApiError, app_dir, cards1, cardvoice, check_components, classic,
+    CLASSIC_ENABLED, custom_card_paths, CUSTOM_FITS, exe_replaced, EXE_REPLACED_MSG, find_persistent, LOW_SPACE_GB, MASTER_NAME, memuse,
     norm_custom_cards, norm_faces, norm_foil_scenes, norm_styles, os, re, SkinSwapper, sleeve1, stagemod,
     swap_list, swap_record, thirdmod, threading, time, titlescreen)
 from .server_hooks import (game_running)
@@ -839,20 +839,22 @@ class ContentMixin:
                 'evoUrl': f'/img/customcard/{item["evo"]["file"]}' if item.get('evo') else '',
                 'normalSha1': item['normal']['sha1'],
                 'evoSha1': item['evo']['sha1'] if item.get('evo') else '',
+                'normalSrc': item['normal'].get('src', ''),       # 来自一代卡面数据包的卡号，自己上传的是空
+                'evoSrc': (item.get('evo') or {}).get('src', ''),
+                'voiceSha1': (item.get('voice') or {}).get('sha1', ''),    # 连一代语音一起换的
             }
         return out
 
     def _prune_custom_card_files(self):
+        if getattr(self, '_cfg_trouble', ''):
+            return                              # 配置没读全：看着没用到的图，可能是原来那份配置里的
         d = self._custom_cards_dir()
         if not os.path.isdir(d):
             return
         keep = self._profile_image_files('custom_cards')
         for src in (self._custom_cards(), self._custom_cards_applied()):
             for item in src.values():
-                if item.get('normal') and item['normal'].get('file'):
-                    keep.add(item['normal']['file'])
-                if item.get('evo') and item['evo'].get('file'):
-                    keep.add(item['evo']['file'])
+                keep.update(custom_card_paths(item))
         for fn in os.listdir(d):
             if fn not in keep:
                 try:
@@ -879,20 +881,21 @@ class ContentMixin:
         return p if os.path.isfile(p) else None
 
     def set_custom_cards(self, body):
-        """管理自定义卡面：action = set / update / remove / clear。"""
+        """管理自定义卡面：action = set（上传图片）/ set1（从一代卡面数据包选）/ update / remove / clear。
+        clear 带 kind：'c1' 只清一代卡面，'own' 只清自己上传图片的，不带就全清。"""
         import base64
-        import hashlib
-        import io
         from PIL import Image
         act = str(body.get('action') or 'set')
         if act == 'clear':
             with self.lock:
-                self.cfg['custom_cards'] = {}
+                kind = body.get('kind')
+                left = {k: v for k, v in self._custom_cards().items() if kind and bool(v['normal'].get('src')) != (kind == 'c1')}
+                self.cfg['custom_cards'] = left
                 self._save_cfg()
                 if self.sw:
-                    self.sw.custom_cards = {}
+                    self.sw.custom_cards = left
                 self._prune_custom_card_files()
-            self.log('已清空全部自定义卡面', 'info')
+            self.log('已清空全部' + ('一代卡面' if kind == 'c1' else '自定义卡面'), 'info')
             return self.state()
 
         try:
@@ -917,12 +920,14 @@ class ContentMixin:
             item = cc.get(cid_s)
             if not item:
                 raise ApiError('这张卡还没有自定义图片')
-            if body.get('fit') in ('cover', 'contain'):
+            if body.get('fit') in CUSTOM_FITS:
                 item['fit'] = body['fit']
             if 'evoSame' in body:
                 item['evoSame'] = bool(body['evoSame'])
             if body.get('clearSlot') == 'evo':
                 item['evo'] = None
+            if 'voice' in body:
+                item['voice'] = self._save_cards1_voice(cid_s, item['normal'].get('src', '')) if body['voice'] else None
             with self.lock:
                 self.cfg['custom_cards'] = norm_custom_cards(cc)
                 self._save_cfg()
@@ -930,6 +935,9 @@ class ContentMixin:
                     self.sw.custom_cards = self._custom_cards()
                 self._prune_custom_card_files()
             return self.state()
+
+        if act == 'set1':
+            return self._set_custom_cards1(cid, str(body.get('src') or ''), body.get('slot') == 'evo', body.get('voice', True))
 
         if act != 'set':
             raise ApiError(f'未知操作：{act}')
@@ -950,14 +958,23 @@ class ContentMixin:
             im = memuse.open_image(raw, 'RGBA', 2048)
             if max(im.size) > 2048:
                 im.thumbnail((2048, 2048), Image.LANCZOS)
-            buf = io.BytesIO()
-            im.save(buf, format='PNG', optimize=False, compress_level=4)
-            png_bytes = buf.getvalue()
         except memuse.ImageTooBig as ex:
             raise ApiError(str(ex))
         except Exception:
             raise ApiError('认不出这张图片，请使用 JPG、PNG、WebP 或 BMP 格式')
 
+        pic = self._save_custom_card_image(cid_s, slot, im)
+        self._put_custom_card(cid, {slot: pic}, body)
+        self.log(f'已设置自定义卡面（{self._card_name(cid)} · {"进化后" if slot == "evo" else "主卡面"}）', 'ok')
+        return self.state()
+
+    def _save_custom_card_image(self, cid_s, slot, im, src=''):
+        """存成 custom_cards 里的 PNG，返回设置里记的那一项。"""
+        import hashlib
+        import io
+        buf = io.BytesIO()
+        im.save(buf, format='PNG', optimize=False, compress_level=4)
+        png_bytes = buf.getvalue()
         digest = hashlib.sha1(png_bytes).hexdigest()
         fname = f'{cid_s}_{slot[0]}_{digest[:12]}.png'
         out_dir = self._custom_cards_dir()
@@ -968,22 +985,26 @@ class ContentMixin:
             with open(tmp, 'wb') as fp:
                 fp.write(png_bytes)
             os.replace(tmp, dst)
+        return {'file': fname, 'sha1': digest, **({'src': src} if src else {})}
 
+    def _put_custom_card(self, cid, pics, body):
+        """把 {'normal' / 'evo': 图片（None = 去掉进化图）} 写进这张卡的设置并保存。"""
+        cid_s = str(cid)
         with self.lock:
             cc = self._custom_cards()
             cur = cc.get(cid_s) or {
                 'cid': cid,
-                'fit': 'contain' if body.get('fit') == 'contain' else 'cover',
+                'fit': 'cover',
                 'evoSame': bool(body.get('evoSame', True)),
                 'normal': None,
                 'evo': None,
             }
-            if body.get('fit') in ('cover', 'contain'):
+            if body.get('fit') in CUSTOM_FITS:
                 cur['fit'] = body['fit']
             if 'evoSame' in body:
                 cur['evoSame'] = bool(body['evoSame'])
-            cur[slot] = {'file': fname, 'sha1': digest}
-            if slot == 'evo' and not cur.get('normal'):
+            cur.update(pics)
+            if not cur.get('normal'):
                 # 仅先传进化图时也先占位为主图，避免不完整结构
                 cur['normal'] = dict(cur['evo'])
             cc[cid_s] = cur
@@ -993,8 +1014,137 @@ class ContentMixin:
             if self.sw:
                 self.sw.custom_cards = normed
             self._prune_custom_card_files()
-        self.log(f'已设置自定义卡面（{self._card_name(cid)} · {"进化后" if slot == "evo" else "主卡面"}）', 'ok')
+
+    # ------------------------------------------------------------ 一代卡面数据包（见 cards1.py）：设置和自定义卡面存在一起
+    def _set_custom_cards1(self, cid, key, evo_only, voice=True):
+        """把一代卡面用到这张卡上。key = 一代卡号 + 0/1。evo_only：只换进化图；
+        否则换主图，一代那张有进化图就一起换，没有就让进化后也用主图。voice：语音也换成一代的（只换进化图时不动语音）。"""
+        pk = self._cards1_pack()
+        if not pk:
+            raise ApiError('还没有导入一代卡面数据包')
+        if not pk.has(key):
+            raise ApiError('数据包里没有这张一代卡面')
+        cid_s = str(cid)
+        try:
+            if evo_only:
+                pics = {'evo': self._save_custom_card_image(cid_s, 'evo', pk.texture(key), key)}
+            else:
+                pics = {'normal': self._save_custom_card_image(cid_s, 'normal', pk.texture(key), key), 'evo': None}
+                k1 = key[:9] + '1'
+                if key != k1 and pk.has(k1):
+                    pics['evo'] = self._save_custom_card_image(cid_s, 'evo', pk.texture(k1), k1)
+                pics['voice'] = self._save_cards1_voice(cid_s, key) if voice else None
+        except OSError as ex:
+            raise ApiError(f'保存图片失败：{ex}')
+        except Exception as ex:
+            raise ApiError(f'读不出这张一代卡面，数据包可能损坏了：{ex}')
+        self._put_custom_card(cid, pics, {} if evo_only else {'evoSame': True})
+        self.log(f'已设置一代卡面（{self._card_name(cid)} ← 一代「{pk.items[key[:9]].get("name") or key[:9]}」'
+                 f'{"，只换进化后" if evo_only else "，连语音一起换" if pics.get("voice") else ""}）', 'ok')
         return self.state()
+
+    def _save_cards1_voice(self, cid_s, key):
+        """从数据包取一代语音，存成 custom_cards 里的小 zip，返回设置里记的那一项；这张一代卡没有语音返回 None。"""
+        import hashlib
+        pk = self._cards1_pack()
+        if not pk or not pk.has(key):
+            raise ApiError('数据包里没有这张一代卡，换不了语音')
+        lines = pk.voices(key[:9])
+        if not lines:
+            return None
+        data = cardvoice.pack_lines(lines)
+        digest = hashlib.sha1(data).hexdigest()
+        fname = f'{cid_s}_v_{digest[:12]}.zip'
+        out_dir = self._custom_cards_dir()
+        os.makedirs(out_dir, exist_ok=True)
+        dst = os.path.join(out_dir, fname)
+        if not os.path.isfile(dst):
+            tmp = dst + f'.tmp{time.time_ns()}'
+            with open(tmp, 'wb') as fp:
+                fp.write(data)
+            os.replace(tmp, dst)
+        return {'file': fname, 'sha1': digest, 'src': key}
+
+    def _cards1_pack(self):
+        p = self.cfg.get('cards1_pack')
+        cur = getattr(self, '_c1pack', None)
+        if not p or not os.path.isfile(p):
+            return None
+        if cur is not None and cur.path == p:
+            return cur
+        try:
+            self._c1pack = cards1.CardPack(p)
+        except Exception as ex:
+            if getattr(self, '_c1bad', None) != p:         # 状态每秒读一次，同一个坏包只报一次
+                self._c1bad = p
+                self.log(f'一代卡面数据包读不了：{ex}', 'error')
+            self._c1pack = None
+        return self._c1pack
+
+    def _cards1_state(self):
+        pk = self._cards1_pack()
+        return {'count': len(pk.items), 'voiced': pk.voiced, 'size': os.path.getsize(pk.path), 'ident': pk.ident} if pk else None
+
+    def cards1_payload(self):
+        pk = self._cards1_pack()
+        return {'cards': list(pk.items.values()) if pk else [], 'classes': classic.CLASS_ZH, 'ident': pk.ident if pk else ''}
+
+    def cards1_thumb(self, key):
+        pk = self._cards1_pack()
+        if not pk or not pk.has(key):
+            return None
+        try:
+            return pk.thumb(key)
+        except Exception:
+            errlog.note('一代卡面小图')
+            return None
+
+    def import_cards1(self):
+        """导入一代卡面数据包（.svcards）：复制到工具的数据目录（原文件可以删掉）。"""
+        if os.name != 'nt':
+            raise ApiError('手机版暂时不能导入一代卡面数据包，请在电脑版里使用')
+        path = self._pick_pack('一代卡面数据包', '*' + cards1.EXT)
+        if not path:
+            return self.state()
+        try:
+            cards1.CardPack(path).close()
+        except Exception as ex:
+            raise ApiError(f'这不是一代卡面数据包，或文件已损坏：{ex}')
+        return self._start_task('import', '导入数据包', lambda: self._import_cards1_file(path))
+
+    def _import_cards1_file(self, path):
+        dst_dir = os.path.join(self.data_dir, 'cards1')
+        os.makedirs(dst_dir, exist_ok=True)
+        dst = path
+        if os.path.normcase(os.path.dirname(os.path.abspath(path))) != os.path.normcase(os.path.abspath(dst_dir)):
+            # 存成新文件名再切换：旧包多半还开着，Windows 上覆盖会报拒绝访问
+            dst = self._copy_pack(path, os.path.join(dst_dir, f'cards1-{time.time_ns() // 10 ** 6}{cards1.EXT}'),
+                                  '一代卡面数据包')
+        try:
+            pk = cards1.CardPack(dst)
+        except Exception as ex:
+            if dst != path:
+                try:
+                    os.remove(dst)
+                except OSError:
+                    pass  # 删不掉只是多占空间
+            raise ApiError(f'这不是一代卡面数据包，或文件已损坏：{ex}')
+        with self.lock:
+            cur, old = self.cfg.get('cards1_pack') or '', getattr(self, '_c1pack', None)
+            self.cfg['cards1_pack'] = dst
+            self._c1pack = pk
+            self._save_cfg()
+        if old is not None and old is not pk:
+            old.close()
+        if (cur and os.path.normcase(cur) != os.path.normcase(dst)
+                and os.path.normcase(os.path.dirname(cur)) == os.path.normcase(dst_dir)):
+            try:
+                os.remove(cur)
+            except OSError:
+                pass  # 旧包删不掉只是多占空间
+        msg = f'已导入一代卡面数据包：{len(pk.items)} 张卡'
+        self.log(msg, 'ok')
+        return msg, {}
 
     # ------------------------------------------------------------ 战场背景
     def _stages_dir(self):
@@ -1011,6 +1161,8 @@ class ContentMixin:
         return {k: dict(v, url=f'/img/stagesrc/{v["file"]}') for k, v in st.items()}
 
     def _prune_stage_files(self):
+        if getattr(self, '_cfg_trouble', ''):
+            return                              # 配置没读全：看着没用到的图，可能是原来那份配置里的
         d = self._stages_dir()
         if not os.path.isdir(d):
             return
@@ -1439,25 +1591,30 @@ class ContentMixin:
         self.log(msg, 'ok')
         return msg, {}
 
+    def _pick_pack(self, label, pattern):
+        """弹系统的文件选择框选一个数据包，取消了返回空。"""
+        result = {}
+
+        def dlg():
+            try:
+                from .winpick import pick_file
+                result['path'] = pick_file(f'选择{label}', ((label, pattern), ('所有文件', '*.*')))
+            except Exception as ex:
+                result['error'] = str(ex)
+        t = threading.Thread(target=dlg, daemon=True)
+        t.start()
+        t.join()
+        if result.get('error'):
+            raise ApiError('无法打开文件选择框：' + result['error'], 500)
+        path = result.get('path')
+        return os.path.normpath(str(path).strip().strip('"')) if path else ''
+
     def import_sleeve1(self, path=None):
         """导入一代卡背数据包（.svsleeve）：复制到工具的数据目录（原文件可以删掉）。"""
         if not path:
             if os.name != 'nt':
                 raise ApiError('手机版暂时不能导入一代卡背数据包，请在电脑版里使用')
-            result = {}
-
-            def dlg():
-                try:
-                    from .winpick import pick_file
-                    result['path'] = pick_file('选择一代卡背数据包', (('一代卡背数据包', '*.svsleeve'), ('所有文件', '*.*')))
-                except Exception as ex:
-                    result['error'] = str(ex)
-            t = threading.Thread(target=dlg, daemon=True)
-            t.start()
-            t.join()
-            if result.get('error'):
-                raise ApiError('无法打开文件选择框：' + result['error'], 500)
-            path = result.get('path')
+            path = self._pick_pack('一代卡背数据包', '*.svsleeve')
             if not path:
                 return self.state()
         path = os.path.normpath(str(path).strip().strip('"'))
@@ -1623,6 +1780,8 @@ class ContentMixin:
 
     def _clean_classic_dir(self, keep):
         """删掉工具目录里不再使用的旧数据包（删不掉的——还被打开着——下次启动时再删）。"""
+        if getattr(self, '_cfg_trouble', ''):
+            return                              # 配置没读全：看着没用到的包，可能是原来那份配置里的
         d = os.path.join(self.data_dir, 'classic')
         try:
             names = os.listdir(d)
