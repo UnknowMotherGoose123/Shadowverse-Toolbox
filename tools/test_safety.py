@@ -649,13 +649,19 @@ def test_phone_key(new_dir):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     saved = server.Handler.backend, server.Handler.web_dir
 
-    def ask(method, path, cookie=None):
+    def ask(method, path, cookie=None, again=3):
         c = http.client.HTTPConnection('127.0.0.1', srv.server_address[1], timeout=10)
         c.request(method, path, (b'PK' + b'0' * 98 if 'install' in path else b'{}') if method == 'POST' else None,
                   {**({'X-SVWB': '1', 'Content-Type': 'application/zip' if 'install' in path else 'application/json'} if method == 'POST' else {}), **({'Cookie': cookie} if cookie else {})})
-        r = c.getresponse()
-        r.read()
-        c.close()
+        try:
+            r = c.getresponse()
+            r.read()
+        except ConnectionError:              # 被拒绝的请求，正文没读就关了连接：Windows 有时直接断开，收不到 403，再问一次
+            if not again:
+                raise
+            return ask(method, path, cookie, again - 1)
+        finally:
+            c.close()
         return r.status
 
     def start(phone, works=True):

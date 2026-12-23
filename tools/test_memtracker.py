@@ -378,7 +378,7 @@ def main():
         g('deck', 'a', 3, 1, mine)
         g('state', Match(rng, mine).state())
         lv.touch()
-        ok('字段改名：报出缺哪个', wait_for(lambda: lv.stage == 'error') and 'deckcount' in lv.error and 'librarycount' in lv.error
+        ok('字段改名：报出缺哪个', wait_for(lambda: lv.stage == 'error' and 'deckcount' in lv.error) and 'librarycount' in lv.error
            and lv.battle is None, (lv.stage, lv.error))
     finally:
         lv.close()
@@ -392,7 +392,8 @@ def main():
     lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.pid)
     try:
         g('state', Match(rng, mine).state())
-        ok('类改名：说出来', wait_for(lambda: lv.touch() or lv.stage == 'error', 40) and name in lv.error, (lv.stage, lv.info))
+        ok('类改名：说出来', wait_for(lambda: lv.touch() or (lv.stage == 'error' and name in lv.error), 40),      # 状态比文字早一点点
+           (lv.stage, lv.error, lv.info))
     finally:
         lv.close()
         g.close()
