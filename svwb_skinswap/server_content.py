@@ -799,9 +799,10 @@ class ContentMixin:
         except Exception as ex:
             raise ApiError(f'读取卡牌风格失败：{ex}')
 
-    def set_card_style(self, styles, keep_voice=None, voice=None, gold=None):
+    def set_card_style(self, styles, keep_voice=None, voice=None, gold=None, face_voice=None):
         """styles：{普通卡 ID: 风格 ID}；keep_voice：其中保留原版语音的卡（不传就保持原设置）；
-        gold：要显示暗金框的普通卡 ID 列表（逐张选，不传就保持原设置）。"""
+        gold：要显示暗金框的普通卡 ID 列表（逐张选，不传就保持原设置）；
+        face_voice：语音用卡面替换那边的卡（一代卡面 / 卡面互换，不传就保持原设置）。"""
         if not isinstance(styles, dict):
             raise ApiError('styles 必须是对象')
         st = {k: v for k, v in norm_styles(styles).items() if v}
@@ -809,6 +810,11 @@ class ContentMixin:
             keep_voice = self.cfg.get('card_style_keepvoice') or []
         if not isinstance(keep_voice, list):
             raise ApiError('keepVoice 必须是列表')
+        if face_voice is None:
+            face_voice = self.cfg.get('card_style_facevoice') or []
+        if not isinstance(face_voice, list):
+            raise ApiError('faceVoice 必须是列表')
+        face_voice = sorted({int(x) for x in face_voice if str(x).isdigit() and int(x) in st})
         keep_voice = sorted({int(x) for x in keep_voice if str(x).isdigit() and int(x) in st})
         if voice is None:
             voice = self.cfg.get('card_style_voice', True) is not False
@@ -819,6 +825,7 @@ class ContentMixin:
         with self.lock:
             self.cfg['card_style'] = {str(k): v for k, v in st.items()}
             self.cfg['card_style_keepvoice'] = keep_voice
+            self.cfg['card_style_facevoice'] = face_voice
             self.cfg['card_style_voice'] = bool(voice)
             if gold is not None:
                 self.cfg['frame_gold_cards'] = gold
@@ -826,6 +833,7 @@ class ContentMixin:
             if self.sw:
                 self.sw.card_style = st
                 self.sw.card_style_keepvoice = keep_voice
+                self.sw.card_style_facevoice = face_voice
                 self.sw.card_style_voice = bool(voice)
                 if gold is not None:
                     self.sw.frame_gold_cards = gold

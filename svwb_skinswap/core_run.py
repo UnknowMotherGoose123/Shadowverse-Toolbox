@@ -500,6 +500,7 @@ class RunMixin:
                       # 这次实际写进去的国际服联动风格（手机版 12-10 起不提供，用它判断要不要提示重新替换恢复原版）
                       'xstyles': sorted(self.xstyles_effective()),
                       'card_style_keepvoice': self.keepvoice_effective() if has_master else [],
+                      'card_style_facevoice': self.facevoice_effective() if has_master else [],
                       'card_quiet': sorted(int(c) for c in self.card_quiet if int(c) in {int(x) for x in self.card_art})
                       if has_master else [],
                       'card_faces': self.faces_effective() if has_master else [],

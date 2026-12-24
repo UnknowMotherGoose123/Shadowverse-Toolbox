@@ -523,8 +523,7 @@ class TasksMixin:
             out.append({'key': key, 'kind': kind, 'status': st, 'label': self._group_label(kind, a, b, parts),
                         'was': self._group_label(h[0], h[1], h[2], h[3]) if h and st == 'changed' else ''})
         # 卡面类设置（异画、风格、互换、普卡变闪卡）算一组
-        keep_now = self.sw.keepvoice_effective() if self.sw else []
-        keep_done = sorted(map(int, self.sw.state.get('card_style_keepvoice') or [])) if self.sw else []
+        keep_now, keep_done = (self.sw.style_voice_sig(), self.sw.applied_style_voice()) if self.sw else ([], [])
         cw = (sorted(self._card_art()), self._card_style(), sorted(self._card_quiet()), self._card_faces(),
               keep_now, self._foil_scenes_eff(), self._card_setfx_eff())
         ch = (sorted(self._card_art_applied()), self._card_style_applied(), sorted(self._card_quiet_applied()),
@@ -664,6 +663,7 @@ class TasksMixin:
             self.cfg['card_style'] = {}
             self.cfg['card_quiet'] = []
             self.cfg['card_style_keepvoice'] = []
+            self.cfg['card_style_facevoice'] = []
             self.cfg['card_faces'] = []
             self.cfg['frame_gold_cards'] = []
             self.cfg['card_setfx'] = []
@@ -686,6 +686,7 @@ class TasksMixin:
                 self.sw.card_style = {}
                 self.sw.card_quiet = []
                 self.sw.card_style_keepvoice = []
+                self.sw.card_style_facevoice = []
                 self.sw.card_faces = []
                 self.sw.custom_cards = {}
                 self.sw.stages = {}

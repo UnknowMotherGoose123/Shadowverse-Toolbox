@@ -351,8 +351,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                           or stagemod.stages_sig(self._stages()) != stagemod.stages_sig(self._stages_applied())
                           or self._stage_swaps_want() != self._stage_swaps_applied()
                           or self._sleeve_fx_want() != (self.sw.applied_sleeve_fx() if self.sw and not self.demo else {})
-                          or (self.sw.keepvoice_effective() if self.sw and not self.demo else [])
-                          != (sorted(map(int, self.sw.state.get('card_style_keepvoice') or [])) if self.sw and not self.demo else [])
+                          or bool(self.sw and not self.demo and self.sw.style_voice_sig() != self.sw.applied_style_voice())
                           or self._classic_plan() != self._classic_applied()
                           or bool(self._classic_applied() and self.sw and not self.demo
                                   and self.sw.applied_noframe()
@@ -380,6 +379,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                 **self._sleeves_state(),
                 'cards1': self._cards1_state(),
                 'cardStyleKeepVoice': [int(c) for c in self.cfg.get('card_style_keepvoice') or []],
+                'cardStyleFaceVoice': [int(c) for c in self.cfg.get('card_style_facevoice') or []],
                 'cardStyleVoice': self.cfg.get('card_style_voice', True) is not False,
                 'frameGoldCards': self._frame_gold(),
                 'frameGoldApplied': self._frame_gold_applied(),
@@ -927,7 +927,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.mod_action(body))
             if path == '/api/card_style':
                 return self._json(b.set_card_style(body.get('styles'), body.get('keepVoice'), body.get('voice'),
-                                                   body.get('goldCards')))
+                                                   body.get('goldCards'), body.get('faceVoice')))
             if path == '/api/names':
                 return self._json(b.set_names(body.get('names')))
             if path == '/api/avatar':

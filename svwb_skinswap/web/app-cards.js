@@ -205,6 +205,7 @@ async function saveNames() {
 async function openStyles() {
   S.styleSel = Object.assign({}, (S.state && S.state.cardStyle) || {});
   S.styleKeep = new Set(((S.state && S.state.cardStyleKeepVoice) || []).map(String));
+  S.styleFace = new Set(((S.state && S.state.cardStyleFaceVoice) || []).map(String));
   $('#styleVoiceAll').checked = !S.state || S.state.cardStyleVoice !== false;
   S.goldSel = new Set(((S.state && S.state.frameGoldCards) || []).map(String));
   $('#styleSearch').value = '';
@@ -392,6 +393,29 @@ function styleBatch(kind) {
   saveStyles();
 }
 
+/* 选了卡牌风格、又在「一代卡面 / 卡面互换」里连语音一起换了的卡：语音用哪边的可以选（2026-12-24）。
+   返回卡面替换那边的叫法；没有换语音的、选了动态异画的（以异画为准）返回空 */
+function faceVoiceName(id) {
+  const st = S.state || {};
+  if ((st.cardArt || []).includes(Number(id))) return '';
+  if ((st.cardFaces || []).some((p) => p.target === Number(id) && p.voice !== false)) return '卡面互换';
+  return ((st.customCards || {})[String(id)] || {}).voiceSha1 ? '一代卡面' : '';
+}
+/* 这张卡选了风格，语音却用卡面替换那边的（联动风格的语音不能分开选） */
+function faceVoiceOn(id) {
+  const st = S.state || {}, sid = Number((st.cardStyle || {})[id] || 0);
+  return !!sid && !(sid >= 81000000 && sid < 82000000) && (st.cardStyleFaceVoice || []).includes(Number(id)) && !!faceVoiceName(id);
+}
+function styleVoiceHtml(c, sel) {
+  const id = String(c.id), other = sel && !sel.intl ? faceVoiceName(id) : '';
+  const own = !!(sel && sel.voice && $('#styleVoiceAll').checked), keep = S.styleKeep.has(id);
+  if (!other) return own ? `<button type="button" class="quiet-btn voice-btn${keep ? ' off' : ''}" data-voice="${id}" title="${esc(VOICE_TIP)}">语音：${keep ? '原版' : '风格版'}</button>` : '';
+  const cur = S.styleFace.has(id) ? 'face' : own && !keep ? 'style' : 'orig';
+  const o = (v, t) => `<option value="${v}"${cur === v ? ' selected' : ''}>${t}</option>`;
+  return `<select class="quiet-btn voice-src" data-voice-src="${id}" title="${esc(VOICE_SRC_TIP)}" aria-label="${esc(c.name)} 的语音来源">`
+    + (own ? o('style', '语音：来自卡牌风格') : '') + o('face', `语音：来自${other}`) + o('orig', '语音：原版') + '</select>';
+}
+
 function renderStyles() {
   const all = S.styleCards || [];
   const gsel = S.goldSel || (S.goldSel = new Set());
@@ -424,9 +448,7 @@ function renderStyles() {
     };
     const also = (c.also || []).length ? `<em>同时换：${esc(c.also.join('、'))}</em>` : '';
     const sel = c.styles.find((s) => (s.sids || [s.sid]).includes(cur));
-    const keep = S.styleKeep.has(String(c.id));
-    const vbtn = sel && sel.voice && $('#styleVoiceAll').checked
-      ? `<button type="button" class="quiet-btn voice-btn${keep ? ' off' : ''}" data-voice="${c.id}" title="${esc(VOICE_TIP)}">语音：${keep ? '原版' : '风格版'}</button>` : '';
+    const vbtn = styleVoiceHtml(c, sel);
     const gOn = gsel.has(String(c.id));
     const gbtn = c.gold
       ? `<button type="button" class="quiet-btn gold-btn${gOn ? '' : ' off'}" data-gold="${c.id}"${goldNo ? ' disabled' : ''} title="${esc(goldNo ? GOLD_TIP_INTL : GOLD_TIP)}">暗金框：${gOn ? '开' : '关'}</button>` : '';
@@ -455,11 +477,14 @@ const GOLD_TIP_INTL = '手机版国际服暂不支持暗金卡框（改不了安
 const VOICE_TIP = '这个风格带专属语音（打出、攻击、进化、破坏时的台词）。默认跟着风格换；选「原版」就保留这张卡原来的语音，插画和特效照样换成风格的。'
   + '注意：如果你本来就拥有这个风格，它的语音也会一起变回原版。';
 
+const VOICE_SRC_TIP = '这张卡选了卡牌风格，又在「一代卡面」或「卡面互换」里换了语音。卡面、特效用风格的，语音用哪边的在这里选。';
+
 async function saveStyles() {
   try {
     const keepVoice = [...S.styleKeep].filter((id) => S.styleSel[id]).map(Number);
+    const faceVoice = [...S.styleFace].filter((id) => S.styleSel[id]).map(Number);
     const voice = $('#styleVoiceAll').checked;
     const goldCards = [...(S.goldSel || [])].map(Number);
-    onState(await api('/api/card_style', { styles: S.styleSel, keepVoice, voice, goldCards }));
+    onState(await api('/api/card_style', { styles: S.styleSel, keepVoice, faceVoice, voice, goldCards }));
   } catch (e) { fail(e); }
 }

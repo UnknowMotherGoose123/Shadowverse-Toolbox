@@ -255,6 +255,79 @@ def cardvoice_tests(tmp):
     made, note = CardsMixin._custom_voice_pck(sw, {'file': 'v.zip', 'sha1': 'x'}, 'dx_1', [], dst)
     check(made and '静音' in note and core_base.checksum(core_base.xor_file(made, 7)) == dst['c'], '写好的语音包校验值和资源索引一致')
     check(CardsMixin._custom_voice_pck(sw, {'file': 'no.zip', 'sha1': 'x'}, 'dx_1', [], dst)[0] is None, '语音文件丢了会说明，不会写坏')
+    hidden_voice_tests()
+    style_voice_tests()
+
+
+def style_voice_tests():
+    """选了卡牌风格的卡，语音可以改用一代卡面 / 卡面互换那边的（2026-12-24）：看主数据里风格资源行的语音列。"""
+    from svwb_skinswap import core
+
+    def res(rid):
+        return [rid] * 38 + [f'voice{rid}'] + [f'Play{rid}'] * 14
+    # 卡 1（闪卡 2、激奏 3）有风格 9；卡 5（闪卡 6）是卡面互换的来源
+    tables = {'CardMaster': [[1, 1, 100, 0, 0, 0, 1, 2], [2, 1, 110, 0, 0, 1, 1, 2], [3, 3, 130, 0, 0, 0, 3, 3],
+                             [5, 5, 500, 0, 0, 0, 5, 6], [6, 5, 510, 0, 0, 1, 5, 6]],
+              'CardResourceMaster': [res(x) for x in (100, 110, 130, 102, 112, 132, 500, 510)],
+              'CardStyleResource': [[9, 1, 102, 0, 0, 0], [9, 2, 112, 0, 0, 0], [9, 3, 132, 0, 0, 0]]}
+
+    class MM:
+        def __init__(self):
+            self.t = json.loads(json.dumps(tables))
+
+        def table(self, n):
+            return self.t[n]
+
+        def original_table(self, n):
+            return json.loads(json.dumps(tables[n]))
+
+        def set_table(self, n, rows, high=False):
+            self.t[n] = rows
+    pic = {'file': 'a.png', 'sha1': 'x', 'src': '1000110100'}
+
+    def run(**kw):
+        sw = core.SkinSwapper.__new__(core.SkinSwapper)
+        sw.__dict__.update(dict(card_art=[], card_style={1: 9}, card_faces=[], card_style_keepvoice=[], card_style_facevoice=[1],
+                                card_style_voice=True, custom_cards={'1': {'cid': 1, 'normal': pic, 'voice': pic}}))
+        sw.__dict__.update(kw)
+        sw._xstyle_layout = sw._xstyle_bgm = lambda mm: 0
+        mm = MM()
+        sw._rewrite_card_styles(mm)
+        crm = {r[0]: r for r in mm.table('CardResourceMaster')}
+        return sw, [crm[x][38] for x in (102, 112, 132)], crm[102][1]
+    face = [[1, 5, True, False, False]]
+    sw, got, art = run()
+    check(got == ['voice100', 'voice110', 'voice130'] and art == 102 and sw._custom_voice_hidden() == set(),
+          '语音用一代的：读这张卡自己的语音包，插画还是风格的')
+    check(run(card_faces=face)[1] == ['voice500', 'voice510', 'voice130'], '语音用卡面互换的：普通、闪卡各用来源卡对应的，激奏不动')
+    sw, got, _art = run(card_style_facevoice=[])
+    check(got == ['voice102', 'voice112', 'voice132'] and sw._custom_voice_hidden() == {1}, '没选时照旧用风格的语音')
+    check(run(card_style_keepvoice=[1])[0].style_voice_sig() == [[], [[1, 'c1']]] and run(card_style_voice=False)[1][0] == 'voice100',
+          '和「保留原版语音」不会同时算')
+    off = [run(custom_cards={})[0], run(card_art=[1])[0], run(card_style={})[0], run(card_style={1: 81101100})[0],
+           run(custom_cards={'1': {'cid': 1, 'normal': pic}})[0]]
+    check(not any(s.facevoice_effective() for s in off), '没换语音、选了异画、没选风格、联动风格时不生效')
+
+
+def hidden_voice_tests():
+    """一代语音给卡牌风格、异画、卡面互换让位时要说明原因（2026-12-24：原来什么都不提示，以为换上了）。"""
+    from svwb_skinswap import core
+    from svwb_skinswap.core_base import MASTER_NAME
+    from unittest import mock
+    tables = {'CardMaster': [[7, 7, 70]], 'CardResourceMaster': [[70] + [''] * 60], 'MasterTextLabel': [['CN_7', '测试卡']]}
+    pic = {'file': 'a.png', 'sha1': 'x', 'src': '1000110100'}
+    for kw, by in (({'card_style': {'7': 1000700}}, '卡牌风格'), ({'card_art': [7]}, '动态异画'),
+                   ({'card_faces': [[7, 8, True, False, False]]}, '卡面互换'), ({}, '')):
+        sw = core.SkinSwapper.__new__(core.SkinSwapper)
+        sw.card_art, sw.card_style, sw.card_faces, sw.card_style_facevoice = [], {}, [], []
+        sw.custom_cards = {'7': {'cid': 7, 'normal': pic, 'voice': pic}}
+        sw.__dict__.update(kw)
+        report = []
+        with mock.patch.object(sw, '_read_orig', lambda row: b'x'), \
+                mock.patch('svwb_skinswap.core_cards.MasterMemory', lambda data: mock.Mock(table=lambda n: tables[n])):
+            sw._custom_card_voices({MASTER_NAME: {'h': 'M'}}, {}, {}, {}, report)
+        want = f'测试卡：这张卡另外选了{by}' if by else '本来就没有语音'
+        check(len(report) == 1 and want in report[0], f'一代语音让位给{by}时说明原因' if by else '没有让位时照常处理')
 
 
 def png(color):

@@ -574,7 +574,7 @@ def _link_tree(src, dst):
     shutil.copytree(src, dst, copy_function=cp)
 
 
-STATE_KEYS = ('applied', 'card_art', 'card_style', 'xstyles', 'card_style_keepvoice', 'card_quiet', 'card_faces',
+STATE_KEYS = ('applied', 'card_art', 'card_style', 'xstyles', 'card_style_keepvoice', 'card_style_facevoice', 'card_quiet', 'card_faces',
               'foil_scenes', 'classic_evo1', 'classic_zevo', 'vsown', 'frame_gold', 'frame_gold_cards', 'card_setfx', 'names',
               'avatar', 'park', 'title', 'pet', 'classic', 'classic_noframe', 'classic_adjust', 'classic_vsimg_adj', 'sleeve_fx', 'custom_cards',
               'stages', 'stage_swaps', 'classic_algo', 'classic_ident', 'hotfix', 'grow', 'logic')
@@ -774,7 +774,7 @@ def voice_cases(T, cfg, rows):
     sw = T.sw
     mm = MasterMemory(sw._read_orig(rows[MASTER_NAME]))
     crm = {r[0]: r[38] for r in mm.table('CardResourceMaster')}
-    bank = {r[0]: crm.get(r[2]) for r in mm.table('CardMaster')}
+    bank = {r[0]: crm.get(r[2]) for r in mm.table('CardMaster') if r[5] == 0}     # 界面里只能选普通版；闪卡版的文件和 cards 组共用，查不出漏改
     have = sw._card_banks(rows, {b for b in bank.values() if b})
     busy = sw._custom_hidden() | {int(k) for k in T.cfg0.get('custom_cards') or {}}       # 工具里另选了风格、异画的以那边为准
     free = [c for c, b in sorted(bank.items()) if c not in busy and any(sw._file_ok(d) for _n, d in have.get(b) or [])]
@@ -805,6 +805,18 @@ def voice_cases(T, cfg, rows):
     c6 = copy.deepcopy(c5)
     c6['card_art'] = list(c6.get('card_art') or [])[:-1] or [10174110]
     T.case('有风格的卡换了一代卡面：之后只改别的项', c6, prep=lambda t: t.run(c5, True), expect='inc')
+    # 2026-12-24 同时选着卡牌风格时一代语音让位；取消风格后要补写，后来才选风格的要换回原版语音包
+    sid = {r[1]: r[0] for r in mm.table('CardStyleResource')}.get(picks[0])
+    if sid:
+        c7 = copy.deepcopy(c5)
+        c7['card_style'] = dict(c7.get('card_style') or {}, **{str(picks[0]): sid})
+        T.case('一代语音因为选了风格没换：取消风格后要补上', c5, prep=lambda t: t.run(c7, True), expect='inc')
+        T.case('一代语音换好后又选了风格：语音包换回原版', c7, prep=lambda t: t.run(c5, True), expect='inc')
+        c8 = dict(copy.deepcopy(c7), card_style_facevoice=[picks[0]])
+        T.case('选了风格的卡语音改用一代的', c8, prep=lambda t: t.run(c7, True), expect='inc')
+        got = {dst['h'] for _n, dst in have[bank[picks[0]]] if sw._file_ok(dst)} <= set(sw.state.get('files') or {})
+        T.results.append(('选了风格的卡，一代语音真的写了', got, '' if got else '语音包没写'))
+        T.case('选了风格的卡语音从一代改回风格的', c7, prep=lambda t: t.run(c8, True), expect='inc')
 
 
 def inc_equivalence(game, data_dir, tmp, no_guard=False):

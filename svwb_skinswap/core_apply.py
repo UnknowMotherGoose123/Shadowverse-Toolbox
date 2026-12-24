@@ -128,9 +128,11 @@ class ApplyMixin:
         put('cards', sorted(int(c) for c in self.card_art), sorted(norm_styles(self.card_style).items()),
             sorted(int(c) for c in self.card_quiet), sorted(int(c) for c in self.card_style_keepvoice),
             bool(self.card_style_voice), norm_faces(self.card_faces), norm_foil_scenes(self.foil_scenes),
-            *([] if naive else [sorted(self.xstyles_effective()), self.keepvoice_effective()]))
+            *([] if naive else [sorted(self.xstyles_effective()), self.keepvoice_effective(), self.facevoice_effective()]))
+        hidden = self._custom_voice_hidden()
         for cid, item in norm_custom_cards(self._custom_all()).items():
-            put(f'customcard:{cid}', item)
+            # 一代语音在另选了风格、异画、卡面互换时不写：那边选上或取消，这张卡都要重做（2026-12-24）
+            put(f'customcard:{cid}', item, *([item['cid'] in hidden] if item.get('voice') and not naive else []))
         stages = getattr(self, '_eff_stages', None) if getattr(self, '_inc_only', None) is not None else None
         for k, item in stagemod.norm_stages(stages if stages is not None else self.stages).items():
             put(f'stage:{k}', item)
@@ -780,7 +782,7 @@ class ApplyMixin:
                 eff = eff_clean
                 sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
                 saved = {k: getattr(self, k) for k in ('classic', 'card_art', 'card_style', 'card_quiet',
-                                                       'card_style_keepvoice', 'card_style_voice', 'card_faces',
+                                                       'card_style_keepvoice', 'card_style_facevoice', 'card_style_voice', 'card_faces',
                                                        'custom_cards', 'foil_scenes', 'avatar', 'stages',
                                                        'stage_swaps')}
                 if 'avatar' not in only:        # 乐园小人没选中：保持游戏里现在的样子
@@ -809,7 +811,7 @@ class ApplyMixin:
                     self.card_style = norm_styles(prev.get('card_style'))
                     self.card_quiet = [int(c) for c in prev.get('card_quiet') or []]
                     self.card_style_keepvoice = [int(c) for c in prev.get('card_style_keepvoice') or []]
-                    self.card_style_voice = True
+                    self.card_style_facevoice, self.card_style_voice = [int(x[0]) for x in prev.get('card_style_facevoice') or []], True
                     self.card_faces = norm_faces(prev.get('card_faces'))
                     self.foil_scenes = norm_foil_scenes(prev.get('foil_scenes'))
             # 4. 「只替换选中的」：没选中的组用的是游戏里现在的（旧）设置，选中组的结果可能受它们影响（跨组：比如没应用的

@@ -5,7 +5,7 @@
 from . import cardvoice, errlog
 from .core_base import (bundle_cabs, cards1, checksum, classic, CUSTOM_VER, darkframe, FIT_CACHE_VER, fit_size, forge_pck, FRAME_PARTS,
     frame_target, FRAME_TYPE_ONLY, hashlib, HOME_LABEL, is_special, json, LABEL_PATTERN, MASTER_NAME, MasterMemory,
-    memuse, merge_cabs, norm_custom_cards, norm_faces, os, pck_grow_len, pck_room, pck_slow, re, rep,
+    memuse, merge_cabs, norm_custom_cards, norm_faces, norm_styles, os, pck_grow_len, pck_room, pck_slow, re, rep,
     repaint_bundle_image, short, SLEEVE_PARTS, stagemod, thirdmod, threading, ThreadPoolExecutor, TRANSFORM_TABLES,
     to_aspect, UnityPy, wants, xor_file, xstyle, xstyles_missing_pack)
 
@@ -487,16 +487,23 @@ class CardsMixin:
             mm.set_table('CardMaster', cmt, high=True)
         n += n_x
         # 保留原版语音：风格资源行里的语音列换回这张卡原本资源行的（插画、特效还是风格的）
-        keep = {int(self.card_style[b]) for b in self.keepvoice_effective()}
+        # 语音用卡面替换那边的：一代语音写在这张卡自己的语音包里，同样换回原本资源行的；卡面互换的用来源卡的
+        keep = {int(self.card_style[b]): (b, None) for b in self.keepvoice_effective()}
+        keep.update({int(self.card_style[a]): (a, None if b == 'c1' else b) for a, b in self.facevoice_effective()})
         if keep:
             orig = {r[0]: r for r in mm.original_table('CardMaster')}
+            ocrm = {r[0]: r for r in mm.original_table('CardResourceMaster')}
             crt = mm.table('CardResourceMaster')
             crm = {r[0]: r for r in crt}
             m = 0
             for r in srows:
                 if r[0] not in keep or r[1] not in orig:
                     continue
-                src, dst = crm.get(orig[r[1]][2]), crm.get(r[2])
+                c, (a, b) = orig[r[1]], keep[r[0]]
+                src, dst = crm.get(c[2]), crm.get(r[2])
+                if b and c[6] == a:                      # 激奏这类一起换风格的条目不动（和卡面互换一样）
+                    vb = self._face_variants(orig, b)
+                    src = ocrm.get(vb.get(c[5], vb.get(0))) or src
                 if not src or not dst or src is dst:
                     continue
                 for i in self.VOICE_COLS:
@@ -908,10 +915,29 @@ class CardsMixin:
     VOICE_COLS = (38, 39, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50)
 
     def keepvoice_effective(self):
-        """实际生效的“风格保留原版语音”的卡：选了风格、而且没被卡面异画盖掉。"""
-        art = {int(x) for x in self.card_art}
+        """实际生效的“风格保留原版语音”的卡：选了风格、没被卡面异画盖掉、也没有改用卡面替换那边的语音。"""
+        skip = {int(x) for x in self.card_art} | {a for a, _b in self.facevoice_effective()}
         cards = self.card_style_keepvoice if self.card_style_voice else self.card_style
-        return sorted(int(c) for c in cards if int(c) in self.card_style and int(c) not in art)
+        return sorted(int(c) for c in cards if int(c) in self.card_style and int(c) not in skip)
+
+    def facevoice_effective(self):
+        """选了卡牌风格、语音用卡面替换那边的卡（2026-12-24，逐张选）：[[卡 ID, 'c1' = 一代卡面的语音 / 卡面互换的来源卡 ID]]。
+        那边没有换语音的、选了动态异画的、国际服联动风格（语音直接写在这张卡自己的语音包里）不算。"""
+        if not self.card_style_facevoice:
+            return []
+        art, style = {int(x) for x in self.card_art}, norm_styles(self.card_style)
+        faces = {p[0]: p[1] for p in norm_faces(self.card_faces) if p[2]}
+        c1 = {v['cid'] for v in norm_custom_cards(self._custom_all()).values() if v.get('voice')}
+        return [[c, faces.get(c) or 'c1'] for c in sorted({int(x) for x in self.card_style_facevoice})
+                if c in style and c not in art and not xstyle.looks_like_xstyle(style[c]) and (c in faces or c in c1)]
+
+    def style_voice_sig(self):
+        """卡牌风格的语音设置（实际生效的），和 applied_style_voice 比较。"""
+        return [self.keepvoice_effective(), self.facevoice_effective()]
+
+    def applied_style_voice(self):
+        return [sorted(map(int, self.state.get('card_style_keepvoice') or [])),
+                [list(x) for x in self.state.get('card_style_facevoice') or []]]
 
     # ------------------------------------------------------------ 卡面互换
     # CardResourceMaster 里决定卡面插画的列：TextureName, HeaderTextureName（卡组/对战记录的横条图），
@@ -1107,6 +1133,16 @@ class CardsMixin:
         return ({int(c) for c in self.card_art} | {int(p[0]) for p in self.faces_effective()}
                 | {int(c) for c, s in (self.card_style or {}).items() if not xstyle.looks_like_xstyle(s)})
 
+    def _custom_voice_hidden(self):
+        """一代语音让位的卡：同上，选了风格但语音指定用一代的除外。"""
+        return self._custom_hidden() - {a for a, b in self.facevoice_effective() if b == 'c1'}
+
+    def _custom_hidden_by(self, cid):
+        """这张卡的自定义卡面让位给了哪一项（给替换报告用的名字）。"""
+        if cid in {int(c) for c in self.card_art}:
+            return '动态异画'
+        return '卡牌风格' if cid in {int(c) for c in self.card_style or {}} else '卡面互换'
+
     @staticmethod
     def _card_banks(rows, banks):
         """卡牌语音包在资源索引里的位置：{包名: [(资源名, 行)]}（日语、英语各一个）。"""
@@ -1118,14 +1154,18 @@ class CardsMixin:
 
     def _custom_card_voices(self, rows, files, groups, stats, report):
         """选了一代卡面又连语音一起换的卡：把一代语音写进这张卡自己的语音包（见 cardvoice.py）。"""
-        hidden = self._custom_hidden()
-        todo = {k: v for k, v in norm_custom_cards(self.custom_cards).items() if v.get('voice') and v['cid'] not in hidden}
+        hidden = self._custom_voice_hidden()
+        todo = {k: v for k, v in norm_custom_cards(self.custom_cards).items() if v.get('voice')}
         mdata = self._read_orig(rows[MASTER_NAME]) if todo and rows.get(MASTER_NAME) else None
         if not mdata:
             return
         mm = MasterMemory(mdata)
         cm, crt = {r[0]: r for r in mm.table('CardMaster')}, mm.table('CardResourceMaster')
         crm, lab = {r[0]: r for r in crt}, {r[0]: r[1] for r in mm.table('MasterTextLabel')}
+        for k in [k for k, v in todo.items() if v['cid'] in hidden]:
+            by = self._custom_hidden_by(todo.pop(k)['cid'])
+            tip = '。想用一代的语音，到「卡牌风格」页把这张卡的语音改成「来自一代卡面」' if by == '卡牌风格' else f'；取消{by}后再点「一键替换」'
+            report.append(f'一代卡面 {lab.get(f"CN_{k}") or k}：这张卡另外选了{by}，以{by}为准，一代的卡面和语音没有生效{tip}')
         bank_of = {k: (crm.get((cm.get(v['cid']) or [0] * 3)[2]) or [0] * 39)[38] for k, v in todo.items()}
         where = self._card_banks(rows, {b for b in bank_of.values() if b})
         for k, item in todo.items():

@@ -693,6 +693,8 @@ img { user-select: none; -webkit-user-drag: none; }
 .style-opt:disabled { opacity: .4; cursor: not-allowed; }
 .style-opt .gold-tag { position: absolute; left: 4px; top: 4px; padding: 1px 6px; border-radius: 6px; font-size: 10.5px; font-style: normal; font-weight: 700; color: #f6d58a; background: linear-gradient(180deg, #3b2c10, #1d1607); border: 1px solid #b98a2e; box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
 .style-card .voice-btn { display: inline-block; }
+.style-card .voice-src { display: block; width: 100%; padding: 0 4px; }
+.voice-src option { background: var(--panel-solid); color: var(--text); }
 .style-card .gold-btn { display: inline-block; }
 .style-card .voice-btn + .gold-btn { margin-left: 4px; }
 .style-card .gold-btn:not(.off) { color: #f6d58a; background: linear-gradient(180deg, #3b2c10, #1d1607); border-color: #b98a2e; }

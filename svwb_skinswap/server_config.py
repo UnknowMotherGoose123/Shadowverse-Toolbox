@@ -612,6 +612,7 @@ class ConfigMixin:
         sw.card_style = norm_styles(self.cfg.get('card_style'))
         sw.card_quiet = [int(c) for c in self.cfg.get('card_quiet') or []]
         sw.card_style_keepvoice = [int(c) for c in self.cfg.get('card_style_keepvoice') or []]
+        sw.card_style_facevoice = [int(c) for c in self.cfg.get('card_style_facevoice') or []]
         sw.card_style_voice = self.cfg.get('card_style_voice', True) is not False
         sw.frame_gold_cards = self._frame_gold()
         sw.card_setfx = self._card_setfx()
@@ -673,11 +674,11 @@ class ConfigMixin:
 
     # ------------------------------------------------------------ 配置方案（保存/载入替换方案和设置）
     PROFILE_KEYS = ('swaps', 'home_swaps', 'sleeves', 'card_art', 'card_quiet', 'card_style', 'card_style_keepvoice',
-                    'card_style_voice', 'card_faces', 'classic', 'fps120', 'auto_rescan', 'ui',
+                    'card_style_facevoice', 'card_style_voice', 'card_faces', 'classic', 'fps120', 'auto_rescan', 'ui',
                     'frame_gold_cards', 'card_setfx', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_evo1', 'swap_evo1',
                     'classic_adjust', 'sleeve_fx', 'stage_swaps', 'avatar', 'custom_cards', 'stages', 'mods', 'pet_show')
     # 2026-12-14 才加进配置的几项：以前存的配置里没有，载入旧配置时这几项保持现状（不清空），比较「当前是不是这份」时也跳过
-    PROFILE_LATE_KEYS = ('avatar', 'custom_cards', 'stages', 'mods', 'card_setfx', 'sleeve_fx', 'pet_show')
+    PROFILE_LATE_KEYS = ('avatar', 'custom_cards', 'stages', 'mods', 'card_setfx', 'sleeve_fx', 'pet_show', 'card_style_facevoice')
 
     def _profiles_path(self):
         return os.path.join(self.data_dir, 'profiles.json')
@@ -739,7 +740,7 @@ class ConfigMixin:
             d = {k: json.loads(json.dumps(self.cfg[k])) for k in self.PROFILE_KEYS if k in self.cfg}
         # 12-14 新加进配置的几项，没用过时也写上空值：不然这份配置载入时会被当成「旧配置」，清不掉后来加的设置
         for k in self.PROFILE_LATE_KEYS:
-            d.setdefault(k, [] if k in ('avatar', 'mods') else {})
+            d.setdefault(k, [] if k in ('avatar', 'mods', 'card_style_facevoice') else {})
         return d
 
     @staticmethod

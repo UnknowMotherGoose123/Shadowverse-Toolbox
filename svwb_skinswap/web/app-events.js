@@ -902,6 +902,14 @@ function bind() {
     $('#styleList').scrollTop = top;
     saveStyles();
   });
+  $('#styleList').addEventListener('change', (e) => {
+    const s = e.target.closest('.voice-src');
+    if (!s) return;
+    const id = s.dataset.voiceSrc;
+    S.styleFace[s.value === 'face' ? 'add' : 'delete'](id);
+    if (s.value === 'orig') S.styleKeep.add(id); else if (s.value === 'style') S.styleKeep.delete(id);
+    saveStyles();
+  });
   $('#cardClear').addEventListener('click', () => {
     const was = [new Set(S.cardSel), new Set(S.cardQuiet), new Set(S.setfxSel || [])];
     if (!was[0].size && !was[2].size) return;

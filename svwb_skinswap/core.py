@@ -73,6 +73,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
         self.card_style = {}                    # 卡牌风格：{普通卡 ID: 风格 ID}，见 _rewrite_card_styles
         self.card_quiet = []                    # 卡面异画里关掉入场立绘演出的卡（普通卡 ID），见 _quiet_summons
         self.card_style_keepvoice = []          # 卡牌风格里保留原版语音的卡（普通卡 ID），见 _rewrite_card_styles
+        self.card_style_facevoice = []          # 选了风格、语音却用卡面替换（一代卡面 / 卡面互换）那边的卡，见 facevoice_effective
         self.card_style_voice = True            # 总开关：风格的语音也一起换；关掉 = 所有风格都保留原版语音
         self.allow_grow = True                  # 放不进原文件时直接写入更大的文件（不降画质），见 fit_size；2026-12-06 实测游戏不核对大小
         self.frame_gold_cards = []              # 暗金卡框：要显示官方暗金框的普通卡 ID（逐张选），见 darkframe
@@ -237,7 +238,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
             yield '卡牌风格设置有变化'
         if self.quiet_effective() != sorted(map(int, self.state.get('card_quiet') or [])):
             yield '异画入场立绘设置有变化'
-        if self.keepvoice_effective() != sorted(map(int, self.state.get('card_style_keepvoice') or [])):
+        if self.style_voice_sig() != self.applied_style_voice():
             yield '卡牌风格语音设置有变化'
         if self.faces_effective() != norm_faces(self.state.get('card_faces')):
             yield '卡面互换设置有变化'

@@ -65,7 +65,7 @@ function renderFacePick() {
   $('#faceAdd').disabled = !ok;
   $('#faceAdd').title = pk.a && pk.b && !ok ? '随从有进化后的卡面，只能换成同样有进化卡面的卡' : '';
   const over = (id) => (st.cardArt || []).includes(id) || String(id) in (st.cardStyle || {});
-  $('#facePairs').innerHTML = S.faceSel.map((p, i) => `<span class="home-pair"${over(p.target) ? ' title="这张卡也选了卡面异画或卡牌风格，以那边为准"' : ''}>${esc(faceName(p.target))} → ${esc(faceName(p.source))}${over(p.target) ? '（以异画/风格为准）' : ''}${faceHasFoil(p.source) ? `<button type="button" class="face-vo${p.foil ? '' : ' off'}" data-foil="${i}" title="${p.foil ? '显示成来源卡的动态异画（带动画和入场立绘），点一下改成普通卡面' : '只用普通卡面，点一下改成动态异画（带动画和入场立绘）'}">异画</button>` : ''}<button type="button" class="face-vo${p.voice ? '' : ' off'}" data-vo="${i}" title="${p.voice ? '语音也换成来源卡的，点一下改成保留原版语音' : '只换卡面、保留原版语音，点一下改成语音也换'}">语音</button><button type="button" class="face-vo${p.name ? '' : ' off'}" data-nm="${i}" title="${p.name ? `卡名也显示成「${esc(faceName(p.source))}」，点一下改成保留原名` : '保留原来的卡名，点一下改成名字也换成来源卡的'}（「卡牌改名」里手动改过的以那边为准）">名字</button><button type="button" data-del="${i}" title="移除">×</button></span>`).join('');
+  $('#facePairs').innerHTML = S.faceSel.map((p, i) => `<span class="home-pair"${over(p.target) ? ` title="${faceVoiceOn(p.target) ? '这张卡也选了卡牌风格：卡面以风格为准，语音用来源卡的' : '这张卡也选了卡面异画或卡牌风格，以那边为准'}"` : ''}>${esc(faceName(p.target))} → ${esc(faceName(p.source))}${over(p.target) ? (faceVoiceOn(p.target) ? '（卡面以风格为准）' : '（以异画/风格为准）') : ''}${faceHasFoil(p.source) ? `<button type="button" class="face-vo${p.foil ? '' : ' off'}" data-foil="${i}" title="${p.foil ? '显示成来源卡的动态异画（带动画和入场立绘），点一下改成普通卡面' : '只用普通卡面，点一下改成动态异画（带动画和入场立绘）'}">异画</button>` : ''}<button type="button" class="face-vo${p.voice ? '' : ' off'}" data-vo="${i}" title="${p.voice ? '语音也换成来源卡的，点一下改成保留原版语音' : '只换卡面、保留原版语音，点一下改成语音也换'}">语音</button><button type="button" class="face-vo${p.name ? '' : ' off'}" data-nm="${i}" title="${p.name ? `卡名也显示成「${esc(faceName(p.source))}」，点一下改成保留原名` : '保留原来的卡名，点一下改成名字也换成来源卡的'}（「卡牌改名」里手动改过的以那边为准）">名字</button><button type="button" data-del="${i}" title="移除">×</button></span>`).join('');
   const tg = new Set(S.faceSel.map((p) => p.target)), src = new Set(S.faceSel.map((p) => p.source));
   document.querySelectorAll('#faceGrid .face-tile').forEach((t) => {
     const id = Number(t.dataset.id);
@@ -794,7 +794,11 @@ function renderCard1Editor() {
   const notes = [];
   if (cc) notes.push(`一代「${[...new Set([cc.normalSrc, cc.evoSrc].filter(Boolean).map((k) => c1Name(k.slice(0, 9))))].join('、')}」`);
   if (all && !cc) notes.push('现在用的是「自定义卡面」里上传的图，选了一代卡面会换掉它');
-  if (over) notes.push('提示：这张卡也选了异画/风格/卡面互换，游戏中以那边为准');
+  const styled = String(card.id) in (st.cardStyle || {}) && faceVoiceName(card.id) === '一代卡面';
+  if (over) {
+    notes.push(!styled ? '提示：这张卡也选了异画/风格/卡面互换，游戏中以那边为准'
+      : `提示：这张卡也选了卡牌风格，卡面以风格为准；语音现在${faceVoiceOn(card.id) ? '用一代的' : '没用一代的'}，在「卡牌风格」页可以改`);
+  }
   if (card.also && card.also.length) notes.push(`同一卡面共用：${card.also.join('、')}`);
   $('#c1CardName').textContent = card.name;
   $('#c1CardMeta').textContent = notes.join(' · ') || `ID ${card.id}`;
