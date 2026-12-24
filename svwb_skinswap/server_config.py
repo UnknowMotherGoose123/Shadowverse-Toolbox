@@ -923,6 +923,7 @@ class ConfigMixin:
             # 2026-12-16 挪到皮肤列表之后：手机上换旧版游戏代码要经 Shizuku 复制几十 MB，以前排在列表前面，
             # 这段时间主页一直是灰色占位块（现象：手机版主页不显示主战头像）
             if sw is self.sw:
+                self._fix_phone_owner(sw)            # 最先：游戏读不了的文件先改回来
                 self._fix_phone_stale_code(sw)       # 先于 120 帧和自动重新替换：它们都要在新代码上打补丁
                 self.keep_fps(allow=auto_check)      # 先于自动重新替换，免得两边同时写 View.bytes
             if sw is self.sw and not self.demo and not self.running:

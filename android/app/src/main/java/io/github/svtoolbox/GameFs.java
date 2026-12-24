@@ -73,7 +73,7 @@ public final class GameFs {
         }
     };
 
-    static final int SERVICE_REV = 5;     // 1：加了只读的 diag(pkg)；2：diag 的日志过滤改了；3：加了 forceStop；4：修死绑卡死与自动重连；5：加了 trackerLog（记牌器）
+    static final int SERVICE_REV = 6;     // 1：加了只读的 diag(pkg)；2：diag 的日志过滤改了；3：加了 forceStop；4：修死绑卡死与自动重连；5：加了 trackerLog（记牌器）；6：以 root 运行时写的文件归游戏所有，加了 fixOwners
 
     static Shizuku.UserServiceArgs args() {
         return new Shizuku.UserServiceArgs(new ComponentName(BuildConfig.APPLICATION_ID, FileService.class.getName()))
@@ -341,6 +341,19 @@ public final class GameFs {
             return s.rename(from, to);
         } catch (DeadObjectException e) {
             return rebindOnce(s).rename(from, to);
+        }
+    }
+
+    /**
+     * 文件服务以 root 运行时，把以前写成 root 的游戏文件改回游戏自己的，返回 "改好的个数 没改成的个数"，不用改返回 ""。
+     * Python 端用 hasattr(GameFs, 'fixOwners') 判断外壳支不支持（只装了更新包的旧外壳没有）。
+     */
+    public static String fixOwners(String root) throws RemoteException {
+        IFileService s = need();
+        try {
+            return s.fixOwners(root);
+        } catch (DeadObjectException e) {
+            return rebindOnce(s).fixOwners(root);
         }
     }
 

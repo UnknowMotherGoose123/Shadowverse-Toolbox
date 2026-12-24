@@ -48,4 +48,9 @@ interface IFileService {
     ParcelFileDescriptor trackerLog(String pkg, String since) = 12;
 
     void stopTrackerLog() = 13;
+
+    // Only when the service runs as root: give files under the game's data directory that are
+    // not owned by the game back to it (files written as root cannot be read by the game).
+    // Returns "<fixed> <failed>", or "" when there is nothing to do here (not root, other package).
+    String fixOwners(String root) = 14;
 }

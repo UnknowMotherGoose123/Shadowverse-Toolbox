@@ -775,8 +775,11 @@ class ContentMixin:
             return self.state()
         if act == 'delete':
             name = self._mod_name(mid)
-            with self.lock:
+            try:
                 thirdmod.delete_mod(self._mods_dir(), mid)
+            except OSError as ex:
+                raise ApiError(f'「{name}」的文件正被别的程序占用，没删掉，请过一会儿再试（{ex}）', 409) from ex
+            with self.lock:
                 self.cfg['mods'] = [x for x in (self.cfg.get('mods') or []) if thirdmod.norm_mod_id(x.get('modId')) != mid]
                 self.cfg['sleeves'] = [x for x in (self.cfg.get('sleeves') or []) if str(x[1]) != thirdmod.MOD_PREFIX + mid]
                 self.sleeve_names = None

@@ -176,6 +176,36 @@ try:
     ds = b.detect()
     ok('正常目录照常扫到', [x['dir'] for x in ds] == [intl_dir] and ds[0]['persist'], ds)
 
+    # 3b. Shizuku 用 root 启动：以前写成 root 的文件改回游戏自己的，旧安装包没有这个功能时提醒（2026-12-24）
+    said, asked = [], []
+    java = types.ModuleType('java')
+    keep = sys.modules.get('java')
+    sys.modules['java'] = java
+    phone = B()
+    phone.demo = False
+    phone.log = lambda text, level='info': said.append((level, text))
+    owner = types.SimpleNamespace(persist=intl_dir)
+
+    def run(who, reply=None):
+        fake = types.SimpleNamespace(whoami=lambda: who)
+        if reply is not None:
+            fake.fixOwners = lambda root: asked.append(root) or reply
+        java.jclass = lambda name: fake
+        said.clear()
+        asked.clear()
+        return phone._fix_phone_owner(owner), [x for x, _t in said]
+    try:
+        ok('平常的 shell 身份：什么都不做', run('uid=2000 pid=9', '5 0') == (0, []) and not asked)
+        ok('root：改好了几个写进日志', run('uid=0 pid=9', '123 0') == (123, ['ok']) and asked == [intl_dir] and '123 个' in said[0][1], said)
+        ok('root：没有要改的不出声', run('uid=0 pid=9', '0 0') == (0, []), said)
+        ok('root：有改不成的要说', run('uid=0 pid=9', '3 2') == (3, ['ok', 'warn']) and '2 个' in said[1][1], said)
+        ok('root：旧安装包提醒装新的或换启动方式', run('uid=0 pid=9') == (0, ['warn']) and '安装包' in said[0][1] and 'ADB' in said[0][1], said)
+        ok('服务说这个目录不用管', run('uid=0 pid=9', '') == (0, []), said)
+    finally:
+        sys.modules.pop('java')
+        if keep is not None:
+            sys.modules['java'] = keep
+
     # 4. 文件夹打不开 / 什么都没装
     reset()
     put(INTL, {'files/a': b'1'})

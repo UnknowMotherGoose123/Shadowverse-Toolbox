@@ -61,12 +61,22 @@ public class FileService extends IFileService.Stub {
     @Override
     public boolean mkdirs(String path) {
         File f = new File(path);
-        return f.isDirectory() || f.mkdirs();
+        return Process.myUid() == 0 ? OwnerFix.mkdirs(f) : f.isDirectory() || f.mkdirs();
     }
 
     @Override
     public boolean rename(String from, String to) {
+        if (Process.myUid() == 0) OwnerFix.beforeRename(from, to);
         return new File(from).renameTo(new File(to));
+    }
+
+    /** 以前以 root 身份写坏归属的文件改回游戏自己的。返回 "改好的个数 没改成的个数"；不是 root、或不是影之诗的目录返回空字符串。 */
+    @Override
+    public String fixOwners(String root) {
+        if (Process.myUid() != 0 || root == null || root.contains("..")
+                || !root.toLowerCase(java.util.Locale.ROOT).matches(".*/android/data/[a-z0-9._]*(yzs|shadowverse)[a-z0-9._]*(/.*)?")) return "";
+        String r = OwnerFix.fixTree(root);
+        return r == null ? "" : r;
     }
 
     @Override

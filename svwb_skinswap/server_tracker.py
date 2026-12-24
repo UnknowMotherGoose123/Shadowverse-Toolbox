@@ -277,6 +277,33 @@ class TrackerMixin:
                 self._save_cfg()
         return info
 
+    def _fix_phone_owner(self, sw):
+        """手机版：Shizuku 用 root 启动时（模拟器上常见），文件服务写出来的文件归 root 所有，游戏自己读不了：替换后卡在标题
+        「正在加载」，还原也是重新写，还原了照样进不去（2026-12-24）。新外壳写文件时会改好归属；这里把以前写坏的改回来。
+        旧外壳（只装了更新包）改不了，提醒装新安装包或换启动方式。返回改好了几个。"""
+        if self.demo or not self.is_phone():
+            return 0
+        try:
+            from java import jclass
+            fs = jclass('io.github.svtoolbox.GameFs')
+            if not str(fs.whoami() or '').startswith('uid=0 '):
+                return 0
+            if not hasattr(fs, 'fixOwners'):
+                self.log('Shizuku 是用 root 启动的，这个版本的手机 App 写出来的文件游戏可能读不了，替换后会卡在标题画面「正在加载」。'
+                         '请到 GitHub 的发布页下载 v2.7.3 或更新的安装包（APK）直接覆盖安装；或者改用无线调试（ADB）启动 Shizuku', 'warn')
+                return 0
+            got = str(fs.fixOwners(sw.persist) or '').split()
+            n, left = (int(x) for x in got) if len(got) == 2 else (0, 0)
+            if n:
+                self.log(f'Shizuku 是用 root 启动的：有 {n} 个游戏文件归 root 所有、游戏读不了，已改回游戏自己的。'
+                         '以前替换后卡在标题「正在加载」的，现在应该能进了', 'ok')
+            if left:
+                self.log(f'有 {left} 个游戏文件的归属没能改回来，进不去游戏的话请改用无线调试（ADB）启动 Shizuku，再让游戏重新下载资源', 'warn')
+            return n
+        except Exception as ex:
+            self.log(f'检查游戏文件的归属时出错：{ex}', 'debug')
+            return 0
+
     def _fix_phone_stale_code(self, sw, force=False):
         """手机版：游戏更新了安装包，旧版游戏代码还留在 files/Hotfix/Android/Release，且可能被旧版工具抬过版本号
         （游戏会去加载这份旧代码，一进游戏就闪退）。打开工具时换成新安装包自带的；补丁随之没了，

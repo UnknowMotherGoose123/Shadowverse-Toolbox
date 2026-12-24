@@ -520,7 +520,10 @@ def mod_tests(c, b, tmp, game, files):
     check(c.call('/api/mods/import', {'path': 'C:\\Windows', 'data': base64.b64encode(b'junk').decode()})[0] == 400, '不收网页传来的本机路径')
 
     for m in c.call('/api/mods')[1].get('mods', []):
-        c.call('/api/mods/act', {'action': 'delete', 'modId': m['id']})
+        held = open(os.path.join(b._mods_dir(), m['id'], 'manifest.json'), 'rb')      # 正被读着：等它放开再删（2026-12-24）
+        threading.Timer(0.6, held.close).start()
+        code, r = c.call('/api/mods/act', {'action': 'delete', 'modId': m['id']})
+        check(code == 200, f'删除 Mod，文件正被读着也删得掉（{str(r)[:80] if code != 200 else "好了"}）')
     check(not b.cfg['mods'] and not c.call('/api/mods')[1].get('mods'), '删除 Mod 后方案里也没有了')
     c.call('/api/apply', {})
     c.wait()

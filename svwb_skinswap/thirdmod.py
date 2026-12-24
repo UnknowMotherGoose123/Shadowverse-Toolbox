@@ -901,9 +901,26 @@ def rename_mod(mods_dir: str, mod_id: str, new_name: str):
 
 
 def delete_mod(mods_dir: str, mod_id: str):
+    """删掉一个 Mod。先删清单，删掉它这个 Mod 就不在列表里了；正被读着（后台预先处理、杀毒软件）就等一会儿再试，
+    还不行抛 OSError。2026-12-24 以前出错就忽略：刚好被占用时没删掉，界面却说删好了。"""
     mid = norm_mod_id(mod_id)
     if not mid:
         return
     p = os.path.join(mods_dir, mid)
-    if os.path.isdir(p):
+    if not os.path.isdir(p):
+        return
+    for left in range(11, -1, -1):
+        try:
+            os.remove(os.path.join(p, 'manifest.json'))
+            break
+        except FileNotFoundError:
+            break
+        except OSError:
+            if not left:
+                raise
+        time.sleep(0.25)
+    for _ in range(4):
         shutil.rmtree(p, ignore_errors=True)
+        if not os.path.isdir(p):
+            return
+        time.sleep(0.25)
