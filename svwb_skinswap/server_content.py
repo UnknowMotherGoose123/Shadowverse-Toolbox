@@ -1480,6 +1480,10 @@ class ContentMixin:
             return [a for a, _c in self._classic_plan()]
         return []
 
+    def _classic_addframe(self):
+        """自己没有专属边框、选了「带边框」的目标皮肤（每一组单独选，默认不带，2026-12-24）。"""
+        return [str(x) for x in self.cfg.get('classic_addframe') or []]
+
     def _classic_adjust(self):
         """一代主战者位置调整 {一代 ID: {'class'/'vs': {'x','y','s'}}}，只含调过的（2026-12-08 加了「位置调整」分页）。"""
         out = {}
@@ -1590,6 +1594,7 @@ class ContentMixin:
         sw.classic = self._classic_plan()
         sw.classic_frames = True                 # 全局开关不用了，改成每一组单独选（classic_noframe）
         sw.classic_noframe = set(self._classic_noframe())
+        sw.classic_addframe = set(self._classic_addframe())
         sw.classic_adjust = self._classic_adjust()
         sw.classic_evo1 = set(self._classic_evo1())
         sw.swap_evo1 = set(self._swap_evo1())
@@ -1747,6 +1752,10 @@ class ContentMixin:
         pk = self._classic_pack()
         nf = set(self._classic_noframe())
         nf_done = set(self.sw.applied_noframe()) if self.sw and not self.demo else set()
+        # 自己没有专属边框的：要另外选才带。用已经读好的皮肤列表，别在这里读资源索引（游戏开着时不能读）
+        plain = {s['id'] for s in self.skins if s.get('skinType') in (0, 3)} if self.sw and not self.demo else set()
+        add = set(self._classic_addframe())
+        add_done = set(self.sw.applied_addframe()) if self.sw and not self.demo else set()
         e1 = set(self._classic_evo1())
         e1_done = self.sw.applied_evo1() if self.sw and not self.demo else None
         e1_done = {str(x) for x in e1_done} if e1_done is not None else None
@@ -1768,8 +1777,8 @@ class ContentMixin:
                          'size': sum(os.path.getsize(p) for p in getattr(pk, 'paths', [pk.path]) if os.path.isfile(p)),
                          'texts': bool(pk.meta.get('texts')), 'upscaled': str(pk.meta.get('upscaled') or ''),
                          'hasMain': has_main, 'patches': patches} if pk else None,
-                'plan': [{'target': a, 'source': c, 'frame': a not in nf, 'evo1': a in e1} for a, c in self._classic_plan()],
-                'applied': [{'target': a, 'source': c, 'frame': a not in nf_done,
+                'plan': [{'target': a, 'source': c, 'frame': a in add if a in plain else a not in nf, 'evo1': a in e1} for a, c in self._classic_plan()],
+                'applied': [{'target': a, 'source': c, 'frame': a in add_done if a in plain else a not in nf_done,
                              'evo1': bool(e1_done is not None and a in e1_done)} for a, c in self._classic_applied()],
                 'evoSupported': not intl,
                 'adjust': self._classic_adjust(),
@@ -1779,7 +1788,7 @@ class ContentMixin:
     def classic_payload(self):
         pk = self._classic_pack()
         if not pk:
-            return {'leaders': [], 'targets': []}
+            return {'leaders': [], 'targets': [], 'addTargets': []}
         leaders = []
         for L in pk.meta.get('leaders', []):
             if str(L['id']) in classic.EXCLUDED_IDS:
@@ -1792,15 +1801,18 @@ class ContentMixin:
         targets = [s['id'] for s in self.skins if s.get('downloaded')]
         special = [s['id'] for s in self.skins if s.get('downloaded')
                    and not (s.get('skinType') in (0, 3) and not s.get('hasEvolve'))]
-        # 一代边框：有专属边框的一代主战者（其余用一代通用边框），能挂边框的二代皮肤（只有独占专属边框的豪华皮肤）
+        # 一代边框：有专属边框的一代主战者（其余用一代通用边框），能直接挂边框的二代皮肤（独占专属边框的豪华皮肤）
         try:
             frame_targets = sorted(self.sw.classic_frame_targets()) if self.sw and not self.demo else []
+            add_targets = sorted(self.sw.classic_add_targets()) if frame_targets else []
         except Exception:
-            frame_targets = []
+            errlog.note()
+            frame_targets, add_targets = [], []
         for x in leaders:
             fk = classic.frame_key(x['id'])
             x['frame'] = 'own' if fk == x['id'] else ('group' if fk in ('uma', 'sn') else 'default')
         return {'leaders': leaders, 'targets': targets, 'special': special, 'frameTargets': frame_targets,
+                'addTargets': add_targets,        # 自己没有专属边框、能另外加一套一代边框的皮肤
                 'framesOn': self.cfg.get('classic_frames', True) is not False}
 
     def classic_image(self, cid, key):
@@ -2138,7 +2150,8 @@ class ContentMixin:
         pk = self._classic_pack()
         if not pk:
             raise ApiError('请先导入一代主战者数据包')
-        ok_targets = set(self.classic_payload()['targets'])
+        pay = self.classic_payload()
+        ok_targets, can_add = set(pay['targets']), set(pay['addTargets'])
         out, seen = [], set()
         for p in pairs:
             a, c = str(p.get('target', '')), str(p.get('source', ''))
@@ -2148,11 +2161,13 @@ class ContentMixin:
                 raise ApiError(f'{self._name(a)} 不能放一代主战者（这个皮肤的模型还没下载）')
             seen.add(a)
             out.append([a, c])
-        noframe = sorted({str(p.get('target')) for p in pairs if p.get('frame') is False} & {a for a, _c in out})
+        noframe = sorted({str(p.get('target')) for p in pairs if p.get('frame') is False} & {a for a, _c in out} - can_add)
+        add = sorted({str(p.get('target')) for p in pairs if p.get('frame') is True} & {a for a, _c in out} & can_add)
         evo1 = sorted({str(p.get('target')) for p in pairs if p.get('evo1') is True} & {a for a, _c in out})
         with self.lock:
             self.cfg['classic'] = out
             self.cfg['classic_noframe'] = noframe
+            self.cfg['classic_addframe'] = add
             self.cfg['classic_evo1'] = evo1
             self._save_cfg()
         self._sync_classic(self.sw)

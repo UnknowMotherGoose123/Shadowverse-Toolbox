@@ -112,7 +112,8 @@ class ComputeMixin:
             plan, results, total = self._compute(swaps + donors, rows, stats, None, cancel, keep={d[0] for d in donors})
             n = self._classic_files(rows, user_targets, {}, stats, [], None, total,
                                     self._classic_donor_models(plan, results, donors),
-                                    self._classic_frame_slots(rows, user_targets, swaps), {}, bg=cancel)
+                                    self._classic_frame_slots(rows, user_targets, swaps), {}, bg=cancel,
+                                    hosts=self.classic_hosts_plan(rows, self._classic_pairs(user_targets), swaps))
             _check(cancel)
             self._classic_bg_ready = key
             if n:

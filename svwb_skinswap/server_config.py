@@ -442,6 +442,7 @@ class ConfigMixin:
             ew = self._elsewhere(sw, found)
             mine = set(ew['hs']) if ew else set()
             done, fail = sw.restore_foreign([x for x in found if x[0] not in mine], progress=self._progress)
+            self._field_cache = None                   # 原版场地表是从主数据读的，主数据可能刚换回原版
             left = sw.foreign_scan()
             self._set_foreign(left, sw=sw)
             self._bump_thumbs()                        # 还原成原版后缩略图变了：换个地址，别用浏览器缓存的 Mod 版旧图
@@ -675,10 +676,11 @@ class ConfigMixin:
     # ------------------------------------------------------------ 配置方案（保存/载入替换方案和设置）
     PROFILE_KEYS = ('swaps', 'home_swaps', 'sleeves', 'card_art', 'card_quiet', 'card_style', 'card_style_keepvoice',
                     'card_style_facevoice', 'card_style_voice', 'card_faces', 'classic', 'fps120', 'auto_rescan', 'ui',
-                    'frame_gold_cards', 'card_setfx', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_evo1', 'swap_evo1',
+                    'frame_gold_cards', 'card_setfx', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_addframe', 'classic_evo1', 'swap_evo1',
                     'classic_adjust', 'sleeve_fx', 'stage_swaps', 'avatar', 'custom_cards', 'stages', 'mods', 'pet_show')
     # 2026-12-14 才加进配置的几项：以前存的配置里没有，载入旧配置时这几项保持现状（不清空），比较「当前是不是这份」时也跳过
-    PROFILE_LATE_KEYS = ('avatar', 'custom_cards', 'stages', 'mods', 'card_setfx', 'sleeve_fx', 'pet_show', 'card_style_facevoice')
+    PROFILE_LATE_KEYS = ('avatar', 'custom_cards', 'stages', 'mods', 'card_setfx', 'sleeve_fx', 'pet_show', 'card_style_facevoice',
+                         'classic_addframe')
 
     def _profiles_path(self):
         return os.path.join(self.data_dir, 'profiles.json')

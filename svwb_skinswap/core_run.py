@@ -40,6 +40,7 @@ class _Run:
         self.sel_donors = []
         self.donor_models = {}
         self.frame_slots = None
+        self.hosts = {}                 # 另外加的边框图放在哪些小头像包里 {皮肤: [六个编号]}
         self.classic_done = []
         self.kept = []                  # 部分替换时没重做的一代主战者
         self.mrow = None                # 主数据在资源索引里的那一行
@@ -148,13 +149,14 @@ class RunMixin:
         rows, files, groups, only = r.rows, r.files, r.groups, r.only
         frame_groups = {}
         r.frame_slots = self._classic_frame_slots(rows, r.user_targets, r.swaps)
+        r.hosts = self.classic_hosts_plan(rows, self._classic_pairs(r.user_targets), r.swaps)
         kept = []
         before_classic = dict(files)
         self._cancel_point()
 
         def make():
             return self._classic_files(rows, r.user_targets, files, r.stats, r.report, r.progress, r.total,
-                                       r.donor_models, r.frame_slots, frame_groups)
+                                       r.donor_models, r.frame_slots, frame_groups, hosts=r.hosts)
         if only is None:
             classic_done = make()
         else:
@@ -300,8 +302,10 @@ class RunMixin:
         tracker = self.tracker_wanted()
         trk_off = not tracker and not self.is_intl() and (self.tracker_applied() or self.tracker_outdated())
         vsown = [] if self.is_intl() or not has_master else list(getattr(self, '_vsown_ids', None) or [])
+        done = {str(x[0]) for x in r.classic_done}
+        frames = {a: hs for a, hs in r.hosts.items() if a in done} if has_master and not self.is_intl() else {}
         want_code = (((card_code or home_voice or gold_code) and has_master) or foil_scenes or evo_ids or diag or zevo
-                     or vsown or tracker)
+                     or vsown or tracker or frames)
         if want_code or (not self.is_intl() and (self.park_rules() or self.title_code())):
             self._phone_seed(report)
         else:
@@ -310,6 +314,7 @@ class RunMixin:
             self._phone_fix_stale(report)
         # 上次打过「进化后立绘」补丁、这次不要了（那位一代主战者换下来了）：也要走一遍把它摘掉
         zevo_off = not zevo and not self.is_intl() and bool(self.state.get('classic_zevo'))
+        zevo_off = zevo_off or (not frames and not self.is_intl() and bool(self.state.get('classic_hosts')))     # 加边框的也一样
         vsown_off = not vsown and not self.is_intl() and bool(self.state.get('vsown'))   # 名单清空了：把补丁摘掉
         if not (want_code or diag_off or zevo_off or vsown_off or trk_off):
             return
@@ -327,7 +332,7 @@ class RunMixin:
             # 进化卡牌位置、诊断、进化后立绘只有国服的补丁有；国际服的 apply 不认这几个参数
             # （2026-12-09 国际服日志里看到：从 12-06 起每次一键替换都报 unexpected keyword argument 'evo_ids'）
             **({'evo_ids': evo_ids, 'diag': diag, 'zevo': zevo, 'vsown_ids': vsown,
-                'tracker': tracker} if not self.is_intl() else {}),
+                'tracker': tracker, 'frames': frames} if not self.is_intl() else {}),
         )
         for p, why in bad:
             report.append(f'游戏代码：认不出 {p}（{why}），这份没改，卡面效果或主页语音可能不完整')
@@ -362,6 +367,7 @@ class RunMixin:
              + '、'.join(FOIL_SCENE_LABELS.get(s, s) for s in foil_scenes) + '，不影响抽卡包）'),
             (evo_ids and wrote('evo'), f'{len(evo_ids)} 个主战者使用一代进化动画（进化卡牌放左上角）'),
             (zevo and truthy('zevo'), '一代主战者进化后换成进化后的立绘'),
+            (truthy('frames'), '没有专属边框的皮肤也显示一代边框'),
             (vsown and truthy('vsown'), f'{len(vsown)} 个主战者的对战开场立绘改成替换后的'),
             (diag and wrote('evo'), '诊断：开局被踢回标题时把原因写进游戏日志'),
             (tracker and truthy('tracker'), '记牌器：自己的卡组和牌写进游戏日志'),
@@ -531,6 +537,8 @@ class RunMixin:
                       'classic': [list(x) for x in r.classic_done],
                       'classic_frames': bool(self.classic_frames),
                       'classic_noframe': self.classic_noframe_effective(r.classic_done),
+                      'classic_addframe': self.classic_addframe_effective(r.classic_done),
+                      'classic_hosts': {a: hs for a, hs in r.hosts.items() if a in {str(x[0]) for x in r.classic_done}},
                       # 部分替换时没重做的（r.kept）还是上次的调整值
                       'classic_adjust': {**{c: v for c, v in (r.prev.get('classic_adjust') or {}).items()
                                             if c in {str(x[1]) for x in r.kept}},

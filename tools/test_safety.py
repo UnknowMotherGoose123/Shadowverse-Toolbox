@@ -150,6 +150,45 @@ def test_backup(new_dir):
        and read(sw._path(fs[0][0])) == other, sw.logs)
 
 
+def test_unfinished(new_dir):
+    """写到一半被强行关掉（2026-12-24）：没来得及记账的、记录还是再上一次内容的，还原和下次替换都不能漏。"""
+    def half():
+        sw, fs = fake_sw(new_dir(), n=6)
+        for i in range(3):
+            put_mod(sw, i, fs[i][0])
+        sw.state['inc_dirty'] = True
+        write(sw._path(fs[1][0]), b'AGAIN' * 700)                 # 有记录的，刚被重写
+        write(sw._path(fs[2][0]), fs[2][1])                       # 有记录的，游戏已经换回原版
+        for i in (3, 4):                                          # 这次新写的
+            h = fs[i][0]
+            sw._make_backup(h, f'res{i}', sw._rows()[f'res{i}'], sw._path(h))
+            if i == 3:                                            # 4：备份好了，还没写就断了
+                write(sw._path(h), b'NEW' * 900)
+        return sw, fs
+    sw, fs = half()
+    got = sw._revert_locked()
+    ok('写到一半被关掉，再全部还原：每个文件都回到原版', got == (3, 1) and all(read(sw._path(h)) == r for h, r in fs)
+       and not sw.state['files'] and not sw.last_unreverted, (got, [read(sw._path(h)) == r for h, r in fs]))
+    sw, fs = half()
+    n = sw._claim_unfinished()
+    ok('    下次替换之前：记录补对、备份都在', n == 2 and all(sw._rec_intact(fs[i][0], sw.state['files'][fs[i][0]]) for i in (0, 1, 3))
+       and fs[4][0] not in sw.state['files'] and sw._settle_files() == {fs[0][0], fs[1][0], fs[3][0]}, (n, sw.state))
+    sw, fs = half()
+    sw.state['inc_dirty'] = False
+    ok('    上次正常做完的：不去动记录', sw._claim_unfinished() == 0 and len(sw.state['files']) == 3)
+
+
+def test_restore_caches(new_dir):
+    """一键还原原版之后，按主数据缓存的表都要重读（2026-12-24 漏过皮肤表和插画表）。"""
+    sw, _fs = fake_sw(new_dir())
+    sw._io_lock, sw._pre_lock, sw._pre = threading.RLock(), threading.Lock(), None
+    names = ('_master_cache', '_labels_cache', '_lsm_cache', '_him_cache')
+    for k in names:
+        setattr(sw, k, ('H', {}))
+    sw.restore_foreign([])
+    ok('一键还原原版：主数据的几份缓存都清掉', not [k for k in names if k in vars(sw)], list(vars(sw)))
+
+
 def test_busy(new_dir):
     """2026-12-22：游戏文件正被别的程序占着读不了，不能当成「文件没了」去删备份；登录界面、配置文件同理。"""
     from svwb_skinswap import core, core_apply, gamefs, server, titlescreen
@@ -777,7 +816,7 @@ if __name__ == '__main__':
         os.makedirs(made[-1])
         return made[-1]
     try:
-        for t in (test_backup, test_busy, test_cfg, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_takeover, test_phone_key,
+        for t in (test_backup, test_unfinished, test_restore_caches, test_busy, test_cfg, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_takeover, test_phone_key,
                   test_cancel):
             t(new_dir)
     finally:

@@ -585,7 +585,8 @@ async function loadClassicMeta() {
     S.classicById = Object.fromEntries(d.leaders.map((L) => [L.id, L]));
     S.classicTargets = new Set(d.targets);
     S.classicSpecial = new Set(d.special || []);
-    S.classicFrame = new Set(d.frameTargets || []);
+    S.classicFrame = new Set([...(d.frameTargets || []), ...(d.addTargets || [])]);
+    S.classicAdd = new Set(d.addTargets || []);
     S.rpHtml = '';
     if (S.state) renderRightPanel(S.state);
   } catch (e) { /* 右栏只是显示名字，取不到就显示编号 */ } finally { S.classicLoading = false; }

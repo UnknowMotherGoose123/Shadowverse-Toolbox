@@ -104,6 +104,8 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
         self.classic_frames = True              # 一代主战者要不要连边框一起换（2026-12-04 用户要开关）
         # 每一组单独选：这些目标皮肤上的一代主战者不要边框（2026-12-04：有边框的一代主战者可以选要不要边框）
         self.classic_noframe = set()
+        # 每一组单独选：这些没有专属边框的目标皮肤另外加一套一代边框（2026-12-24），见 classic_hosts_plan
+        self.classic_addframe = set()
         # 一代主战者位置调整：{一代 ID: {'class': {'x','y','s'}, 'vs': {...}}}，只存调过的（2026-12-08，
         # 界面上的「位置调整」：入场立绘和主战者头像在框内的位置），见 classic.place_params
         self.classic_adjust = {}
@@ -116,6 +118,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
         self.last_busy = 0                      # 其中几个是被别的程序占用
         self.mirror_dir = MIRROR(self.persist, key) if MIRROR else None
         self.state = self._load_state()
+        self._register_online_code()
         self.adopted = 0
         if self.mirror_dir:
             try:
@@ -284,8 +287,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
             yield '工具修复了战场背景选「铺满背景」时画面发黑的问题，需要重新替换一次'
         if custom_cards_stale(self.state):
             yield '工具修复了自定义卡面在游戏里被拉长、牌组横条挡住卡名的问题，需要重新替换一次'
-        if self.state.get('classic') and self.applied_noframe() != self.classic_noframe_effective(self.state.get('classic')):
-            yield '一代主战者「带不带边框」的选择有变化'
+        yield from self._frame_reasons()
         if self.state.get('classic') and self.applied_adjust() != self.classic_adjust_effective(self.state.get('classic')):
             yield '一代主战者的位置调整有变化'
         if (self.state.get('classic')

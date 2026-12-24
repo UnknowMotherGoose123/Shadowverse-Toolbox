@@ -114,6 +114,7 @@ class ApplyMixin:
         pairs = dict(self._classic_pairs(user_targets))
         donors = self._classic_donor_swaps(user_targets) if pairs and not naive else []
         fslots = self._classic_frame_slots(rows, user_targets, swaps) if pairs and not naive else {}
+        hosts = self.classic_hosts_plan(rows, list(pairs.items()), swaps) if pairs and not naive else {}
         for a, cid in self.classic or []:
             a, cid = str(a), str(cid)
             if naive:
@@ -122,7 +123,7 @@ class ApplyMixin:
                 continue
             put(f'skin:{a}', 'classic', cid, pairs.get(a) == cid, self.classic_adjust_for(cid, 'class'),
                 self.classic_adjust_for(cid, 'vs'), a in self.classic_noframe, fslots.get(a),
-                sorted(yld.get(a, ())), a in user_targets)
+                sorted(yld.get(a, ())), a in user_targets, *([hosts[a]] if a in hosts else []))
         for d in donors:
             put(f'skin:{d[0]}', 'donor', d[1], list(d[2]))
         put('cards', sorted(int(c) for c in self.card_art), sorted(norm_styles(self.card_style).items()),
@@ -368,6 +369,7 @@ class ApplyMixin:
     def _cancel_guard(self, buf, wb, ev):
         """在 io 锁和 gamefs.buffered 里面：取消时丢掉攒着的游戏代码写入、状态退回开始前。
         buf.wb is None 说明嵌在别人的缓冲里（丢不掉别人的），这种情况不能取消。"""
+        self._claim_unfinished()
         prev = json.loads(json.dumps(self.state or {}))
         with self._cancel_lock:
             self._apply_wb = wb if buf.wb is not None and isinstance(wb, gamefs._WriteBuffer) else False
@@ -781,14 +783,13 @@ class ApplyMixin:
                         eff_clean.append((a, b, parts))
                 eff = eff_clean
                 sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
-                saved = {k: getattr(self, k) for k in ('classic', 'card_art', 'card_style', 'card_quiet',
+                saved = {k: getattr(self, k) for k in ('classic', 'classic_addframe', 'card_art', 'card_style', 'card_quiet',
                                                        'card_style_keepvoice', 'card_style_facevoice', 'card_style_voice', 'card_faces',
                                                        'custom_cards', 'foil_scenes', 'avatar', 'stages',
                                                        'stage_swaps')}
                 if 'avatar' not in only:        # 乐园小人没选中：保持游戏里现在的样子
                     self.avatar = [tuple(x) for x in prev.get('avatar') or [] if len(x) == 3]
-                self.classic = [x for x in prev_classic if f'skin:{x[0]}' not in only] + \
-                               [(str(a), str(c)) for a, c in (saved['classic'] or []) if f'skin:{a}' in only]
+                only, sel = self._pick_classic(eff, sel, only, prev, prev_classic)
                 prev_custom = norm_custom_cards(prev.get('custom_cards'))
                 eff_custom = {cid: v for cid, v in prev_custom.items() if f'customcard:{cid}' not in only}
                 eff_custom.update({cid: v for cid, v in norm_custom_cards(saved['custom_cards']).items()
@@ -878,6 +879,30 @@ class ApplyMixin:
             self._eff_stages = None
         self._inc_finish(only, old_inc if old_ok else None, prev)
         return res
+
+    def _pick_classic(self, eff, sel, only, prev, prev_classic):
+        """「只替换选中的」：没选中的一代主战者沿用上次的方案和「带边框」选择；它们的边框图放的小头像包被选中的
+        占走时，那几位也得重做，不然游戏去读没写过的包。返回 (要重做的组, 其中的换皮)。"""
+        self.classic = [x for x in prev_classic if f'skin:{x[0]}' not in only] + \
+                       [(str(a), str(c)) for a, c in (self.classic or []) if f'skin:{a}' in only]
+        self.classic_addframe = {str(a) for a in prev.get('classic_addframe') or [] if f'skin:{a}' not in only} | \
+                                {str(a) for a in self.classic_addframe or () if f'skin:{a}' in only}
+        more = self._hosts_moved(eff, only, prev)
+        if not more:
+            return only, sel
+        only = only | more
+        self._inc_only = set(only)
+        return only, [x for x in eff if self.group_of(x[0], x[2]) in only]
+
+    def _hosts_moved(self, eff, only, prev):
+        """「只替换选中的」：没选中的一代主战者里，加的边框图要放的小头像包和上次不一样的 {组}。"""
+        old = prev.get('classic_hosts') or {}
+        rest = [str(a) for a in prev.get('classic_addframe') or [] if f'skin:{a}' not in only]
+        if not rest:
+            return set()
+        targets = {a for a, _, parts in eff if parts not in (('home',), SLEEVE_PARTS) and wants(parts, 'model')}
+        now = self.classic_hosts_plan(self._rows(), self._classic_pairs(targets), eff)
+        return {f'skin:{a}' for a in rest if now.get(a) != old.get(a)}
 
     def _failed_now(self, only, prev):
         """{没换成的组: 原因}。只替换一部分时，没碰的组沿用上次的结果。"""

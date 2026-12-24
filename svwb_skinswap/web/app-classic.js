@@ -88,7 +88,8 @@ async function openClassic() {
     S.classicById = Object.fromEntries(d.leaders.map((L) => [L.id, L]));
     S.classicTargets = new Set(d.targets);
     S.classicSpecial = new Set(d.special || []);
-    S.classicFrame = new Set(d.frameTargets || []);
+    S.classicFrame = new Set([...(d.frameTargets || []), ...(d.addTargets || [])]);
+    S.classicAdd = new Set(d.addTargets || []);       // 自己没有专属边框，工具另外加一套（2026-12-24）
   } catch (e) { fail(e); return; }
   const sel = $('#classicClass');
   const cls = [...new Map(S.classic.map((L) => [L.cls, L.clsName])).entries()].sort((a, b) => a[0] - b[0]);
@@ -119,7 +120,7 @@ function renderClassic() {
   slotB.classList.toggle('filled', !!pk.b);
   slotB.querySelector('b').textContent = pk.b ? classicName(pk.b) : '点下面的主战者';
   $('#classicAdd').disabled = !pk.a || !pk.b;
-  // 带边框：选了一代主战者才出现；勾上后二代皮肤只列能放一代边框的（独占专属边框的豪华皮肤）
+  // 带边框：选了一代主战者才出现；勾上后二代皮肤只列能带一代边框的
   const fr = S.classicFrame || new Set();
   const Lb = pk.b ? (S.classicById || {})[pk.b] : null;
   $('#classicWantFrameWrap').hidden = !Lb;
@@ -159,9 +160,10 @@ function renderClassic() {
     const list = (S.skins || []).filter((s) => S.classicTargets.has(s.id) && (!q || s.name.includes(q) || s.id.includes(q)) && (!wantFrame || fr.has(s.id)));
     grid.classList.remove('classic-sv1');
     const sp = S.classicSpecial || new Set();
-    const tip = (id) => fr.has(id) ? '可带一代边框：这个豪华皮肤独占一套专属边框，放一代主战者后战斗边框、进化点框换成一代主战者的边框（进化和超进化用普通皮肤的通用效果）'
+    const tip = (id) => (S.classicAdd || new Set()).has(id) ? '普通皮肤：自己没有专属边框，选「带边框」后会给它加上一代主战者的战斗边框和进化点框，不影响别的皮肤'
+      : fr.has(id) ? '可带一代边框：这个豪华皮肤独占一套专属边框，放一代主战者后战斗边框、进化点框换成一代主战者的边框（进化和超进化用普通皮肤的通用效果）'
       : sp.has(id) ? '特殊皮肤：放一代主战者后，进化和超进化改用普通皮肤的通用效果；它的专属边框和别的皮肤共用，不能换成一代边框，会换回普通的'
-      : '普通皮肤：没有专属边框，放一代主战者后不显示一代边框（要边框请选标「可带边框」的豪华皮肤）';
+      : '没有专属边框，放一代主战者后不显示一代边框（要边框请选标「可带边框」的皮肤）';
     const mark = (id) => fr.has(id) ? '<i class="face-mark frame-ok">可带边框</i>' : sp.has(id) ? '<i class="face-mark">通用进化</i>' : '';
     grid.innerHTML = list.length ? list.map((s) => `<button type="button" class="home-tile${pk.a === s.id ? ' is-a' : ''}" data-id="${s.id}" title="${esc(s.name + '：' + tip(s.id))}">
       <img src="${thumbSrc(s.id)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(s.id) ? '<i class="face-mark">已选</i>' : mark(s.id)}${skinDup(s.id) ? `<span class="dup-l">${dupNameHtml(s.name, s.id)}</span>` : `<span>${esc(s.name)}</span>`}</button>`).join('')
@@ -176,7 +178,7 @@ function renderClassic() {
     const list = (S.classic || []).filter((L) => (!c || String(L.cls) === c) && (!q || L.name.includes(q) || L.nameJp.includes(q) || L.id.includes(q)));
     grid.classList.add('classic-sv1');
     const FRAME_TIP = { own: '有一代专属边框', group: '有一代系列专属边框', default: '用一代通用边框' };
-    grid.innerHTML = list.length ? list.map((L) => `<button type="button" class="home-tile${pk.b === L.id ? ' is-b' : ''}" data-id="${L.id}" title="${esc(L.name + (L.nameJp ? '（' + L.nameJp + '）' : '') + ' · ' + L.clsName + ' · 语音 ' + L.voices + ' 句' + (L.texts ? '' : ' · 没有台词字幕') + ' · ' + (FRAME_TIP[L.frame] || FRAME_TIP.default) + '：要显示边框，请放到标「可带边框」的豪华皮肤上')}">
+    grid.innerHTML = list.length ? list.map((L) => `<button type="button" class="home-tile${pk.b === L.id ? ' is-b' : ''}" data-id="${L.id}" title="${esc(L.name + (L.nameJp ? '（' + L.nameJp + '）' : '') + ' · ' + L.clsName + ' · 语音 ' + L.voices + ' 句' + (L.texts ? '' : ' · 没有台词字幕') + ' · ' + (FRAME_TIP[L.frame] || FRAME_TIP.default) + '：要显示边框，请放到标「可带边框」的皮肤上')}">
       <img src="/classic/head/${L.id}.webp" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${L.frame === 'own' || L.frame === 'group' ? '<i class="face-mark frame-ok">专属边框</i>' : ''}${classicTileName(L)}</button>`).join('')
       : '<div class="plan-empty">没有找到这个主战者</div>';
     $('#classicCount').textContent = `一代主战者 ${list.length} / ${(S.classic || []).length} 个`;

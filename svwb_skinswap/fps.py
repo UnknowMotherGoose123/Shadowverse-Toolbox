@@ -594,22 +594,115 @@ def is_phone_dir(game_dir):
     return bool(_android_pkg(game_dir))
 
 
+# ------------------------------------------------------------------ 手机：游戏在线下载的热更新代码（2026-12-24）
+# 游戏只在下载的那一刻把热更新代码从 dat 复制到 files/Hotfix，之后不再复制：那份代码要是被换成旧的，
+# 删掉资源重新下载才回得来（游戏拿旧代码登录，卡在标题「正在加载」）。所以认代码新旧以资源索引里的校验值为准，
+# 需要换代码时先用 dat 里的原件，没有才用安装包自带的。
+# core.SkinSwapper 创建时放进来：{游戏目录: 弱引用的函数}，函数返回 {文件名: (dat 里的路径, 核对内容的函数)}，索引里没有返回 {}。
+ONLINE_CODE = {}
+PATCHED = ('Application.bytes', 'View.bytes', 'Presentation.bytes')      # 工具会打补丁的，不能拿来认新旧
+_online_memo = {}
+
+
+def _online_files(game_dir):
+    ref = ONLINE_CODE.get(os.path.normpath(str(game_dir)))
+    fn = ref() if ref else None
+    try:
+        return (fn() or {}) if fn else {}
+    except Exception:
+        errlog.note()
+        return {}
+
+
+def _online_ok(name, path, verify):
+    """这个文件的内容是不是资源索引里记的那份（按修改时间和大小记住结果）。"""
+    key = (name, os.path.normpath(path), gamefs.FS.stat_key(path))
+    if key[2] is None:
+        return False
+    if key not in _online_memo:
+        try:
+            _online_memo[key] = bool(verify(gamefs.FS.read(path)))
+        except OSError:
+            return False
+    return _online_memo[key]
+
+
+def _online_version(files):
+    """在线热更新的版本号；没下载、内容不对返回 ()。"""
+    got = files.get(ANDROID_VER)
+    if not got or not _online_ok(ANDROID_VER, *got):
+        return ()
+    return _version(os.path.dirname(got[0]), os.path.basename(got[0]))
+
+
+def _online_same(files, c):
+    """手机上的这份代码就是在线热更新的（打过补丁的那几个文件不看）。"""
+    names = [n for n in files if n.endswith('.bytes') and n not in PATCHED]
+    return bool(names) and all(_online_ok(n, os.path.join(c['path'], n), files[n][1]) for n in names)
+
+
+def _online_source(game_dir, apk):
+    """在线热更新比安装包新、而且完整地在 dat 里：返回 (版本号, {文件名: dat 里的路径})，否则 None。"""
+    files = _online_files(game_dir)
+    ver = _online_version(files)
+    if not ver or (apk and ver <= apk) or any(n not in files for n in PATCHED):
+        return None
+    want = {n: x for n, x in files.items() if n.endswith('.bytes') or n == ANDROID_VER}
+    if not all(_online_ok(n, *x) for n, x in want.items()):
+        return None
+    return ver, {n: x[0] for n, x in want.items()}
+
+
 def android_seed(game_dir, log=print):
     """手机版：游戏没下载过热更新（刚装的新版安装包自带的就是最新代码）时，files/Hotfix/Android/Release 不存在，
     120 帧、卡面异画这些代码补丁没地方打（2026-12-08 vivo 重装 11.10.15 后 120 帧失效、异画卡变黑）。
-    从游戏安装包里把自带的热更新代码原样复制一份过去（版本号相同，游戏照常用安装包里的；
+    游戏在线下载过更新的热更新代码时用那份（_online_source），否则从游戏安装包里把自带的原样复制一份过去（版本号相同，游戏照常用安装包里的；
     打补丁后 android_sync_version 把版本号加一，游戏才改用这份）。返回 True 表示新建了。"""
     if not is_phone_dir(game_dir):
         return False
     stale = is_android(game_dir)
     if stale and not android_stale(game_dir):
         return False
+    dst = os.path.join(game_dir, ANDROID_REL)
+    old_ver = _version(dst, ANDROID_VER) if stale else ()
+    apk = apk_hotfix_version(game_dir)
+    online = _online_source(game_dir, apk)
+    if online:
+        ver, files = online
+        if stale and apk:
+            _write(os.path.join(dst, ANDROID_VER), ver_str(apk).encode())       # 中途失败时游戏改用安装包里的，见 _seed_from_apk
+        _seed_files(dst, {n: (lambda p=p: gamefs.FS.read(p)) for n, p in files.items()})
+        n = len(files)
+    else:
+        n = _seed_from_apk(game_dir, dst, stale)
+    if stale:
+        # 旧代码「改过版本号」的记录作废：新安装包的版本号可能刚好等于记录里改成的那个，留着会被当成工具改的、又被改回旧版本号
+        _drop_bump_rec(os.path.join(os.path.normpath(dst), ANDROID_VER))
+    if online:
+        log((f'手机上的游戏代码（{ver_str(old_ver)}）不是游戏在线更新的那份，已换回游戏下载好的 {ver_str(ver)}（{n} 个文件）。'
+             '以前替换后卡在标题「正在加载」的，现在应该能进了') if stale else
+            f'手机上没有热更新代码，已用游戏下载好的 {ver_str(ver)} 补上（{n} 个文件）用来打补丁')
+    elif stale:
+        log(f'手机上的游戏代码（{ver_str(old_ver)}）是游戏更新安装包之前留下的旧版，'
+            f'已换成新安装包自带的（{ver_str(_version(dst, ANDROID_VER))}，{n} 个文件），免得游戏加载旧代码闪退')
+    else:
+        log(f'手机上还没有游戏下载的热更新代码，已从游戏安装包复制一份（{n} 个文件）用来打补丁')
+    return True
+
+
+def _seed_files(dst, readers):
+    """把 {相对路径: 读内容的函数} 写进 dst。版本号文件最后写：中途失败的话游戏看到的还是「没有补丁目录」或版本相同，照常用安装包里的。"""
+    for n in sorted(readers, key=lambda n: n.endswith(ANDROID_VER)):
+        out = os.path.join(dst, *n.split('/'))
+        gamefs.FS.makedirs(os.path.dirname(out))
+        _write(out, readers[n]())
+
+
+def _seed_from_apk(game_dir, dst, stale):
+    """从游戏安装包复制自带的热更新代码，返回文件数。"""
     src = _apk_path(game_dir)
     if not src:
         raise PatchError('读不到游戏安装包，没法准备热更新代码')
-    dst = os.path.join(game_dir, ANDROID_REL)
-    ver_path = os.path.join(dst, ANDROID_VER)
-    old_ver = _version(dst, ANDROID_VER) if stale else ()
     with _apk_zip(src) as z:
         names = [n for n in z.namelist() if n.startswith(APK_HOTFIX) and not n.endswith('/')]
         if APK_HOTFIX + 'Application.bytes' not in names or APK_HOTFIX + ANDROID_VER not in names:
@@ -617,20 +710,9 @@ def android_seed(game_dir, log=print):
         if stale:
             # 旧代码的版本号可能被旧版工具抬得比安装包还新：先把版本号改成和安装包一样，
             # 中途失败的话游戏照常用安装包里的，不会去加载一半新一半旧的代码
-            _write(ver_path, z.read(APK_HOTFIX + ANDROID_VER))
-        # 版本号文件最后写：中途失败的话游戏看到的还是「没有补丁目录」或版本相同，照常用安装包里的
-        for n in sorted(names, key=lambda n: n.endswith(ANDROID_VER)):
-            out = os.path.join(dst, *n[len(APK_HOTFIX):].split('/'))
-            gamefs.FS.makedirs(os.path.dirname(out))
-            _write(out, z.read(n))
-    if stale:
-        # 旧代码「改过版本号」的记录作废：新安装包的版本号可能刚好等于记录里改成的那个，留着会被当成工具改的、又被改回旧版本号
-        _drop_bump_rec(os.path.join(os.path.normpath(dst), ANDROID_VER))
-        log(f'手机上的游戏代码（{ver_str(old_ver)}）是游戏更新安装包之前留下的旧版，'
-            f'已换成新安装包自带的（{ver_str(_version(dst, ANDROID_VER))}，{len(names)} 个文件），免得游戏加载旧代码闪退')
-    else:
-        log(f'手机上还没有游戏下载的热更新代码，已从游戏安装包复制一份（{len(names)} 个文件）用来打补丁')
-    return True
+            _write(os.path.join(dst, ANDROID_VER), z.read(APK_HOTFIX + ANDROID_VER))
+        _seed_files(dst, {n[len(APK_HOTFIX):]: (lambda n=n: z.read(n)) for n in names})
+    return len(names)
 
 
 # ------------------------------------------------------------------ 手机热更新版本号「工具改过」的记录
@@ -771,7 +853,8 @@ def android_stale(game_dir):
     游戏更新安装包后，旧版游戏下载的热更新代码还留在这里；游戏本来按版本号改用安装包里的新代码，
     但旧版工具替换时会把这份旧代码的版本号抬成「安装包 +1」，游戏就去加载旧代码，和新安装包对不上，一进游戏就闪退。
     版本号读不出来的也算（没法判断，换成安装包的最稳）。读不到安装包版本时返回 False。
-    改版本号的记录丢了时（重装过工具 App），按文件时间和内容兜底判断（_old_code_left）。"""
+    先和游戏资源索引里的在线热更新对（_online_same）；对不上索引、改版本号的记录又丢了时（重装过工具 App），
+    才按文件时间和内容兜底判断（_old_code_left）。"""
     if not is_android(game_dir):
         return False
     c = hotfix_copies(game_dir)[0]
@@ -781,6 +864,12 @@ def android_stale(game_dir):
     ov = _android_orig_version(c)
     if not ov or ov < apk:
         return True
+    files = _online_files(game_dir)
+    ver = _online_version(files)
+    if (not ver or ver in (ov, c['version'])) and _online_same(files, c):
+        return False                    # 就是游戏在线更新的那份：版本号刚好是「安装包 +1」、文件比安装包早也不算旧（2026-12-24）
+    if ver and ver >= ov and _online_source(game_dir, apk):
+        return True                     # 在线更新的代码比安装包新，这里的却不是它：被换成旧的了，用 dat 里的原件换回来
     return not _rec_applies(c) and _old_code_left(game_dir, c)
 
 

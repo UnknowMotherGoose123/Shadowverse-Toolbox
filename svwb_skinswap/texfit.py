@@ -930,6 +930,36 @@ def _type_index(dst, src, st, fmap):
     return len(dst.types) - 1
 
 
+def add_sprite(main: bytes, sprite: bytes, key: str) -> bytes:
+    """把 sprite 包里的精灵图（和它的贴图）放进 main 包，按名字 key 能以精灵图类型读到；main 原来的内容不变。
+    精灵图引用的外部贴图（法线贴图）不带过去：游戏里没有法线贴图的边框也是这样显示的。"""
+    env = UnityPy.load(sprite)
+    s = _main_file(env.file)
+    pid = None
+    for obj in list(s.objects.values()):
+        if obj.type.name == 'Sprite':
+            pid, tt = obj.path_id, obj.read_typetree()
+            tt['m_RD']['secondaryTextures'] = []
+            obj.save_typetree(tt)
+        elif obj.type.name == 'AssetBundle':
+            tt = obj.read_typetree()
+            tt['m_PreloadTable'] = [p for p in tt['m_PreloadTable'] if not p['m_FileID']]
+            obj.save_typetree(tt)
+    if pid is None:
+        raise ValueError('包里没有精灵图')
+    s.externals.clear()
+    s.mark_changed()
+    env = UnityPy.load(merge_cabs(main, [env.file.save(packer=_flags(env))]))
+    m = _main_file(env.file)
+    ab = next(o for o in m.objects.values() if o.type.name == 'AssetBundle')
+    tt = ab.read_typetree()
+    tt['m_Container'].append((key, {'preloadIndex': 0, 'preloadSize': len(tt['m_PreloadTable']),
+                                    'asset': {'m_FileID': 0, 'm_PathID': pid}}))
+    ab.save_typetree(tt)
+    m.mark_changed()
+    return env.file.save(packer=_flags(env))
+
+
 def merge_cabs(main: bytes, deps) -> bytes:
     """把依赖包 deps 的对象并进 main 包的主文件（去掉它们自己的 AssetBundle 对象）。
     main 和 deps 之间、deps 彼此之间的引用都变成文件内引用；其它外部引用（着色器等）按路径对上。

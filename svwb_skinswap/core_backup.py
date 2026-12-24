@@ -111,27 +111,9 @@ class BackupMixin:
             names = []
         files = {}
         for h in dict.fromkeys(list(old) + names):
-            rec, (name, row), bp = old.get(h), by_h.get(h, ('', None)), self._backup_path(h)
-            cur = self._read_game(self._path(h))             # 被占用读不了的抛出去：不能漏掉一个就算修好
-            if cur is None or (row and self._verify(row, cur)):
-                continue                                     # 没了，或者已经是原版
-            if not os.path.isfile(bp):
-                if rec:
-                    files[h] = rec
-                continue
-            with open(bp, 'rb') as fp:
-                raw = fp.read()
-            if cur == raw:
-                continue
-            new = sha1(cur)
-            if rec and rec.get('new') == new:
+            rec = self._own_change(h, old.get(h), *by_h.get(h, ('', None)))
+            if rec:
                 files[h] = rec
-                continue
-            files[h] = {'name': name or (rec or {}).get('name') or '', 'new': new}
-            if row and len(raw) != row['l'] and (len(raw) >= row['l'] or self._foreign_check(row, raw) is not None):
-                files[h]['foreign'] = True                   # 底子是别的 Mod 改过的，见 _make_backup
-            if row and len(cur) != row['l']:
-                files[h]['size'] = len(cur)
         self.state['files'] = files
         self.state['inc_dirty'] = True                       # 设置记录可能是旧的：下次替换整套重做
         self.state.pop('fp', None)
@@ -139,6 +121,60 @@ class BackupMixin:
         self.log(f'工具的替换记录读不了（{why}），已经对照备份重新核对：游戏里有 {len(files)} 个文件是工具改过的。'
                  '请退出游戏后点一次「全部重新替换」（不想要了就点「全部还原」）。坏掉的那份另存在工具的数据目录里', 'warn')
         return len(files)
+
+    def _own_change(self, h, rec, name, row):
+        """对照备份看游戏里的这个文件是不是工具改过的：是就返回它的记录，已经是原版或没了返回 None。
+        rec：原来的记录（可能没有）。文件被占用读不了的抛 OSError。"""
+        bp, cur = self._backup_path(h), self._read_game(self._path(h))
+        if cur is None or (row and self._verify(row, cur)):
+            return None
+        if not os.path.isfile(bp):
+            return rec
+        with open(bp, 'rb') as fp:
+            raw = fp.read()
+        if cur == raw:
+            return None
+        new = sha1(cur)
+        if rec and rec.get('new') == new:
+            return rec
+        out = {'name': name or (rec or {}).get('name') or '', 'new': new}
+        if row and len(raw) != row['l'] and (len(raw) >= row['l'] or self._foreign_check(row, raw) is not None):
+            out['foreign'] = True                            # 底子是别的 Mod 改过的，见 _make_backup
+        if row and len(cur) != row['l']:
+            out['size'] = len(cur)
+        return out
+
+    def _claim_unfinished(self):
+        """上次替换写到一半被关掉（断电、强行结束）：文件已经写进游戏，记录里却没有它，或者还是再上一次的内容。
+        还原和替换之前对照备份把记录补对。不然没记录的「全部还原」会漏掉还显示成功；记录对不上的会当成游戏更新过，
+        连备份一起删掉，原版就找不回来了（2026-12-24）。返回补了几个。"""
+        if not self.state.get('inc_dirty'):
+            return 0
+        files = self.state.setdefault('files', {})
+        try:
+            names = [h for h in os.listdir(self.backup_dir) if re.fullmatch(r'[A-Z2-7]{26}', h)]
+        except OSError:
+            return 0
+        same = {h for h, rec in files.items() if rec.get('stat') and list(gamefs.FS.stat_key(self._path(h)) or []) == list(rec['stat'])}
+        names = [h for h in names if h not in same]
+        if not names:
+            return 0
+        by_h = {r['h']: (name, r) for name, r in self._rows().items()}
+        n = 0
+        for h in names:
+            old = files.get(h)
+            try:
+                rec = self._own_change(h, old, *by_h.get(h, ('', None)))
+            except OSError:
+                self.log(f'{by_h.get(h, (h,))[0]} 正被别的程序占用，读不了，看不出是不是上次替换写的（备份留着，下次再看）', 'warn')
+                continue
+            if rec and rec is not old:
+                files[h] = {**{k: v for k, v in (old or {}).items() if k in ('group', 'groups', 'foreign')}, **rec}
+                n += 1
+        if n:
+            self._save_state()
+            self.log(f'上次替换没有做完：找到 {n} 个已经写进游戏、还没记对的文件，已经补上记录', 'info')
+        return n
 
     def untracked_changes(self, rows=None):
         """被改过、但工具既没有记录也没有备份的皮肤缩略图（多半是卸载了旧版工具）。返回 [(皮肤 ID, 资源名)]。
@@ -165,6 +201,7 @@ class BackupMixin:
             return self._revert_locked()
 
     def _revert_locked(self):
+        self._claim_unfinished()
         reverted, skipped, left, busy = 0, 0, {}, 0
         files = dict(self.state.get('files', {}))
         for (h, rec), got in zip(files.items(), self._put_back(files.items())):

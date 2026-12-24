@@ -12,8 +12,8 @@ from .core_base import (_check, _classic_gb, _classic_job, _classic_workers, _en
     BrokenExecutor, classic, CLASSIC_PROCS, memuse, procwatch, short)
 
 # 一代主战者 ID、名字、目标皮肤、资源名、资源索引行、种类（class/vs/voice/image）、画图函数、借来的底子模型、
-# 头部框、缓存键、画法说明（传给子进程，见 _classic_mk）、位置调整
-ClassicJob = namedtuple('ClassicJob', 'cid nm a na dst kind mk base head key recipe adj')
+# 头部框、缓存键、画法说明（传给子进程，见 _classic_mk）、位置调整、画好后放进哪个小头像包（加边框用，None = 写回 na 自己）
+ClassicJob = namedtuple('ClassicJob', 'cid nm a na dst kind mk base head key recipe adj host', defaults=(None,))
 
 HEAVY = {'class': 0, 'vs': 1, 'voice': 2}        # 最重的先做
 

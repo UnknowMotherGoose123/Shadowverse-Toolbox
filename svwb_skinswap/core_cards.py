@@ -190,14 +190,14 @@ class CardsMixin:
                 put(ra, frame_target(ra, by.get(b), parts))
             elif ra and len(ra) >= 10:
                 # 一代主战者借普通皮肤的模型当底子：进化用通用效果（不能用 Type=1 的豪华演出），
-                # 仅当挂了一代重绘边框时设为 FRAME_TYPE_ONLY=2 并指向边框槽位。
+                # 仅当挂了一代重绘边框时设为 FRAME_TYPE_ONLY=2（底子编号是自己）。
                 fid = classic_slot(str(a))
-                put(ra, (FRAME_TYPE_ONLY, int(fid) if str(fid) != str(a) else 0) if fid else (0, 0))
-        # 普通二代皮肤挂上一代主战者时：通过 Type=2 指向分到的边框槽位，互不冲突
+                put(ra, (FRAME_TYPE_ONLY, 0) if fid else (0, 0))
+        # 没有专属边框的皮肤另外加了一套边框时：改成「只有专属边框」，底子编号还是自己
         for a, _ in classic_done:
             ra, fid = by.get(str(a)), classic_slot(str(a))
             if ra and len(ra) >= 10 and fid and not is_special(ra):
-                put(ra, (FRAME_TYPE_ONLY, int(fid)))
+                put(ra, (FRAME_TYPE_ONLY, 0))
         if n:
             mm.set_table('LeaderSkinMaster', lsm, high=True)
         # 开场 VS 立绘按皮肤自己的编号加载的名单（2026-12-13，hotfix._vsown_bodies）：底子编号不是自己、自己又有 vs_ 的皮肤。

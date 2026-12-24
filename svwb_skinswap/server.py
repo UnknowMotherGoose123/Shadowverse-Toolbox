@@ -357,6 +357,8 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                                   and self.sw.applied_noframe()
                                   != sorted(set(self._classic_noframe()) & {a for a, _c in self._classic_plan()}))
                           or bool(self._classic_applied() and self.sw and not self.demo
+                                  and self.sw.applied_addframe() != self.sw.classic_addframe_effective(self._classic_plan()))
+                          or bool(self._classic_applied() and self.sw and not self.demo
                                   and self.sw.applied_adjust() != self.sw.classic_adjust_effective(self._classic_plan()))
                           or bool(self.sw and not self.demo
                                   and (self.sw.applied_evo1() or []) != self.sw.evo1_ids(eng, self._classic_plan()))

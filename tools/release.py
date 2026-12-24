@@ -215,7 +215,7 @@ def cmd_check(opt):
     stop_if_bad()
 
     before = real_files(datas)
-    need = {'test_tracker_patch.py': view, 'test_pet_patch.py': os.path.join(os.path.dirname(view), 'Presentation.bytes')}
+    need = {'test_tracker_patch.py': view, 'test_frame_patch.py': view, 'test_pet_patch.py': os.path.join(os.path.dirname(view), 'Presentation.bytes')}
     tests = [[f'tools/{os.path.basename(f)}'] + [need[k] for k in (os.path.basename(f),) if k in need]
              for f in sorted(glob.glob(os.path.join(ROOT, 'tools', 'test_*.py')))]
     tracked = set(git('ls-files', 'tools').split('\n'))

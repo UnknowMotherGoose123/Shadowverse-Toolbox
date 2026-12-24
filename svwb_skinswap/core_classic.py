@@ -10,6 +10,9 @@ from .core_base import (_check, _classic_bg_child, _classic_bg_workers, _classic
     UnityPy, wait_futures, wants, xor_file)
 from .core_classic_gen import HEAVY, ClassicJob, ClassicRunner
 
+# 一代重绘边框会改的图：战斗边框、进化点框、遮罩
+FRAME_ASSETS = ('UI/LeaderSkinFrame/', 'Battle/Textures/LeaderSkin/Mask/')
+
 
 class ClassicMixin:
     # ------------------------------------------------------------ 初代（怀旧服）主战者
@@ -64,9 +67,7 @@ class ClassicMixin:
 
         只用目标皮肤**自己的**专属边框槽位：目标本身有专属边框（SkinType 1/2）、边框 ID 就是它自己，
         而且没有别的皮肤指向这套边框 → 直接把它自己的边框图换成一代的，不影响任何别的皮肤。
-        普通皮肤（共用默认边框 100000）和边框借自别的皮肤的不换：
-        2026-12-03 以前给普通皮肤借用别的皮肤的边框槽位，游戏还拿这个 ID 拼入场立绘的资源名，
-        同一个槽位被几个主战者共用时立绘会串（出现过），所以不再借。
+        普通皮肤（共用默认边框 100000）没有边框图可换：用户给那一组选了「带边框」时另外加一套，见 classic_hosts_plan。
         2026-12-04 加的，边框图片用工具内置的。"""
         if not self.classic_frames or not classic._classic_frames_zip():
             return {}
@@ -84,8 +85,68 @@ class ClassicMixin:
                 x, y, parts = str(item[0]), str(item[1]), item[2]
             if x != y and (parts is None or any(wants(parts, k) for k in FRAME_PARTS + ('evolve',))):
                 borrowed.add(y)
-        return {a: str(a) for a, _cid in pairs if str(a) in ok_targets and str(a) not in borrowed
-                and str(a) not in self.classic_noframe}
+        out = {a: str(a) for a, _cid in pairs if str(a) in ok_targets and str(a) not in borrowed
+               and str(a) not in self.classic_noframe}
+        out.update({a: a for a in self.classic_hosts_plan(rows, pairs, swaps)})
+        return out
+
+    FRAME_OFF = frozenset(('battle_ui', 'evo_point', 'evolve'))
+    # 加边框用的六张图（顺序和 hotfix.ops.norm_frames 一致）：战斗边框、遮罩、没有进化点、有进化点、超进化没有、超进化有
+    FRAME_SIX = ('UI/LeaderSkinFrame/utx_base_btl_leader_{0}', 'Battle/Textures/LeaderSkin/Mask/utx_encampment_mask_{0}',
+                 'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{0}_disable', 'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{0}_active',
+                 'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{0}_super_disable', 'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{0}_super_active')
+    HOST = 'Card/Header/log_leader_{0}'
+
+    def classic_hosts_plan(self, rows, pairs=None, swaps=()):
+        """没有专属边框的皮肤选了「带边框」时，六张边框图各放进哪个小头像包 {A: [六个编号]}（2026-12-24）。
+
+        游戏按皮肤编号找边框图，这些皮肤没有。小头像包 Card/Header/log_leader_{编号} 里只有一张贴图，游戏也只按贴图类型读，
+        多放一张同名的精灵图不影响原来的头像；代码补丁（hotfix._frame_bodies）让这些皮肤的边框去那里读。
+        别的皮肤一张图都不动（2026-12-03 以前借别的皮肤的边框位置，立绘会串，撤了）。
+        方案里出现过的皮肤的小头像包不用（换皮要写它们）；上次用的还能用就接着用。"""
+        pairs = self._classic_pairs() if pairs is None else pairs
+        want = [a for a, _cid in pairs if a in self.classic_addframe]
+        if not want or not classic._classic_frames_zip():
+            return {}
+        items = [(str(x), str(y), parts) for x, y, parts in (swaps or ()) if parts not in (('home',), SLEEVE_PARTS)]
+        yields = self._classic_yields(items)
+        can = self.classic_add_targets(rows)
+        want = sorted(a for a in want if a in can and not self.FRAME_OFF & set(yields.get(a, ())))
+        used = {x for x, _y, _p in items} | {y for _x, y, _p in items} | {str(a) for a, _c in self.classic or []}
+        head = self.HOST.format('')
+        free = {n[len(head):] for n in rows if n.startswith(head) and self._file_ok(rows[n])} - used
+        out, prev = {}, self.state.get('classic_hosts') or {}
+        for a in want:
+            hs = [str(h) for h in prev.get(a) or []]
+            if len(hs) == 6 and free.issuperset(hs):
+                out[a] = hs
+                free.difference_update(hs)
+        lsm = self._lsm()
+        rest = sorted((h for h in free if h.isdigit()), key=lambda h: (h in lsm, not h.startswith('9'), int(h)))      # 先用剧情人物的
+        for a in want:
+            if a not in out and len(rest) >= 6:
+                out[a], rest = rest[:6], rest[6:]
+        return out
+
+    def _frame_template(self, rows):
+        """画边框用的底图编号：六张图都有、都下载了的专属边框皮肤里编号最小的（各套尺寸一样）。没有返回 None。"""
+        ok = [f for f in self.classic_frame_targets(rows) if f != '100000'
+              and all(n in rows and self._file_ok(rows[n]) for n in (x.format(f) for x in self.FRAME_SIX))]
+        return min(ok, key=int, default=None)
+
+    def classic_add_targets(self, rows=None):
+        """自己没有专属边框、能加一套一代边框的皮肤（底子就是自己的普通皮肤）。国际服没有代码补丁，不提供。"""
+        if self.is_intl() or not self._frame_template(rows or self._rows()):
+            return set()
+        return {str(s) for s, r in self._lsm().items() if len(r) > 9 and not is_special(r) and not r[9] and int(r[3]) < 99}
+
+    def classic_addframe_effective(self, pairs=None):
+        """方案里没有专属边框、选了「带边框」的目标皮肤（排好序，只算方案里有的），存进状态、判断要不要重新替换用。"""
+        pairs = self.classic if pairs is None else pairs
+        return [] if self.is_intl() else sorted({str(x[0]) for x in (pairs or []) if str(x[0]) in self.classic_addframe})
+
+    def applied_addframe(self):
+        return sorted(str(x) for x in self.state.get('classic_addframe') or [])
 
     def applied_noframe(self):
         """已经替换进游戏的「不要边框」的目标皮肤。旧版状态只有全局开关 classic_frames：关着就是当时各组都不要。"""
@@ -156,6 +217,31 @@ class ClassicMixin:
             return None if st is None or st.get('evo') == 'unknown' else bool(st.get('zevo'))
         except Exception:
             return None
+
+    def _frame_reasons(self):
+        """一代主战者的边框要不要重新替换：逐条给出原因。"""
+        on = self.state.get('classic')
+        if not on:
+            return
+        if self.applied_noframe() != self.classic_noframe_effective(on) or self.applied_addframe() != self.classic_addframe_effective(on):
+            yield '一代主战者「带不带边框」的选择有变化'
+        if self.frames_lost():
+            yield '游戏更新了代码文件，给没有专属边框的皮肤加的一代边框需要重新替换一次'
+
+    def frames_lost(self):
+        """上次替换打上了「加边框」代码补丁，游戏当前加载的那份代码里却没有了（游戏更新把代码文件换掉了，2026-12-24）。
+        上次就没打上的不算：重新替换也打不上，不用一直提醒。"""
+        items = [it for its in (self.state.get('hotfix') or {}).values() for it in (its if isinstance(its, list) else [its])]
+        if self.is_intl() or not any(isinstance(it, dict) and it.get('frames') for it in items):
+            return False
+        try:
+            sts = hotfix.status(self.data_dir)
+            act = hotfix._active_copy([st['path'] for st in sts])
+            st = next((x for x in sts if x['path'] == act), None)
+            return bool(st) and st.get('evo') != 'unknown' and not st.get('frames')
+        except Exception:
+            errlog.note()
+            return False
 
     def evo1_ids(self, swaps=(), pairs=None):
         """进化卡牌放左上角的全部皮肤编号：一代主战者（classic_evo1_ids）+ 二代换皮里打开了「一代进化动画」的目标皮肤。
@@ -279,10 +365,11 @@ class ClassicMixin:
             return None
 
     def _classic_files(self, rows, skip_targets, files, stats, report, progress=None, total=1,
-                       donor_models=None, frame_slots=None, frame_groups=None, bg=None):
+                       donor_models=None, frame_slots=None, frame_groups=None, bg=None, hosts=None):
         """生成一代主战者要写进各目标皮肤的文件，放进 files（{哈希: (资源名, 加密后的内容)}）。返回实际做了的 [(A, 一代 ID)]。
         bg：取消标记 = 后台提前生成（_precompute_classic）：只把没缓存的算好放进缓存，返回算了几项；随时可以停。
-        donor_models：特殊皮肤借来的模型包 {A: (底子 ID, 明文)}，战斗模型写在它上面（见 _classic_donor_swaps）。"""
+        donor_models：特殊皮肤借来的模型包 {A: (底子 ID, 明文)}，战斗模型写在它上面（见 _classic_donor_swaps）。
+        hosts：另外加的边框图放哪（classic_hosts_plan）。由调用方按完整方案算好：这里的 self.classic 可能只剩选中的几位。"""
         grow = bool(self.allow_grow)       # 设置在算缓存键时就定下来：后台生成期间用户可能正在改，键和内容要对得上
         # 按原顺序记下要做的事：('msg', 文本, 统计键) / ('item', 序号) / ('end', A, 一代 ID, 名字)
         seq, jobs = [], []
@@ -295,7 +382,7 @@ class ClassicMixin:
                 hits[len(jobs)] = (spool.hold(hit[0]),) + tuple(hit[1:])
             seq.append(('item', len(jobs), None))
             jobs.append(job)
-        self._classic_list_jobs(rows, skip_targets, donor_models or {}, frame_slots or {}, grow, seq, add, bg)
+        self._classic_list_jobs(rows, skip_targets, donor_models or {}, frame_slots or {}, grow, seq, add, bg, hosts or {})
         runner = ClassicRunner(self, rows, jobs, hits, spool, stats, self._classic_evo_vo, grow, bg)
         todo = [i for i in range(len(jobs)) if i not in hits]
         if bg is not None:
@@ -305,12 +392,12 @@ class ClassicMixin:
         runner.run(todo, progress, total)
         return self._classic_collect(seq, jobs, hits, files, stats, report, frame_groups)
 
-    def _classic_list_jobs(self, rows, skip_targets, donor_models, frame_slots, grow, seq, add, bg):
+    def _classic_list_jobs(self, rows, skip_targets, donor_models, frame_slots, grow, seq, add, bg, hosts):
         """第一遍：列出每位要做的项（ClassicJob），交给 add；顺序和要写进报告的话记在 seq。"""
         pk = self.classic_pack
         evo_voice_ok = self._classic_evo_vo = {}   # {A: 语音包由一代生成}（双形态语音，只记有进化形态语音的主战者，见下面）
-        lsm = self._lsm()
         bg100k = self._classic_plain_bg(rows)
+        tpl = self._frame_template(rows) if hosts else None
         yields = getattr(self, '_classic_yield', None) or {}
         asset_names = [n for n in rows if ASSET_ANY.search(n)]      # 先筛一遍皮肤资源，每位只在这里面找（同 is_skin_asset）
         for a, cid in self._classic_pairs(skip_targets):
@@ -320,8 +407,9 @@ class ClassicMixin:
             yielded = yields.get(a, ())
             ta = tok(a)
             names = sorted(n for n in asset_names if ta.search(n))
-            if fid:
-                names += self._classic_slot_assets(rows, names, fid, bg100k is not None and not is_special(lsm.get(a)))
+            if a in self.classic_addframe and not fid:
+                seq.append(('msg', f'一代 {nm}：{self._skin_label(a)} 这次没带上边框（「主战者换皮」里给它设了战斗界面或进化，'
+                                   '或者加边框的主战者太多了）', None))
             if yielded:
                 lab = {k: v for k, v, _ in CATEGORIES}
                 seq.append(('msg', f'一代 {nm}：{"、".join(lab.get(k, k) for k in sorted(yielded))}用普通换皮里设的来源皮肤，一代不替换这几部分', None))
@@ -332,7 +420,8 @@ class ClassicMixin:
                 evo_vo = any(re.search(rf'/dx_btl_{a}\.pck$', na) and categorize(na) not in yielded
                              and self._file_ok(rows[na]) for na in names)
                 evo_voice_ok[a] = evo_vo
-            for na in names:
+            extra = {x.format(tpl): self.HOST.format(h) for x, h in zip(self.FRAME_SIX, hosts.get(a, ()))}
+            for na in names + list(extra):
                 if bg is not None:
                     _check(bg)
                 kind, mk, recipe = self._classic_how(rows, na, a, cid, L, fid, bg100k, yielded)
@@ -350,11 +439,11 @@ class ClassicMixin:
                 adj = self.classic_adjust_for(cid, kind) if kind in ('class', 'vs') else None
                 adj = json.loads(json.dumps(adj)) if adj else adj
                 key = self._classic_key(cid, a, na, dst, donor, base, grow, adj, recipe, kind == 'class' and not evo_vo)
-                add(ClassicJob(cid, nm, a, na, dst, kind, mk, base, (L.get('frame') or {}).get('head'), key, recipe, adj))
+                add(ClassicJob(cid, nm, a, na, dst, kind, mk, base, (L.get('frame') or {}).get('head'), key, recipe, adj, extra.get(na)))
             seq.append(('end', a, cid, nm))
 
     def _classic_plain_bg(self, rows):
-        """通用普通战损背景图（100000_bg）。借用 Type=2 边框槽位时拷过去，以免露出原槽位联动背景。没有就返回 None。"""
+        """通用普通战损背景图（100000_bg）：带专属背景的皮肤放一代主战者时换成它。没有就返回 None。"""
         row = rows.get('UI/BattleLeaderSkinBG/utx_base_btl_leader_100000_bg')
         if row is None or not self._file_ok(row):
             return None
@@ -366,26 +455,6 @@ class ClassicMixin:
         except Exception:
             errlog.note()
         return None
-
-    @staticmethod
-    def _classic_slot_assets(rows, names, fid, with_bg):
-        """借来的边框槽位 fid 带的资源里，这位还没有的。with_bg：战损背景也一起换成通用的。"""
-        evo = f'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{fid}'
-        want = [f'UI/LeaderSkinFrame/utx_base_btl_leader_{fid}',
-                f'UI/LeaderSkinFrame/utx_base_btl_leader_{fid}_nm',
-                f'Battle/Textures/LeaderSkin/Mask/utx_encampment_mask_{fid}',
-                f'{evo}_active', f'{evo}_active_nm', f'{evo}_disable', f'{evo}_disable_nm',
-                f'{evo}_super_active', f'{evo}_super_active_nm', f'{evo}_super_disable', f'{evo}_super_disable_nm',
-                # 借来的边框槽位 ID，游戏也拿它拼「对战开场/入场立绘」资源名（vs_<ID>_left），
-                # 不一起替换的话，玩家看到的会是该槽位原主战者的立绘（2026-12-03 被串到别的主战者了）
-                f'Prefabs/LeaderSkin/vs_{fid}',
-                f'Battle/Textures/LeaderSkinVs/vs_{fid}_left',
-                f'Battle/Textures/LeaderSkinVsLow/vs_{fid}_left_low',
-                f'UI/LeaderSkinHologram/utx_base_leaderskin_thumbnail_{fid}',
-                f'UI/LeaderSkinThumbnail/utx_base_leaderskin_thumbnail_{fid}']
-        if with_bg and fid != '100000':
-            want.append(f'UI/BattleLeaderSkinBG/utx_base_btl_leader_{fid}_bg')
-        return [n for n in want if n in rows and n not in names]
 
     @staticmethod
     def _classic_medal_frame(cid, fid, yielded):
@@ -403,13 +472,13 @@ class ClassicMixin:
         pk = self.classic_pack
         if na == f'Prefabs/LeaderSkin/class_{a}':
             return 'class', None, None
-        if na == f'Prefabs/LeaderSkin/vs_{a}' or (fid and na == f'Prefabs/LeaderSkin/vs_{fid}'):
+        if na == f'Prefabs/LeaderSkin/vs_{a}':
             return 'vs', None, None
         if re.search(rf'/dx_btl_{a}\.pck$', na):
             return 'voice', None, None
         if fid and na == f'UI/BattleLeaderSkinBG/utx_base_btl_leader_{fid}_bg' and bg100k is not None:
             return 'image', lambda tex, w, h: bg100k.resize((w, h)), ('bg', bg100k)
-        if fid and na.startswith(('UI/LeaderSkinFrame/', 'Battle/Textures/LeaderSkin/Mask/')):
+        if fid and na.startswith(FRAME_ASSETS):
             mk = classic.frame_image_for(na, cid)
             return ('image', mk, ('frame', cid)) if mk else (None, None, None)
         if na in (f'UI/ClassChar/utx_btn_leader_skin_{a}', f'UI/ClassChar/utx_btn_class_leader_{a}'):
@@ -494,9 +563,13 @@ class ClassicMixin:
                     report.append(f'一代 {job.nm}：{short(job.na)} 放不进原文件，跳过')
                     stats['too_big'] = stats.get('too_big', 0) + 1
                 continue
-            files[job.dst['h']] = (job.na, xor_file(fitted, job.dst['e']))
-            if frame_groups is not None and not is_skin_asset(job.na, job.a):
-                frame_groups[job.dst['h']] = f'skin:{job.a}'
+            na, dst = job.na, job.dst
+            if job.host:                                   # 加的边框：画好的图放进小头像包，不写进底图那个皮肤
+                na, dst = job.host, self._rows()[job.host]
+                fitted = _texfit.add_sprite(self._read_orig(dst), fitted, na)
+            files[dst['h']] = (na, xor_file(fitted, dst['e']))
+            if frame_groups is not None and not is_skin_asset(na, job.a):
+                frame_groups[dst['h']] = f'skin:{job.a}'
             wrote += 1
         return done
 

@@ -576,7 +576,7 @@ def _link_tree(src, dst):
 
 STATE_KEYS = ('applied', 'card_art', 'card_style', 'xstyles', 'card_style_keepvoice', 'card_style_facevoice', 'card_quiet', 'card_faces',
               'foil_scenes', 'classic_evo1', 'classic_zevo', 'vsown', 'frame_gold', 'frame_gold_cards', 'card_setfx', 'names',
-              'avatar', 'park', 'title', 'pet', 'classic', 'classic_noframe', 'classic_adjust', 'classic_vsimg_adj', 'sleeve_fx', 'custom_cards',
+              'avatar', 'park', 'title', 'pet', 'classic', 'classic_noframe', 'classic_addframe', 'classic_hosts', 'classic_adjust', 'classic_vsimg_adj', 'sleeve_fx', 'custom_cards',
               'stages', 'stage_swaps', 'classic_algo', 'classic_ident', 'hotfix', 'grow', 'logic')
 
 
@@ -705,10 +705,13 @@ class IncTester:
                              full['secs'], len(inc['groups'])))
         return ok
 
-    def against_full(self, name, cfg, act, extra=None):
-        """从起点出发做 act(self)（出异常算问题），结果和「从起点按 cfg 整套替换」比；extra(self) 返回额外问题列表。"""
+    def against_full(self, name, cfg, act, extra=None, prep=None):
+        """从起点出发做 act(self)（出异常算问题），结果和「从起点按 cfg 整套替换」比；extra(self) 返回额外问题列表。
+        prep(self)：两边都先做的准备（结果和之前替换过什么有关时用，比如借到的边框位置优先沿用上次的）。"""
         print(f'\n【{name}】', flush=True)
         self.restore(self.s0)
+        if prep:
+            prep(self)
         why = []
         try:
             act(self)
@@ -718,6 +721,8 @@ class IncTester:
             why += extra(self)
         over_a, st_a = dict(self.vfs.over), state_view(self.sw.state)
         self.restore(self.s0)
+        if prep:
+            prep(self)
         self.run(cfg, True)
         over_f, st_f = dict(self.vfs.over), state_view(self.sw.state)
         fdiff = self.vfs.diff(over_a, over_f)
@@ -819,6 +824,100 @@ def voice_cases(T, cfg, rows):
         T.case('选了风格的卡语音从一代改回风格的', c7, prep=lambda t: t.run(c8, True), expect='inc')
 
 
+def addframe_cases(T, cfg, rows):
+    """5c. 2026-12-24 没有专属边框的皮肤放一代主战者也带边框：打开、关掉、用着的小头像包被换皮占走、只替换选中的。
+    直接核对写出去的内容：主数据、小头像包里多了能按名字读到的精灵图、原来的头像没变、别的皮肤的边框一张没动、代码补丁名单。"""
+    import copy
+    from svwb_skinswap import hotfix
+    from svwb_skinswap.core_base import MASTER_NAME
+    from svwb_skinswap.core_classic import FRAME_ASSETS
+    from svwb_skinswap.master import MasterMemory
+    sw = T.sw
+    if sw.is_intl() or not sw.classic_pack:
+        print('（国际服或没有一代数据包，跳过「另外加边框」组合）')
+        return
+    T.restore(T.s0)
+    T.sync(cfg())
+    swaps0 = [list(x) for x in T.cfg0.get('swaps') or []]
+    pairs0 = [[str(a), str(c)] for a, c in T.cfg0.get('classic') or []]
+    used = {a for a, _ in pairs0} | {str(y) for x in swaps0 for y in x[:2]}
+    down = {c['id'] for c in sw.catalogue() if c['downloaded']}
+    can = sorted((sw.classic_add_targets(rows) & down) - used, key=int)
+    cids = [c for c in sorted(sw.classic_pack.leaders) if c not in {c for _a, c in pairs0}][:3]
+    if len(can) < 4 or len(cids) < 3:
+        print('（没有能加边框的普通皮肤，跳过「另外加边框」组合）')
+        return
+    three, x = can[:3], can[3]
+
+    def frames_written(st):
+        return {r['name'] for r in (st.get('files') or {}).values() if r['name'].startswith(FRAME_ASSETS)}
+    frames0 = frames_written(json_loads(T.s0['state']))
+
+    def pics(raw):
+        """包里 {(名字, 类型)} 和原来那张贴图的像素。"""
+        env = UnityPy.load(raw)
+        ab = next(o for o in env.objects if o.type.name == 'AssetBundle').read_typetree()
+        kind = {o.path_id: o for o in env.objects}
+        tex = next(kind[v['asset']['m_PathID']] for _k, v in ab['m_Container'] if kind[v['asset']['m_PathID']].type.name == 'Texture2D')
+        return [(k, kind[v['asset']['m_PathID']].type.name) for k, v in ab['m_Container']], tex.read().image.tobytes()
+
+    def look(t, want):
+        """现在写进（虚拟）游戏目录的样子对不对。want：应该带边框的普通皮肤。返回问题列表。"""
+        st, why = t.sw.state, []
+        hosts, files = st.get('classic_hosts') or {}, st.get('files') or {}
+        flat = [h for hs in hosts.values() for h in hs]
+        if set(hosts) != set(want) or len(set(flat)) != 6 * len(want):
+            why.append(f'小头像包分得不对：{hosts}')
+        by = {str(r[0]): r for r in MasterMemory(xor_file(gamefs.FS.read(t.sw._path(rows[MASTER_NAME]['h'])), rows[MASTER_NAME]['e'])).table('LeaderSkinMaster')}
+        orig, chk = t.sw._lsm(), Checker(t.sw)
+        for a in three:
+            if (by[a][6], by[a][9]) != ((2, 0) if a in want else (orig[a][6], orig[a][9])):
+                why.append(f'{a} 的主数据不对：{by[a][6]}、{by[a][9]}')
+        for a, hs in hosts.items():
+            for h in hs:
+                n = f'Card/Header/log_leader_{h}'
+                if f'skin:{a}' not in ((files.get(rows[n]['h']) or {}).get('groups') or []):
+                    why.append(f'{n} 没写，或者没记到 {a} 名下')
+                    continue
+                now = xor_file(gamefs.FS.read(t.sw._path(rows[n]['h'])), rows[n]['e'])
+                (keys, px), (keys0, px0) = pics(now), pics(t.sw._read_orig(rows[n]))
+                if keys != keys0 + [(n, 'Sprite')] or px != px0:
+                    why.append(f'{n} 里的东西不对：{keys}，原来的头像{"没变" if px == px0 else "变了"}')
+                why += chk.check_bundle(n, now)
+        if frames_written(st) != frames0:
+            why.append(f'动了别的皮肤的边框：{sorted(frames_written(st) ^ frames0)[:4]}')
+        act = hotfix.live_copies(hotfix.status(t.sw.data_dir))
+        if not act or any(s.get('frames') != {int(a): tuple(map(int, hs)) for a, hs in hosts.items()} for s in act):
+            why.append(f'代码补丁名单不对：{[(s.get("evo"), s.get("frames")) for s in act]}')
+        return why
+
+    def note(name, want, why=None):
+        why = look(T, want) if why is None else why
+        print('  ✓ 主数据、边框图、代码名单都对，别的皮肤和原来的头像都没动' if not why else '  ✗ ' + '；'.join(why[:5]), flush=True)
+        T.results.append((name, not why, '；'.join(why)))
+    c1 = cfg(classic=pairs0 + [[a, c] for a, c in zip(three, cids)], classic_addframe=three)
+    T.case(f'普通皮肤带一代边框：{"、".join(three)}', c1, expect='inc')
+    note('带边框写出去的内容', three)
+    c2 = dict(copy.deepcopy(c1), classic_addframe=three[1:])
+    T.case(f'{three[0]} 改成不带边框，其它照旧', c2, prep=lambda t: t.run(c1, True), expect='inc')
+    note('改成不带边框后写出去的内容', three[1:])
+    T.restore(T.s0)
+    T.run(c1, True)
+    busy = next((h for hs in T.sw.state['classic_hosts'].values() for h in hs if h in down), None)
+    if not busy:
+        T.results.append(('小头像包被占走的组合', False, '没找到能拿来换皮的小头像包'))
+        return
+    c3 = dict(copy.deepcopy(c1), swaps=copy.deepcopy(swaps0) + [[busy, x, ['portrait']]])
+    T.case(f'用着的小头像包被换皮占走：{busy} ← {x}', c3, prep=lambda t: t.run(c1, True), expect='inc')
+    note('小头像包被占走后写出去的内容', three)
+
+    def pick(t):
+        t.sw.apply(t.sync(c3), only={f'skin:{busy}'})
+        note('只替换选中的占走小头像包后写出去的内容', three, look(t, three))
+        t.run(c3, False)
+    T.against_full(f'只替换选中的 {busy} ← {x} 后再一键替换', c3, pick, prep=lambda t: t.run(c1, True))
+
+
 def inc_equivalence(game, data_dir, tmp, no_guard=False):
     """增量替换和整套替换等价检查。返回有问题的组合数。"""
     import copy
@@ -890,6 +989,7 @@ def inc_equivalence(game, data_dir, tmp, no_guard=False):
     else:
         print('（没有生效的联动风格，跳过「自定义卡面占联动风格的卡」组合）')
     voice_cases(T, cfg, rows)
+    addframe_cases(T, cfg, rows)
     c1s = next((b for _a, b in cfg0.get('sleeves') or [] if sw.sleeve1 and str(b).startswith('c1_') and sw.sleeve1.fx(b)), None)
     if c1s:
         T.case(f'只调一代动态卡背的特效亮度：{c1s}', cfg(sleeve_fx={c1s: 60}), expect='inc')

@@ -2,6 +2,9 @@
 
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
+import functools
+import weakref
+
 from . import errlog
 from .core_base import (_META_LOCAL_LOCK, _META_SNAP_LOCK, APPLY_LOGIC, ASSET_ANY, BACKUP_DIRNAME, BASE_ID_ASSET,
     CATEGORIES, categorize, checksum, CLASS_NAMES, CLASSIC_RETURN_HOME, content_name, fit_size, FRAME_ASSET,
@@ -287,6 +290,13 @@ class MetaMixin:
             pass
         return raw
 
+    def _drop_caches(self):
+        """游戏文件或替换记录整个换过之后：读出来的都要重读。
+        2026-12-24 以前漏了主战者皮肤表和主页插画表，一键还原原版后还按别的 Mod 改过的表算，重开工具才好。"""
+        for k in ('_master_cache', '_labels_cache', '_lsm_cache', '_him_cache', '_stale_cache', '_foreign_cache', '_foreign_seen',
+                  '_foreign_files_seen', '_foreign_master_said', '_rows_cache', '_asset_idx_cache'):
+            self.__dict__.pop(k, None)
+
     # ---- 别的 Mod 改过的主战者：启动时检查，一键写回官方原版 ----
     def foreign_scan(self, rows=None):
         """被别的 Mod（不是本工具）改过的主战者资源和主数据：[(h, 资源名, 皮肤 ID 或 '')]。
@@ -362,9 +372,7 @@ class MetaMixin:
                     pass
             if progress:
                 progress(len(items), len(items), '完成')
-            for k in ('_master_cache', '_labels_cache', '_stale_cache', '_foreign_cache', '_foreign_seen',
-                      '_foreign_files_seen', '_foreign_master_said', '_rows_cache', '_asset_idx_cache'):
-                self.__dict__.pop(k, None)
+            self._drop_caches()
             return done, fail
 
     # ---- 本工具在别的数据目录里做的替换（2026-12-11）----
@@ -543,9 +551,7 @@ class MetaMixin:
                             self._mirror_put(h, fp.read())
             if progress:
                 progress(mb, mb, '完成')
-            for k in ('_master_cache', '_labels_cache', '_stale_cache', '_foreign_cache', '_foreign_seen',
-                      '_foreign_files_seen', '_foreign_master_said', '_rows_cache', '_asset_idx_cache'):
-                self.__dict__.pop(k, None)
+            self._drop_caches()
             return len(items)
 
     def _merge_hotfix(self, src):
@@ -1216,6 +1222,18 @@ class MetaMixin:
         """手机版的游戏目录（files，热更新代码在它下面的 Hotfix/Android/Release）；电脑上返回 None。"""
         from . import fps
         return self.persist if not self.is_intl() and fps.is_phone_dir(self.persist) else None
+
+    def _register_online_code(self):
+        """手机版：把「游戏在线下载的热更新代码在哪、怎么核对」交给 fps，认手机上的代码是不是旧的用（见 fps.ONLINE_CODE）。"""
+        from . import fps
+        if fps.is_phone_dir(self.persist):
+            fps.ONLINE_CODE[os.path.normpath(self.persist)] = weakref.WeakMethod(self._online_code)
+
+    def _online_code(self):
+        """{文件名: (dat 里的路径, 核对内容的函数)}：资源索引里 Hotfix/Android/Release 下的文件，没有返回 {}。"""
+        pre = 'Hotfix/Android/Release/'
+        return {n[len(pre):]: (self._path(r['h']), functools.partial(self._verify, r))
+                for n, r in self._rows().items() if n.startswith(pre)}
 
     def _phone_seed(self, report):
         """手机版要打代码补丁前：游戏没下载过热更新时，先从游戏安装包复制一份热更新代码（见 fps.android_seed）。"""

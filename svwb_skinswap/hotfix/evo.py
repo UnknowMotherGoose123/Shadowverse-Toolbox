@@ -25,6 +25,19 @@ EVO_MAGICS = tuple((b'SVWBEVOC%d' % v, b'%dCOVEBWVS' % v, v) for v in range(1, E
 EVO_SITES = (('GetEvolveAspectRatioSetting', 'get_AllyLeaderView', 'GetHighRankEvolveAspectRatioSetting'),
              ('GetOpponentEvolveAspectRatioSetting', 'get_OppoLeaderView', 'GetOpponentHighRankEvolveAspectRatioSetting'))
 EVO_MAX_IDS = 4000
+FRAME_TAG = 1 << 30             # 尾部记录里「加边框」名单的标记，见 split_vsids
+
+
+def split_vsids(vals):
+    """尾部记录里的「开场立绘」名单 → (名单, 「加边框」名单 {皮肤: (六张图所在的小头像编号)})。
+    加边框的（2026-12-24）接在后面，每个数都带 FRAME_TAG，一位七个数：记录格式不变，旧版工具照样认得出、摘得掉，也不用升 EVO_VER。"""
+    ids = tuple(v for v in vals if not v & FRAME_TAG)
+    rest = [v ^ FRAME_TAG for v in vals if v & FRAME_TAG]
+    return ids, {rest[i]: tuple(rest[i + 1:i + 7]) for i in range(0, len(rest) - 6, 7)}
+
+
+def join_vsids(ids, frames):
+    return tuple(ids) + tuple(v | FRAME_TAG for a, hs in sorted(frames.items()) for v in (a, *hs))
 
 
 def norm_evo_ids(ids):
@@ -77,8 +90,9 @@ def _evo_find_footer_one(a, seg, rptr, seg_end, vsz, EVO_MAGIC_BEG, EVO_MAGIC_EN
                     ids = struct.unpack_from('<%dI' % nids, a.raw, meta + hlen + 12 * cnt) if nids else ()
                     vsids = (struct.unpack_from('<%dI' % nvs, a.raw, meta + hlen + 12 * cnt + 4 * nids)
                              if nvs else ())
+                    vsids, frames = split_vsids(vsids)
                     return {'blob_off': blob_off, 'blob_len': total_len, 'orig_vsz': orig_vsz,
-                            'entries': entries, 'ids': tuple(ids), 'vsids': tuple(vsids),
+                            'entries': entries, 'ids': tuple(ids), 'vsids': vsids, 'frames': frames,
                             'at_sec_end': fend == rptr + vsz}
         pos = seg.find(EVO_MAGIC_BEG, pos + 1)
     return None

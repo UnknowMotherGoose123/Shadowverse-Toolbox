@@ -22,7 +22,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = os.path.join(ROOT, 'svwb_skinswap')
-NEED_GAME = {'test_tracker_patch.py', 'test_pet_patch.py'}       # 要游戏的 View.bytes / Presentation.bytes
+NEED_GAME = {'test_tracker_patch.py', 'test_frame_patch.py', 'test_pet_patch.py'}       # 要游戏的 View.bytes / Presentation.bytes
 MIN_COVER = 33.0                            # 百分比；覆盖率涨上去以后跟着调高，不要调低
 
 

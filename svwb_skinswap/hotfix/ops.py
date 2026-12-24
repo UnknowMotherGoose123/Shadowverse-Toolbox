@@ -123,15 +123,105 @@ def _vsown_bodies(a, ids):
     return out
 
 
-def _evo_apply_raw(raw, ids, diag=False, zevo=False, vsown=(), tracker=False):
-    """把一代进化补丁（名单 ids）、诊断补丁（diag）、一代「进化后立绘」补丁（zevo）、开场立绘按自己编号（名单 vsown）
-    写进明文 PE，返回 (新字节, 是否改了)。都不要就是去掉补丁。"""
+# ------------------------------------------------------------------ 没有专属边框的皮肤也显示边框（2026-12-24）
+# 主数据里把皮肤改成「只有专属边框」（SkinType 2、底子是自己）后，游戏按它自己的编号找边框图，可它没有这些图。
+# 工具把六张图放进几个小头像包（Card/Header/log_leader_{编号}）：那种包里只有贴图，游戏也只按贴图类型读，
+# 多放一张同名的精灵图不影响原来的头像。这里让名单里的皮肤改去那几个包读：
+#   ① BattleLeaderView.LoadLeaderSkinAsync：战斗边框、遮罩
+#   ② BattleEvolveObjBase.LoadFrameSprite(底子编号, 是不是超进化)：进化点框，没有进化点和有进化点各一张
+# 都插在「拼好路径」和 LoadOnScene<Sprite> 之间：编号在名单里就丢掉拼好的路径，换成小头像包的。名单外的不变。
+# 补丁没打上时游戏读不到图，照旧显示默认边框。
+FRAME_ART = ('UI/LeaderSkinFrame/utx_base_btl_leader_{0}', 'Battle/Textures/LeaderSkin/Mask/utx_encampment_mask_{0}',
+             'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{0}{1}_disable', 'UI/LeaderSkinFrame/utx_base_btl_evo_frame_{0}{1}_active')
+FRAME_HOST = 'Card/Header/log_leader_{0}'
+
+
+def norm_frames(frames):
+    """{皮肤: 六个小头像编号（战斗边框、遮罩、没有进化点、有进化点、超进化没有、超进化有）}，写法不对的不要。"""
+    out = {}
+    for a, hs in (frames or {}).items():
+        a, hs = norm_evo_ids([a]), tuple(int(h) for h in hs)
+        if a and len(hs) == 6 and all(0 < h < FRAME_TAG for h in hs):
+            out[a[0]] = hs
+    return dict(sorted(out.items()))
+
+
+def _call_tok(ins):
+    return struct.unpack_from('<I', ins[1], 1)[0] if len(ins[1]) == 5 and ins[1][0] in (0x28, 0x6F) else 0
+
+
+def _frame_sites(a):
+    """(四处要插的 [(方法行, RVA, 插入偏移, 取皮肤编号的字节, 第几种图)], 小头像路径的 ldstr, 拼路径那个调用)。认不出抛 HotfixError。"""
+    path = _find_unique_method(a, 'Wizard2.View', 'BattleViewUtil', 'GetLeaderHeaderTexturePath')
+    base = _all_method_toks(a, 'Wizard2.View', 'BattleLeaderView', 'get_BaseIdNumber')
+    head = _decode_il(_parse_method_blob(a, path[1])['code'])
+    if (len(head) < 3 or head[0][1][0] != 0x72 or a.user_string(struct.unpack_from('<I', head[0][1], 1)[0] & 0xFFFFFF) != FRAME_HOST
+            or not _call_tok(head[2]) or len(base) != 1):
+        raise HotfixError('找不到主战者小头像的路径（游戏代码可能更新了）')
+    todo = [(r, v) for r, v, _c in _sm_movenexts(a, '<LoadLeaderSkinAsync>d__')]
+    todo.append(_find_unique_method(a, 'Wizard2.View', 'BattleEvolveObjBase', 'LoadFrameSprite'))
+    out = []
+    for row, rva in todo:
+        ins = _decode_il(_parse_method_blob(a, rva)['code'])
+        for j, (_o, b, _k, _t) in enumerate(ins):
+            kind = b[0] == 0x72 and a.user_string(struct.unpack_from('<I', b, 1)[0] & 0xFFFFFF)
+            if kind not in FRAME_ART:
+                continue
+            kind = FRAME_ART.index(kind)
+            # 往后第二个调用就是 LoadOnScene（第一个拼路径；读战斗边框和遮罩时前面还有一个取底子编号的）
+            calls = [k for k in range(j + 1, min(j + 10, len(ins))) if _call_tok(ins[k])]
+            who = b'\x03'                                        # LoadFrameSprite 的第一个参数
+            if kind < 2:
+                if len(calls) < 3 or _call_tok(ins[calls[0]]) not in base or calls[0] != j + 2:
+                    raise HotfixError('读战斗边框的代码和预期不一样（游戏代码可能更新了）')
+                who = ins[j + 1][1] + ins[j + 2][1]
+                calls = calls[1:]
+            if len(calls) < 2 or calls[1] != calls[0] + 1:
+                raise HotfixError('读边框图的代码和预期不一样（游戏代码可能更新了）')
+            out.append((row, rva, ins[calls[1]][0], who, kind))
+    if sorted(x[4] for x in out) != [0, 1, 2, 3]:
+        raise HotfixError('读边框图的代码找得不全（游戏代码可能更新了）')
+    return out, head[0][1], head[2][1]
+
+
+def _frame_insert(who, kind, frames, ldpath, fmt):
+    """插进去的代码。进来时栈顶是拼好的路径；皮肤在名单里就换成小头像包的路径。"""
+    def ldc(v):
+        return b'\x20' + struct.pack('<i', v)
+    p, ends = bytearray(), []
+    for skin, hs in frames.items():
+        if kind < 2:
+            pick = ldc(hs[kind])
+        else:                                                   # ldarg.2（是不是超进化）; brtrue.s; 普通; br.s; 超进化
+            pick = b'\x04\x2D\x07' + ldc(hs[kind]) + b'\x2B\x05' + ldc(hs[kind + 2])
+        body = b'\x26' + ldpath + pick + fmt + b'\x38\x00\x00\x00\x00'       # pop; 新路径; br 结尾
+        p += who + ldc(skin) + b'\x40' + struct.pack('<i', len(body)) + body     # 编号; bne.un 下一位
+        ends.append(len(p) - 4)
+    for x in ends:
+        struct.pack_into('<i', p, x, len(p) - (x + 4))
+    return bytes(p)
+
+
+def _frame_bodies(a, frames):
+    """加边框补丁的新方法体 [(MethodDef 行, 原 RVA, 新方法体)]。认不出代码抛 HotfixError。"""
+    if not frames:
+        return []
+    sites, ldpath, fmt = _frame_sites(a)
+    by = {}
+    for row, rva, at, who, kind in sites:
+        by.setdefault((row, rva), {})[at] = _frame_insert(who, kind, frames, ldpath, fmt)
+    return [(row, rva, _rewrite_il(a, rva, ins_map, extra_stack=2)) for (row, rva), ins_map in by.items()]
+
+
+def _evo_apply_raw(raw, ids, diag=False, zevo=False, vsown=(), tracker=False, frames=None):
+    """把一代进化补丁（名单 ids）、诊断补丁（diag）、一代「进化后立绘」补丁（zevo）、开场立绘按自己编号（名单 vsown）、
+    给没有专属边框的皮肤加边框（frames，见 norm_frames）写进明文 PE，返回 (新字节, 是否改了)。都不要就是去掉补丁。"""
     norm = norm_evo_ids(ids)
-    vsn = norm_evo_ids(vsown)
+    vsn, frm = norm_evo_ids(vsown), norm_frames(frames)
     a = _Asm(bytearray(raw))
     cur = _evo_find_footer(a)
     if (cur and cur['ver'] == EVO_VER and cur['ids'] == norm and cur.get('vsids', ()) == vsn
-            and (norm or diag or zevo or vsn or tracker)
+            and cur.get('frames', {}) == frm and (norm or diag or zevo or vsn or tracker or frm)
             and _diag_in(a, cur) == bool(diag) and _zevo_in(a, cur) == bool(zevo)
             and _tracker_state(a, cur) == ('new' if tracker else '')
             and _evo_entries_ok(a, cur)):
@@ -140,11 +230,14 @@ def _evo_apply_raw(raw, ids, diag=False, zevo=False, vsown=(), tracker=False):
     if cur:
         raw, changed = _evo_unpatch_raw(raw)
         a = _Asm(bytearray(raw))
-    if not norm and not diag and not zevo and not vsn and not tracker:
+    if not norm and not diag and not zevo and not vsn and not tracker and not frm:
         return bytes(raw), changed
     bodies = ((_evo_bodies(a, norm) if norm else []) + (_diag_bodies(a) if diag else [])
               + (_zevo_bodies(a) if zevo else []) + (_vsown_bodies(a, vsn) if vsn else [])
-              + (_tracker_bodies(a) if tracker else []))
+              + (_frame_bodies(a, frm) if frm else []) + (_tracker_bodies(a) if tracker else []))
+    if len({b[0] for b in bodies}) != len(bodies):
+        raise HotfixError('两个补丁要改同一个方法')
+    vsn = join_vsids(vsn, frm)
     raw = bytearray(raw)
     _nm, hoff, vsz, va, rsz, rptr = a.sec_hdrs[-1]
     pe_end = rptr + rsz
@@ -196,7 +289,7 @@ def _evo_state(a):
         trk = _tracker_state(a, info)
         return {'evo': 'patched' if _evo_entries_ok(a, info) else 'partial', 'evo_ids': list(info['ids']),
                 'evo_ver': info.get('ver', EVO_VER), 'diag': _diag_in(a, info), 'zevo': _zevo_in(a, info),
-                'vsown': list(info.get('vsids') or ()), 'tracker': trk in ('new', 'part'), 'tracker_old': trk == 'old', 'tracker_part': trk == 'part'}
+                'vsown': list(info.get('vsids') or ()), 'frames': info.get('frames') or {}, 'tracker': trk in ('new', 'part'), 'tracker_old': trk == 'old', 'tracker_part': trk == 'part'}
     except HotfixError as ex:
         return {'evo': 'unknown', 'evo_ids': [], 'evo_why': str(ex)}
 
@@ -448,6 +541,17 @@ def _note_miss(p, stale, why, bad, skipped):
         bad.append((p, why))
 
 
+def _frame_usable(p, stale, plain, frames, bad, skipped):
+    """这份代码打不打得上加边框补丁：打得上返回名单，认不出就记下原因、返回空（不拖累别的补丁）。"""
+    frames = norm_frames(frames)
+    try:
+        _frame_bodies(_Asm(bytearray(plain)), frames)
+        return frames
+    except HotfixError as ex:
+        _note_miss(p, stale, f'加边框补丁没打上，这几位显示默认边框：{ex}', bad, skipped)
+        return {}
+
+
 def _write_at(path, edits):
     """edits：[(偏移, 字节)]，一次写回。"""
     raw = bytearray(gamefs.FS.read(path))
@@ -470,7 +574,7 @@ def status(data_dir):
 
 
 def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo_ids=(), opp_evo=False, diag=False,
-          zevo=False, vsown_ids=(), tracker=False):
+          zevo=False, vsown_ids=(), tracker=False, frames=None):
     """给所有副本打补丁（已打过的点跳过）。card：卡面异画；home：主页插画语音包；frame_gold：战场暗金框校验；
     foil_scenes：普卡显示为闪卡的生效场景（'battle'|'deck'|'collection' 的子集）；
     evo_ids：进化时卡牌放左上角（借豪华皮肤那组卡牌位置）的主战者皮肤编号（一代主战者用）。
@@ -479,6 +583,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
     zevo：一代主战者「进化后立绘」，进化后改播骨骼里登记的进化后动作，见 _zevo_bodies（2026-12-08）。
     vsown_ids：开场 VS 立绘按皮肤自己的编号加载的皮肤（工具改过底子编号的目标），见 _vsown_bodies（2026-12-13）。
     tracker：记牌器（测试），把自己的卡组和打出的牌写进游戏日志，见 _tracker_bodies（2026-12-18）。
+    frames：给没有专属边框的皮肤加边框，见 norm_frames、_frame_bodies（2026-12-24）。
     返回 (记录 {路径: [{'off', 'orig', 'new'} | {'foil': [...]}]}, 认不出的副本 [(路径, 原因)])。"""
     rec, bad, skipped = {}, [], []
     norm_foil = tuple(sc for sc in FOIL_SCENES if sc in set(foil_scenes or ()))
@@ -534,7 +639,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
             _write_at(p, [(off, new) for off, _, new in todo])
             items += [{'off': off, 'orig': orig.hex(), 'new': new.hex()} for off, orig, new in todo]
         # 一代进化补丁写在最后一个节的最外层：先摘掉，等闪卡处理完再按新名单打回去
-        need_evo_op = bool(norm_evo) or diag or zevo or bool(norm_vs) or tracker or st.get('evo') in ('patched', 'partial')
+        need_evo_op = bool(norm_evo) or diag or zevo or bool(norm_vs) or tracker or bool(frames) or st.get('evo') in ('patched', 'partial')
         if need_evo_op and st.get('evo') in ('patched', 'partial'):
             try:
                 stripped = _evo_strip(gamefs.FS.read(p))
@@ -560,7 +665,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                         items.append({'foil': list(norm_foil)})
                 except HotfixError as ex:
                     _note_miss(p, stale, f'普卡显示为闪卡没打上：{ex}', bad, skipped)
-        if norm_evo or diag or zevo or norm_vs or tracker:
+        if norm_evo or diag or zevo or norm_vs or tracker or frames:
             ids_now = norm_evo
             if norm_evo and st.get('evo') == 'unknown':
                 if stale:
@@ -568,13 +673,11 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                 else:
                     bad.append((p, st.get('evo_why') or '找不到进化卡牌位置的代码（游戏代码可能更新了）'))
                 ids_now = ()
-            if ids_now or diag or zevo or norm_vs or tracker:
+            if ids_now or diag or zevo or norm_vs or tracker or frames:
                 cur_raw = gamefs.FS.read(p)
                 plain = bytes(_plain(cur_raw))
-                diag_now = bool(diag)
-                zevo_now = bool(zevo)
-                vs_now = norm_vs
-                trk_now = bool(tracker)
+                diag_now, zevo_now, vs_now, trk_now = bool(diag), bool(zevo), norm_vs, bool(tracker)
+                frm_now = _frame_usable(p, stale, plain, frames, bad, skipped)
                 if trk_now:
                     # 记牌器认不出代码不能拖累别的补丁：先单独试一下（2026-12-18）
                     try:
@@ -600,7 +703,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                         (skipped.append((p, _copy_ver(os.path.dirname(p)), why)) if stale else bad.append((p, why)))
                         zevo_now = False
                 try:
-                    new_plain, changed = _evo_apply_raw(plain, ids_now, diag_now, zevo_now, vs_now, trk_now)
+                    new_plain, changed = _evo_apply_raw(plain, ids_now, diag_now, zevo_now, vs_now, trk_now, frm_now)
                 except HotfixError as ex:
                     new_plain, changed = plain, False
                     if diag_now:
@@ -608,20 +711,20 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                         why = f'诊断补丁没打上：{ex}'
                         (skipped.append((p, _copy_ver(os.path.dirname(p)), why)) if stale else bad.append((p, why)))
                         diag_now = False
-                        if ids_now or zevo_now or vs_now or trk_now:
+                        if ids_now or zevo_now or vs_now or trk_now or frm_now:
                             try:
-                                new_plain, changed = _evo_apply_raw(plain, ids_now, False, zevo_now, vs_now, trk_now)
+                                new_plain, changed = _evo_apply_raw(plain, ids_now, False, zevo_now, vs_now, trk_now, frm_now)
                             except HotfixError as ex2:
                                 bad.append((p, str(ex2)))
-                                ids_now, zevo_now, vs_now, trk_now = (), False, (), False
+                                ids_now, zevo_now, vs_now, trk_now, frm_now = (), False, (), False, {}
                     else:
                         bad.append((p, str(ex)))
-                        ids_now, zevo_now, vs_now, trk_now = (), False, (), False
+                        ids_now, zevo_now, vs_now, trk_now, frm_now = (), False, (), False, {}
                 if changed:
                     gamefs.FS.write_atomic(p, _encode_like(cur_raw, new_plain))
-                if ids_now or diag_now or zevo_now or vs_now or trk_now:
+                if ids_now or diag_now or zevo_now or vs_now or trk_now or frm_now:
                     items.append({'evo': list(ids_now), 'diag': diag_now, 'zevo': zevo_now, 'vsown': list(vs_now),
-                                  'tracker': trk_now})
+                                  'tracker': trk_now, 'frames': sorted(frm_now)})
         if items:
             rec[p] = items
     return rec, bad, skipped
@@ -643,27 +746,26 @@ def revert(rec):
                     evo_n = 1
             except Exception:
                 errlog.note()
-            # 高级异画判断按当前生效的元数据还原（开过 120 帧时元数据被搬走了，记录里的入口偏移是旧位置）
-            try:
-                pre = _premium_fix_edits(_Asm(_plain(bytes(raw))), unpatch=True)
-            except Exception:
-                pre = []
-            for off, data in pre:
-                raw[off:off + len(data)] = data
-            edits = [(r['off'], bytes.fromhex(r['orig'])) for r in items
-                     if isinstance(r, dict) and 'off' in r
-                     and raw[r['off']:r['off'] + len(bytes.fromhex(r['new']))] == bytes.fromhex(r['new'])]
-            for off, data in edits:
-                raw[off:off + len(data)] = data
-            foil_clean = None
+            # 按打补丁的反顺序撤：进化 → 闪卡 → 其它（2026-12-24 以前闪卡最后撤，代码段长度对不回原版）
             try:
                 foil_clean = _foil_fix_edits(bytes(raw), unpatch=True)
             except Exception:
                 foil_clean = None
             if foil_clean is not None:
-                gamefs.FS.write_atomic(p, foil_clean)
-                n += 1
-            elif edits or pre or evo_n:
+                raw = bytearray(foil_clean)
+            # 高级异画判断按当前生效的元数据还原（开过 120 帧时元数据被搬走了，记录里的入口偏移是旧位置）
+            try:
+                pre = _premium_fix_edits(_Asm(_plain(bytes(raw))), unpatch=True)
+            except Exception:
+                pre = []
+            # 记录里的原值以撤之前的内容为准来核对：上一步估出来的代码段长度会少掉末尾本来就是 0 的几个字节，
+            # 手机版比对代码时就一直当成还有补丁、不把版本号改回去（2026-12-24）
+            edits = [(r['off'], bytes.fromhex(r['orig'])) for r in items
+                     if isinstance(r, dict) and 'off' in r
+                     and raw[r['off']:r['off'] + len(bytes.fromhex(r['new']))] == bytes.fromhex(r['new'])]
+            for off, data in pre + edits:
+                raw[off:off + len(data)] = data
+            if edits or pre or evo_n or foil_clean is not None:
                 gamefs.FS.write_atomic(p, bytes(raw))
                 n += 1
         except OSError:
@@ -677,7 +779,7 @@ from .points import (CALLEE, HotfixError, TYPE_NAME, TYPE_NS, _Asm, _encode_like
 from .foil import (FOIL_SCENES, _align, _all_method_toks, _calls_any, _decode_il, _find_unique_method,  # noqa: E402
     _foil_apply_raw, _foil_fix_edits, _foil_state, _pack_method_blob, _parse_method_blob, _rewrite_il,
     _sm_movenexts)
-from .evo import (EVO_MAGIC_BEG, EVO_MAGIC_END, EVO_VER, _evo_bodies, _evo_entries_ok, _evo_find_footer,  # noqa: E402
-    _evo_unpatch_raw, _zevo_bodies, _zevo_in, norm_evo_ids)
+from .evo import (EVO_MAGIC_BEG, EVO_MAGIC_END, EVO_VER, FRAME_TAG, _evo_bodies, _evo_entries_ok, _evo_find_footer,  # noqa: E402
+    _evo_unpatch_raw, _zevo_bodies, _zevo_in, join_vsids, norm_evo_ids)
 from .diag import (_diag_bodies, _diag_in)  # noqa: E402
 from .tracker import (_tracker_bodies, _tracker_state)  # noqa: E402

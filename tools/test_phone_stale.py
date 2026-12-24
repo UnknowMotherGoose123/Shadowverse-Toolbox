@@ -18,7 +18,7 @@ from svwb_skinswap import fps, gamefs  # noqa: E402
 PKG = 'com.netease.yzs.bili'
 APK_VER = b'11.10.15.1'
 OLD_VER = b'11.10.10.6'
-NAMES = ('Application', 'View', 'Presentation')
+NAMES = ('Application', 'View', 'Presentation', 'Model')      # 最后一个是工具不打补丁的
 DAY = 86400
 
 
@@ -28,6 +28,10 @@ def new_code(n):
 
 def old_code(n):
     return (n + '-old-').encode() * 50
+
+
+def net_code(n):
+    return (n + '-net-').encode() * 50
 
 
 class Env:
@@ -61,6 +65,22 @@ class Env:
     def mirror(self):
         return fps._bump_mirror(os.path.join(os.path.normpath(self.hot), fps.ANDROID_VER))
 
+    def online(self, ver, lost=()):
+        """游戏在线下载好的热更新：原件在 dat 里，资源索引记着校验值。lost：没下载到的。"""
+        dat = os.path.join(self.game, 'dat')
+        os.makedirs(dat, exist_ok=True)
+        got = {}
+        for n, data in [(x + '.bytes', net_code(x)) for x in NAMES] + [(fps.ANDROID_VER, ver)]:
+            p = os.path.join(dat, 'H_' + n)
+            if n not in lost:
+                with open(p, 'wb') as fp:
+                    fp.write(data)
+            got[n] = (p, lambda raw, want=data: raw == want)
+        fps.ONLINE_CODE[os.path.normpath(self.game)] = lambda: (lambda: got)
+
+    def code(self):
+        return {n: open(os.path.join(self.hot, n + '.bytes'), 'rb').read() for n in NAMES}
+
     def close(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -74,6 +94,8 @@ def restore():
     fps._shell_code_path.clear()
     fps._shell_miss.clear()
     fps._old_code_cache.clear()
+    fps.ONLINE_CODE.clear()
+    fps._online_memo.clear()
 
 
 def case(fn):
@@ -273,10 +295,66 @@ def t_core_pure_skin(env):
     assert not os.path.exists(os.path.join(env.game, 'Hotfix'))
 
 
+def t_online_plus_one(env):
+    """在线热更新刚好是安装包 +1、装包又比下载晚：是真的热更新，不能拿安装包的盖掉（2026-12-24 替换后卡在标题「正在加载」）"""
+    env.online(b'11.10.15.2')
+    for n in NAMES:
+        env.write(n + '.bytes', net_code(n), age_days=5)
+    env.write(fps.ANDROID_VER, b'11.10.15.2', age_days=5)
+    assert fps.android_stale(env.game) is False
+    assert fps.android_seed(env.game, lambda *_: None) is False
+    env.write('View.bytes', b'patched' + net_code('View'), age_days=5)      # 打过补丁的照样认得
+    assert fps.android_stale(env.game) is False
+    fps.android_sync_version(env.game, lambda *_: None)
+    assert env.ver() == b'11.10.15.2' and env.code()['Model'] == net_code('Model')
+
+
+def t_online_rescue(env):
+    """已经被换成安装包旧代码的：用游戏下载好的原件换回来，版本号抬过、改回去的两种都认"""
+    for ver in (b'11.10.15.2', APK_VER):
+        env.online(b'11.10.15.2')
+        for n in NAMES:
+            env.write(n + '.bytes', new_code(n), age_days=1)
+        env.write('View.bytes', b'patched' + new_code('View'), age_days=1)
+        env.write(fps.ANDROID_VER, ver, age_days=1)
+        assert fps.android_stale(env.game) is True, ver
+        logs = []
+        assert fps.android_seed(env.game, logs.append) is True
+        assert env.code() == {n: net_code(n) for n in NAMES} and env.ver() == b'11.10.15.2', ver
+        assert fps.android_stale(env.game) is False and '游戏下载好的' in logs[-1], logs
+
+
+def t_online_missing_dir(env):
+    """files/Hotfix 没了、游戏下载好的还在：准备代码时用下载好的，不用安装包的旧版"""
+    shutil.rmtree(os.path.join(env.game, 'Hotfix'))
+    env.online(b'11.10.15.3')
+    assert fps.android_seed(env.game, lambda *_: None) is True
+    assert env.code() == {n: net_code(n) for n in NAMES} and env.ver() == b'11.10.15.3'
+
+
+def t_online_unusable(env):
+    """在线热更新没下完、比安装包旧、或者版本又往前走了：照原来的规则办，不拿半套代码去换"""
+    for n in NAMES:
+        env.write(n + '.bytes', old_code(n), age_days=10)
+    env.write(fps.ANDROID_VER, OLD_VER, age_days=10)
+    env.online(b'11.10.15.2', lost=('Model.bytes',))
+    assert fps.android_stale(env.game) is True
+    fps.android_seed(env.game, lambda *_: None)
+    assert env.ver() == APK_VER and env.code() == {n: new_code(n) for n in NAMES}
+    env.online(b'11.10.10.9')
+    assert fps.android_stale(env.game) is False
+    env.online(b'11.10.15.2')
+    for n in NAMES:                                                          # 比索引里的还新：不动
+        env.write(n + '.bytes', (n + '-later-').encode() * 50, age_days=1)
+    env.write(fps.ANDROID_VER, b'11.10.15.4', age_days=1)
+    assert fps.android_stale(env.game) is False
+
+
 if __name__ == '__main__':
     assert isinstance(gamefs.FS, gamefs.LocalFS)
     for f in (t_old_bumped_no_record, t_game_downloaded_newer, t_tool_bumped_record_lost, t_reinstalled_same_apk,
               t_not_bump_pattern, t_older_version, t_mirror_record, t_bump_unbump_mirror, t_shell_apk_path,
-              t_shell_open, t_server_fix, t_core_pure_skin):
+              t_shell_open, t_server_fix, t_core_pure_skin, t_online_plus_one, t_online_rescue, t_online_missing_dir,
+              t_online_unusable):
         case(f)
     print('ALL_PHONE_STALE_TESTS_OK')
