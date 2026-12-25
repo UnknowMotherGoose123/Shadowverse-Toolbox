@@ -138,19 +138,26 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
             self._init_whats_new()
 
     def _init_whats_new(self):
-        """工具升级后（自动更新或手动换了 exe）第一次打开：从 GitHub 取这几版的更新说明，界面弹出公告。
-        全新安装（还没有配置文件）不弹。"""
+        """优先使用随包公告。旧客户端曾在联网前写入 last_version，它不能证明用户读过公告。"""
+        from .version import RELEASE_NOTES
+
         last = self.cfg.get('last_version') or ''
-        if last == VERSION:
+        if self.cfg.get('whats_new_seen') == VERSION:
             return
-        cur = updates.parse_version(VERSION)
-        upgraded = (updates.parse_version(last) < cur) if last else os.path.exists(self.cfg_path)
-        try:
+        if last and updates.parse_version(last) > updates.parse_version(VERSION):
+            return
+        local = RELEASE_NOTES.get(VERSION)
+        if local:
+            self.whats_new = {'from': last if last != VERSION else '', 'to': VERSION,
+                              'notes': [{'version': VERSION, 'notes': local}]}
+            return
+        if last == VERSION or (not last and not os.path.exists(self.cfg_path)):
             self.cfg['last_version'] = VERSION
-            self._save_cfg()
-        except OSError:
-            pass
-        if not upgraded:
+            if not last:
+                try:
+                    self._save_cfg()
+                except OSError as ex:
+                    self.log(f'保存初始版本失败：{ex}', 'debug')
             return
 
         def run():
@@ -173,7 +180,13 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
 
     def ack_whats_new(self):
         with self.lock:
-            self.whats_new = None
+            if self.whats_new:
+                self.cfg.update(last_version=VERSION, whats_new_seen=VERSION)
+                try:
+                    self._save_cfg()
+                except OSError as ex:
+                    self.log(f'无法保存公告已读状态：{ex}', 'debug')
+                self.whats_new = None
         return self.state()
 
     # ------------------------------------------------------------ state

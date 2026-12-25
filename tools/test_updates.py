@@ -257,10 +257,39 @@ def patch_tests(tmp):
     check(boot(True) == f'|{VERSION}', '比自带的旧的更新包不会用')
 
 
+def notice_tests(tmp):
+    import threading
+    from unittest.mock import patch
+    from svwb_skinswap import server
+
+    def start(cfg):
+        b = server.Backend.__new__(server.Backend)
+        b.data_dir = tmp
+        b.cfg_path = os.path.join(tmp, 'notice.json')
+        b.cfg = cfg
+        b.lock = threading.RLock()
+        b.state = lambda: {}
+        b.whats_new = None
+        b._init_whats_new()
+        return b
+
+    with patch.object(server, 'VERSION', '2.7.4'), patch.object(updates, 'release_notes') as fetch:
+        check(start({}).whats_new, '全新安装可离线查看公告')
+        check(start({'last_version': '2.7.3'}).whats_new['from'] == '2.7.3', '升级后显示原版本')
+        cfg = {'last_version': '2.7.4'}
+        b = start(cfg)
+        check(b.whats_new and not b.whats_new['from'], '旧版提前记下版本号也能补看公告')
+        check(start(cfg.copy()).whats_new and not fetch.called, '未确认时重启仍会弹出，无需联网')
+        b.ack_whats_new()
+        with open(b.cfg_path, encoding='utf8') as fp:
+            check(not b.whats_new and not start(json.load(fp)).whats_new, '确认后重启不再弹出')
+
+
 if __name__ == '__main__':
     os.makedirs(TMP_ROOT, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix='svwb_upd_', dir=TMP_ROOT)
     try:
+        notice_tests(tmp)
         download_tests(tmp)
         check_tests()
         sign_tests(tmp)
