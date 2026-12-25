@@ -284,7 +284,7 @@ def _attach(k32, pid):
 def _set_rip(k32, dtid, rip):
     """断点命中后把线程 RIP 退回指令开头，让游戏从被恢复的指令重新执行。"""
     import ctypes
-    th = k32.OpenThread(0x000A, False, dtid)                # GET_CONTEXT | SET_CONTEXT
+    th = k32.OpenThread(0x001A, False, dtid)                # SUSPEND_RESUME | GET_CONTEXT | SET_CONTEXT
     if not th:
         return
     try:

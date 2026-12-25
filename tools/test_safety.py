@@ -55,7 +55,7 @@ def fake_sw(tmp, n=3, intl=False, online=True):
     sw.state_dir = sw.data_dir = tmp
     sw.backup_dir, sw.mirror_dir = os.path.join(tmp, 'backup'), None
     os.makedirs(sw.backup_dir)
-    sw.state, sw._stuck, sw.logs = {'files': {}, 'applied': []}, {}, []
+    sw.state, sw._stuck, sw._busy_left, sw.logs = {'files': {}, 'applied': []}, {}, set(), []
     sw.log = lambda m, *a, **k: sw.logs.append(m)
     r, rows, files = random.Random(n), {}, []
     for i in range(n):
@@ -644,6 +644,33 @@ def test_double_click(new_dir):
         os.environ.pop('SVWB_HOTPATCH_ROOT') if old is None else os.environ.update(SVWB_HOTPATCH_ROOT=old)
 
 
+def test_start_queue(new_dir):
+    """连点几下 exe：后一个要等前一个占住端口、开好窗口；前一个中途没了也不会一直等。"""
+    import subprocess
+    if os.name != 'nt':
+        return
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = ('import sys, time; sys.path.insert(0, sys.argv[1]); from svwb_skinswap import server; q = server.StartQueue(); q.NAME = sys.argv[2]\n'
+            't = time.time(); q.enter(float(sys.argv[4])); print("in", round(time.time() - t, 1), flush=True); time.sleep(float(sys.argv[3]))\n'
+            'if sys.argv[5] == "leave": q.leave()\nprint("out", flush=True)')
+    name = f'svwb_test_{os.getpid()}'
+    go = lambda hold, limit, how: subprocess.Popen([sys.executable, '-c', code, root, name, str(hold), str(limit), how],       # noqa: E731
+                                                   stdout=subprocess.PIPE, text=True)
+    for how, what in (('leave', '前一个还没开好，后一个等着'), ('die', '前一个中途退出，后一个接着启动')):
+        a = go(2, 30, how)
+        a.stdout.readline()
+        b = go(0, 30, 'leave')
+        waited = float(b.stdout.readline().split()[1])
+        ok(f'连点两下 exe：{what}', 0.5 < waited < 10 and a.wait(20) == 0 and b.wait(20) == 0, waited)
+    a = go(5, 30, 'leave')
+    a.stdout.readline()
+    b = go(0, 1, 'leave')
+    waited = float(b.stdout.readline().split()[1])
+    ok('连点两下 exe：前一个卡住时不会一直等', 0.8 < waited < 3, waited)
+    a.kill()
+    b.wait(20)
+
+
 def test_takeover(new_dir):
     """2026-12-19：换了新 exe，窗口却连着旧后台、显示旧页面。旧后台说不清自己是哪一份时，要让它退出再接手。"""
     from svwb_skinswap import server, webwin
@@ -835,7 +862,7 @@ if __name__ == '__main__':
         os.makedirs(made[-1])
         return made[-1]
     try:
-        for t in (test_backup, test_unfinished, test_restore_caches, test_busy, test_cfg, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_takeover, test_phone_key,
+        for t in (test_backup, test_unfinished, test_restore_caches, test_busy, test_cfg, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_start_queue, test_takeover, test_phone_key,
                   test_cancel):
             t(new_dir)
     finally:

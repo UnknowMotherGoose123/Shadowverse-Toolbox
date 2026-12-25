@@ -609,9 +609,15 @@ def main_test(tmp):
         check(c.call('/api/cache')[1]['bytes'] == 0 and os.path.isfile(keep), '缓存清空了，备份没动')
 
         print('[战场背景铺满]')
-        from svwb_skinswap import stage
+        from PIL import Image
+        from svwb_skinswap import memuse, stage
         sky = {'1': {'sid': 1, 'file': 'a.png', 'sha1': 'x'}}
         mid = {'1': {'sid': 1, 'file': 'a.png', 'sha1': 'x', 'mode': 'panel'}}
+        art = Image.new('RGBA', (40, 40), (255, 255, 255, 0))
+        art.paste((200, 0, 0, 255), (10, 10, 30, 30))
+        cut = stage.panel_source(art, {'mode': 'panel', 'white': 50, 'feather': 0})
+        check(cut.getpixel((2, 2))[3] == 0 and cut.getpixel((20, 20)) == (227, 127, 127, 255), '透明图放中间一块：透明的地方还是透明，白化只改颜色')
+        check(memuse.to_mode(art, 'RGB').getpixel((2, 2)) == (0, 0, 0), '透明图铺满：垫黑底')
         check(stage.has_sky(sky) and not stage.has_sky(mid) and not stage.has_sky(None), '分得清铺满和中间一块')
         m, fov, near = stage.camera_fixed(([0, 0, 0], [10, 0, 0]))
         check(abs(m[1, 3] + 200 / 512) < 1e-6 and abs(m[2, 2] * 512 - 1) < 1e-6 and (fov, near) == (60.0, 0.3), '没有相机预设时的固定镜头算得对')

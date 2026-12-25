@@ -213,6 +213,21 @@ def _save_rec(bk_dir, rec):
     os.replace(tmp, _rec_path(bk_dir))
 
 
+def _is_mine(rec, sha):
+    """游戏里现在这份是不是工具写的。prev：这次写之前游戏里的那份，写到一半断电时游戏里可能还是它。"""
+    return bool(sha) and sha in (rec.get('new'), rec.get('prev'))
+
+
+def _good_backup(bk_dir, rec):
+    """原版的备份；没有或者坏了返回 None。"""
+    try:
+        with open(_bak_path(bk_dir), 'rb') as fp:
+            raw = fp.read()
+    except FileNotFoundError:
+        return None
+    return raw if raw and (not rec.get('orig') or _sha(raw) == rec['orig']) else None
+
+
 def custom_status(data_dir, bk_dir):
     """'none' 没写过 | 'applied' 游戏里是工具写的那份 | 'replaced' 写过，但游戏文件被换掉了（游戏更新）。"""
     rec = _load_rec(bk_dir)
@@ -231,9 +246,9 @@ def apply_custom(data_dir, bk_dir, img_path, logo=True, fx=False):
     p = carrier_path(data_dir)
     cur = gamefs.FS.read(p)
     rec = _load_rec(bk_dir)
-    if rec.get('new') and _sha(cur) == rec['new'] and os.path.isfile(_bak_path(bk_dir)):
-        with open(_bak_path(bk_dir), 'rb') as fp:
-            orig = fp.read()
+    if _is_mine(rec, _sha(cur)):
+        # 备份丢了就用现在这份当底子：背景整张重画、logo 和特效也会重新设。绝不能把它存成原版备份
+        orig = _good_backup(bk_dir, rec) or cur
     else:                                   # 第一次写，或者游戏更新换了新的原版：当前文件就是原版
         orig = cur
         os.makedirs(bk_dir, exist_ok=True)
@@ -249,9 +264,11 @@ def apply_custom(data_dir, bk_dir, img_path, logo=True, fx=False):
     if rec.get('sig') == sig and rec.get('new') == _sha(cur):
         return False
     new = build_custom(orig, Image.open(io.BytesIO(img_bytes)), logo, fx)
-    gamefs.FS.write_atomic(p, new)
-    rec.update(new=_sha(new), sig=sig)
+    # 先记下再写游戏：反过来的话，写完没记上（断电、磁盘满），下次会把改过的画面当成原版备份
+    now = _sha(cur)
+    rec.update(new=_sha(new), sig=sig, prev=now if _is_mine(rec, now) else '')
     _save_rec(bk_dir, rec)
+    gamefs.FS.write_atomic(p, new)
     return True
 
 
@@ -263,10 +280,11 @@ def revert_custom(data_dir, bk_dir):
         return False
     done = False
     p = carrier_path(data_dir)
-    if rec.get('new') and gamefs.FS.isfile(p) and _sha(gamefs.FS.read(p)) == rec['new'] \
-            and os.path.isfile(_bak_path(bk_dir)):
-        with open(_bak_path(bk_dir), 'rb') as fp:
-            gamefs.FS.write_atomic(p, fp.read())
+    if gamefs.FS.isfile(p) and _is_mine(rec, _sha(gamefs.FS.read(p))):
+        orig = _good_backup(bk_dir, rec)
+        if orig is None:
+            raise RuntimeError('原版画面的备份丢了或者坏了，请用游戏启动器的修复功能取回原版')
+        gamefs.FS.write_atomic(p, orig)
         done = True
     for f in (_rec_path(bk_dir), _bak_path(bk_dir)):
         try:

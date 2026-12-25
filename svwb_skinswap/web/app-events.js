@@ -100,17 +100,20 @@ function bind() {
     const ds = e.target.closest('[data-del-skin]');
     if (ds) {
       const t = ds.dataset.delSkin;
-      const was = S.state.plan;
+      const at = S.state.plan.findIndex((x) => x.target === t), gone = S.state.plan[at];
+      if (!gone) return;
       const live = S.state.applied.some((x) => x.target === t);
-      savePlan(was.filter((x) => x.target !== t)).then(() => undoToast('已从方案中移除', wbName(t) + (live ? '（点「一键替换」后生效）' : ''), () => savePlan(was)));
+      savePlan((plan) => plan.filter((x) => x.target !== t)).then((saved) => saved
+        && undoToast('已从方案中移除', wbName(t) + (live ? '（点「一键替换」后生效）' : ''), () => savePlan((plan) => putBack(plan, gone, at))));
       return;
     }
     const dc = e.target.closest('[data-del-c]');
     if (dc) {
-      const i = Number(dc.dataset.delC);
-      let was, gone;
-      rpClassicEdit((pairs) => { was = pairs.map((x) => ({ ...x })); gone = pairs.splice(i, 1)[0]; })
-        .then(() => undoToast('已从方案中移除', `${wbName(gone.target)} → 一代 ${classicName(gone.source)}`, () => rpClassicEdit((pairs) => pairs.splice(0, pairs.length, ...was))));
+      const at = Number(dc.dataset.delC), t = (classicPlan(S.state)[at] || {}).target;
+      let gone;
+      rpClassicEdit((pairs) => { const i = pairs.findIndex((x) => x.target === t); if (i >= 0) gone = pairs.splice(i, 1)[0]; })
+        .then((saved) => saved && gone && undoToast('已从方案中移除', `${wbName(gone.target)} → 一代 ${classicName(gone.source)}`,
+          () => rpClassicEdit((pairs) => pairs.splice(0, pairs.length, ...putBack(pairs, gone, at)))));
       return;
     }
     if (e.target.closest('.mini-switch')) return;
@@ -132,14 +135,14 @@ function bind() {
     if (es) { setSwapEvo(es.dataset.evS, es.checked); return; }
     const ev = e.target.closest('[data-ev-c]');
     if (ev) {
-      const i = Number(ev.dataset.evC), on = ev.checked;
-      rpClassicEdit((pairs) => { if (pairs[i]) pairs[i].evo1 = on; });
+      const t = (classicPlan(S.state)[Number(ev.dataset.evC)] || {}).target, on = ev.checked;
+      rpClassicEdit((pairs) => pairs.forEach((x) => { if (x.target === t) x.evo1 = on; }));
       return;
     }
     const f = e.target.closest('[data-fr-c]');
     if (!f) return;
-    const i = Number(f.dataset.frC), on = f.checked;
-    rpClassicEdit((pairs) => { if (pairs[i]) pairs[i].frame = on; });
+    const t = (classicPlan(S.state)[Number(f.dataset.frC)] || {}).target, on = f.checked;
+    rpClassicEdit((pairs) => pairs.forEach((x) => { if (x.target === t) x.frame = on; }));
   });
   $('#rpBody').addEventListener('keydown', (e) => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-skin]')) { e.preventDefault(); e.target.click(); }
@@ -173,8 +176,7 @@ function bind() {
     const row = e.target.closest('.plan-row');
     if (!row || e.target.closest('.mini-switch')) return;
     if (e.target.closest('.rm')) {
-      const plan = S.state.plan.filter((x) => x.target !== row.dataset.t);
-      savePlan(plan, ['已从方案中移除', `${wbName(row.dataset.t)}（点「一键替换」后生效）`]);
+      savePlan((plan) => plan.filter((x) => x.target !== row.dataset.t), ['已从方案中移除', `${wbName(row.dataset.t)}（点「一键替换」后生效）`]);
       return;
     }
     S.a = row.dataset.t; S.b = row.dataset.s;
@@ -406,7 +408,7 @@ function bind() {
       const r = await api('/api/mods/import', { mode: 'file' });
       if (r.state) onState(r.state);
       if (!r.cancelled && r.imported) {
-        S.sleeves = (await api('/api/sleeve_list')).sleeves;
+        S.sleeves = (await listApi('/api/sleeve_list')).sleeves;
         if (r.kind === 'sleeve') {
           S.sleevePick.b = 'mod:' + r.imported;
           if (S.sleevePick.a.length) S.sleevePick.slot = 'b';
@@ -721,7 +723,7 @@ function bind() {
       const cur = ((S.state && S.state.mods) || []).find((x) => x.id === id);
       const nn = prompt('给这个第三方 Mod 起个新名字：', cur ? cur.name : '');
       if (nn && nn.trim()) {
-        try { onState(await api('/api/mods/act', { action: 'rename', modId: id, name: nn.trim() })); } catch (err) { fail(err); }
+        try { onState(await api('/api/mods/act', { action: 'rename', modId: id, name: nn.trim() })); S.sleeves = null; } catch (err) { fail(err); }
       }
       return;
     }
@@ -733,6 +735,8 @@ function bind() {
       try {
         if (S.modPick && S.modPick.b === id) S.modPick.b = '';
         onState(await api('/api/mods/act', { action: 'delete', modId: id }));
+        S.sleeves = null;                       // 卡背页的列表里也有它，下次打开重新读
+        if (S.sleevePick && S.sleevePick.b === 'mod:' + id) S.sleevePick.b = '';
       } catch (err) { fail(err); }
       return;
     }
@@ -752,22 +756,15 @@ function bind() {
   $('#modAdd').addEventListener('click', async () => {
     const pk = S.modPick || {};
     if (!pk.a || !pk.b) return;
-    const plan = ((S.state && S.state.modPlan) || []).filter((p) => p.target !== pk.a).concat([{ target: pk.a, modId: pk.b, parts: null }]);
-    try {
-      onState(await api('/api/mods/plan', { items: plan }));
-      toast('ok', '已加入方案', '点「一键替换」即可写入游戏。');
-    } catch (err) { fail(err); }
+    const item = { target: pk.a, modId: pk.b, parts: null };
+    if (await saveModPlan((plan) => plan.filter((p) => p.target !== item.target).concat([item]))) toast('ok', '已加入方案', '点「一键替换」即可写入游戏。');
   });
   $('#modPairs').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-md-del]');
     if (!b) return;
-    const plan = ((S.state && S.state.modPlan) || []).slice();
-    plan.splice(Number(b.dataset.mdDel), 1);
-    try { onState(await api('/api/mods/plan', { items: plan })); } catch (err) { fail(err); }
+    saveModPlan((plan) => plan.filter((p) => p.target !== b.dataset.mdDel));
   });
-  $('#modClearPlan').addEventListener('click', async () => {
-    try { onState(await api('/api/mods/plan', { items: [] })); } catch (err) { fail(err); }
-  });
+  $('#modClearPlan').addEventListener('click', () => saveModPlan(() => []));
   $('#faceBoth').addEventListener('change', renderFacePick);
   $('#faceSlotA').addEventListener('click', () => { S.facePick.slot = 'a'; renderFacePick(); });
   $('#faceSlotB').addEventListener('click', () => { S.facePick.slot = 'b'; renderFacePick(); });
@@ -833,6 +830,7 @@ function bind() {
     if (!inp) return;
     const id = inp.dataset.id, v = inp.value.trim();
     if (v) S.names[id] = v; else delete S.names[id];
+    renderNameCount();
     queueSaveNames();
     renderNameDot({ names: S.names, namesApplied: (S.state && S.state.namesApplied) || {} });
   });
@@ -1049,6 +1047,8 @@ function bind() {
       else if (!$('#updOverlay').hidden) closeUpdate();
       else if (!$('#confirmOverlay').hidden) closeConfirm();
       else if (!$('#waitOverlay').hidden) closeWait();
+      else if (!$('#intlOverlay').hidden) closeIntl();
+      else if (!$('#trkPermOverlay').hidden) $('#trkPermOverlay').hidden = true;
       else if (!$('#pickOverlay').hidden) closePick();
       else if (!$('#mexOverlay').hidden) closeMex();
       else if (!$('#artPeekOverlay').hidden) $('#artPeekClose').click();

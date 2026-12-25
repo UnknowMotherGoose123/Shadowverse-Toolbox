@@ -309,6 +309,17 @@ def t_online_plus_one(env):
     assert env.ver() == b'11.10.15.2' and env.code()['Model'] == net_code('Model')
 
 
+def t_no_apk(env):
+    """读不到安装包（Shizuku 刚断开）：不知道有没有打过补丁，版本号不能改回去，不然 120 帧和补丁都失效（2026-12-25 审查）"""
+    env.write('View.bytes', b'patched' + new_code('View'), age_days=1)
+    env.write(fps.ANDROID_VER, APK_VER, age_days=1)
+    fps.android_sync_version(env.game, lambda *_: None)
+    assert env.ver() == b'11.10.15.2'
+    fps._apk_path = lambda gd: None
+    fps.android_sync_version(env.game, lambda *_: None)
+    assert env.ver() == b'11.10.15.2'
+
+
 def t_online_rescue(env):
     """已经被换成安装包旧代码的：用游戏下载好的原件换回来，版本号抬过、改回去的两种都认"""
     for ver in (b'11.10.15.2', APK_VER):

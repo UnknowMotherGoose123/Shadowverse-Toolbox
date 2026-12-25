@@ -38,6 +38,7 @@ MAX_EXE = 300 << 20                         # 新版 exe 最大 300MB（现在�
 MAX_PATCH = 64 << 20                        # 热更新包最大 64MB（现在几 MB）
 _PATCH_NAME = re.compile(r'-patch-r(\d+)\.zip$', re.I)                     # 电脑版（2.4.9 及更早的工具也只认这个）
 _PATCH_NAME_ANDROID = re.compile(r'-patch-r(\d+)-android\.zip$', re.I)      # 手机版（2026-12-09 起分开出包）
+_BUILD_LINE = re.compile(r'^SHA256 \([^)\r\n]+\): [0-9a-fA-F]{64} build (\d{9,11})\s*$', re.M)
 _SHA_LINE = re.compile(r'SHA256\s*\(([^)\r\n]+)\)\s*[:：]\s*([0-9a-fA-F]{64})')
 
 
@@ -220,7 +221,8 @@ def _from_github(d, platform='windows'):
     tag = str(d.get('tag_name') or '')
     a = _exe_asset(d.get('assets'))
     digest = str(a.get('digest') or '')
-    return {'tag': tag, 'latest': tag.lstrip('vV'), 'url': d.get('html_url') or RELEASES_URL,
+    build = _BUILD_LINE.search(str(d.get('body') or '').replace('\r\n', '\n'))
+    return {'tag': tag, 'latest': tag.lstrip('vV'), 'build': int(build.group(1)) if build else 0, 'url': d.get('html_url') or RELEASES_URL,
             'download': a.get('browser_download_url'), 'name': a.get('name') or '', 'size': a.get('size') or 0,
             'sha256': digest[7:].lower() if digest.lower().startswith('sha256:') else _sha_from_notes(d.get('body'), a.get('name')),
             'body': d.get('body') or '', 'published': d.get('published_at'), 'source': 'github', 'sourceName': 'GitHub',
@@ -228,8 +230,9 @@ def _from_github(d, platform='windows'):
 
 
 
-def check(current, user_agent, platform='windows'):
-    """对比 GitHub 上的最新版本。还没发过 Release 时，读 main 分支代码里的版本号（这时没有可下载的 exe）。"""
+def check(current, user_agent, platform='windows', build=0):
+    """对比 GitHub 上的最新版本。还没发过 Release 时，读 main 分支代码里的版本号（这时没有可下载的 exe）。
+    build：现在这份的构建号（从源码运行是 0）。版本号相同、线上的构建号更大，就是重新发布的修正版（rebuilt）。"""
     try:
         try:
             info = _from_github(_json_get(_API_LATEST, user_agent), platform)
@@ -246,7 +249,10 @@ def check(current, user_agent, platform='windows'):
         raise UpdateError(f'GitHub {ex.args[0]}')
     info['notes'] = _clean_notes(info.pop('body'))[:2000]
     info['current'] = current
-    info['newer'] = parse_version(info['latest']) > parse_version(current)
+    mine, latest = parse_version(current), parse_version(info['latest'])
+    # 手机版只能装更新包：修正版没有附手机包，就是手机版没有变
+    info['rebuilt'] = bool(latest == mine and 0 < build < info.get('build', 0) and (info.get('patch') or platform != 'android'))
+    info['newer'] = latest > mine or info['rebuilt']
     info['repo'] = REPO_URL
     return info
 

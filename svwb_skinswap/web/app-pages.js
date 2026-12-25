@@ -16,7 +16,7 @@ function renderFaceBar(st) {
   const sel = st.cardFaces || [], done = st.cardFacesApplied || [];
   const sum = $('#faceSum');
   if (!sel.length && !done.length) sum.textContent = '把任意一张卡显示成另一张卡的卡面';
-  else if (faceKey(sel) === faceKey(done)) sum.innerHTML = `<span class="on">${sel.length} 张已生效</span>`;
+  else if (faceKey(sel) === faceKey(done)) sum.innerHTML = doneText(st, 'face', sel.length, '张');
   else if (!sel.length) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原样';
   else sum.innerHTML = `<span class="on">已选 ${sel.length} 张</span> · 点「一键替换」生效`;
   $('#btnFace').disabled = !st.game.ok || !!st.task;
@@ -28,7 +28,7 @@ async function openFaces() {
   S.facePick = { a: 0, b: 0, slot: 'a' };
   if (!S.faces) {
     try {
-      const r = await api('/api/card_faces');
+      const r = await listApi('/api/card_faces');
       S.faces = r.cards;
       S.faceById = {};
       r.cards.forEach((c) => { S.faceById[c.id] = c; });
@@ -126,7 +126,12 @@ function renderTitle() {
   if (document.activeElement !== sel) sel.value = String(t.sound);
 }
 async function ttSave(body) {
-  try { onState(await api('/api/title', body)); renderTitle(); } catch (err) { fail(err); renderTitle(); }
+  try { onState(await api('/api/title', body)); } catch (err) {
+    fail(err);
+    const a = document.activeElement;
+    if (a && a.closest('#ttOpts')) a.blur();         // 有焦点的控件不刷新：先移开，才能退回没存上之前的样子
+  }
+  renderTitle();
 }
 function bindTitle() {
   $('#ttSound').addEventListener('change', (e) => ttSave({ sound: Number(e.target.value) }));
@@ -170,11 +175,11 @@ function ssKey(map) {
 }
 async function openStages() {
   if (!S.stageList) {
-    try { S.stageList = (await api('/api/stage_list')).stages || []; } catch (e) { fail(e); return; }
+    try { S.stageList = (await listApi('/api/stage_list')).stages || []; } catch (e) { fail(e); return; }
   }
   if (!S.stSwapList) {
     // 读不到（演示模式、旧主数据）就当没有可换的，只隐藏这一块，不影响导入图片
-    try { S.stSwapList = await api('/api/stage_swap_list'); } catch (e) { S.stSwapList = { fields: [], scenes: [] }; }
+    try { S.stSwapList = await listApi('/api/stage_swap_list'); } catch (e) { if (e === STALE) return; S.stSwapList = { fields: [], scenes: [] }; }
   }
   if (!S.stSid && S.stageList.length) S.stSid = S.stageList[0].id;
   renderStageGrid();
@@ -182,14 +187,14 @@ async function openStages() {
 }
 function renderStageGrid() {
   const cur = (S.state && S.state.stages) || {};
-  $('#stGrid').innerHTML = (S.stageList || []).map((s) => {
+  setTiles($('#stGrid'), S.stageList, (S.stageList || []).map((s) => {
     const has = String(s.id) in cur;
     const sw = ((S.state && S.state.stageSwaps) || {})[String(s.id)];
     const badge = sw ? `<i class="cc-badge">换成 ${sw.scene}</i>` : has ? '<i class="cc-badge">已改</i>' : '';
     const nm = stSceneName(s.id);
     return `<button type="button" class="home-tile${has || sw ? ' is-cc' : ''}${S.stSid === s.id ? ' is-a' : ''}" data-st="${s.id}" ${s.downloaded ? '' : 'title="游戏里还没下载这个场地"'}>
       <img src="/img/stage/${s.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${badge}<span>${s.id} 号场地${nm ? `（${esc(nm)}）` : ''}${s.downloaded ? '' : '（未下载）'}</span></button>`;
-  }).join('') || '<div class="plan-empty">没有找到场地（游戏还没下载对战资源？）</div>';
+  }), '<div class="plan-empty">没有找到场地（游戏还没下载对战资源？）</div>');
 }
 // 2026-12-13 显示方式：sky 铺满背景 / panel 中间一块（后台 stage.norm_recipe）。切回铺满要明确传 mode: 'sky'，
 // 后台是把新参数合并进旧参数的，不传会留着旧的 panel
@@ -293,6 +298,7 @@ function stDraw() {
     const ctx = cv.getContext('2d');
     ctx.imageSmoothingQuality = 'high';
     ctx.globalAlpha = 1;
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, a.cw, a.ch);        // 图里透明的地方垫黑底，和写进游戏的一样
     ctx.drawImage(im, f.left, f.top, f.w, f.h, 0, 0, a.cw, a.ch);
     if (r.white) { ctx.globalAlpha = r.white / 100; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, a.cw, a.ch); ctx.globalAlpha = 1; }
   }
@@ -335,7 +341,10 @@ function stDrawPanel(ctx, a, im, f, r) {
   const g = c.getContext('2d');
   g.imageSmoothingQuality = 'high';
   g.drawImage(im, f.left, f.top, f.w, f.h, 0, 0, pw, ph);
-  if (r.white) { g.globalAlpha = r.white / 100; g.fillStyle = '#fff'; g.fillRect(0, 0, pw, ph); g.globalAlpha = 1; }
+  if (r.white) {                       // 透明的地方不跟着变白
+    g.globalCompositeOperation = 'source-atop'; g.globalAlpha = r.white / 100; g.fillStyle = '#fff'; g.fillRect(0, 0, pw, ph);
+    g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+  }
   const fe = Math.min(pw, ph) * r.feather / 100;
   if (fe >= 1) {
     g.globalCompositeOperation = 'destination-in';
@@ -470,8 +479,8 @@ function renderStageSwap(s, item) {
   const note = $('#stSwapNote');
   note.classList.remove('is-warn');
   if (!f) {
-    $('#stScene').innerHTML = '<option>不能换</option>'; $('#stScene').disabled = true;
-    $('#stBgm').innerHTML = ''; $('#stBgm').hidden = true; $('#stSwapOff').hidden = true;
+    setHtml($('#stScene'), '<option>不能换</option>'); $('#stScene').disabled = true;
+    setHtml($('#stBgm'), ''); $('#stBgm').hidden = true; $('#stSwapOff').hidden = true;
     $('#stSwapCover').removeAttribute('src');
     note.textContent = '这个场地不在游戏的场地表里（对战时不会单独用到），不能换场景。';
     return;
@@ -481,7 +490,7 @@ function renderStageSwap(s, item) {
   const focus = document.activeElement;
   if (focus !== $('#stScene')) {
     $('#stScene').disabled = false;
-    $('#stScene').innerHTML = scenes.map((sc) => `<option value="${sc.id}"${sc.downloaded ? '' : ' disabled'}>${sc.id === f.scene ? '原版：' : ''}${esc(stSceneText(sc.id))}${sc.downloaded ? '' : '（未下载）'}</option>`).join('');
+    setHtml($('#stScene'), scenes.map((sc) => `<option value="${sc.id}"${sc.downloaded ? '' : ' disabled'}>${sc.id === f.scene ? '原版：' : ''}${esc(stSceneText(sc.id))}${sc.downloaded ? '' : '（未下载）'}</option>`).join(''));
     $('#stScene').value = String(scene);
   }
   const scn = scenes.find((x) => x.id === scene) || { bgms: [] };
@@ -489,7 +498,7 @@ function renderStageSwap(s, item) {
   if (focus !== $('#stBgm')) {
     const opts = (scn.bgms || []).map((b) => `<option value="${esc(b.id)}">BGM：${esc(b.label)}</option>`);
     if (scene !== f.scene) opts.push(`<option value="">BGM：保持 ${s.id} 号场地原来的</option>`);
-    $('#stBgm').innerHTML = opts.join('');
+    setHtml($('#stBgm'), opts.join(''));
     $('#stBgm').hidden = !opts.length;
     $('#stBgm').value = bgm;
     if ($('#stBgm').value !== bgm) $('#stBgm').value = (scn.bgms && scn.bgms[0] && scn.bgms[0].id) || '';
@@ -516,7 +525,8 @@ async function stSwapSet(scene, bgm) {
   } catch (err) { fail(err); }
 }
 async function stUpload(file) {
-  if (!file || !S.stSid) return;
+  const sid = S.stSid;                 // 读图要一会儿，这时可能已经点了别的场地
+  if (!file || !sid) return;
   if (file.size > 30 * 1024 * 1024) { toast('warn', '图片太大了', '请换一张 30 MB 以内的图片。'); return; }
   const data = await new Promise((ok, bad) => {
     const r = new FileReader();
@@ -526,8 +536,8 @@ async function stUpload(file) {
   }).catch((err) => { fail(err); return null; });
   if (!data) return;
   try {
-    onState(await api('/api/stages', { action: 'set', sid: S.stSid, data, recipe: { zoom: 1, x: 0.5, y: 0.5, white: 0 } }));
-    $('#stZoom').value = 1; $('#stX').value = 0.5; $('#stY').value = 0.5; $('#stWhite').value = 0;
+    onState(await api('/api/stages', { action: 'set', sid, data, recipe: { zoom: 1, x: 0.5, y: 0.5, white: 0 } }));
+    if (S.stSid === sid) { $('#stZoom').value = 1; $('#stX').value = 0.5; $('#stY').value = 0.5; $('#stWhite').value = 0; }
     renderStageGrid(); renderStageEditor();
     toast('ok', '已导入战场背景', '拖金框或用滑块调好构图后，点「一键替换」写进游戏。');
   } catch (err) { fail(err); }
@@ -619,7 +629,7 @@ function renderCustomCardBar(st) {
 async function loadFaces() {           // 二代卡牌列表：卡面互换、自定义卡面、一代卡面共用
   if (!S.faces) {
     try {
-      const r = await api('/api/card_faces');
+      const r = await listApi('/api/card_faces');
       S.faces = r.cards;
       S.faceById = {};
       r.cards.forEach((c) => { S.faceById[c.id] = c; });
@@ -949,7 +959,8 @@ function bindCard1() {
 }
 
 async function uploadCustomCardImage(file, slot) {
-  if (!file || !S.ccCid) return;
+  const cid = S.ccCid, fit = $('#ccFit').value, evoSame = $('#ccEvoSame').checked;      // 读图要一会儿，这时可能已经点了别的卡
+  if (!file || !cid) return;
   if (file.size > 30 * 1024 * 1024) { toast('warn', '图片太大了', '请换一张 30 MB 以内的图片。'); return; }
   const data = await new Promise((ok, bad) => {
     const r = new FileReader();
@@ -960,8 +971,7 @@ async function uploadCustomCardImage(file, slot) {
   if (!data) return;
   try {
     const st = await api('/api/custom_cards', {
-      action: 'set', cid: S.ccCid, slot, data,
-      fit: $('#ccFit').value, evoSame: $('#ccEvoSame').checked,
+      action: 'set', cid, slot, data, fit, evoSame,
     });
     onState(st);
     renderCustomCardGrid();
@@ -990,6 +1000,12 @@ function renderModsBar(st) {
   if (S.tab === 'mods') renderModsPane();
 }
 
+/* edit(现在的方案) 返回新方案。返回存没存成 */
+function saveModPlan(edit) {
+  return queued(async () => {
+    try { onState(await api('/api/mods/plan', { items: edit((S.state.modPlan || []).slice()) })); return true; } catch (e) { fail(e); return false; }
+  });
+}
 function openMods() {
   if (!S.modPick) S.modPick = { a: '', b: '', slot: 'a' };
   const st = S.state || {};
@@ -1015,17 +1031,17 @@ function renderModsPane() {
   $('#modSlotB').querySelector('b').textContent = mB ? mB.name : '点下面选 Mod';
   $('#modAdd').disabled = !(pk.a && mB);
 
-  $('#modPairs').innerHTML = plan.map((p, i) => {
+  setHtml($('#modPairs'), plan.map((p) => {
     const md = modById[p.modId];
-    return `<span class="home-pair">${esc(wbName(p.target))} ← ${esc(md ? md.name : p.modId)}<button type="button" data-md-del="${i}" title="移除">×</button></span>`;
-  }).join('');
+    return `<span class="home-pair">${esc(wbName(p.target))} ← ${esc(md ? md.name : p.modId)}<button type="button" data-md-del="${esc(p.target)}" title="移除">×</button></span>`;
+  }).join(''));
 
   // 还没导入主战者 Mod（卡背 Mod 不算）时只留导入区：以前下面先列出一百多个主战者，空的 Mod 列表反而不显眼（2026-12-14）
   const noLeaderMod = !mods.some((m) => m.kind !== 'sleeve') && !plan.length;
   const dlg = $('#modsTitle') && $('#modsTitle').closest('.dialog');
   if (dlg) dlg.classList.toggle('mods-none', noLeaderMod);
   $('#modLibCount').textContent = `${mods.length} 个`;
-  $('#modLib').innerHTML = mods.length ? mods.map((m) => {
+  setHtml($('#modLib'), mods.length ? mods.map((m) => {
     const tags = Object.entries(m.cats || {}).map(([k, v]) => `<span class="mod-tag">${esc(MOD_CAT_ZH[k] || (k === 'sleeve' ? '卡背' : k))} ${v}</span>`).join('');
     const srcTxt = m.kind === 'sleeve' ? '卡背 Mod（到「卡背」页里用）' : m.origId ? `来自 ${esc(m.origName || m.origId)}` : '自动识别';
     const warnTxt = m.unmatchedCount ? ` · ${m.unmatchedCount} 个未识别` : '';
@@ -1041,14 +1057,14 @@ function renderModsPane() {
         <button type="button" class="btn btn-sm btn-danger-ghost" data-mod-rm="${esc(m.id)}">删除</button>
       </div>
     </div>`;
-  }).join('') : '<div class="pick-empty">还没有导入第三方 Mod。点上方「扫描 Mod 文件夹…」或「扫描压缩包…」添加，导入后会出现选主战者的列表。</div>';
+  }).join('') : '<div class="pick-empty">还没有导入第三方 Mod。点上方「扫描 Mod 文件夹…」或「扫描压缩包…」添加，导入后会出现选主战者的列表。</div>');
 
   const q = $('#modTargetSearch').value.trim().toLowerCase();
   const usedTargets = new Set(plan.map((p) => p.target));
   const skins = (S.skins || []).filter((s) => s.downloaded && (!q || s.name.toLowerCase().includes(q) || s.id.includes(q)));
-  $('#modTargetGrid').innerHTML = skins.length ? skins.map((s) => `<button type="button" class="home-tile face-tile${pk.a === s.id ? ' is-a' : ''}${usedTargets.has(s.id) ? ' is-cc' : ''}" data-id="${s.id}" title="${esc(s.name)} (${s.id})">
-      <img src="${thumbSrc(s.id)}" alt="" loading="lazy">${usedTargets.has(s.id) ? '<i class="cc-badge">已配</i>' : ''}${skinDup(s.id) ? `<span class="dup-l">${dupNameHtml(s.name, s.id)}</span>` : `<span>${esc(s.name)}</span>`}</button>`).join('')
-    : '<div class="plan-empty">没有找到已下载的目标主战者</div>';
+  setTiles($('#modTargetGrid'), skins.map((s) => s.id).join(), skins.map((s) => `<button type="button" class="home-tile face-tile${pk.a === s.id ? ' is-a' : ''}${usedTargets.has(s.id) ? ' is-cc' : ''}" data-id="${s.id}" title="${esc(s.name)} (${s.id})">
+      <img src="${thumbSrc(s.id)}" alt="" loading="lazy">${usedTargets.has(s.id) ? '<i class="cc-badge">已配</i>' : ''}${skinDup(s.id) ? `<span class="dup-l">${dupNameHtml(s.name, s.id)}</span>` : `<span>${esc(s.name)}</span>`}</button>`),
+    '<div class="plan-empty">没有找到已下载的目标主战者</div>');
 }
 
 /* 手机版：压缩包直接当请求体发，后台边收边存（2026-12-20；以前先整个转成 base64 文本，大的 Mod 会把内存占满） */

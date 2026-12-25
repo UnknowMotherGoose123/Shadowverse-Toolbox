@@ -216,6 +216,131 @@ async function switchGame() {
   ok(!errs(p).length, `换目录没有脚本报错${errs(p).length ? '：' + errs(p).slice(0, 3).join(' | ') : ''}`);
 }
 
+// 2026-12-25 审查复现过的：慢一点、存不进去、换目录时会出错的地方
+async function audit() {
+  let p = await open('new', 1280, 860);
+  const real = p.win.fetch;
+  const plan = () => fetch('/api/state').then((r) => r.json()).then((s) => s.plan.map((x) => x.target).join());
+  const hook = (fn) => { p.win.fetch = async (u, o) => { const r = await fn(String(u), o); return r || real.call(p.win, u, o); }; };
+  const bad = () => new Response('{"error":"存不进去"}', { status: 500 });
+  const ids = p.ev('S.skins.slice(0, 3).map((x) => x.id)');
+  const set = () => p.ev(`savePlan(() => [['${ids[0]}','${ids[1]}'],['${ids[1]}','${ids[2]}'],['${ids[2]}','${ids[0]}']].map(([target, source]) => ({ target, source })))`);
+  p.ev("setTab('skin')");
+  await set();
+  await until(() => p.d.querySelectorAll('#rpBody [data-del-skin]').length === 3, '方案里三组');
+  hook(async (u) => { if (u === '/api/plan') await sleep(250); });
+  p.$(`#rpBody [data-del-skin="${ids[0]}"]`).click();
+  await sleep(100);
+  p.$(`#rpBody [data-del-skin="${ids[1]}"]`).click();
+  await sleep(900);
+  ok(await plan() === ids[2] && p.ev('S.state.plan.length') === 1, '上一次还没存完就删下一组：两组都删掉了');
+  [...p.d.querySelectorAll('.toast-undo')].pop().click();
+  await sleep(500);
+  ok((await plan()).split(',').length === 2, '撤销只放回那一组');
+  p.$('#toasts').replaceChildren(); p.ev('S.toastSeen = {}');
+  hook(async (u) => (u === '/api/plan' ? bad() : null));
+  p.$(`#rpBody [data-del-skin="${ids[2]}"]`).click();
+  await until(() => toasts(p).some(([c]) => c.includes('err')), '存不进去的提示');
+  await sleep(200);
+  ok(!toasts(p).some(([, t]) => t.includes('已从方案中移除')), '没存进去时不说「已移除」');
+  let held = false;
+  hook(async (u) => { if (u !== '/api/state' || held) return null; const r = await real.call(p.win, u); held = true; await sleep(900); return r; });
+  await until(() => held, '一次状态查询');
+  await p.ev('savePlan(() => [])');
+  let back = 0;
+  for (let i = 0; i < 24; i++) { await sleep(50); back += p.ev('S.state.plan.length') > 0; }
+  ok(!back, '存之前发出去的状态查询回来晚了：不会把界面盖回旧的');
+
+  p.win.fetch = real;
+  p.ev("S.modPick = { a: '', b: '', slot: 'a' }; setTab('mods')");
+  const el = await until(() => p.$('#modTargetGrid .face-tile'), '第三方 Mod 页的主战者');
+  await sleep(2300);
+  ok(el.isConnected, '状态刷新时不重建第三方 Mod 页的格子');
+  p.ev("setTab('stage')");
+  await until(() => p.ev('S.stageList && S.stSwapList'), '场地列表');
+  p.ev("S.stageList = [{ id: 11, downloaded: true }, { id: 12, downloaded: true }]; S.stSid = 11; renderStageGrid()");
+  const tile = p.$('#stGrid [data-st="12"]');
+  tile.focus();
+  await sleep(2300);
+  ok(tile.isConnected && p.d.activeElement === tile, '状态刷新时不重建场地的格子，焦点还在');
+  let sent = null;
+  hook(async (u, o) => { if (u !== '/api/stages') return null; sent = JSON.parse(o.body); return bad(); });
+  p.ev("stUpload(new File([new Uint8Array(8e6)], 'x.png', { type: 'image/png' })); S.stSid = 12");
+  await until(() => sent, '上传场地图片');
+  ok(sent.sid === 11, '选图后马上点别的场地：图还是存给选图时的那个');
+  let logs = 0;
+  hook(async (u) => { if (u.startsWith('/api/log')) { logs += 1; await sleep(400); } });
+  p.ev('loadLogs(); loadLogs()');
+  ok(logs === 1, '日志还没拉回来时不重复拉');
+  let saves = 0;
+  hook(async (u) => { if (u !== '/api/profiles') return null; saves += 1; await sleep(150); return bad(); });
+  p.ev('saveThenRevert(); saveThenRevert()');
+  await sleep(400);
+  ok(saves === 1 && !p.$('#confirmSave').disabled, '「存成配置再还原」连点两下只算一次');
+  p.win.fetch = real;
+
+  const adj = (x) => `S.state.classic = Object.assign({}, S.state.classic, { adjust: { 9: { class: { x: ${x}, y: 0, s: 2 } } } });`;
+  ok(p.ev(`${adj(0.1)} classicAdjSelect('9'); ${adj(0.9)} setClassicPage('adj'); S.classicAdjVal.class.x`) === 0.9, '载入别的配置后，位置调整页用新的数值');
+  ok(p.ev(`S.classicAdjVal.class.x = 0.3; S.classicAdjPending = {}; setClassicPage('adj'); const v = S.classicAdjVal.class.x; S.classicAdjPending = null; S.classicAdjId = ''; setClassicPage('pick'); v`) === 0.3, '还没存的调整不会被冲掉');
+  p.ev(`window.__one = [{ target: '${ids[0]}', source: '${ids[1]}' }]; window.__st = Object.assign({}, S.state, { plan: __one, applied: __one, cardFaces: [{ target: 1, source: 2 }], cardFacesApplied: [{ target: 1, source: 2 }],
+    failed: { ['skin:${ids[0]}']: '放不下', cards: '来源没下载' } }); renderFaceBar(__st); renderRightPanel(__st)`);
+  ok(p.$('#efItems').textContent.includes('没换成') && !p.$('#efItems').textContent.includes('已生效'), '替换队列：没换成的不写「已生效」');
+  ok(p.$('#faceSum').textContent.includes('没换成') && !p.$('#rpBody [data-go="face"]').textContent.includes('已生效') && p.$('#rpBody [data-go="face"]').classList.contains('warn'), '卡面互换没换成时写明');
+  p.$('#intlOverlay').hidden = false;
+  p.d.dispatchEvent(new p.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  ok(p.$('#intlOverlay').hidden, 'Esc 能关掉「自动获取口令」');
+  p.ev("$('#updOverlay').hidden = false; $('#updActions').hidden = true; S.updating = { from: S.state.app.version, t: Date.now() - 61000 }");
+  await until(() => !p.ev('S.updating'), '更新后起来的还是旧程序');
+  ok(!p.$('#updActions').hidden, '更新后起来的还是旧程序：提示手动重开，关得掉');
+  ok(!errs(p).length, `这些操作没有脚本报错${errs(p).length ? '：' + errs(p).slice(0, 3).join(' | ') : ''}`);
+
+  // 换目录：预览、体检、晚到的旧列表
+  p = await open('new', 1280, 860);
+  const go = p.win.fetch, swap = async () => {
+    const dir = p.ev('S.state.game.dir');
+    await fetch('/__swap', { method: 'POST', headers: { 'X-SVWB': '1' }, body: '' });
+    await until(() => p.ev('S.state.game.ok && S.state.game.dir') !== dir, '换了目录');
+  };
+  p.ev(`S.a = '${ids[0]}'; S.b = '${ids[1]}'; loadPreview()`);
+  await until(() => p.ev('S.preview'), '预览');
+  p.ev('S.preview.old = 1');
+  let first = true, cks = 0;
+  p.win.fetch = async (u, o) => {
+    if (String(u) === '/api/checkup') cks += 1;
+    if (String(u) !== '/api/homes' || !first) return go.call(p.win, u, o);
+    first = false;
+    await sleep(4000);
+    return new Response('{"homes":[{"id":"旧","name":"旧"}]}');
+  };
+  p.ev("setTab('home')");
+  await swap();
+  await until(() => p.ev('S.preview && !S.preview.old'), '按新的游戏重新预览');
+  ok(true, '换目录后预览重新读');
+  await sleep(4200);
+  ok(p.ev("!!S.homes && !S.homes.some((x) => x.id === '旧')"), '换目录前发出去的列表回来晚了：不用它');
+  p.ev("setTab('checkup')");
+  await until(() => cks === 1 && !p.ev('S.ckBusy'), '第一次体检');
+  await swap();
+  await until(() => cks === 2, '换目录后再查一次');
+  ok(true, '停在体检页换目录：重新检查');
+  p.win.fetch = go;
+
+  // 手机
+  p = await open('old', 390, 844);
+  p.$('#helpOverlay').hidden = true;
+  p.ev(`S.a = '${ids[0]}'; S.b = '${ids[1]}'; loadPreview()`);
+  await until(() => p.ev('S.preview'), '手机上的预览');
+  const linked = p.ev("S.preview.evolve = Object.assign({}, S.preview.evolve, { frameLink: true }); S.preview.categories = S.preview.categories.concat(FRAME_KEYS.map((key) => Object.assign({}, S.preview.categories[0], { key, label: key }))); S.off.clear(); renderPicker(); FRAME_KEYS.find((k) => $(`#mPartsList [data-key=\"${k}\"]`))");
+  p.$(`#mPartsList [data-key="${linked}"]`).click();
+  ok(p.ev('FRAME_KEYS.every((k) => S.off.has(k))'), '手机上关一个边框部位，有关联的一起关（和电脑一样）');
+  p.ev("setTab('stage')");
+  p.ev('const st = Object.assign({}, S.state, { game: Object.assign({}, S.state.game, { phone: true }) }); onState(st)');
+  const names = [...p.d.querySelectorAll('#mSubTabs button')].map((b) => b.textContent);
+  ok(names.length && !names.some((x) => /登录|伙伴/.test(x)), `手机的二级标签不列用不了的页：${names}`);
+  ok(p.$('#mBtnGo').textContent.includes(p.$('#mbarApplyText').textContent.trim()), '手机底栏主按钮的字是最新的');
+  ok(!errs(p).length, `手机上没有脚本报错${errs(p).length ? '：' + errs(p).slice(0, 3).join(' | ') : ''}`);
+}
+
 // 手机记牌器小窗：假的安装包接口 + 编的对局，几种大小都看一遍；电脑上的小窗不能受影响
 async function tracker() {
   const cards = [...Array(14)].map((_, i) => ({ id: 10000010 + i * 10, name: '名字比较长的随从·第' + i + '张', cost: i % 9 + 1, type: 1, rarity: i % 4 + 1, n: 3, left: i % 4 }));
@@ -277,7 +402,7 @@ async function tracker() {
 }
 
 (async () => {
-  for (const job of [() => pages('新界面', 'new', 1280, 860), () => pages('经典界面', 'old', 1280, 860), () => pages('手机宽度', 'old', 390, 844), tracker, switchGame, flow]) {
+  for (const job of [() => pages('新界面', 'new', 1280, 860), () => pages('经典界面', 'old', 1280, 860), () => pages('手机宽度', 'old', 390, 844), tracker, switchGame, audit, flow]) {
     try { await job(); } catch (e) {
       const d = document.querySelector('iframe').contentDocument;
       const tip = [...d.querySelectorAll('#toasts .toast')].map((t) => t.textContent).join(' | ');
@@ -391,7 +516,7 @@ def main_test(tmp, browser):
             check(ok, what)
         check(b.cfg['game_dir'] == os.path.normpath(game), '在第一份假游戏上测的')
         check(b.revert() and wait_idle(b) and tree(game) == origin, '全部还原后，游戏目录和一开始一样')
-        check(len(got) >= 36, f'每一项都跑到了（{len(got)} 项）')
+        check(len(got) >= 60, f'每一项都跑到了（{len(got)} 项）')
     finally:
         close_browser(p, tmp)
         if getattr(b, '_c1pack', None):

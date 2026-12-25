@@ -127,7 +127,7 @@ class RunMixin:
             report.extend(notes)
             for sk, v in add.items():
                 stats[sk] = stats.get(sk, 0) + v
-            if add.get('skipped') or add.get('failed') or add.get('too_big') or add.get('kept_voice') or add.get('kept'):
+            if any(add.get(x) for x in ('skipped', 'failed', 'too_big', 'kept_voice', 'kept', 'degraded')):
                 # 结果取决于下载状态 / 偶发失败：这组下次一键替换也重做（增量替换）
                 g = plan_groups[k] if k < len(plan_groups) else self.group_of(
                     a, next((p for x, y, p in sel + sel_donors if x == a and y == b), None))
@@ -359,6 +359,7 @@ class RunMixin:
         def truthy(key):
             return any(it.get(key) for it in items)
         il_ok = not bad or wrote('off')
+        foil_scenes = next((it['scenes'] for it in items if 'scenes' in it), foil_scenes)       # 国际服可能有认不出的场景
         rows = (
             (card and il_ok, '让普通卡也加载异画的人物动画'),
             (home and il_ok, '让没有语音的主页插画加载来源插画的语音'),
@@ -481,11 +482,16 @@ class RunMixin:
         for h in set(files) & set(self._stuck):
             name = files[h][0]
             r.stats['failed'] = r.stats.get('failed', 0) + 1
+            why = '正被别的程序占用，写不进去' if h in self._busy_left else '的原版备份丢了，也没能取回，这个文件没动'
             for g in sorted(contrib.get(h) or ([groups[h]] if groups.get(h) else [])):
-                self._note_failed(g, f'{short(name)} 的原版备份丢了，也没能取回，这个文件没动')
+                self._note_failed(g, f'{short(name)} {why}')
         # 上次写过、这次不再生成的文件：拷回原版（部分替换时没选中的组 keep 不动）
         stale = [h for h in intact if h not in files and h not in r.keep]
         n_back = self._revert_files(stale)
+        for h in set(stale) & self._busy_left:
+            rec = self._stuck[h]
+            r.stats['failed'] = r.stats.get('failed', 0) + 1
+            self._note_failed(rec.get('group') or f'file:{h}', f'{short(rec.get("name") or h)} 正被别的程序占用，没能换回原版。关掉占用它的程序后再点一次「一键替换」')
         if intact:
             self.log(f'替换：{n_same} 个文件和游戏里一样没重写，还原了 {n_back} 个不再替换的文件', 'debug')
 
@@ -511,6 +517,7 @@ class RunMixin:
                       if has_master else [],
                       'card_faces': self.faces_effective() if has_master else [],
                       'hotfix': r.code_rec,
+                      'hotfix_old': self._code_records(r.prev),      # 代码真正写进游戏后才去掉，见 _undo_code
                       'foil_scenes': r.foil_scenes if r.code_ok else [],
                       'classic_evo1': r.evo_ids if r.code_rec else [],
                       'classic_zevo': bool(r.zevo and r.code_rec),
@@ -524,7 +531,7 @@ class RunMixin:
                       # 部分替换时没重做的卡背还是上次的亮度
                       'sleeve_fx': {a: v for src, new in ((r.prev.get('sleeve_fx') or {}, False), (self.sleeve_fx_effective(r.swaps), True))
                                     for a, v in src.items() if (r.only is None or f'sleeve:{a}' in r.only) == new},
-                      'names': {str(k): str(v) for k, v in (self.names or {}).items()},
+                      'names': {str(k): str(v) for k, v in (self.names or {}).items()} if has_master else {},
                       'avatar': [list(x) for x in (self.avatar or [])]
                       if has_master
                       or getattr(self, '_park_done', None) else [],

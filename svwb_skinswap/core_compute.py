@@ -115,6 +115,9 @@ class ComputeMixin:
                                     self._classic_frame_slots(rows, user_targets, swaps), {}, bg=cancel,
                                     hosts=self.classic_hosts_plan(rows, self._classic_pairs(user_targets), swaps))
             _check(cancel)
+            if self._classic_bg_failed:
+                self.log(f'后台提前生成一代主战者：{self._classic_bg_failed} 项没做成，替换时再做', 'debug')
+                return
             self._classic_bg_ready = key
             if n:
                 self.log(f'已在后台提前生成好一代主战者（{n} 项，用时 {time.time() - t0:.0f} 秒），点“一键替换”会很快完成', 'ok')
@@ -173,6 +176,7 @@ class ComputeMixin:
                         repainted = True
                     except Exception as ex:
                         notes.append(f'重绘失败，改用整包替换：{short(na)}（{ex}）')
+                        add['degraded'] = 1
                 if fitted is None and is_image and not repainted:
                     fitted = fit_size('bundle', rewrite_bundle(data, b, a, cab_maps.get(a, {})), dst['l'], self.allow_grow)
                 elif fitted is None and not is_image:
@@ -195,6 +199,7 @@ class ComputeMixin:
                             notes.append(f'{short(na)}：来源引用的 {len(shared)} 个共享材质/特效包原皮肤不会加载，已并入')
                         except Exception as ex:
                             notes.append(f'{short(na)}：来源引用的共享材质包合并失败（{ex}），游戏里可能出现紫色色块')
+                            add['degraded'] = 1
                     if c1:
                         spec = (getattr(self, '_sleeve_fx', None) or {}).get((a, b))
                         c1id = b[len(sleeve1.PREFIX):]
@@ -310,6 +315,9 @@ class ComputeMixin:
             h.update(b'keep_voice\0')
         if self.allow_grow:
             h.update(b'grow\0')
+        base_sig = self._base_sig(dst)
+        if base_sig:
+            h.update(f'base:{base_sig}\0'.encode())
         h.update(hashlib.sha1(data).digest())
         for e in emb:
             h.update(hashlib.sha1(e).digest())
@@ -322,7 +330,7 @@ class ComputeMixin:
                 meta = json.load(fp)
             with open(p + '.bin', 'rb') as fp:
                 data = fp.read()
-            if sha1(data) != meta['sha1']:
+            if sha1(data) != meta['sha1'] or self._not_final(None if meta.get('none') else data, meta['notes'], meta['add']):
                 return None
             now = time.time()
             os.utime(p + '.bin', (now, now))
@@ -332,12 +340,21 @@ class ComputeMixin:
         except Exception:
             return None
 
+    @staticmethod
+    def _not_final(fitted, notes, add):
+        """这个结果只对这一次有效，不能缓存（以前存下的也不认）：下次可能就好了。"""
+        if not isinstance(add, dict) or any('重绘失败' in str(x) or '共享材质包合并失败' in str(x) for x in notes or ()):
+            return True                    # 内存不够等偶发错误时退一步做出来的
+        if fitted is not None:
+            return False
+        # 出错的、来源一时读不到的不缓存，下次重试。语音包保留原样的也不缓存：校验值伪造偶尔会失败（「校验值没对上」，
+        # 2026-12-05 性能测试对比时遇到），缓存下来以后就一直没声音。什么原因都没写的是 2.7.4 及更早图片没画出来
+        return bool(add.get('failed') or add.get('kept_voice') or add.get('kept') or add.get('skipped')
+                    or not (notes or add) or any(str(x).startswith('失败') for x in notes or ()))
+
     def _cache_put(self, key, result):
         fitted, notes, add = result
-        if fitted is None and (not isinstance(add, dict) or add.get('failed') or add.get('kept_voice') or add.get('kept')
-                               or any(str(x).startswith('失败') for x in notes or ())):
-            # 出错的结果不缓存，下次重试。语音包保留原样的也不缓存：校验值伪造偶尔会失败（「校验值没对上」，
-            # 2026-12-05 性能测试对比时遇到），缓存下来以后就一直没声音
+        if self._not_final(fitted, notes, add):
             return
         # 确定没法替换的结果（放不下、语音保留原样等）也缓存：原来不缓存，每次替换都要重算一遍
         # （语音包校验值搜索一次就要几秒，2026-12-05 性能测试）。记一个空的 .bin，清理缓存时照常按它算
@@ -359,6 +376,7 @@ class ComputeMixin:
             pass
 
     def _cache_prune(self, limit=FIT_CACHE_LIMIT):
+        self._save_base_sigs()
         try:
             items = []
             for f in os.listdir(self.cache_dir):

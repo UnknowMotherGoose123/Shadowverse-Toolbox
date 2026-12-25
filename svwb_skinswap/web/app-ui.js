@@ -432,6 +432,7 @@ async function onProfileClick(e) {
       await profileAct('load', name);
       toast('ok', `已载入配置「${name}」`, '方案和设置已经换好，点「一键替换」写进游戏。', 6000);
       S.homes = null;
+      avatarInit();          // 乐园小人只在打开工具时读一次，换了配置要重新读
     } else if (act === 'save') {
       await profileAct('save', name);
       toast('ok', `已覆盖保存「${name}」`);
@@ -508,7 +509,7 @@ async function openHomes() {
   S.homePick = { a: [], b: '', slot: 'a' };
   $('#homeSearch').value = '';
   if (!S.homes) {
-    try { S.homes = (await api('/api/homes')).homes; } catch (e) { fail(e); return; }
+    try { S.homes = (await listApi('/api/homes')).homes; } catch (e) { fail(e); return; }
   }
   renderHomes();
   softFocus($('#homeSearch'));
@@ -625,7 +626,7 @@ async function openSleeves() {
   $('#sleeveSearch').value = '';
   renderSleeve1(S.state);
   if (!S.sleeves) {
-    try { S.sleeves = (await api('/api/sleeve_list')).sleeves; } catch (e) { fail(e); return; }
+    try { S.sleeves = (await listApi('/api/sleeve_list')).sleeves; } catch (e) { fail(e); return; }
   }
   renderSleeves();
   softFocus($('#sleeveSearch'));

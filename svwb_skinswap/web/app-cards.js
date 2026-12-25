@@ -20,7 +20,8 @@ function renderCardArt(st) {
   if (!sel.length && !done.length && !fSel.length && !fDone.length && !xSel.length && !xDone.length) sum.textContent = '把普通卡显示成带动画的高级异画或官方闪卡';
   else if (artSame && fSame) {
     const segs = (sel.length ? [`${sel.length} 张异画`] : []).concat(fTxt ? [fTxt] : []).concat(xTxt ? [xTxt] : []);
-    sum.innerHTML = `<span class="on">${segs.join(' + ')} 已生效</span>`;
+    const bad = failedOf(st, 'art');
+    sum.innerHTML = bad.length ? `${segs.join(' + ')} · 有没换成的：${esc(bad[0])}` : `<span class="on">${segs.join(' + ')} 已生效</span>`;
   } else if (!sel.length && !fSel.length && !xSel.length) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原卡面';
   else {
     const segs = (sel.length ? [`已选 ${sel.length} 张异画`] : []).concat(fTxt ? [fTxt] : []).concat(xTxt ? [xTxt] : []);
@@ -36,7 +37,7 @@ async function openCards() {
   S.setfxSel = new Set((S.state && S.state.cardSetfx) || []);
   $('#cardSearch').value = '';
   if (!S.cards) {
-    try { const r = await api('/api/cards'); S.cards = r.cards; S.setfx = r.setfx || []; } catch (e) { fail(e); return; }
+    try { const r = await listApi('/api/cards'); S.cards = r.cards; S.setfx = r.setfx || []; } catch (e) { fail(e); return; }
   }
   renderCards();
   softFocus($('#cardSearch'));
@@ -158,7 +159,7 @@ function renderCardStyle(st) {
 
 function renderNameDot(st) {
   const want = st.names || {}, done = st.namesApplied || {};
-  const changed = Object.keys(want).length > 0 && styleKey(want) !== styleKey(done);
+  const changed = styleKey(want) !== styleKey(done);
   const dot = $('#dotName');
   if (dot) dot.hidden = !changed;
 }
@@ -169,7 +170,7 @@ async function openNames() {
   const q = $('#nameSearch');
   q.value = '';
   if (!S.nameCards) {
-    try { S.nameCards = (await api('/api/names')).cards; } catch (e) { fail(e); return; }
+    try { S.nameCards = (await listApi('/api/names')).cards; } catch (e) { fail(e); return; }
   }
   renderNames();
   softFocus(q);
@@ -187,7 +188,10 @@ function renderNames() {
         placeholder="${esc(c.name)}" spellcheck="false"></div>`;
   }).join('') + (list.length > shown.length ? `<div class="plan-empty">还有 ${list.length - shown.length} 张没显示，输入卡名或 ID 继续找</div>` : '')
     : '<div class="plan-empty">没有找到这张卡</div>';
-  $('#nameCount').textContent = `已改 ${Object.keys(S.names).length} 张 / 共 ${all.length} 张`;
+  renderNameCount();
+}
+function renderNameCount() {
+  $('#nameCount').textContent = `已改 ${Object.keys(S.names).length} 张 / 共 ${(S.nameCards || []).length} 张`;
 }
 
 let nameTimer = 0;
@@ -219,10 +223,10 @@ async function openStyles() {
   $('#styleCompact').checked = styleCompactOn();
   S.setfxSel = new Set((S.state && S.state.cardSetfx) || []);
   if (!S.styleCards) {
-    try { S.styleCards = (await api('/api/card_styles')).cards; } catch (e) { fail(e); return; }
+    try { S.styleCards = (await listApi('/api/card_styles')).cards; } catch (e) { fail(e); return; }
   }
   if (!S.setfx) {      // 哪些卡有兑换券入场特效（和卡面异画页同一份列表）
-    try { const r = await api('/api/cards'); S.cards = S.cards || r.cards; S.setfx = r.setfx || []; } catch (e) { S.setfx = []; }
+    try { const r = await listApi('/api/cards'); S.cards = S.cards || r.cards; S.setfx = r.setfx || []; } catch (e) { if (e === STALE) return; S.setfx = []; }
   }
   renderStyles();
   softFocus($('#styleSearch'));
@@ -300,7 +304,7 @@ async function reloadStyleCards() {
   // 数据包下好后风格列表要多出联动风格：重新读，已选的不动
   S.styleCards = null;
   if (S.tab !== 'style') return;
-  try { S.styleCards = (await api('/api/card_styles')).cards; } catch (e) { fail(e); return; }
+  try { S.styleCards = (await listApi('/api/card_styles')).cards; } catch (e) { fail(e); return; }
   renderStyles();
 }
 

@@ -56,8 +56,10 @@ class ClassicRunner:
         """_classic_job 的结果 → (明文, 日志, 统计)；class/vs 在这里定长。strict：图片没画出来就报错（好重试）。"""
         notes = list(res.get('notes') or [])
         fitted = res.get('fitted')
-        if strict and job.kind == 'image' and fitted is None and res.get('img_fail'):
-            raise RuntimeError('图片没有生成出来')
+        if job.kind == 'image' and fitted is None and res.get('img_fail'):
+            if strict:
+                raise RuntimeError('图片没有生成出来')
+            return None, [*notes, f'失败：{job.na}：图片没有生成出来'], {'failed': 1}       # 不是放不下：不进缓存，下次重做
         # 语音放不下时 rewrite_voice_pck 已写明原因（保留原语音），不再算“放不进原文件”
         return (fitted, notes, {'kept': 1} if job.kind == 'voice' and fitted is None else {})
 
@@ -66,6 +68,7 @@ class ClassicRunner:
         pk = self.pack
         hit = None
         for attempt in (0, 1):
+            self.sw._cancel_point()
             try:
                 hit = self.finish(job, _classic_job(self.task(job, False, pk)), attempt == 0)
                 break
@@ -110,8 +113,8 @@ class ClassicRunner:
         self.proc = p
 
     def background(self, todo):
-        """后台提前生成：只把没缓存的算好放进缓存。"""
-        self.sw._classic_bg_run(self.jobs, todo, self.gen_child, self.bc7_each, self.bg, self.set_pool)
+        """后台提前生成：只把没缓存的算好放进缓存。返回没做成几项。"""
+        return self.sw._classic_bg_run(self.jobs, todo, self.gen_child, self.bc7_each, self.bg, self.set_pool)
 
     def _keep(self, i, res):
         self.sw._cache_put(self.jobs[i].key, res)

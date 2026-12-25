@@ -189,6 +189,8 @@ def leader_face(leader, pack):
             files = leader['files']
             r = face_box(pack.image(files['base']), pack.image(files['thumb'])) if 'base' in files and 'thumb' in files else None
             cache[key] = r[:4] if r else None
+        except (MemoryError, OSError):
+            raise                                            # 一时读不了，不能记成「没有脸」
         except Exception:
             cache[key] = None
     return cache[key]

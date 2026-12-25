@@ -375,37 +375,51 @@ def plain_meta(meta_path, state_dir, cache_dir, src=None):
     is_android = bool(src and '/Android/data/' in str(src).replace('\\', '/'))
     dll = None if is_android else libnative_path(meta_path)
     key = read_key(state_dir)
-    st = os.stat(meta_path)
-    sig = hashlib.sha1(f'{st.st_mtime_ns}|{st.st_size}|'.encode() + key).hexdigest()
     os.makedirs(cache_dir, exist_ok=True)
     # 每个游戏目录各用一份副本：同时装了两份国际服（Steam 两个库、Epic）时，切换 / 同时加载不会互相覆盖
     # （2026-12-08 用户日志：E:\SteamLibrary 和 D:\Steam 各一份国际服，共用一个副本会读串）
     tag = hashlib.md5(os.path.normcase(os.path.abspath(meta_path)).encode('utf-8')).hexdigest()[:10]
-    out = os.path.join(cache_dir, f'{CACHE_NAME}.{tag}')
-    sig_file = out + '.sig'
     with _PLAIN_LOCK:
         try:
-            with open(sig_file, encoding='ascii') as fp:
-                if fp.read().strip() == sig and os.path.getsize(out) > 0:
-                    return out
-        except OSError:
-            pass
-        tmp_in = out + '.enc.tmp'
-        tmp_out = out + '.new'
+            return _plain_copy(meta_path, cache_dir, f'{CACHE_NAME}.{tag}', dll, key)
+        except IntlError:
+            if key == BUILTIN_KEY:
+                raise
+            out = _plain_copy(meta_path, cache_dir, f'{CACHE_NAME}.{tag}', dll, BUILTIN_KEY)      # 以前存的口令过期了，新版工具自带的能用
+            try:
+                os.remove(os.path.join(state_dir, KEY_FILE))
+            except OSError:
+                pass
+            return out
+
+
+def _plain_copy(meta_path, cache_dir, name, dll, key):
+    """解出明文副本。文件名带内容标识：游戏更新索引时，别的线程可能还在读旧的那份，不能去替换它。"""
+    st = os.stat(meta_path)
+    sig = hashlib.sha1(f'{st.st_mtime_ns}|{st.st_size}|'.encode() + key).hexdigest()
+    out = os.path.join(cache_dir, f'{name}.{sig[:16]}.db')
+    if os.path.isfile(out) and os.path.getsize(out) > 0:
+        return out
+    tmp_in = out + '.enc.tmp'
+    tmp_out = out + '.new'
+    for f in (tmp_in, tmp_out):
+        if os.path.exists(f):
+            os.remove(f)
+    try:
+        shutil.copyfile(meta_path, tmp_in)
+        _decrypt_copy(dll, tmp_in, tmp_out, key)
+        os.replace(tmp_out, out)
+        for f in os.listdir(cache_dir):
+            if f.startswith(name) and os.path.join(cache_dir, f) != out:
+                try:
+                    os.remove(os.path.join(cache_dir, f))        # 旧的；还在读的删不掉，下次再删
+                except OSError:
+                    pass
+    finally:
         for f in (tmp_in, tmp_out):
             if os.path.exists(f):
-                os.remove(f)
-        try:
-            shutil.copyfile(meta_path, tmp_in)
-            _decrypt_copy(dll, tmp_in, tmp_out, key)
-            os.replace(tmp_out, out)
-            with open(sig_file, 'w', encoding='ascii') as fp:
-                fp.write(sig)
-        finally:
-            for f in (tmp_in, tmp_out):
-                if os.path.exists(f):
-                    try:
-                        os.remove(f)
-                    except OSError:
-                        pass
-        return out
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+    return out

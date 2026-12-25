@@ -225,6 +225,117 @@ try:
     except OSError as ex:
         ok('目录归属修复失败时指出目录', intl_dir + '/new' in str(ex))
 
+    # 3c. 以前自动选过赛马娘，影之诗没有资源：不能再打开赛马娘的目录（2026-12-25 审查）
+    reset()
+    uma = '/storage/emulated/0/Android/data/jp.co.cygames.umamusume/files'
+    put('jp.co.cygames.umamusume', {'files/meta': b'm', 'files/dat/AA/f': b'd'})
+    ok('扫描结果里没有赛马娘', svapp.scan_game_dirs() == [], svapp.scan_game_dirs())
+    b, again = B(), []
+    b.cfg, b._reopen_phone_dir = {'game_dir': uma}, again.append
+    e, _ = err(lambda: b.set_game_dir(sm.GAME_DIR, auto_check=True, auto_pick=True))
+    ok('上次选的是赛马娘：不再打开它', e and not again, (e, again))
+    b = B()
+
+    # 3d. 整个 dat 一次列出来；传到一半断开的不算数
+    reset()
+    put(INTL, {f'files/dat/{i:02d}/f': b'd' for i in range(20)})
+    trees, lists, real_tree, real_list = [], [], GameFs.listTreeFd, GameFs.list
+    GameFs.listTreeFd = staticmethod(lambda p: trees.append(p) or real_tree(p))
+    GameFs.list = staticmethod(lambda p: lists.append(p) or real_list(p))
+    try:
+        there = lambda: sum(gamefs.FS.isfile(f'{intl_dir}/dat/{i:02d}/f') for i in range(20))      # noqa: E731
+        ok('查几千个文件时整个 dat 只列一次', there() == 20 and trees == [intl_dir + '/dat'] and not lists, (trees, lists))
+
+        pid = [1]
+
+        def cut(p):
+            pid.append(1)
+            GameFs.whoami = staticmethod(lambda: f'uid=2000 pid={len(pid)}')         # 服务被系统结束，又重新起来
+            with os.fdopen(real_tree(p), 'rb') as fp:
+                data = fp.read()
+            with open(os.path.join(TMP, 'half.txt'), 'wb') as fp:
+                fp.write(data[:data.index(b'\n', len(data) // 2) + 1])
+            return os.open(os.path.join(TMP, 'half.txt'), os.O_RDONLY)
+        GameFs.listTreeFd = staticmethod(cut)
+        GameFs.whoami = staticmethod(lambda: 'uid=2000 pid=1')
+        gamefs.FS._dirs.clear()
+        ok('传到一半断开：在的文件不会判成不存在', there() == 20, there())
+    finally:
+        GameFs.listTreeFd, GameFs.list = staticmethod(real_tree), staticmethod(real_list)
+        GameFs.whoami = staticmethod(lambda: 'uid=2000 pid=1')
+
+    # 3e. 导入一代数据包：没传完的不选；没导进去的不记成导过了；复制到一半断开不留半截
+    import json
+    import threading
+    import zipfile
+    down = os.path.join(PHONE, 'storage', 'emulated', '0', 'Download')
+    os.makedirs(down)
+
+    def pack(name, age, good=True):
+        p = os.path.join(down, name)
+        with zipfile.ZipFile(p, 'w') as z:
+            z.writestr('pack.json', json.dumps({'leaders': [{}] * 100}))
+        if not good:
+            with open(p, 'r+b') as fp:
+                fp.truncate(60)
+        os.utime(p, (time.time() - age,) * 2)
+    got, notes = [], []
+    b.lock, b.data_dir = threading.RLock(), os.path.join(TMP, 'imp')
+    b._start_task = lambda kind, label, fn: fn()
+    b._progress = lambda *a: None
+    b._save_cfg = lambda: None
+    b.log = lambda text, level='info': notes.append(text)
+    real_act, server.Backend._activate_classic = server.Backend._activate_classic, lambda self, items: got.append([x[1] for x in items]) or ('ok', {})
+    try:
+        pack('坏.svpack', 0, False)
+        e, _ = err(b.import_classic)
+        ok('只有没传完的：说明是哪个文件', e and '坏.svpack' in e and not got, e)
+        pack('好.svpack', 100)
+        e, _ = err(b.import_classic)
+        ok('旁边有完整的：选完整的', not e and got == [['好.svpack']] and any('坏.svpack' in x for x in notes), (e, got))
+        ok('导进去了才记成导过了', len(b.cfg.get('classic_src_keys') or []) == 1, b.cfg)
+
+        def fail(self, items):
+            raise server.ApiError('不行')
+        server.Backend._activate_classic, b.cfg = fail, {}
+        e, _ = err(b.import_classic)
+        ok('没导进去：不记', e == '不行' and not b.cfg.get('classic_src_keys'), b.cfg)
+
+        def boom(*a):
+            if '正在复制' in a[2]:
+                raise OSError('断开了')
+        b._progress = boom
+        for fn in (b.import_classic, b.import_sleeve1):
+            pack('背.svsleeve', 0)
+            try:
+                fn()
+            except OSError:
+                pass
+        left = [f for _d, _s, fs in os.walk(b.data_dir) for f in fs]
+        ok('复制到一半断开：不留半截文件', left == [], left)
+    finally:
+        server.Backend._activate_classic = real_act
+    b = B()
+
+    # 3f. 数据导出到一半失败：不留下名字正常的半截 zip
+    import svexport
+    svexport.free_bytes = lambda: -1
+    GameFs.mkdirs = staticmethod(lambda p: os.makedirs(real(p), exist_ok=True) or True)
+    GameFs.rename = staticmethod(lambda src, dst: os.replace(real(src), real(dst)) or True)
+    outs = lambda: sorted(os.listdir(real(svexport.OUT_DIR)))       # noqa: E731
+    try:
+        put(INTL, {'files/a': b'1' * 100})
+        write, zipfile.ZipFile.writestr = zipfile.ZipFile.writestr, lambda *a, **k: (_ for _ in ()).throw(OSError(28, '空间不足'))
+        try:
+            r = json.loads(svexport.export(INTL))
+        finally:
+            zipfile.ZipFile.writestr = write
+        ok('导出失败：不留半截', r['phase'] == 'error' and outs() == [], outs())
+        r = json.loads(svexport.export(INTL))
+        ok('导出成功：名字正常', r['phase'] == 'done' and [x[-4:] for x in outs()] == ['.zip', '.txt'], (r, outs()))
+    finally:
+        GameFs.mkdirs, GameFs.rename = staticmethod(lambda path: False), staticmethod(lambda src, dst: False)
+
     # 4. 文件夹打不开 / 什么都没装
     reset()
     put(INTL, {'files/a': b'1'})

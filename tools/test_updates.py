@@ -124,6 +124,17 @@ def check_tests():
     check(r['newer'] and r['latest'] == '2.10.0', '2.10.0 比 2.9.9 新（按数字比，不按文字比）')
     check(not updates.check('2.10.0', UA)['newer'] and not updates.check('2.10.1', UA)['newer'], '一样或更旧的不提示')
     check(r['sha256'] == 'ef' * 32, 'exe 的校验值从说明里按文件名取，不会拿错')
+    fixed = dict(rel, body='修正\n\nSHA256 (Tool.exe): ' + 'ef' * 32 + ' build 1798120700\n')
+    ans[updates._API_LATEST] = (200, json.dumps(fixed).encode())
+    f = updates.check('2.10.0', UA, build=1798120602)
+    check(f['newer'] and f['rebuilt'] and f['notes'] == '修正' and f['sha256'] == 'ef' * 32, '同版本号重新发布：构建号更大就提示修正版')
+    check(not any(updates.check('2.10.0', UA, build=b)['newer'] for b in (1798120700, 1798120800, 0)), '构建号一样、更大或从源码运行：不提示')
+    n = updates.check('2.9.9', UA, build=1)
+    check(n['newer'] and not n['rebuilt'], '真正的新版本不叫修正版')
+    ans[updates._API_LATEST] = (200, json.dumps(dict(fixed, assets=rel['assets'][1:])).encode())
+    check(not updates.check('2.10.0', UA, 'android', build=1)['newer'], '修正版没有附手机包时不提示手机版')
+    ans[updates._API_LATEST] = (200, json.dumps(rel).encode())
+    check(not updates.check('2.10.0', UA, build=1)['newer'], '发布说明里没写构建号时不提示')
     check(r['notes'] == '改了东西', '更新说明里去掉校验值、对比链接和署名')
     check((r['patch']['download'], r['patch']['runtime']) == ('W', 2), '电脑版拿电脑版的更新包')
     a = updates.check('2.9.9', UA, 'android')['patch']
@@ -250,11 +261,38 @@ def patch_tests(tmp):
     from svwb_skinswap.version import VERSION
     check(boot(True) == '99.0.0|99.0.0', '启动时用更新包里的代码')
     check([boot(True) for _ in range(3)] == ['99.0.0|99.0.0'] * 3, '正常启动多少次都不会被停用')
+    held = subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE)
+    try:
+        now = int(hotpatch.time.time())
+        hotpatch._write_json(os.path.join(root, 'boot.json'), {'version': '99.0.0', 'tries': 2, 'runs': [[held.pid, now]] * 2})
+        check(boot(True) == '99.0.0|99.0.0', '连点几下 exe：前面的还在启动，不算失败')
+        hotpatch._write_json(os.path.join(root, 'boot.json'), {'version': '99.0.0', 'tries': 1, 'runs': [[held.pid, now - 9999]]})
+        check(hotpatch._count_start(root, '99.0.0') == 1, '启动太久还没起来的算失败')
+    finally:
+        held.communicate(b'\n')
+    os.remove(os.path.join(root, 'boot.json'))
+    hotpatch._write_json(os.path.join(root, 'boot.json'), {'version': '99.0.0', 'tries': 1})
+    check(hotpatch._count_start(root, '99.0.0') == 1, '旧版记的次数还认')
+    os.remove(os.path.join(root, 'boot.json'))
     boot(False), boot(False)
     check(boot(False) == f'|{VERSION}', '连续两次没起来，第三次换回自带的代码')
     check((hotpatch.last_disabled() or {}).get('version') == '99.0.0', '记下了是哪个更新包、为什么停用')
     hotpatch.install(patch_zip(p, '0.0.1'))
     check(boot(True) == f'|{VERSION}', '比自带的旧的更新包不会用')
+    keep = dict(os.environ)
+    meta, mods = list(sys.meta_path), dict(sys.modules)
+    try:
+        os.environ.update(SVWB_PATCH_VERSION='98.0.0', SVWB_PATCH_BUILD='7', SVWB_PATCH_DIR='v98.0.0')
+        check(hotpatch.activate(root) == '' and not hotpatch.active_version() and hotpatch.running_key()[0][:3] == hotpatch.parse_version(VERSION),
+              '由旧进程启动时不会把旧进程的更新包版本当成自己的')
+        hotpatch.install(patch_zip(p, '99.0.3'))
+        os.environ.update(SVWB_PATCH_VERSION='99.0.0', SVWB_PATCH_BUILD='5', SVWB_PATCH_DIR='gone')
+        check(hotpatch.activate(root, count=False) == '', '子进程不会用上刚装好、主进程还没用的更新包')
+    finally:
+        sys.meta_path[:] = meta
+        sys.modules.update(mods)
+        os.environ.clear()
+        os.environ.update(keep)
 
 
 def notice_tests(tmp):

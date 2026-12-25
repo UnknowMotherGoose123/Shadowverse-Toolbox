@@ -8,6 +8,7 @@ from . import errlog, privacy
 from .server_base import (_writable, ApiError, APP_NAME, checkupmod, exe_replaced, FOIL_SCENE_LABELS, game_kind,
     gamefs, hotfix, hotpatch, launch_exe, norm_foil_scenes, os, restart_args, sys, threading, time, updates,
     VERSION, webwin, xstyle, xstyles_missing_pack)
+from .core import foil_outdated
 from .server_hooks import (game_running)
 
 
@@ -145,10 +146,14 @@ class SystemMixin:
         fs = act.get('foil') if act else 'unknown'
         have_sc = norm_foil_scenes(act.get('foil_scenes')) if act else []
         sc_txt = '、'.join(FOIL_SCENE_LABELS.get(x, x) for x in (want_sc or set_sc))
+        lost = [x for x in want_sc if act and x in (act.get('foil_lost') or {})]
         if not sw._can_foil():
             items.append(ck(label, 'off', '不支持', '手机版国际服暂不支持' if set_sc else ''))
         elif not want_sc and not set_sc and fs in ('orig', 'unknown'):
             items.append(ck(label, 'off', '未打', ''))
+        elif lost and want_sc and set_sc == want_sc and not foil_outdated(act, want_sc):
+            names = '、'.join(FOIL_SCENE_LABELS.get(x, x) for x in want_sc if x in lost)
+            items.append(ck(label, 'warn', '少了几处', f'这一版游戏代码认不出「{names}」，这里的普卡仍显示普通版，要等工具更新'))
         elif fs == 'patched' and want_sc and have_sc == want_sc and set_sc == want_sc:
             items.append(ck(label, 'ok', '正常', f'生效场景：{sc_txt}'))
         elif fs == 'partial':
@@ -377,7 +382,7 @@ class SystemMixin:
         # 替换是否最新（游戏开着时只给上次检查的结果，免得打开资源索引）
         if demo or meta_ok:
             try:
-                need, why = self._needs_update(self._engine_swaps())
+                need, why = self._fresh(self._engine_swaps())
                 if not demo:
                     self._set_health(need, why)
                 items.append(ck('替换是否最新', ('bad' if str(why).startswith('游戏') else 'warn') if need else 'ok',
@@ -560,10 +565,11 @@ class SystemMixin:
         def run():
             try:
                 info = updates.check(VERSION, f'Shadowverse-Toolbox/{VERSION}',
-                                     platform='android' if self.is_phone() else 'windows')
+                                     platform='android' if self.is_phone() else 'windows', build=hotpatch.running_key()[1])
                 info['time'] = time.time()
                 if info['newer']:
-                    self.log(f'发现新版本 v{info["latest"]}（当前 v{VERSION}），点界面上的版本号即可自动更新', 'warn')
+                    self.log((f'v{VERSION} 有重新发布的修正版' if info['rebuilt'] else f'发现新版本 v{info["latest"]}（当前 v{VERSION}）')
+                             + '，点界面上的版本号即可更新', 'warn')
                 elif not auto:
                     self.log(f'已是最新版本（v{VERSION}）', 'ok')
             except Exception as ex:
@@ -720,6 +726,8 @@ class SystemMixin:
             return True, ''
         if self.is_phone() and not (info.get('patch') or {}).get('download'):
             return False, '这个版本的手机版更新包还没发布，发布后再更新'
+        if self.is_phone():
+            return False, '这次要安装新的 APK，不能只装更新包'
         if not getattr(sys, 'frozen', False):
             return False, '从源码运行时不能自动更新'
         if not info.get('download'):

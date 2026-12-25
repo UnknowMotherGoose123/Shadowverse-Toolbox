@@ -191,7 +191,7 @@ class ApplyMixin:
         st = self.state or {}
         inc = st.get('inc')
         files = st.get('files') or {}
-        if not files and not st.get('applied') and not st.get('hotfix') and not st.get('classic'):
+        if not files and not st.get('applied') and not self._code_records(st) and not st.get('classic'):
             return None, '游戏里还没有替换过'
         if not isinstance(inc, dict) or inc.get('ver') != INC_VER:
             return None, '还没有增量替换的记录（新版本第一次替换要整套做一次）'
@@ -399,8 +399,7 @@ class ApplyMixin:
         swaps = self._norm_swaps(swaps)
         with self._cancel_scope() as ev:
             self._wait_precompute(swaps, progress)
-            buf = gamefs.buffered()
-            with self._io_lock, buf as wb, self._cancel_guard(buf, wb, ev):
+            with self._write_scope(ev):
                 self._cat_memo = {}
                 try:
                     return self._apply_auto_locked(swaps, progress, full, tell)
@@ -458,14 +457,18 @@ class ApplyMixin:
         swaps = self._norm_swaps(swaps)
         with self._cancel_scope() as ev:
             self._wait_precompute(swaps, progress)
-            buf = gamefs.buffered()      # 游戏代码文件先还原再分几步打补丁：攒到最后，内容变了才写一次
-            with self._io_lock, buf as wb, self._cancel_guard(buf, wb, ev):
+            with self._write_scope(ev):
                 return self._apply_locked_or_full(swaps, progress, only)
 
     def _apply_locked_or_full(self, swaps, progress, only):
         """apply 在锁里的部分：only 为 None 整套；只替换选中的组时发现不能只做一部分，改成整套。"""
         if only is None:
             return self._apply_locked(swaps, progress, None)
+        if self.state.get('inc_dirty'):
+            # 上次没做完：哪些项真的写进去了说不准，只做选中的会把没写成的也记成已生效（2026-12-25）
+            self.log('上次替换没有正常完成，这次按全部设置整套重新替换', 'warn')
+            changed, report = self._apply_locked(swaps, progress, None)
+            return changed, ['上次替换没有正常完成；为了不漏改，已按全部设置整套重新替换'] + list(report)
         try:
             return self._apply_locked(swaps, progress, set(only))
         except NeedFull as ex:
@@ -498,15 +501,61 @@ class ApplyMixin:
                 return f'skin:{a}'
         return None
 
+    def _code_records(self, st=None):
+        """{游戏代码文件: [补丁记录]}：现在的（hotfix），加上改到一半、还没确认写进游戏的上一份（hotfix_old）。
+        还原时逐条核对字节，过时的记录不会误改文件。"""
+        st, out = self.state if st is None else st, {}
+        for k in ('hotfix', 'hotfix_old'):
+            for p, items in (st.get(k) if isinstance(st.get(k), dict) else {}).items():
+                got = out.setdefault(p, [])
+                got += [x for x in ([items] if isinstance(items, dict) else items or []) if x not in got]
+        return out
+
+    def _undo_code(self):
+        """替换前撤掉游戏代码补丁。这时只写在缓冲里，真正写进游戏是最后的事：旧记录另存在 hotfix_old，写成功了才去掉
+        （2026-12-25：以前当场清空，中途断电、文件被占用时，游戏里还打着补丁却没有记录，再也还原不掉）。"""
+        for p in self.code_files():
+            for left in (3, 2, 1, 0):
+                try:
+                    if os.path.isfile(p):        # 手机上的游戏文件不能这样打开，会跳过
+                        with open(p, 'rb'):
+                            pass
+                    break
+                except OSError as ex:
+                    if not left:
+                        raise RuntimeError(f'游戏代码 {os.path.basename(p)} 正被别的程序占用，读不了（{ex}）。请关掉可能占用它的程序'
+                                           '（杀毒软件、网盘同步、别的 Mod 工具）后再替换。') from ex
+                    time.sleep(0.25)
+        rec = self._code_records()
+        if not rec:
+            return 0
+        self.state['hotfix_old'], self.state['hotfix'] = rec, {}
+        return filememo.call(self._code_patch().__name__ + '.revert', self._code_patch().revert, rec)
+
+    @contextlib.contextmanager
+    def _write_scope(self, ev):
+        """替换期间：占住读写锁，游戏代码先攒着、最后写一次。都写进去了才算数，写不进去的说明是哪个文件。"""
+        buf = gamefs.buffered()      # 游戏代码文件先还原再分几步打补丁：攒到最后，内容变了才写一次
+        with self._io_lock:
+            try:
+                with buf as wb, self._cancel_guard(buf, wb, ev):
+                    yield
+            except gamefs.FilesBusy as ex:
+                self.state['inc_dirty'] = True          # 下次整套重做
+                self._save_state()
+                raise RuntimeError(f'游戏代码 {ex}。请完全退出游戏，关掉可能占用它的程序（杀毒软件、网盘同步、别的 Mod 工具），'
+                                   '再点一次「一键替换」') from ex
+            if buf.wb is not None and self.state.pop('hotfix_old', None) is not None:
+                self._save_state()
+
     def _revert_code_locked(self):
         """整体替换前只还原游戏代码补丁（和 _revert_locked 里代码那部分一样），文件记录不动。"""
-        n = 0
-        if self.state.get('hotfix'):
-            n += filememo.call(self._code_patch().__name__ + '.revert', self._code_patch().revert, self.state['hotfix'])
-            self.state['hotfix'] = {}
+        n = self._undo_code()
         if not self.is_intl():
             try:
                 n += filememo.call('park.revert', parkpatch.revert, self.data_dir)
+            except gamefs.FilesBusy:
+                raise
             except Exception:
                 errlog.note()
             self.state['park'] = []
@@ -544,6 +593,12 @@ class ApplyMixin:
                     raise RuntimeError(f'{rec.get("name") or h} 正被别的程序占用，读不了（{ex}）。请关掉可能占用它的程序'
                                        '（杀毒软件、网盘同步、别的 Mod 工具）后再替换。') from ex
                 ok = cur is not None and sha1(cur) == rec.get('new')
+                if not ok and self._is_broken(h, rec, cur) and (self._good_backup(h, rec) or self._recover_backup(h, rec)):
+                    # 工具写过的文件后来坏了（断电、磁盘出错）：放回原版，不能把坏的当成游戏更新过、存成原版备份
+                    if not self._restore_file(h, rec, p, bp):
+                        raise RuntimeError(f'{rec.get("name") or h} 正被别的程序占用，写不进去。请关掉可能占用它的程序'
+                                           '（杀毒软件、网盘同步、别的 Mod 工具）后再替换。')
+                    self.log(f'{rec.get("name") or h} 在游戏里坏了，已经换回原版', 'warn')
                 if ok and not good:
                     good = self._recover_backup(h, rec)
                     if not good and self.is_intl():
@@ -620,8 +675,18 @@ class ApplyMixin:
             return False
 
     def _restore_file(self, h, rec, p, bp):
-        """把本工具改过的文件还原成替换前的样子（备份原样拷回；替换前是别的 Mod 改过的，就回到 Mod 版）。"""
-        gamefs.FS.copy_in(bp, p)
+        """把本工具改过的文件还原成替换前的样子（备份原样拷回；替换前是别的 Mod 改过的，就回到 Mod 版）。
+        写不进去（只读、被占用）返回 False：备份和记录要留着，别的文件照常还原。"""
+        for left in (2, 1, 0):
+            try:
+                gamefs.FS.copy_in(bp, p)
+                return True
+            except OSError as ex:
+                if not left:
+                    self.log(f'写不进 {p}：{ex}', 'debug')
+            if left:
+                time.sleep(0.25)
+        return False
 
     def _read_game(self, p):
         """游戏里这个文件现在的内容；真的没有这个文件才返回 None。
@@ -640,7 +705,7 @@ class ApplyMixin:
 
     def _put_back(self, items):
         """[(h, 记录)] 里还是工具写的那份、备份也完整的，拷回原版。按顺序返回 'back' 拷回了 /
-        'gone' 被游戏换掉或没了，不动 / 'busy' 正被占用读不了，备份和记录要留着 / 'bad' 备份丢了或不完整，还没处理。"""
+        'gone' 被游戏换掉或没了，不动 / 'busy' 正被占用，读不了或写不进去，备份和记录要留着 / 'bad' 备份丢了或不完整，还没处理。"""
         def one(it):
             h, rec = it
             p, bp = self._path(h), self._backup_path(h)
@@ -648,12 +713,11 @@ class ApplyMixin:
                 cur = self._read_game(p)
             except OSError:
                 return 'busy'
-            if cur is None or sha1(cur) != rec['new']:
+            if cur is None or (sha1(cur) != rec['new'] and not self._is_broken(h, rec, cur)):
                 return 'gone'
-            if not self._backup_ok(h, rec):
+            if self._good_backup(h, rec) is None:
                 return 'bad'
-            self._restore_file(h, rec, p, bp)
-            return 'back'
+            return 'back' if self._restore_file(h, rec, p, bp) else 'busy'
         items = list(items)
         out = _each(one, items)
         self._fetch_ahead([x for x, got in zip(items, out) if got == 'bad'])
@@ -694,19 +758,19 @@ class ApplyMixin:
         items = [(h, files[h]) for h in dict.fromkeys(hs) if files.get(h)]
         for (h, rec), got in zip(items, self._put_back(items)):
             p, bp = self._path(h), self._backup_path(h)
-            if got == 'back':
-                n += 1
-            elif got == 'busy':
-                self.log(f'{rec.get("name") or h} 正被别的程序占用，读不了，这个文件没还原（备份留着，下次再试）', 'warn')
-                self._stuck[h] = rec
-                continue
-            elif got == 'bad':
+            if got == 'bad':
                 if not self._recover_backup(h, rec):
                     self.log(f'{rec.get("name") or h} 的原版备份丢了或不完整，也没能取回原版，这个文件没还原', 'warn')
                     self._stuck[h] = rec              # 记录留着，以后还能再试
                     continue
-                self._restore_file(h, rec, p, bp)
+                got = 'back' if self._restore_file(h, rec, p, bp) else 'busy'
+            if got == 'back':
                 n += 1
+            elif got == 'busy':
+                self.log(f'{rec.get("name") or h} 正被别的程序占用，这个文件没还原（备份留着，下次再试）', 'warn')
+                self._stuck[h] = rec
+                self._busy_left.add(h)
+                continue
             if os.path.exists(bp):
                 os.remove(bp)
             self._mirror_drop(h)
@@ -722,7 +786,7 @@ class ApplyMixin:
         saved = None                    # 部分替换时临时换掉的设置（结束后恢复）
         temp = {}
         self._intact = None             # 整体替换时：上次写的、还完好的文件（见 _settle_files）
-        self._stuck = {}
+        self._stuck, self._busy_left = {}, set()
         # 增量记录：先按当前设置算好各组签名（下面会临时换掉设置），这次写完后游戏里应是的签名 = 选中组用新的、其它沿用
         self._inc_only = None
         cur_sigs = self.group_sigs(swaps)
@@ -784,7 +848,7 @@ class ApplyMixin:
                 eff = eff_clean
                 sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
                 saved = {k: getattr(self, k) for k in ('classic', 'classic_addframe', 'classic_noframe', 'card_art', 'card_style', 'card_quiet',
-                                                       'card_style_keepvoice', 'card_style_facevoice', 'card_style_voice', 'card_faces',
+                                                       'card_style_keepvoice', 'card_style_facevoice', 'card_style_voice', 'card_faces', 'card_setfx',
                                                        'custom_cards', 'foil_scenes', 'avatar', 'stages',
                                                        'stage_swaps')}
                 if 'avatar' not in only:        # 乐园小人没选中：保持游戏里现在的样子
@@ -813,7 +877,7 @@ class ApplyMixin:
                     self.card_quiet = [int(c) for c in prev.get('card_quiet') or []]
                     self.card_style_keepvoice = [int(c) for c in prev.get('card_style_keepvoice') or []]
                     self.card_style_facevoice, self.card_style_voice = [int(x[0]) for x in prev.get('card_style_facevoice') or []], True
-                    self.card_faces = norm_faces(prev.get('card_faces'))
+                    self.card_faces, self.card_setfx = norm_faces(prev.get('card_faces')), [int(c) for c in prev.get('card_setfx') or []]
                     self.foil_scenes = norm_foil_scenes(prev.get('foil_scenes'))
             # 4. 「只替换选中的」：没选中的组用的是游戏里现在的（旧）设置，选中组的结果可能受它们影响（跨组：比如没应用的
             # 新换皮 X←A 让 A 不挂边框）。选中组的签名按这次实际用的设置算；和按当前全部设置算的不一样，下次一键替换必须重做
@@ -852,9 +916,7 @@ class ApplyMixin:
                 else:
                     keep[h] = dict(rec, group=g) if g else dict(rec)
             self._revert_files(drop)
-            if self.state.get('hotfix'):
-                filememo.call(self._code_patch().__name__ + '.revert', self._code_patch().revert, self.state['hotfix'])
-                self.state['hotfix'] = {}
+            self._undo_code()
             try:
                 filememo.call('hotfix.repair', hotfix.repair, self.data_dir)
             except Exception:
@@ -920,7 +982,8 @@ class ApplyMixin:
             skip |= set(self._inc_target)       # 没有可信的旧记录：都当作要重做（下次整套）
         self.state['inc'] = {'ver': INC_VER, 'env': self._inc_env, 'sigs': self._inc_target, 'skip': sorted(skip)}
         self.state['failed'] = self._failed_now(only, prev)
-        self.state['inc_dirty'] = False
+        # 有该换回原版的文件正被占用、没换成：不算做完，下次整套重做（不然会说「没有需要改的」，取消的项一直留在游戏里）
+        self.state['inc_dirty'] = bool(self._busy_left)
         self._save_state()
 
     @staticmethod

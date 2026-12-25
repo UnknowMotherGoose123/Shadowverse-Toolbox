@@ -92,14 +92,26 @@ def check_versions():
         ok(f'手机版的 versionCode 加过（{code}）', not prev or code > int(prev.group(1)), f'上一版就是 {prev and prev.group(1)}')
 
 
-def check_files():
-    files = git('ls-files', '-z').split('\0')
+def private_patterns():
+    """本机清单里不该公开的文件（通配符）。"""
     try:
         with open(os.path.join(os.path.dirname(record_path()), 'svwb_private.txt'), encoding='utf-8') as fp:
-            pats = [x.strip() for x in fp if x.strip() and not x.startswith('#')]
+            return [x.strip() for x in fp if x.strip() and not x.startswith('#')]
     except OSError:
-        pats = []
-    pats += ['*.jks', '*.keystore', '*signing.properties']
+        return []
+
+
+def tool_config():
+    try:
+        with open(os.path.join(os.environ.get('LOCALAPPDATA', ''), 'SVWBSkinSwap', 'config.json'), encoding='utf-8') as fp:
+            return json.load(fp)
+    except (OSError, ValueError):
+        return {}
+
+
+def check_files():
+    files = git('ls-files', '-z').split('\0')
+    pats = private_patterns() + ['*.jks', '*.keystore', '*signing.properties']
     hit = [f for f in files if any(fnmatch.fnmatch(f, p) for p in pats)]
     ok('没有不该公开的文件', not hit, '、'.join(hit[:5]))
     base = tags()
@@ -201,13 +213,8 @@ def cmd_check(opt):
     check_files()
     check_export()
     check_js()
-    game = opt.get('--game') or ''
-    if not game:
-        try:
-            with open(os.path.join(os.environ.get('LOCALAPPDATA', ''), 'SVWBSkinSwap', 'config.json'), encoding='utf-8') as fp:
-                game = json.load(fp).get('game_dir') or ''
-        except (OSError, ValueError):
-            pass
+    cfg = tool_config()
+    game = opt.get('--game') or cfg.get('game_dir') or ''
     datas = glob.glob(os.path.join(game, '*_Data')) if game else []
     view = next((p for d in datas for p in glob.glob(os.path.join(d, 'StreamingAssets', 'Hotfix', 'Release', 'View.bytes'))), '')
     ok('找得到国服的游戏目录', view, f'{game or "没设置"}（用 --game 指定）')
@@ -218,6 +225,14 @@ def cmd_check(opt):
     need = {'test_tracker_patch.py': view, 'test_frame_patch.py': view, 'test_pet_patch.py': os.path.join(os.path.dirname(view), 'Presentation.bytes')}
     tests = [[f'tools/{os.path.basename(f)}'] + [need[k] for k in (os.path.basename(f),) if k in need]
              for f in sorted(glob.glob(os.path.join(ROOT, 'tools', 'test_*.py')))]
+    pats = private_patterns()                            # 没有公开的模块，自测也不公开
+    tests = [t for t in tests if not any(fnmatch.fnmatch(t[0], p) for p in pats)]
+    dll = os.path.join((cfg.get('game_dirs') or {}).get('intl') or '', 'GameAssembly.dll')
+    if os.path.isfile(dll):
+        tests = [t + [dll] if t[0] == 'tools/test_intl_patch.py' else t for t in tests]
+    else:
+        tests = [t for t in tests if t[0] != 'tools/test_intl_patch.py']
+        print('没有国际服的游戏目录，国际服闪卡补丁没有检查')
     tracked = set(git('ls-files', 'tools').split('\n'))
     ok('测试文件都在要发的代码里', all(t[0] in tracked for t in tests), '、'.join(t[0] for t in tests if t[0] not in tracked))
     print(f'\n{len(tests)} 份自测，同时跑 4 份……', flush=True)

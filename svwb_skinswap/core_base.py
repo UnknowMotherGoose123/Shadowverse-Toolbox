@@ -444,7 +444,7 @@ def find_persistent(game_dir):
     """接受游戏根目录 / *_Data 目录 / Persistent 目录，返回 Persistent 路径。"""
     game_dir = os.path.abspath(game_dir)
     cands = [game_dir, os.path.join(game_dir, 'Persistent')]
-    cands += glob.glob(os.path.join(game_dir, '*_Data', 'Persistent'))
+    cands += glob.glob(os.path.join(glob.escape(game_dir), '*_Data', 'Persistent'))        # 路径里可能有方括号
     for c in cands:
         if gamefs.FS.isfile(os.path.join(c, 'meta')) and gamefs.FS.isdir(os.path.join(c, 'dat')):
             return c

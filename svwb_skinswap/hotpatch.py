@@ -32,6 +32,7 @@ import zlib
 SHELL_RUNTIME = 2
 PKG = 'svwb_skinswap'
 MAX_TRIES = 2
+START_SECONDS = 600                         # 启动超过这么久还没起来就算失败
 
 
 class NeedFullUpdate(Exception):
@@ -143,6 +144,53 @@ def _purge():
             del sys.modules[k]
 
 
+def _alive(pid):
+    """这个进程还在不在（别的用户的不算：不是本工具启动的）。"""
+    if pid == os.getpid():
+        return False                           # 编号被系统重新用到了自己身上
+    if os.name != 'nt':
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    k = ctypes.WinDLL('kernel32')
+    k.OpenProcess.restype, k.OpenProcess.argtypes = ctypes.c_void_p, [ctypes.c_uint, ctypes.c_int, ctypes.c_uint]
+    k.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    h, code = k.OpenProcess(0x1000, False, pid), ctypes.c_uint(0)
+    if not h:
+        return False
+    try:
+        return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259
+    finally:
+        k.CloseHandle(h)
+
+
+def _count_start(root, ver):
+    """记下这一次启动，返回之前有几次没能正常启动。连点几下 exe 时，前一个还在启动，不能算失败。"""
+    boot, now = os.path.join(root, 'boot.json'), int(time.time())
+    b = _read_json(boot)
+    if not isinstance(b, dict) or b.get('version') != ver:
+        b = {}
+    runs = b.get('runs')
+    if not isinstance(runs, list):             # 2.7.4 及更早只记次数
+        runs = [[0, 0]] * int(b.get('tries') or 0)
+    failed = sum(not (0 <= now - t < START_SECONDS and _alive(pid)) for pid, t in runs)
+    if failed < MAX_TRIES:
+        try:
+            _write_json(boot, {'version': ver, 'tries': len(runs) + 1, 'time': now, 'runs': [*runs, [os.getpid(), now]]})
+        except OSError:
+            pass
+    return failed
+
+
+def _forget_active():
+    for k in ('SVWB_PATCH_VERSION', 'SVWB_PATCH_BUILD', 'SVWB_PATCH_DIR'):
+        os.environ.pop(k, None)
+
+
 def activate(root, count=True):
     """外壳启动时调用：符合条件就改成从更新包加载代码。返回生效的版本号或 ''。
     count=False：多进程的子进程（跟着主进程用同一份代码，不计启动次数）。"""
@@ -155,7 +203,12 @@ def activate(root, count=True):
     except Exception:
         builtin_ver = ''
     os.environ['SVWB_BUILTIN_VERSION'] = builtin_ver
-    cur = _read_json(os.path.join(root, 'current.json')) or {}
+    if count:
+        cur = _read_json(os.path.join(root, 'current.json')) or {}
+        _forget_active()                       # 更新后由旧进程启动时会带着旧进程的，不清掉会认错自己的版本
+    else:                                      # 子进程用主进程正在用的那份，刚装好、还没重启的新包不算
+        cur = {'version': os.environ.get('SVWB_PATCH_VERSION'), 'build': os.environ.get('SVWB_PATCH_BUILD'),
+               'dir': os.environ.get('SVWB_PATCH_DIR'), 'runtime': SHELL_RUNTIME}
     ver, sub = str(cur.get('version') or ''), str(cur.get('dir') or '')
     base = os.path.join(root, sub) if sub and not re.search(r'[\\/]|\.\.', sub) else ''
     if not ver or not base or not os.path.isfile(os.path.join(base, PKG, 'server.py')):
@@ -166,16 +219,10 @@ def activate(root, count=True):
     if ver_key(ver, cur.get('build')) <= ver_key(builtin_ver, builtin_build()):
         return ''                              # 已经装了更新的完整版本（或同版本、构建号不比它新），更新包用不上了
     if count:
-        boot = os.path.join(root, 'boot.json')
-        b = _read_json(boot) or {}
-        tries = int(b.get('tries') or 0) if b.get('version') == ver else 0
-        if tries >= MAX_TRIES:
-            disable(f'v{ver} 连续 {tries} 次没能正常启动')
+        failed = _count_start(root, ver)
+        if failed >= MAX_TRIES:
+            disable(f'v{ver} 连续 {failed} 次没能正常启动')
             return ''
-        try:
-            _write_json(boot, {'version': ver, 'tries': tries + 1, 'time': int(time.time())})
-        except OSError:
-            pass
     _purge()
     sys.meta_path.insert(0, _Finder(base))
     importlib.invalidate_caches()
@@ -190,7 +237,7 @@ def fallback(why=''):
     sys.meta_path[:] = [f for f in sys.meta_path if not isinstance(f, _Finder) and type(f).__name__ != '_Finder']
     _purge()
     importlib.invalidate_caches()
-    os.environ.pop('SVWB_PATCH_VERSION', None)
+    _forget_active()
     disable(why or '代码加载失败')
 
 

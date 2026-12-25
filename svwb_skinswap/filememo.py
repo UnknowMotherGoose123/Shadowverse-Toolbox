@@ -19,7 +19,7 @@ from . import errlog
 from . import gamefs
 from . import texfit as _texfit
 
-VER = 'fm-1'
+VER = 'fm-2'         # fm-2：读不了文件时的结果不再存（2026-12-25），以前存下的作废
 _LOCK = threading.Lock()
 _MEM = {}               # 键 → [条目]（本次运行里的，省得每次读盘）
 _MEM_MAX = 6
@@ -56,6 +56,7 @@ class _Recorder:
         self._tid = threading.get_ident()
         self.q = []
         self.w = {}
+        self.failed = False         # 有文件读不了（被占用）：结果只对这一次有效，不能存
 
     def __getattr__(self, name):
         return getattr(self._base, name)
@@ -68,15 +69,24 @@ class _Recorder:
             self.q.append((m, str(p), _norm(v)))
         return v
 
+    def _try(self, fn, p, *args):
+        """读文件。文件在却读不了的记下来：补丁函数多半会把异常当成「认不出代码」，修改时间又没变，存下来就一直错。"""
+        try:
+            return fn(p, *args)
+        except OSError:
+            if threading.get_ident() == self._tid and self._base.stat_key(p) is not None:
+                self.failed = True
+            raise
+
     def read(self, p):
         if self._mine(p):
             self.q.append(('stat_key', str(p), _norm(self._base.stat_key(p))))
-        return self._base.read(p)
+        return self._try(self._base.read, p)
 
     def copy_out(self, src, dst):
         if self._mine(src):
             self.q.append(('stat_key', str(src), _norm(self._base.stat_key(src))))
-        return self._base.copy_out(src, dst)
+        return self._try(self._base.copy_out, src, dst)
 
     def getsize(self, p):
         return self._ask('getsize', p, self._base.getsize(p))
@@ -196,6 +206,8 @@ def call(name, fn, *args, **kw):
         res = fn(*args, **kw)
     finally:
         gamefs.FS = base
+    if rec.failed:
+        return res
     try:
         w = []
         for p, data in rec.w.items():

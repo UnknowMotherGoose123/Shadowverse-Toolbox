@@ -6,8 +6,10 @@
 /* ------------------------------------------------------------------ 皮肤列表 */
 async function loadSkins(ver) {
   S.skinsVer = ver;
+  const seq = S.skinsSeq = (S.skinsSeq || 0) + 1;
   try {
     const d = await api('/api/skins');
+    if (seq !== S.skinsSeq) return;               // 等的时候又读了一次（换了目录）：这份是旧的
     S.skinsVer = d.ver;
     S.thumbVer = d.thumbVer || 0;
     S.skins = d.skins || [];
@@ -19,10 +21,11 @@ async function loadSkins(ver) {
     renderGrid();
     renderSlots();
     renderPlan();
-    if (S.a && S.b) loadPreview();
+    loadPreview();
     // 一代主战者页在皮肤列表加载完之前打开过（比如工具启动时停在这一页），当时拿到的可放皮肤是空的：重新取一次
     if (S.tab === 'classic' && S.state && S.state.classic && S.state.classic.pack) openClassic();
   } catch (e) {
+    if (seq !== S.skinsSeq) return;
     S.skinsVer = -1;
     fail(e);
   }
@@ -376,7 +379,7 @@ function renderPicker() {
 
 /* ------------------------------------------------------------------ 电脑版右栏：替换方案（A 版界面） */
 /* 上次替换时没换成的项（后台 state.failed：{组名: 原因}）。界面各处都从这里查，别再各写各的「已生效」 */
-const FAIL_PRE = { customcard: ['customcard:'], card1: ['customcard:'], stage: ['stage:', 'stageswap:'], home: ['home:'], sleeve: ['sleeve:'], style: ['cards'], skin: ['skin:'], classic: ['skin:'], mods: ['skin:'] };
+const FAIL_PRE = { customcard: ['customcard:'], card1: ['customcard:'], stage: ['stage:', 'stageswap:'], home: ['home:'], sleeve: ['sleeve:'], style: ['cards'], art: ['cards'], face: ['cards'], skin: ['skin:'], classic: ['skin:'], mods: ['skin:'] };
 function failedOf(st, tab) {
   const own = { skin: st.plan, classic: classicPlan(st), mods: st.modPlan }[tab];      // 这三种的组名一样，按目标分开
   const ids = own && new Set((own || []).map((x) => `skin:${x.target}`));
@@ -591,12 +594,22 @@ async function loadClassicMeta() {
     if (S.state) renderRightPanel(S.state);
   } catch (e) { /* 右栏只是显示名字，取不到就显示编号 */ } finally { S.classicLoading = false; }
 }
-async function rpClassicEdit(fn) {
-  const pairs = classicPlan(S.state).map((p) => ({ target: p.target, source: p.source, frame: p.frame !== false, evo1: p.evo1 === true }));
-  fn(pairs);
-  S.classicSel = pairs;
-  if (S.tab === 'classic' && S.classicPick && $('#classicGrid')) renderClassic();
-  try { onState(await api('/api/classic/plan', { pairs })); } catch (e) { fail(e); }
+/* fn 改一份一代方案的副本。返回存没存成 */
+function rpClassicEdit(fn) {
+  return queued(async () => {
+    const old = classicPlan(S.state).map((p) => ({ target: p.target, source: p.source, frame: p.frame !== false, evo1: p.evo1 === true }));
+    const pairs = old.map((p) => ({ ...p }));
+    fn(pairs);
+    const show = (x) => { S.classicSel = x; if (S.tab === 'classic' && S.classicPick && $('#classicGrid')) renderClassic(); };
+    show(pairs);
+    try { onState(await api('/api/classic/plan', { pairs })); return true; } catch (e) { show(old); fail(e); return false; }
+  });
+}
+/* 撤销删除：放回原来的位置 */
+function putBack(list, item, at) {
+  const out = list.filter((x) => x.target !== item.target);
+  out.splice(Math.min(at, out.length), 0, item);
+  return out;
 }
 
 /* 左侧菜单的数量角标：有方案就显示数量，有没应用的改动时变成主题色 */
@@ -814,12 +827,15 @@ function undoToast(title, text, undo) {
   el.appendChild(b);
 }
 
-async function savePlan(plan, okMsg) {
-  try {
-    const st = await api('/api/plan', { plan });
-    onState(st);
-    if (okMsg) toast('ok', okMsg[0], okMsg[1]);
-  } catch (e) { fail(e); }
+/* edit(现在的方案) 返回新方案。返回存没存成 */
+function savePlan(edit, okMsg) {
+  return queued(async () => {
+    try {
+      onState(await api('/api/plan', { plan: edit(S.state.plan) }));
+      if (okMsg) toast('ok', okMsg[0], okMsg[1]);
+      return true;
+    } catch (e) { fail(e); return false; }
+  });
 }
 
 function addToPlan() {
@@ -828,10 +844,10 @@ function addToPlan() {
   const parts = selectedParts(p);
   const item = { target: p.target, source: p.source };
   if (parts) item.parts = [...parts].sort();
-  const plan = S.state.plan.filter((x) => x.target !== p.target).concat([item]);
   const note = parts ? `（${partsSummary(parts)}）` : '';
-  savePlan(plan, ['已加入方案', `「${wbName(p.target)}」将显示为「${wbName(p.source)}」${note}。`
-    + (isPhone() ? '点底部的「一键替换」生效。' : '点「一键替换」生效。')]).then(() => {
+  savePlan((plan) => plan.filter((x) => x.target !== p.target).concat([item]), ['已加入方案', `「${wbName(p.target)}」将显示为「${wbName(p.source)}」${note}。`
+    + (isPhone() ? '点底部的「一键替换」生效。' : '点「一键替换」生效。')]).then((saved) => {
+    if (!saved) return;
     renderPreview();
     if (isPhone()) {
       // 手机：留在确认页看方案；两侧清空，点「再选一组」回第 1 页

@@ -334,7 +334,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                          'canWait': self.can_wait, 'canClose': self.can_close(), 'phone': self.is_phone(),
                          'intl': bool(self.sw and not self.demo and self.sw.is_intl()),
                          # 全部还原以后还留着记录 = 有文件没还原成（备份丢了），按钮要还能再点
-                         'unreverted': (len(self.sw.state.get('files') or {}) + bool(self.sw.state.get('title_left')) if self.sw and not self.demo
+                         'unreverted': (len(self.sw.state.get('files') or {}) + bool(self.sw.state.get('title_left')) + self.sw.state.get('code_left', 0) if self.sw and not self.demo
                                         and not self.sw.state.get('time') else 0),
                          'goldOk': bool(not self.sw or self.demo or self.sw._can_gold()),
                          'foilOk': bool(not self.sw or self.demo or self.sw._can_foil()),
@@ -1055,6 +1055,34 @@ def _ping(port):
     return _ping_info(port) is not None
 
 
+class StartQueue:
+    """连点几下 exe 时排队启动：前一个还没占住端口、开好窗口，后一个就以为没有别的在运行，会再开一个后台，
+    两个后台的设置互相覆盖。进程退出时系统会自动放行。"""
+    NAME = 'SVWBSkinSwap_start'
+
+    def __init__(self):
+        self.k = self.h = None
+
+    def enter(self, seconds=60):
+        if os.name != 'nt':
+            return
+        import ctypes
+        self.k = k = ctypes.WinDLL('kernel32')
+        k.CreateMutexW.restype, k.CreateMutexW.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        k.ReleaseMutex.argtypes = k.CloseHandle.argtypes = [ctypes.c_void_p]
+        self.h = k.CreateMutexW(None, 0, self.NAME)
+        if self.h and k.WaitForSingleObject(self.h, int(seconds * 1000)) not in (0, 0x80):      # 0x80：前一个中途退出了
+            k.CloseHandle(self.h)                # 等太久就不等了，照常启动
+            self.h = None
+
+    def leave(self):
+        if self.h:
+            self.k.ReleaseMutex(self.h)
+            self.k.CloseHandle(self.h)
+            self.h = None
+
+
 def _replace_old_instance(port):
     """已经开着的是另一份程序（比如 exe 换成了新打包的、旧的还在后台）：没在替换的话让它退出，返回 True 由这份接手。
     旧的正在替换/还原就不打断，返回 False（照旧只开个窗口连过去）。"""
@@ -1369,6 +1397,33 @@ def _safe_stdio():
             pass  # 没有控制台时改不了，不影响
 
 
+def open_first_dir(backend, game):
+    """载入游戏目录：命令行 > 上次使用 > 自动检测。"""
+    try:
+        if game:
+            backend.set_game_dir(game, auto_check=True)
+        elif backend.cfg.get('game_dir') and find_persistent(backend.cfg['game_dir']):
+            backend.set_game_dir(backend.cfg['game_dir'], auto_check=True)
+        else:
+            dirs = detect_game_dirs()
+            if len(dirs) == 1:
+                backend.log('自动检测到游戏目录：' + dirs[0], 'ok')
+                backend.set_game_dir(dirs[0], auto_check=True, quiet=True)
+            elif dirs:
+                # 多个目录时先看游戏最近一次实际运行的是哪一份（游戏日志里记着），是其中之一就直接用它
+                played = next((d for _t, d, _k in played_game_dirs() if any(same_dir(d, x) for x in dirs)), None)
+                if played:
+                    backend.log(f'检测到多个影之诗目录，按游戏最近一次实际运行的那份选了：{played}', 'ok')
+                    backend.set_game_dir(played, auto_check=True, quiet=True)
+                else:
+                    backend.log('检测到多个影之诗目录，请在界面里选择要用的那个', 'info')
+            else:
+                backend.log('请先选择影之诗的安装目录', 'info')
+    except Exception as ex:
+        backend.game_error = str(ex)
+        backend.log(str(ex), 'error')
+
+
 def main(argv=None):
     _safe_stdio()
     ap = argparse.ArgumentParser(description=APP_NAME)
@@ -1413,6 +1468,9 @@ def main(argv=None):
         _safe_stdio()
 
     port = args.port or PREFERRED_PORT
+    queue = StartQueue()
+    if not args.no_browser and not args.demo:
+        queue.enter()
     # 后台自动化（--no-browser，脚本/自检用）不许抢正在用的窗口实例：端口被占就另开一个端口，
     # 否则每跑一次脚本都会把用户开着的工具箱后台踢掉（窗口里就会不停弹“连接中断 / 已重新连接”）。
     if (not args.port and not args.no_browser and _ping(port)
@@ -1422,6 +1480,7 @@ def main(argv=None):
         hotpatch.boot_ok()
         if not webwin.focus_existing(port):       # 窗口还开着就叫到前面，不再多开一个
             open_window(f'http://127.0.0.1:{port}/', data_dir)
+        queue.leave()
         return
     httpd = None
     for attempt in range(20 if restarted else 1):        # 刚更新完：旧版本可能还没让出端口，等一会儿
@@ -1448,31 +1507,7 @@ def main(argv=None):
     if os.environ.get('SVWB_ALT_TMP'):
         backend.log(f'C 盘空间不够或组件没解压完整，这次把临时文件放到了 {os.environ["SVWB_ALT_TMP"]}（自动选的空间够的盘）', 'warn')
 
-    # 载入游戏目录：命令行 > 上次使用 > 自动检测
-    try:
-        if args.game:
-            backend.set_game_dir(args.game, auto_check=True)
-        elif backend.cfg.get('game_dir') and find_persistent(backend.cfg['game_dir']):
-            backend.set_game_dir(backend.cfg['game_dir'], auto_check=True)
-        else:
-            dirs = detect_game_dirs()
-            if len(dirs) == 1:
-                backend.log('自动检测到游戏目录：' + dirs[0], 'ok')
-                backend.set_game_dir(dirs[0], auto_check=True, quiet=True)
-            elif dirs:
-                # 多个目录时先看游戏最近一次实际运行的是哪一份（游戏日志里记着），是其中之一就直接用它
-                played = next((d for _t, d, _k in played_game_dirs() if any(same_dir(d, x) for x in dirs)), None)
-                if played:
-                    backend.log(f'检测到多个影之诗目录，按游戏最近一次实际运行的那份选了：{played}', 'ok')
-                    backend.set_game_dir(played, auto_check=True, quiet=True)
-                else:
-                    backend.log('检测到多个影之诗目录，请在界面里选择要用的那个', 'info')
-            else:
-                backend.log('请先选择影之诗的安装目录', 'info')
-    except Exception as ex:
-        backend.game_error = str(ex)
-        backend.log(str(ex), 'error')
-
+    open_first_dir(backend, args.game)
     if args.no_browser:
         print(url, flush=True)
         backend.quit_event.wait()
@@ -1487,6 +1522,7 @@ def main(argv=None):
             backend.win_proc = proc
             if isinstance(proc, webwin.Window):
                 webwin.close_edge_windows()          # 旧版留下的 Edge 窗口
+        queue.leave()
         started = time.time()
         while not backend.quit_event.wait(1.0):
             idle = time.time() - backend.last_seen

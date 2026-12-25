@@ -209,9 +209,10 @@
     c.title = '点一下看完整清单，里面能改每组的开关';
     c.classList.toggle('ok', has && !todo);
     const sig = (x) => `${x.target}>${x.source}>${JSON.stringify(x.parts || null)}`, done = new Set(st.applied.map(sig));
-    const rows = st.plan.slice(-2).reverse().map((x) => ({ a: x.target, b: x.source, an: wbName(x.target), bn: wbName(x.source), ok: done.has(sig(x)), img: imgSrc('icon', x.target) }));
-    classicPlan(st).slice(0, Math.max(0, 2 - rows.length)).forEach((p) => rows.push({ an: wbName(p.target), bn: '一代 ' + classicName(p.source), img: imgSrc('icon', p.target), ok: classicApplied(st).some((y) => y.target === p.target && y.source === p.source) }));
-    put2(q('#efItems'), rows.map((x) => `<button type="button"${x.b ? ` data-a="${x.a}" data-b="${x.b}"` : ''}><img src="${x.img}" alt="" onerror="this.style.visibility='hidden'"><span>${esc(x.an)} → ${esc(x.bn)}</span><em class="${x.ok ? '' : 'dirty'}">${x.ok ? '已生效' : '待写入'}</em></button>`).join('') || '<p>选好两边的皮肤后点「加入方案」</p>');
+    const failed = (x) => (st.failed || {})[`skin:${x.target}`] || '';
+    const rows = st.plan.slice(-2).reverse().map((x) => ({ a: x.target, b: x.source, an: wbName(x.target), bn: wbName(x.source), ok: done.has(sig(x)), bad: failed(x), img: imgSrc('icon', x.target) }));
+    classicPlan(st).slice(0, Math.max(0, 2 - rows.length)).forEach((p) => rows.push({ an: wbName(p.target), bn: '一代 ' + classicName(p.source), img: imgSrc('icon', p.target), ok: classicApplied(st).some((y) => y.target === p.target && y.source === p.source), bad: failed(p) }));
+    put2(q('#efItems'), rows.map((x) => `<button type="button"${x.b ? ` data-a="${x.a}" data-b="${x.b}"` : ''}><img src="${x.img}" alt="" onerror="this.style.visibility='hidden'"><span>${esc(x.an)} → ${esc(x.bn)}</span><em class="${x.ok && !x.bad ? '' : 'dirty'}"${x.ok && x.bad ? ` title="${esc(x.bad)}"` : ''}>${!x.ok ? '待写入' : x.bad ? '没换成' : '已生效'}</em></button>`).join('') || '<p>选好两边的皮肤后点「加入方案」</p>');
     const rest = planSumParts(st).filter((t) => !t.startsWith('换皮'));
     q('#efMeta').textContent = rest.length ? '另含：' + rest.map((t) => t.replace(/ (张|组|个)$/, '')).join(' · ') : '卡牌、卡背等在上面几组里设置';
     q('#efMeta').title = rest.join('\n');

@@ -4,6 +4,8 @@
    共用全局函数和变量（普通脚本，不是 ES 模块，cinema.js / mobile.js 照旧直接调用）。
    加载时就会执行的语句只能用到它前面（同一个或更早的文件里）定义的东西。 */
 /* ------------------------------------------------------------------ 工具新版本 */
+/* 同版本号重新发布的写成「修正版」，不然会显示成从 v2.7.4 更新到 v2.7.4 */
+const newVer = (u) => `v${u.latest}${u.rebuilt ? ' 修正版' : ''}`;
 function renderVersion(st) {
   const u = st.appUpdate || {};
   const cur = `v${st.app.version}`;
@@ -12,14 +14,14 @@ function renderVersion(st) {
   if (u.checking) { text = `${cur} · 检查中…`; cls = 'checking'; }
   else if (u.error) { text = `${cur} · 检查失败`; cls = 'err'; title = `检查新版本失败：${u.error}\n点一下重试`; }
   else if (u.newer) {
-    text = `新版本 v${u.latest}`; cls = 'new';
-    title = `当前 ${cur}，${u.sourceName || 'GitHub'} 上已有 v${u.latest}。点一下更新${u.notes ? '\n\n' + u.notes.slice(0, 300) : ''}`;
+    text = `新版本 ${newVer(u)}`; cls = 'new';
+    title = `当前 ${cur}，${u.sourceName || 'GitHub'} 上已有 ${newVer(u)}。点一下更新${u.notes ? '\n\n' + u.notes.slice(0, 300) : ''}`;
   } else if (u.latest) { text = `${cur} · 已是最新`; cls = 'ok'; title = `${u.sourceName || 'GitHub'} 上是 v${u.latest}。点一下重新检查`; }
   chip.className = 'ver-chip' + (cls ? ' ' + cls : '');
   $('#verText').textContent = text;
   chip.title = title;
   const up = $('#btnUpdatePhoneText');
-  if (up) up.textContent = u.newer ? `更新到 v${u.latest}` : u.checking ? '检查更新中…' : `检查更新（v${st.app.version}）`;
+  if (up) up.textContent = u.newer ? `更新到 ${newVer(u)}` : u.checking ? '检查更新中…' : `检查更新（v${st.app.version}）`;
   const sv = $('#sideVer');
   if (sv) {
     sv.className = 'side-ver' + (cls ? ' ' + cls : '');
@@ -32,10 +34,11 @@ function renderVersion(st) {
     S.verSeen = u.time;
     S.verManual = false;
     const where = isPhone() ? '点右上角「⋮」里的「检查更新」' : document.documentElement.dataset.ui === 'cinema' ? '点右上角的版本号' : '点左下角的版本号';
-    if (u.newer) toast('warn', `发现新版本 v${u.latest}`, u.canInstall ? `${where}即可自动更新${u.mode === 'patch' ? '（只需下载几 MB 的更新包）' : ''}。` : `${where}打开下载页。`, 8000);
+    if (u.newer) toast('warn', `发现新版本 ${newVer(u)}`, u.canInstall ? `${where}即可自动更新${u.mode === 'patch' ? '（只需下载几 MB 的更新包）' : ''}。` : `${where}打开下载页。`, 8000);
     // 手机上入口藏在「⋮」菜单里不好找：能一键安装时直接弹出更新窗口（每个版本只弹一次）
-    if (u.newer && u.canInstall && isPhone() && !S.updating && localStorage.getItem('svAutoUpd') !== u.latest) {
-      localStorage.setItem('svAutoUpd', u.latest);
+    const verKey = u.rebuilt ? `${u.latest}-${u.build}` : u.latest;
+    if (u.newer && u.canInstall && isPhone() && !S.updating && localStorage.getItem('svAutoUpd') !== verKey) {
+      localStorage.setItem('svAutoUpd', verKey);
       openUpdate();
     }
     else if (manual && u.error) toast('err', '检查新版本失败', u.error, 6500);
@@ -58,7 +61,7 @@ async function onVersionClick() {
 /* ------------------------------------------------------------------ 工具自动更新 */
 function openUpdate() {
   const u = (S.state && S.state.appUpdate) || {};
-  $('#updTitle').textContent = `更新到 v${u.latest}？`;
+  $('#updTitle').textContent = `更新到 ${newVer(u)}？`;
   const patch = u.mode === 'patch';
   const sz = patch ? (u.patch && u.patch.size) : u.size;
   const mb = sz ? `（约 ${(sz / 1048576).toFixed(patch ? 1 : 0)} MB）` : '';
@@ -405,17 +408,22 @@ function openConfirm() {
   $('#confirmNo').focus();
 }
 async function saveThenRevert() {
+  const btn = $('#confirmSave');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try { await saveThenRevert1(); } finally { btn.disabled = false; }
+}
+async function saveThenRevert1() {
   const d = new Date(), z = (x) => String(x).padStart(2, '0');
   const name = `还原前 ${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`;
   try { await profileAct('save', name); } catch (e) { fail(e); return; }       // 没存成就不还原
   toast('ok', '已存成配置', `「${name}」，在「设置 → 配置方案」里能载入回来。`, 8000);
-  doRevert();
+  await doRevert();
 }
 function closeConfirm() { $('#confirmOverlay').hidden = true; }
 async function doRevert() {
   closeConfirm();
   await runOrWait('revert', { clearPlan: true });
-  if (S.tab && S.tab !== 'skin') setTab(S.tab);
 }
 
 /* ------------------------------------------------------------------ 目录 */
@@ -489,6 +497,8 @@ async function browseDir() {
 
 /* ------------------------------------------------------------------ 日志 */
 async function loadLogs() {
+  if (S.logBusy) return;                 // 上一次还没拉回来：再拉会拿到同样的几行。下次刷新状态时会接着拉
+  S.logBusy = true;
   try {
     const d = await api(`/api/log?after=${S.logSeq}`);
     S.logSeq = d.seq;
@@ -500,7 +510,7 @@ async function loadLogs() {
     if (S.logs.length > 800) S.logs.splice(0, S.logs.length - 800);
     renderLogBadge();
     if (open) renderLogs();
-  } catch (e) { /* 下次再拉 */ }
+  } catch (e) { /* 下次再拉 */ } finally { S.logBusy = false; }
 }
 function renderLogBadge() {
   const b = $('#logBadge');
@@ -578,6 +588,7 @@ function ckStamp() {
 async function runCheckup() {
   if (S.ckBusy) return;
   S.ckBusy = true;
+  const key = S.gameKey;
   $('#ckRerun').disabled = true;
   $('#ckSummary').dataset.level = 'busy';
   $('#ckSummaryText').textContent = '检查中…';
@@ -593,6 +604,7 @@ async function runCheckup() {
     S.ckBusy = false;
     $('#ckRerun').disabled = false;
   }
+  if (key !== S.gameKey && S.tab === 'checkup') runCheckup();        // 查的时候换了游戏目录：刚才那份是上一个游戏的
 }
 function renderCheckup() {
   const r = S.ck;

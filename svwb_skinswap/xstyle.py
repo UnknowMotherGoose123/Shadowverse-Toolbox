@@ -60,8 +60,11 @@ def check_zip(path):
         with zipfile.ZipFile(path) as z:
             names = set(z.namelist())
             idx = json.loads(z.read('index.json').decode('utf-8'))
+            bad = z.testzip()
     except Exception as ex:
         raise ValueError(f'数据包打不开（{ex}）')
+    if bad:
+        raise ValueError(f'数据包里的 {bad} 坏了，请重新下载')
     sts = idx.get('styles') or []
     if not sts:
         raise ValueError('数据包里没有风格')

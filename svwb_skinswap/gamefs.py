@@ -10,6 +10,15 @@ import sys
 from . import errlog
 
 
+class FilesBusy(OSError):
+    """有几个游戏文件读不了或写不进去（被别的程序占用、只读），其余的已经处理完。
+    paths：没处理成的文件；done：处理成了几个。"""
+
+    def __init__(self, paths, done=0, why=''):
+        super().__init__('、'.join(os.path.basename(str(p)) for p in paths) + f' 读不了或写不进去（{why}）')
+        self.paths, self.done = list(paths), done
+
+
 class LocalFS:
     def getsize(self, p):
         """文件大小；不存在返回 -1。"""
@@ -42,9 +51,13 @@ class LocalFS:
     def write_atomic(self, p, data):
         """先写临时文件再替换，替换前游戏读到的始终是完整文件。"""
         tmp = p + '.svwbtmp'
-        with open(tmp, 'wb') as fp:
-            fp.write(data)
-        os.replace(tmp, p)
+        try:
+            with open(tmp, 'wb') as fp:
+                fp.write(data)
+            os.replace(tmp, p)
+        except BaseException:
+            self.remove(tmp)                    # 写不进去时不在游戏目录里留下临时文件
+            raise
 
     def copy_out(self, src, dst):
         """游戏目录里的文件 → 本地文件。"""
@@ -53,8 +66,12 @@ class LocalFS:
     def copy_in(self, src, dst):
         """本地文件 → 游戏目录（原子替换）。"""
         tmp = dst + '.svwbtmp'
-        shutil.copyfile(src, tmp)
-        os.replace(tmp, dst)
+        try:
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, dst)
+        except BaseException:
+            self.remove(tmp)
+            raise
 
     def local_path(self, p, cache_dir=None):
         """拿到一个能直接交给 sqlite3 等库打开的本地路径（电脑版就是原路径）。"""
@@ -165,8 +182,9 @@ class _WriteBuffer:
         self._buf.clear()
 
     def flush(self):
-        """攒着的写回游戏目录：内容和现在游戏里的一样就不写。返回实际写了几个。"""
-        n = 0
+        """攒着的写回游戏目录：内容和现在游戏里的一样就不写。返回实际写了几个。
+        有写不进去的：其余的照样写完，最后抛 FilesBusy 说明是哪几个。"""
+        n, bad, why = 0, [], ''
         for k, (p, data) in list(self._buf.items()):
             if data is None:
                 if self._base.getsize(p) >= 0:
@@ -178,9 +196,16 @@ class _WriteBuffer:
             except OSError:
                 cur = None
             if cur != data:
-                self._base.write_atomic(p, data)
+                try:
+                    self._base.write_atomic(p, data)
+                except OSError as ex:
+                    bad.append(p)
+                    why = str(ex)
+                    continue
                 n += 1
             self._buf.pop(k, None)
+        if bad:
+            raise FilesBusy(bad, n, why)
         return n
 
 
@@ -211,7 +236,12 @@ class buffered:
         if self.wb is None:
             return False
         FS = self.base
-        self.wb.flush()
+        try:
+            self.wb.flush()
+        except FilesBusy:
+            if exc[0] is None:
+                raise
+            errlog.note()                       # 前面已经出错了：报原来的错，别被这个盖掉
         return False
 
 

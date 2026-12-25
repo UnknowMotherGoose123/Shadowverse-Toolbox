@@ -28,7 +28,7 @@ LOG_NAME_RE = re.compile(r'^(\d{8}-\d{6})_(.+)\.log$')
 KIND_LABEL = {'kick': '开局被踢回标题', 'sync': '资源同步失败'}
 
 _EXC_RE = re.compile(rb'^([A-Za-z_][\w.`]*(?:Exception|Error)):\s?(.*)$')
-_APPLY_RE = re.compile(r'^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] \[ok\] (替换完成|已全部还原)(.*)$')
+_APPLY_RE = re.compile(r'^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] \[(?:ok|warn)\] (替换完成|已全部还原|还原了 \d+ 个条目)(.*)$')
 
 SYNC_MARK = b'[Wizard2AssetDownloader::SetNtDownloadErrorInfo]'
 RESET_MARKS = (b'OnSoftwareResetAsync', b'SoftwareResetCoreAsync')

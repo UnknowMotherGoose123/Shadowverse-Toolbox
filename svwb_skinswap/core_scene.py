@@ -815,15 +815,16 @@ class SceneMixin:
         否则（动态卡背有遮罩/光效；240000001 的主贴图在外部包）借一个已下载的普通静态卡背。
         anim：一代豪华卡背（有动态效果）要动态卡背当底子：a 是动态的就用它自己，否则借一个。"""
         want_anim = anim
-        anim_of = getattr(self, '_sleeve_anim', None)
-        if anim_of is None:
+        ver = rows[MASTER_NAME]['h']                    # 游戏更新加了新卡背，主数据就换了
+        got, anim_of = getattr(self, '_sleeve_anim', None) or ('', {})
+        if got != ver:
             anim_of = {}
             try:
                 mm = MasterMemory(self._read_orig(rows[MASTER_NAME]))
                 anim_of = {str(r[0]): bool(r[4]) if len(r) > 4 else False for r in mm.table('Sleeve')}
+                self._sleeve_anim = ver, anim_of
             except Exception:
-                errlog.note()
-            self._sleeve_anim = anim_of
+                errlog.note()                           # 没读出来就不记，下次再读
         ext = lambda i: f'Assets/_Wizard2Resources/Sleeve/Textures/sleeve_{i}' in rows  # noqa: E731
         want = bool(want_anim)
         if bool(anim_of.get(str(a))) == want and not ext(a):
@@ -895,7 +896,7 @@ class SceneMixin:
                             raise RuntimeError('读不到原文件')
                         if img is None:
                             with Image.open(ipath) as im:
-                                img = im.convert('RGB')
+                                img = memuse.to_mode(im, 'RGBA' if im.mode == 'RGBA' and stagemod.is_panel(recipe) else 'RGB')
                         if kind == 'scene':
                             if cam is None:             # 2026-12-13 起按场景给的实际镜头算（芙莉莲 502 等场地和预制体不一样）
                                 cam = self._stage_camera(rows, sid, data_a)

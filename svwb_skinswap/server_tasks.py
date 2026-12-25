@@ -5,7 +5,7 @@
 from . import errlog
 from .server_base import (_procs_under, ApiError, ApplyCancelled, classic, custom_cards_sig, exe_replaced,
     EXE_REPLACED_MSG, FOIL_SCENE_LABELS, gamefs, hotpatch, is_game_proc_name, json, memuse, NeedFull, os, re,
-    reason_kind, SLEEVE_PARTS, stagemod, subprocess, swap_list, sys, thirdmod, threading, time, traceback,
+    reason_kind, same_dir, SLEEVE_PARTS, stagemod, subprocess, swap_list, sys, thirdmod, threading, time, traceback,
     upgrade_info, VERSION, xstyle)
 from .server_hooks import (game_running)
 
@@ -45,8 +45,9 @@ class TasksMixin:
             name = game_running()
         except Exception:
             name = None
-        with self.lock:
-            self.running = name
+        if name:
+            with self.lock:
+                self.running = name        # 没在运行时不改：改了后台监视（_watch_game）就看不出「刚退出」，退出后的收尾全漏掉
         return name
 
     def _require_idle(self):
@@ -58,6 +59,8 @@ class TasksMixin:
                            {'code': 'game_running', 'running': busy})
         if self.task:
             raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
+        if self.sw and not self.demo:
+            self.sw.hold_meta = False          # 游戏刚退出、后台监视还没轮到：不能再用游戏开着时留的旧索引
 
     def _interrupted_view(self):
         """上次替换没有正常完成（中途关掉工具、电脑断电、出错）：状态记录里还留着「未收尾」标记，
@@ -67,7 +70,7 @@ class TasksMixin:
         st = self.sw.state or {}
         if not st.get('inc_dirty'):
             return None
-        if not (st.get('files') or st.get('hotfix') or st.get('applied') or st.get('classic')):
+        if not (st.get('files') or st.get('hotfix') or st.get('hotfix_old') or st.get('applied') or st.get('classic')):
             return None
         return {'since': st.get('inc_started') or st.get('time') or 0}
 
@@ -115,17 +118,22 @@ class TasksMixin:
             self.log(f'已经手动开始{label}，之前记下的「游戏关闭后自动{dropped["label"]}」取消了', 'info')
 
         def run():
-            ok, summary, extra = True, '', {}
+            ok, summary, extra, recheck = True, '', {}, False
             try:
                 summary, extra = fn()
                 if kind in ('apply', 'revert'):
                     self._set_health(False, '替换已是最新' if kind == 'apply' else '已还原')
+                    recheck = kind == 'apply' and bool(extra.pop('partial', False) or extra.get('failedN'))
             except ApplyCancelled as ex:
                 # 用户取消（2026-12-21）：游戏文件和状态都和开始前一样，不算失败
                 ok, summary, extra = True, str(ex), {'cancelled': True}
                 self.log(summary, 'info')
             except BaseException as ex:
                 ok, summary = False, memuse.TOO_MUCH if isinstance(ex, MemoryError) else str(ex)
+                if isinstance(ex, PermissionError):
+                    name = os.path.basename(str(ex.filename or '')).removesuffix('.svwbtmp')
+                    summary = (f'游戏文件 {name} ' if name else '有文件') + ('正被别的程序占用，或者是只读的。请完全退出游戏，关掉可能占用它的程序'
+                                                                  '（杀毒软件、网盘同步、别的 Mod 工具）后再试一次')
                 if exe_replaced():
                     summary = EXE_REPLACED_MSG
                 # 报错处理本身也不能崩：不然任务一直不结束，界面永远卡在「正在执行」
@@ -139,7 +147,9 @@ class TasksMixin:
                     # 替换期间界面可能改了设置（比如风格语音这类布尔值，core 结束时按 is 判断恢复会误判）：
                     # 结束后以配置为准再同步一次，界面状态和「这次要改几项」才准（复核修正）
                     with self.lock:
-                        self._sync_sw(self.sw)
+                        self._sync_sw(self.sw, force=True)
+                    if recheck:                              # 只换了一部分，或有没换成的：别的项可能还要重新替换
+                        self._set_health(*self._needs_update(self._engine_swaps()))
                     if kind == 'revert' and ok:
                         with self.lock:
                             self.upgrade_notice = None       # 全部还原后旧的「工具升级后要重做」已经不成立
@@ -351,6 +361,9 @@ class TasksMixin:
     def _do_apply(self, swaps, only=None, full=False):
         if self.demo:
             return self._demo_apply(swaps)
+        why = self._broken_packs()
+        if why:
+            raise RuntimeError(why)
         if self._fix_phone_stale_code(self.sw, force=True) and only is not None:
             # 先于「没变就跳过」：旧代码换掉后游戏代码变了，快速检查自然不通过。
             # 只替换选中的几项时，别的项打在旧代码上的补丁也没了：改走一键替换，整套代码补丁一起重打
@@ -430,7 +443,7 @@ class TasksMixin:
         if bad:
             summary += f' · {len(bad)} 项没换成'
         self.log(summary + ('。启动游戏即可看到效果' if not xm else ''), 'warn' if bad else 'ok')
-        return summary, {'failedN': len(bad), 'failedWhy': list(dict.fromkeys(bad.values()))[:3], **{k: st.get(k, 0) for k in ('changed', 'labels', 'skipped', 'failed', 'too_big', 'no_target')}, **xm}
+        return summary, {'partial': only is not None, 'failedN': len(bad), 'failedWhy': list(dict.fromkeys(bad.values()))[:3], **{k: st.get(k, 0) for k in ('changed', 'labels', 'skipped', 'failed', 'too_big', 'no_target')}, **xm}
 
     def _xstyle_missing_note(self):
         """替换结果的一句话总结里带上缺数据包的联动风格（2026-12-11）：以前这些卡悄悄保持原版，总结照样报「替换完成」。
@@ -470,11 +483,18 @@ class TasksMixin:
             if busy:
                 summary += (f'：{busy} 个正被别的程序占用。请完全退出游戏，关掉可能占用它们的程序（杀毒软件、网盘同步、别的 Mod 工具），'
                             '再点一次「全部还原」')
-            if left > busy:
-                summary += (f'：{left - busy} 个的原版备份丢了或不完整，' + ('国际服取不回原版，要让游戏重新下载资源才能恢复' if self.sw.is_intl()
+            lost = min(left - busy, getattr(self.sw, 'last_code_lost', 0))
+            if lost:
+                summary += (f'：{lost} 份游戏代码里的补丁缺了当时的记录，撤不掉，请用游戏启动器'
+                            f'{"（或 Steam、Epic）" if self.sw.is_intl() else ""}的修复功能换回原版')
+            if left > busy + lost:
+                summary += (f'：{left - busy - lost} 个的原版备份丢了或不完整，' + ('国际服取不回原版，要让游戏重新下载资源才能恢复' if self.sw.is_intl()
                                                                   else '也没能从官方取回。请连上网络后再点一次「全部还原」'))
         if clear_plan:
-            self._clear_plan()
+            try:
+                self._clear_plan()
+            except OSError as ex:
+                raise RuntimeError(f'游戏已经还原好了，但方案没能清掉：工具的配置文件写不进去（{ex}）') from ex
         unreverted = 0 if self.demo else getattr(self.sw, 'last_unreverted', 0)
         self.log(summary, 'warn' if unreverted else 'ok')
         return summary, ({'unreverted': unreverted} if unreverted else {})
@@ -600,6 +620,9 @@ class TasksMixin:
             return self.apply_only(groups, from_pending)
         self._require_game()
         self._require_idle()
+        why = '' if self.demo else self._broken_packs()
+        if why:                               # 要在下面判断「没有方案就全部还原」之前：坏包里的一代主战者不算在方案里
+            raise ApiError(why)
         swaps = self._engine_swaps()
         # 2026-12-14 复核：以配置为准把全部设置同步给替换引擎（上次替换期间界面改的自定义卡面、战场背景等都带上）
         self._sync_sw(self.sw)
@@ -691,9 +714,9 @@ class TasksMixin:
                 self.sw.custom_cards = {}
                 self.sw.stages = {}
                 self.sw.stage_swaps = {}
+            self._save_cfg()                  # 先存好再删图片：没存成的话方案还在，图片不能先没了
             self._prune_custom_card_files()
             self._prune_stage_files()
-            self._save_cfg()
 
     # ------------------------------------------------------------ 游戏开着时：等关闭后自动替换/还原（2026-12-11）
     @property
@@ -809,7 +832,7 @@ class TasksMixin:
         with self.lock:
             old = self.pending
             now = time.time()
-            self.pending = {'kind': kind, 'groups': [str(k) for k in groups] if groups is not None else None,
+            self.pending = {'kind': kind, 'persist': getattr(self.sw, 'persist', ''), 'groups': [str(k) for k in groups] if groups is not None else None,
                             'clear_plan': bool(clear_plan), 'label': label, 'since': now, 'full': bool(full),
                             'closing': action == 'close', 'closing_at': now, 'how': action}
             self.gone_rounds, self.gone_since = 0, None
@@ -920,6 +943,9 @@ class TasksMixin:
                 return              # 这期间被取消或换成了别的待办
             self.pending = None
         label = p['label']
+        if p.get('persist') and self.sw and not same_dir(p['persist'], self.sw.persist):
+            self.log(f'换了游戏目录，之前记下的「游戏关闭后自动{label}」不再执行', 'warn')
+            return
         try:
             if self.meta_info and self.meta_info.get('broken'):
                 raise ApiError('游戏把资源索引重置了，先点顶部的「一键恢复」')
@@ -970,6 +996,13 @@ class TasksMixin:
         if not self._has_plan(swaps) and not self._written() and not self.sw.tracker_wanted():   # 登录界面：写进过游戏的才查，全部还原后不再催
             return False, '没有设置替换'
         return self.sw.needs_update(swaps)
+
+    def _fresh(self, swaps):
+        """给「检查」和体检用：替换是不是最新的。_needs_update 不比较改名、自定义卡面这类设置，它们改了没替换也要说。"""
+        need, why = self._needs_update(swaps)
+        if not need and not self.demo and self.state().get('dirty'):
+            return True, '设置有改动，还没替换'
+        return need, why
 
     def _has_plan(self, swaps):
         """方案里有没有任何一项（换皮、卡牌类、一代主战者、乐园小人、战场背景）。只列一处：以前几个地方各写各的，
@@ -1054,7 +1087,7 @@ class TasksMixin:
     def check(self):
         self._require_game()
         swaps = self._engine_swaps()
-        need, why = self._needs_update(swaps)
+        need, why = self._fresh(swaps)
         self._set_health(need, why)
         self.log(('需要更新：' if need else '检查完成：') + why, 'warn' if need else 'ok')
         return {'need': need, 'reason': why, 'state': self.state()}
@@ -1067,6 +1100,8 @@ class TasksMixin:
         if getattr(self, '_lost_kind', None) == 'revert' and allow_apply:
             # 上次等着「游戏关闭后自动还原」时工具被关掉了：别把要撤掉的方案又整套写回游戏
             allow_apply = False
+        if getattr(self, '_cfg_trouble', ''):
+            allow_apply = False              # 配置坏了、用的是更早的一份：只提示，别把游戏里现在的方案换回旧的
         try:
             need, why = self._needs_update(swaps)
         except Exception as ex:

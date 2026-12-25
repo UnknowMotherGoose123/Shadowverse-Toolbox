@@ -41,10 +41,14 @@ def norm_manifest(js):
     if not is_manifest(js):
         return None
     kind = js.get('kind') if js.get('kind') in KINDS else 'leader'
+    try:
+        fmt_ver = int(float(js.get('formatVersion') or 1))
+    except (TypeError, ValueError, OverflowError):
+        fmt_ver = 1
     labels = js.get('labels') if isinstance(js.get('labels'), dict) else {}
     out = {
         'format': FORMAT,
-        'formatVersion': int(js.get('formatVersion') or 1),
+        'formatVersion': fmt_ver,
         'kind': kind,
         'name': str(js.get('name') or '')[:60],
         'author': str(js.get('author') or '')[:40],

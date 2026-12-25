@@ -646,7 +646,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                 if stripped is not None:
                     gamefs.FS.write_atomic(p, stripped)
             except HotfixError as ex:
-                bad.append((p, str(ex)))
+                _note_miss(p, stale, str(ex), bad, skipped)
         # 普卡显示闪卡：如果原本已打旧场景现在要修改/关闭，或需要新打，统一经 _foil_apply_raw 处理
         need_foil_op = bool(norm_foil) or st.get('foil') in ('patched', 'partial')
         if need_foil_op:
@@ -715,10 +715,10 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
                             try:
                                 new_plain, changed = _evo_apply_raw(plain, ids_now, False, zevo_now, vs_now, trk_now, frm_now)
                             except HotfixError as ex2:
-                                bad.append((p, str(ex2)))
+                                _note_miss(p, stale, str(ex2), bad, skipped)
                                 ids_now, zevo_now, vs_now, trk_now, frm_now = (), False, (), False, {}
                     else:
-                        bad.append((p, str(ex)))
+                        _note_miss(p, stale, str(ex), bad, skipped)
                         ids_now, zevo_now, vs_now, trk_now, frm_now = (), False, (), False, {}
                 if changed:
                     gamefs.FS.write_atomic(p, _encode_like(cur_raw, new_plain))
@@ -731,8 +731,9 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), evo
 
 
 def revert(rec):
-    """按记录把补丁改回原样（文件已被游戏更新覆盖的跳过）。返回还原的份数。"""
-    n = 0
+    """按记录把补丁改回原样（文件已被游戏更新覆盖的跳过）。返回还原的份数。
+    有文件读不了或写不进去时，其余的照样还原完，最后抛 gamefs.FilesBusy，记录要留着下次再还原。"""
+    n, busy, err = 0, [], ''
     for p, items in (rec or {}).items():
         if isinstance(items, dict):            # v2.1.5 早期的记录：一份一个补丁点
             items = [items]
@@ -768,8 +769,12 @@ def revert(rec):
             if edits or pre or evo_n or foil_clean is not None:
                 gamefs.FS.write_atomic(p, bytes(raw))
                 n += 1
-        except OSError:
-            continue
+        except OSError as ex:
+            if gamefs.FS.getsize(p) >= 0:       # 文件还在，只是被占用；已经没有的跳过
+                busy.append(p)
+                err = str(ex)
+    if busy:
+        raise gamefs.FilesBusy(busy, n, err)
     return n
 
 

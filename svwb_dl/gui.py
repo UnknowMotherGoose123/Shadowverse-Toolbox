@@ -253,7 +253,13 @@ class App:
                 resume, self.auto = self.auto, False
                 if plan.rows and resume:
                     self.begin()
-        self.job(lambda: engine.Plan(game, online=online), then)
+
+        def work():
+            plan = engine.Plan(game, online=online)
+            if online:
+                engine.drop_stale(plan)
+            return plan
+        self.job(work, then)
 
     def recheck(self):
         self.check() if self.game else self.search()
@@ -290,7 +296,7 @@ class App:
                 else:
                     take_single()
         elif self.phase == 'done':
-            self.recheck() if self.ins.preloaded else self.close()
+            self.recheck() if self.ins.preloaded or self.ins.left else self.close()
         elif self.phase == 'run':
             if self.ins.error:
                 self.ins.start()
@@ -393,8 +399,12 @@ class App:
                 return pct, f'已预下载 {ins.preloaded} 个文件' + left, '等待游戏同步索引', GOLD, (
                     f'已装入 {ins.installed} 个。请启动游戏，等出现资源下载进度后退出。\n'
                     '点「重新检查」，再点「核对并装入」，校验通过的文件不会重复下载。'), '重新检查'
-            tail = '没下成的文件可以点「重新检查」再下，也可以交给游戏自己下载。\n' if ins.left else ''
-            return pct, '已装进游戏' + left, '可以启动游戏了', GREEN, f'装入了 {ins.installed} 个文件。{tail}{code}', '完成'
+            if ins.left:
+                why = f'最近一次出错：{e.last_error[:60]}\n' if e.last_error else ''
+                return (pct, f'已装入 {ins.installed} 个' + left if ins.installed else f'{ins.left} 个文件都没下成', '资源还不完整', RED,
+                        why + '检查网络或加速器后点「重新检查」再下，也可以交给游戏自己下载。\n' + code, '重新检查')
+            return pct, '已装进游戏' if ins.installed else '资源已经齐了', '可以启动游戏了', GREEN, (
+                f'装入了 {ins.installed} 个文件。' if ins.installed else '') + code, '完成'
         if ins.error:
             return pct, '没能装进游戏', '下好的文件还在', RED, ins.error, '重试'
         if ins.waiting:
@@ -429,7 +439,8 @@ class App:
         if self.phase == 'run':
             self.step()
         pct, state, sub, color, info, main = self.view()
-        self.pct.configure(text=pct or ' ', fg=GREEN if self.phase in ('done', 'nothing') else GOLD)
+        good = self.phase == 'nothing' or (self.phase == 'done' and not self.ins.left and not self.ins.preloaded)
+        self.pct.configure(text=pct or ' ', fg=GREEN if good else GOLD)
         self.state.configure(text=state, fg=color)
         self.sub.configure(text=sub or ' ')
         self.info.configure(text=info)
@@ -446,7 +457,7 @@ class App:
         self.val['文件数'].configure(text=f'{n} / {size}' if size else '-')
         self.val['重试 / 失败'].configure(text=f'{e.retries} / {len(e.failed)}' if e else '-', fg=RED if e and e.failed else FG)
         frac = done / total if total else (1 if self.phase == 'nothing' else 0)
-        self.draw(frac, GREEN if self.phase in ('done', 'nothing') else GOLD)
+        self.draw(frac, GREEN if good else GOLD)
         if (self.phase == 'run') != self.awake:
             self.awake = self.phase == 'run'
             keep_awake(self.awake)

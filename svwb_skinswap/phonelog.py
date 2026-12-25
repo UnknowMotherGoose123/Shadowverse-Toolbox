@@ -42,6 +42,7 @@ class Tail:
     IDLE = 300              # 小窗这么多秒没来要数据就不读了（小窗关了，或 App 被放到一边）
     KEEP = 8 << 20          # 内容超过这么多字，下次选卡组时丢掉前面的重新记
     DECKS = 10
+    QUIET = 180             # 双开：正在记的那个这么多秒没动静，另一个还在打，就换过去
 
     def __init__(self, store):
         self.store = store
@@ -154,13 +155,16 @@ class Tail:
         if kind not in KINDS:
             return
         with self.lock:
+            if self._replay and t < self._t - 60:     # 早了这么多不是重放，是手机的时间往回调过
+                self._replay = False
             if self._replay:                          # 接着读时，断开那一刻的几行会再来一遍
                 if t < self._t or (t == self._t and msg in self._at):
                     return
                 self._replay = t == self._t
             if pid != self.pid:
-                if pid in self.dead:                  # 双开的另一个，或已经关掉的那次
-                    return
+                if pid in self.dead and t - self._t < self.QUIET:       # 双开的另一个，或已经关掉的那次
+                    return                            # （现在这个很久没动静、那个还在打，就是关掉了后开的，换回去）
+                self.dead.discard(pid)
                 self.dead.add(self.pid)
                 self.pid = pid
                 self._fresh()

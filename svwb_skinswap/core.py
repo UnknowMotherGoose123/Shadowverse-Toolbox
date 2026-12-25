@@ -44,6 +44,12 @@ from .core_cards import CardsMixin  # noqa: E402
 from .core_scene import SceneMixin  # noqa: E402
 
 
+def foil_outdated(st, have):
+    """普卡闪卡：上次写进去的场景 have 现在还在不在。这一版游戏里认不出的场景（foil_lost）重新替换也打不上，不算。"""
+    have = [s for s in have if s not in (st.get('foil_lost') or {})]
+    return bool(have) and (st.get('foil') in ('orig', 'partial') or list(norm_foil_scenes(st.get('foil_scenes'))) != have)
+
+
 class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, ClassicMixin, CardsMixin, SceneMixin):
     def __init__(self, game_dir, state_dir, log=print):
         self.persist = find_persistent(game_dir)
@@ -114,6 +120,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
         self.swap_evo1 = set()      # 二代换皮里打开了「一代进化动画」的目标皮肤（按我装备的那个皮肤编号）
         self.last_stats = {}
         self._stuck = {}                        # 这次没能还原的文件（原版备份丢了又取不回）：记录要留着，见 _revert_files
+        self._busy_left = set()                 # 其中正被占用、解除后就能还原的：这次替换算没做完，见 _inc_finish
         self.last_unreverted = 0                # 上次「全部还原」有几个没还原成
         self.last_busy = 0                      # 其中几个是被别的程序占用
         self.mirror_dir = MIRROR(self.persist, key) if MIRROR else None
@@ -243,6 +250,8 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
             yield '异画入场立绘设置有变化'
         if self.style_voice_sig() != self.applied_style_voice():
             yield '卡牌风格语音设置有变化'
+        if {str(k): str(v) for k, v in (self.names or {}).items()} != (self.state.get('names') or {}):
+            yield '卡牌改名设置有变化'
         if self.faces_effective() != norm_faces(self.state.get('card_faces')):
             yield '卡面互换设置有变化'
         if self.stage_swaps_effective() != stagemod.norm_stage_swaps(self.state.get('stage_swaps')):
@@ -270,9 +279,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
                 yield '游戏更新了代码文件，主页插画的语音需要重新替换一次'
             if self.frame_gold and can_gold and any(st.get('frame_gold') in ('orig', 'partial') for st in sts):
                 yield '游戏更新了代码文件，暗金卡框修复需要重新应用'
-            if foil_have and can_foil and any(
-                    st.get('foil') in ('orig', 'partial') or norm_foil_scenes(st.get('foil_scenes')) != foil_have
-                    for st in sts):
+            if foil_have and can_foil and any(foil_outdated(st, foil_have) for st in sts):
                 yield '游戏更新了代码文件，普卡显示为闪卡需要重新替换一次'
             # 2026-12-08 普卡闪卡第 2 版：补了战斗中复制出来的卡金字被刷掉、「查看与编辑牌组」没效果，打的是旧版就提示重打
             if foil_sc and not self.is_intl() and any(

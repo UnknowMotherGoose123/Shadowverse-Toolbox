@@ -129,9 +129,9 @@ def compose_flat(base, img, recipe):
 
 
 def crop(img, aspect, recipe):
-    """按构图参数从原图里裁出宽高比为 aspect 的一块（和 Atelier 的 source_crop 一样）。返回 RGB 图。"""
+    """按构图参数从原图里裁出宽高比为 aspect 的一块（和 Atelier 的 source_crop 一样）。返回 RGB 图；原图是 RGBA 的保留透明度。"""
     r = norm_recipe(recipe)
-    if img.mode != 'RGB':
+    if img.mode not in ('RGB', 'RGBA'):
         img = img.convert('RGB')
     w = min(img.width, img.height * aspect) / r['zoom']
     h = w / aspect
@@ -140,7 +140,10 @@ def crop(img, aspect, recipe):
     size = (max(1, round(w)), max(1, round(h)))
     out = img.resize(size, Image.LANCZOS, box=(left, top, min(img.width, left + w), min(img.height, top + h)))
     if r['white']:
-        out = Image.blend(out, Image.new('RGB', size, 'white'), r['white'] / 100)
+        alpha = out.getchannel('A') if out.mode == 'RGBA' else None
+        out = Image.blend(out, Image.new(out.mode, size, 'white'), r['white'] / 100)
+        if alpha is not None:
+            out.putalpha(alpha)                  # 只把颜色变白，透明的地方还是透明
     return out
 
 

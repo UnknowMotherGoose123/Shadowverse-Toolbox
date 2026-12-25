@@ -707,7 +707,11 @@ class CardsMixin:
                 if not dst or not self._file_ok(dst):
                     skipped.append(f'{short(na)}（游戏里没有或没下载）')
                     continue
-                data = xstyle.read(f['member'])
+                try:
+                    data = xstyle.read(f['member'])
+                except Exception as ex:
+                    skipped.append(f'{short(na)}（联动风格数据包坏了，请重新下载：{ex}）')
+                    continue
                 if f['kind'] == 'bundle':
                     if phone:
                         data_a = self._read_orig(dst)

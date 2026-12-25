@@ -1784,6 +1784,8 @@ def figure_height(leader, pack):
             im = pack.image(leader['files']['base'])
             x0, y0, x1, y1 = _alpha_box(im)
             cache[key] = (y1 - y0) * 1024 / im.height        # 按 1024 高换算（高清数据包的立绘超分到了 2048）
+        except (MemoryError, OSError):
+            raise                                            # 一时读不了：记成 0 的话，后面都会当成不是 Q 版来摆
         except Exception:
             cache[key] = 0
     return cache[key]

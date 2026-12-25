@@ -74,6 +74,12 @@ class Image:
     """只读出补丁要用的部分：节表、CLI 头、元数据流、TypeDef/Field/MethodDef 三张表。"""
 
     def __init__(self, plain):
+        try:
+            self._load(plain)
+        except (struct.error, IndexError, ValueError) as ex:       # 残缺的文件（复制到一半）：按认不出处理
+            raise PatchError(f'文件不完整（{ex}）') from ex
+
+    def _load(self, plain):
         self.raw = bytearray(plain)
         r = self.raw
         if r[:2] != b'MZ':
@@ -892,6 +898,29 @@ def android_differs(game_dir):
     return False
 
 
+def _android_clean_view(game_dir, copies, log):
+    """手机版：120 帧和代码补丁都关掉以后，View.bytes 功能上是原版，但开 120 帧时搬过的元数据还留在末尾，和安装包比总是不一样，
+    版本号就一直改不回去。确认里面没有任何补丁了，直接换成安装包里的那份。"""
+    rec, c = _android_bump_record(copies), copies[0]
+    if not rec or '.'.join(map(str, c.get('apk_version') or ())) != rec.get('orig_text', '').strip():
+        return
+    from .hotfix import analyze
+    path = os.path.join(c['path'], 'View.bytes')
+    try:
+        with _apk_zip(_apk_path(game_dir)) as z:
+            want = z.read(APK_HOTFIX + 'View.bytes')
+        cur = gamefs.FS.read(path)
+        if cur == want or len(cur) <= len(want) or state_of('View', bytes(xor_head(cur))) != '60':
+            return
+        st = analyze(cur)
+    except Exception:
+        errlog.note()                   # 认不出、读不了：保持原样
+        return
+    if all(st.get(k) == 'orig' for k in ('state', 'home', 'frame_gold', 'foil', 'evo', 'opp_evo')):
+        _write(path, want)
+        log('[热更新] View：补丁都关掉了，换回安装包里的原版')
+
+
 def android_sync_version(game_dir, log=print):
     """手机版：代码和安装包自带的不一样（打了 120 帧 / 异画 / 乐园小人等补丁）就保证版本号比安装包新，
     游戏才会加载这份；全都和安装包一样了，就把工具改过的版本号改回去。"""
@@ -901,6 +930,9 @@ def android_sync_version(game_dir, log=print):
         # 正常流程打补丁前已经换过（core._phone_seed）；走到这里说明补丁打在了旧代码上，宁可丢掉补丁也不让游戏加载旧代码
         android_seed(game_dir, log)
     copies = hotfix_copies(game_dir)
+    if not _apk_path(game_dir):
+        return False                    # 读不到安装包，不知道有没有不一样：版本号保持原样，改回去的话 120 帧和补丁都会失效
+    _android_clean_view(game_dir, copies, log)
     if android_differs(game_dir):
         return any(_android_bump(c, log) for c in copies)
     return _android_unbump(copies, log)
@@ -1242,7 +1274,11 @@ def restore_60(game_dir, log=print):
                        else '没有备份记录，按补丁反向改回')
                 log(f'[{_label(c)}] {n}：已改回 60 帧（{why}）')
             changed += 1
-    if _android_bump_record(copies) is not None and android_differs(game_dir):
+    if _android_bump_record(copies) is not None and _apk_path(game_dir):
+        _android_clean_view(game_dir, copies, log)
+    if _android_bump_record(copies) is not None and not _apk_path(game_dir):
+        log('[热更新] 读不到游戏安装包，不知道还有没有别的代码补丁，版本号保持')
+    elif _android_bump_record(copies) is not None and android_differs(game_dir):
         log('[热更新] 卡面异画等其它代码补丁还在，版本号保持（游戏继续加载这份代码）')
     else:
         changed += _android_unbump(copies, log)

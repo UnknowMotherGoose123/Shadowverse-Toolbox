@@ -1,12 +1,15 @@
 """生成 GitHub Release 的发布说明（GitHub Actions 里运行）：
     python tools/release_notes.py <exe 路径> <输出文件>
-内容 = 当前提交的说明（去掉 Co-Authored-By 署名行）+ 一行 “SHA256 (exe 文件名): 校验值”。
+内容 = 当前提交的说明（去掉 Co-Authored-By 署名行）+ 一行 “SHA256 (exe 文件名): 校验值 build 构建号”。
+构建号用来认出同版本号重新发布的修正版（updates.check）。
 工具升级后弹出的更新公告、自动更新时的校验都会读它。全程按 UTF-8 处理，避免 Windows 机器上中文乱码。
 """
 import hashlib
 import os
 import subprocess
 import sys
+
+from build_patch import build_number
 
 
 def main():
@@ -17,7 +20,7 @@ def main():
     with open(exe, 'rb') as fp:
         for chunk in iter(lambda: fp.read(1 << 20), b''):
             h.update(chunk)
-    body = '\n'.join(lines).strip() + f'\n\nSHA256 ({os.path.basename(exe)}): {h.hexdigest()}\n'
+    body = '\n'.join(lines).strip() + f'\n\nSHA256 ({os.path.basename(exe)}): {h.hexdigest()} build {build_number()}\n'
     with open(out, 'w', encoding='utf-8', newline='\n') as fp:
         fp.write(body)
     sys.stdout.buffer.write(body.encode('utf-8'))

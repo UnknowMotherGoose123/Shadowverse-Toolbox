@@ -138,7 +138,7 @@ def lanes(n):
 
 
 def _claw_dll():
-    """带锁的 _claw_dll_load：加载时先把 _CLAW 设成 False，多线程同时进来后来的会以为没有这个模块。"""
+    """带锁的 _claw_dll_load：多线程同时进来只加载一次。"""
     if _CLAW is not None:
         return _CLAW or None
     with _CLAW_LOCK:
@@ -150,7 +150,7 @@ def _claw_dll_load():
     global _CLAW
     if _CLAW is not None:
         return _CLAW or None
-    _CLAW = False
+    found = False                       # 加载完才写进 _CLAW：别的线程看到的要么是没加载，要么是最后的结果
     try:
         import ctypes
         import os
@@ -169,10 +169,11 @@ def _claw_dll_load():
                 u64 = ctypes.c_uint64
                 d.xxclaw.argtypes = [u64, u64, u64, u64, u64, ctypes.c_int, ctypes.POINTER(u64), ctypes.POINTER(u64)]
                 d.xxclaw.restype = ctypes.c_int
-                _CLAW = d
+                found = d
                 break
     except Exception:
-        _CLAW = False
+        found = False
+    _CLAW = found
     return _CLAW or None
 
 

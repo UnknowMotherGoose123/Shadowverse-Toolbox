@@ -75,6 +75,7 @@ function savePrefs() {
 }
 
 /* ------------------------------------------------------------------ 接口 */
+let postsDone = 0;              // 存过几次设置：正在路上的状态查询是存之前的，回来晚了不能盖掉新的（见 poll）
 async function api(path, body) {
   // X-SVWB：后台只接受带这个头的 POST（别的网站跨站带自定义头要先预检，后台不回应预检；2026-12-15 安全修复）
   const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SVWB': '1' }, body: JSON.stringify(body) };
@@ -86,12 +87,34 @@ async function api(path, body) {
   }
   let data = null;
   try { data = await res.json(); } catch (e) { /* 非 JSON */ }
+  if (body !== undefined) postsDone++;
   if (!res.ok) {
     const err = new Error((data && data.error) || `请求失败（${res.status}）`);
     err.data = data;          // 2026-12-11 后台附带的字段（code: 'game_running' 等），按它弹「等游戏关闭后自动替换」
     throw err;
   }
   return data;
+}
+
+/* 读和游戏目录有关的列表：读的时候切换了区服 / 目录，读回来的是上一个游戏的，丢掉（onState 会让开着的那一页重新读） */
+const STALE = new Error('换了游戏目录');
+async function listApi(path) {
+  const key = S.gameKey, r = await api(path);
+  if (key !== S.gameKey) throw STALE;
+  return r;
+}
+/* 保存排队：上一次存完、S.state 更新了再算下一次，不然连着点两下，后一次会把前一次的改动盖回去 */
+let saveQueue = Promise.resolve();
+function queued(fn) {
+  const r = saveQueue.then(fn);
+  saveQueue = r.catch(() => {});
+  return r;
+}
+/* 内容没变就不重写：状态每秒刷新一次，重写会打断正在按的鼠标、丢掉键盘焦点 */
+function setHtml(el, html) {
+  if (el._html === html) return;
+  el._html = html;
+  el.innerHTML = html;
 }
 
 /* ------------------------------------------------------------------ 提示 */
@@ -111,11 +134,18 @@ function toast(kind, title, text, ms = 4200) {
   el.addEventListener('click', () => { clearTimeout(t); kill(); });
   return el;
 }
-const fail = (e) => toast('err', '操作失败', e.message || String(e), 6000);
+const fail = (e) => (e === STALE ? null : toast('err', '操作失败', e.message || String(e), 6000));
 
 /* ------------------------------------------------------------------ 轮询 */
+function updateStuck() {
+  S.updating = null;
+  $('#updText').textContent = '新版本没有自动打开，请到工具所在的文件夹重新双击 exe。';
+  $('#updActions').hidden = false;
+  $('#updGo').hidden = true;
+}
 async function poll() {
   try {
+    const n = postsDone;
     const st = await api('/api/state');
     if (S.updating && st.app.version !== S.updating.from) { location.reload(); return; }   // 新版本起来了
     if (st.app.build && S.build && st.app.build !== S.build) { location.reload(); return; }   // 后台换成了另一份程序（重新打开了新的 exe）
@@ -127,14 +157,10 @@ async function poll() {
       S.offlineSince = 0;
     }
     S.offline = false;
-    onState(st);
+    if (S.updating && Date.now() - S.updating.t > 60000) updateStuck();      // 连得上，但起来的还是原来那份程序
+    if (n === postsDone) onState(st);
   } catch (e) {
-    if (S.updating && Date.now() - S.updating.t > 60000) {
-      S.updating = null;
-      $('#updText').textContent = '新版本没有自动打开，请到工具所在的文件夹重新双击 exe。';
-      $('#updActions').hidden = false;
-      $('#updGo').hidden = true;
-    }
+    if (S.updating && Date.now() - S.updating.t > 60000) updateStuck();
     if (!S.offline && !S.updating) {
       S.offline = true;
       S.offlineSince = Date.now();
@@ -151,6 +177,8 @@ async function poll() {
 function resetGameLists() {
   for (const k of ['cards', 'setfx', 'nameCards', 'styleCards', 'faces', 'faceById', 'homes', 'sleeves',
     'stageList', 'stSwapList', 'stSid', 'ccCid', 'c1Cid', 'c1From']) S[k] = null;
+  S.preview = null; S.previewKey = ''; S.previewSeq++;       // 皮肤列表读完后（loadSkins）再按新的游戏预览
+  $('#preview').hidden = true;
   if (S.c1Slot) showCards1('');
   avatarInit();
 }
@@ -198,6 +226,7 @@ function onState(st) {
   renderTask(st.task);
   renderXPack(st);
   if (switched && st.game.ok && S.paneInit) setTab(S.tab);       // 开着的那一页按新的游戏重新读
+  if (switched && st.game.ok && S.tab === 'checkup') runCheckup();
   document.documentElement.style.setProperty('--sbar', `${Number(st.barPad) || 0}px`);
 
   if (st.logSeq !== S.logSeq) loadLogs();
@@ -213,6 +242,7 @@ function onState(st) {
       const nm = { revert: '还原', restore: '恢复', import: '导入', apply: '替换', update: '更新', intlkey: '获取口令', xstyles: '下载联动风格数据包', cache: '清理缓存' }[r.kind] || '操作';
       if (r.ok && r.kind === 'xstyles') reloadStyleCards();
       if (r.ok && r.kind === 'cache') loadCacheSize();
+      if (r.ok && r.kind === 'revert' && S.tab && S.tab !== 'skin') setTab(S.tab);     // 方案到这时才清空：开着的那一页重新读，不然再改一下会把旧方案存回去
       if (r.ok && r.cancelled) toast('info', '替换已取消', r.summary, 7000);      // 2026-12-21 取消替换
       else if (r.ok && r.kind === 'update' && r.restart) showRestarting(r.version);
       else if (r.ok && r.kind === 'apply' && r.xstyleMissing > 0) {

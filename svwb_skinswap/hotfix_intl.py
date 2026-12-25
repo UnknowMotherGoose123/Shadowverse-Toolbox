@@ -191,8 +191,12 @@ def _find_all(raw, spec):
 
 
 def _one(raw, spec, what):
-    hits = _find_all(raw, spec)
-    if len(hits) != 1:
+    """特征只命中一处时返回位置。spec 里用 | 隔开几种写法（游戏更新后寄存器分配变了），按顺序试。"""
+    for one in spec.split('|'):
+        hits = _find_all(raw, one)
+        if len(hits) == 1:
+            break
+    else:
         raise HotfixError('认不出%s（特征命中 %d 处，游戏可能更新了）' % (what, len(hits)))
     return hits[0]
 
@@ -661,6 +665,7 @@ def _gold_points(raw, pe, skip_caves=0):
 # 跳板放在 il2cpp 节末尾那些 >=17 字节的 int3 空洞里（卡面异画 / 主页语音 / 暗金框从前面取，互不相撞）。
 # 每处都能从文件本身还原：调用点的原目标从跳板最后的 jmp 读回，其余几处原字节是固定指令，空洞原来全是 CC。
 FOIL_SCENES = ('battle', 'deck', 'collection')
+FOIL_LABELS = {'battle': '战斗中', 'deck': '查看与编辑牌组', 'collection': '收藏与卡牌详情'}
 _FOIL_SITES = {
     'battle': (
         ('sp', 19, '75 ?? e8 ?? ?? ?? ?? 45 33 c9 45 0f b6 c7 8b d7 48 8b ce ?? ?? ?? ?? ?? 8b 84 24 c0 00 00 00 4c 8d 44 24 50 89 86 e4 01 00 00 45 33 c9 8b 84 24 c8 00 00 00'),   # 0x6c9657b
@@ -683,10 +688,11 @@ _FOIL_SITES = {
     'collection': (
         ('ip2', 20, '4c 8b e8 39 99 e0 00 00 00 75 ?? e8 ?? ?? ?? ?? 33 d2 8b cd ?? ?? ?? ?? ?? 33 d2 8b cd 0f b6 f8 e8 ?? ?? ?? ?? 45 33 c0 49 8b d5 49 8b cf 0f b6 d8'),   # 0x733e037
         ('tex', 24, 'c7 44 24 28 b8 0b 00 00 c6 44 24 20 01 45 33 c9 45 33 c0 8b d0 49 8b cf ?? ?? ?? ?? ?? 45 33 c9 44 8b c3 41 8b 97 70 01 00 00 49 8b cf e8 ?? ?? ?? ?? 41 8b 97 70 01 00 00'),   # 0x70afa89
-        ('sp', 23, '41 8b 97 70 01 00 00 89 94 24 e8 02 00 00 45 33 c9 45 33 c0 49 8b cf ?? ?? ?? ?? ?? 45 33 c0 b2 01 49 8b cf e8 ?? ?? ?? ?? 45 33 c0 b2 01 49 8b cf e8 ?? ?? ?? ??'),   # 0x70afaba
+        ('sp', 23, '41 8b 97 70 01 00 00 89 94 24 ?? ?? 00 00 45 33 c9 45 33 c0 49 8b cf ?? ?? ?? ?? ?? 45 33 c0 b2 01 49 8b cf e8 ?? ?? ?? ?? 45 33 c0 b2 01 49 8b cf e8 ?? ?? ?? ??'),   # 0x70afaba
         ('ip1', 18, '83 b9 e0 00 00 00 00 75 ?? e8 ?? ?? ?? ?? 33 d2 8b cb ?? ?? ?? ?? ?? 84 c0 74 ?? 48 8b 5f 58 48 8b 0d ?? ?? ?? ?? 83 b9 e0 00 00 00 00 75 ??'),   # 0x6916036
-        ('sp', 21, '48 85 db 0f 84 ?? ?? ?? ?? 45 33 c9 45 33 c0 8b 57 48 48 8b cb ?? ?? ?? ?? ?? 4c 8b 7f 50 48 8b 47 60 48 85 c0 0f 84 ?? ?? ?? ?? 44 8b 68 14 4d 85 ff'),   # 0x691606d
-        ('texa', 24, 'c6 44 24 20 00 44 8b 8c 24 b0 00 00 00 44 8b c6 48 8b d3 48 8d 4c 24 50 ?? ?? ?? ?? ?? 0f 10 30 48 8b 0d ?? ?? ?? ?? 83 b9 e0 00 00 00 00 75 ?? e8 ?? ?? ?? ??'),   # 0x69165dc
+        ('sp', 21, '48 85 db 0f 84 ?? ?? ?? ?? 45 33 c9 45 33 c0 8b 57 48 48 8b cb ?? ?? ?? ?? ?? ?? 8b ?? 50 48 8b 47 60 48 85 c0 0f 84 ?? ?? ?? ??'),   # 0x691606d；2026-12-24 起 0x6b57c90
+        ('texa', 24, 'c6 44 24 20 00 44 8b 8c 24 b0 00 00 00 44 8b c6 48 8b d3 48 8d 4c 24 50 ?? ?? ?? ?? ?? 0f 10 30 48 8b 0d ?? ?? ?? ?? 83 b9 e0 00 00 00 00 75 ?? e8 ?? ?? ?? ??'   # 0x69165dc
+         '|48 89 44 24 28 c6 44 24 20 00 45 8b cc 45 8b c7 48 8b d3 48 8d 4c 24 50 ?? ?? ?? ?? ?? 0f 10 30 48 8b 0d ?? ?? ?? ?? 83 b9 e0 00 00 00 00 75 ?? e8 ?? ?? ?? ??'),   # 2026-12-24 起 0x6b58254
         ('sp', 24, '75 ?? 48 8b 4f 70 48 85 c9 0f 84 ?? ?? ?? ?? 45 33 c9 45 33 c0 8b 57 78 ?? ?? ?? ?? ?? 48 8b 4f 70 48 85 c9 0f 84 ?? ?? ?? ?? 45 33 c0 33 d2 e8 ?? ?? ?? ?? 48 8b 4f 70'),   # 0x73360e5
     ),
 }
@@ -828,13 +834,29 @@ def _all_caves(raw, pe):
 
 
 def _foil_locate(raw):
-    """找全部补丁点：返回 {'calls': [(场景, kind, 文件偏移)], 'inline': {名字: 偏移}, 'tryfind': 偏移}。"""
-    calls = []
+    """找补丁点：返回 {'calls': [(场景组, kind, 文件偏移)], 'inline': {名字: 偏移}, 'tryfind': 偏移, 'lost': {场景: 原因}}。
+    一组里有一处认不出，这一组就整组不要，用到它的场景记在 lost；别的场景照常（2026-12-25：以前「收藏」有 3 处变了，
+    「对战」「牌组」也跟着用不了）。认不出的那组不可能打着补丁：补丁只写在认得出的文件里。"""
+    calls, inline, miss = [], {}, {}
     for sc, lst in _FOIL_SITES.items():
-        for kind, pre, spec in lst:
-            calls.append((sc, kind, _one(raw, spec, '「普卡显示为闪卡」的补丁点') + pre))
-    inline = {k: _one(raw, spec, '「普卡显示为闪卡」的补丁点') + pre for k, (pre, spec) in _FOIL_INLINE.items()}
-    return {'calls': calls, 'inline': inline, 'tryfind': _one(raw, SIG_TRYFIND, '「按卡号查卡牌数据」函数')}
+        try:
+            calls += [(sc, kind, _one(raw, spec, '「普卡显示为闪卡」的补丁点') + pre) for kind, pre, spec in lst]
+        except HotfixError as ex:
+            miss[sc] = str(ex)
+    for k, (pre, spec) in _FOIL_INLINE.items():
+        try:
+            inline[k] = _one(raw, spec, '「普卡显示为闪卡」的补丁点') + pre
+        except HotfixError as ex:
+            miss[k] = str(ex)
+    lost = {}
+    for sc in FOIL_SCENES:
+        groups, inl = _scene_parts((sc,))
+        why = next((miss[k] for k in sorted(groups | inl) if k in miss), '')
+        if why:
+            lost[sc] = why
+    if len(lost) == len(FOIL_SCENES):
+        raise HotfixError(next(iter(lost.values())))
+    return {'calls': calls, 'inline': inline, 'tryfind': _one(raw, SIG_TRYFIND, '「按卡号查卡牌数据」函数'), 'lost': lost}
 
 
 def _scene_parts(scenes):
@@ -922,9 +944,9 @@ def _foil_scenes_of(loc, cur):
     for sc, lst in _FOIL_SITES.items():
         offs = [off for s, _k, off in loc['calls'] if s == sc]
         done = [cur['calls'][o][2] is not None for o in offs]
-        on[sc] = 'all' if all(done) else 'none' if not any(done) else 'some'
-    for name, v in cur['inline'].items():
-        on['i:' + name] = 'none' if v is None else 'all'
+        on[sc] = 'none' if not any(done) else 'all' if all(done) else 'some'       # 认不出的组没有补丁点：none
+    for name in _FOIL_INLINE:
+        on['i:' + name] = 'none' if cur['inline'].get(name) is None else 'all'
     scenes = []
     partial = any(v == 'some' for v in on.values())
     for sc in FOIL_SCENES:
@@ -969,17 +991,17 @@ def _foil_unpatch_edits(raw, pe, loc, cur):
 
 
 def _foil_plan(raw, scenes):
-    """按场景算出要写的东西。返回 (状态, 原因, 当前场景, 改动 [(偏移, 原版字节, 目标字节)])。
+    """按场景算出要写的东西。返回 (状态, 原因, 当前场景, 改动 [(偏移, 原版字节, 目标字节)], 认不出的场景 {场景: 原因})。
     改动的「原版字节」是真正的原版（还原后就是干净文件），「目标字节」是这次要的样子；场景为空就是全部还原。"""
     try:
         pe = _Pe(raw)
         loc = _foil_locate(raw)
         cur = _foil_read(raw, pe, loc)
     except HotfixError as ex:
-        return 'unknown', str(ex), [], []
+        return 'unknown', str(ex), [], [], {}
     have, partial = _foil_scenes_of(loc, cur)
     state = 'partial' if partial else ('patched' if have else 'orig')
-    want = tuple(sc for sc in FOIL_SCENES if sc in set(scenes or ()))
+    want = tuple(sc for sc in FOIL_SCENES if sc in set(scenes or ()) and sc not in loc['lost'])
     # 先在内存里把旧补丁全拆掉，得到干净文件
     clean = bytearray(raw)
     touched = []
@@ -1034,7 +1056,7 @@ def _foil_plan(raw, scenes):
             spans.append((o, o + len(data)))
             final[o:o + len(data)] = data
             touched.append((o, len(data)))
-    return state, '', list(have), _diff_runs(raw, clean, final, touched)
+    return state, '', list(have), _diff_runs(raw, clean, final, touched), loc['lost']
 
 
 def _diff_runs(raw, clean, final, touched):
@@ -1088,9 +1110,9 @@ def _analyze(raw):
     h_state, h_why, h_pts = _group_state(raw, home) if home else ('unknown', home_why, [])
     g_state, g_why, g_pts = _group_state(raw, gold) if gold else ('unknown', gold_why, [])
     try:
-        f_state, f_why, f_scenes, _ = _foil_plan(raw, ())
+        f_state, f_why, f_scenes, _, f_lost = _foil_plan(raw, ())
     except HotfixError as ex:
-        f_state, f_why, f_scenes = 'unknown', str(ex), []
+        f_state, f_why, f_scenes, f_lost = 'unknown', str(ex), [], {}
     return {'state': c_state, 'why': c_why,
             'points': [(o, a, b) for o, a, b, _ in c_pts],
             'home': h_state, 'home_point': (h_pts[0][0] if h_pts else None),
@@ -1098,7 +1120,7 @@ def _analyze(raw):
             'home_why': h_why,
             'frame_gold': g_state, 'frame_gold_why': g_why,
             'frame_gold_points': [(o, a, b) for o, a, b, _ in g_pts],
-            'foil': f_state, 'foil_why': f_why, 'foil_scenes': f_scenes}
+            'foil': f_state, 'foil_why': f_why, 'foil_scenes': f_scenes, 'foil_lost': f_lost}
 
 
 def status(data_dir):
@@ -1112,7 +1134,7 @@ def status(data_dir):
                     'home_points': [], 'home_why': str(ex),
                     'frame_gold': 'unknown', 'frame_gold_why': str(ex),
                     'frame_gold_points': [],
-                    'foil': 'unknown', 'foil_why': str(ex), 'foil_scenes': []}
+                    'foil': 'unknown', 'foil_why': str(ex), 'foil_scenes': [], 'foil_lost': {}}
         out.append({'path': p, **info})
     return out
 
@@ -1167,17 +1189,20 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), **_
             elif st.get('frame_gold') != 'patched':
                 todo += st.get('frame_gold_points') or []
         foil_items = []
+        lost = st.get('foil_lost') or {}
+        scenes = tuple(sc for sc in want_foil if sc not in lost)
+        bad += [(p, f'普卡显示为闪卡的「{FOIL_LABELS[sc]}」：{lost[sc]}') for sc in want_foil if sc in lost]
         if want_foil or st.get('foil') in ('patched', 'partial'):
             if st.get('foil') == 'unknown':
                 if want_foil:
                     bad.append((p, st.get('foil_why') or '普卡显示为闪卡的补丁点认不出来'))
-            elif not (st.get('foil') == 'patched' and tuple(st.get('foil_scenes') or ()) == want_foil):
+            elif not (st.get('foil') == 'patched' and tuple(st.get('foil_scenes') or ()) == scenes) and (scenes or st.get('foil') != 'orig'):
                 # 在打完上面几组之后的文件上算（闪卡跳板从节末尾取空洞，和它们不会重叠）
                 cur = bytearray(gamefs.FS.read(p))
                 for off, orig, new in todo:
                     cur[off:off + len(new)] = new
                 try:
-                    f_state, f_why, _have, foil_items = _foil_plan(bytes(cur), want_foil)
+                    f_state, f_why, _have, foil_items, _lost = _foil_plan(bytes(cur), scenes)
                 except HotfixError as ex:
                     f_state, f_why, foil_items = 'unknown', str(ex), []
                 if f_state == 'unknown':
@@ -1187,7 +1212,7 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), **_
             continue
         _write_at(p, [(off, new) for off, orig, new in todo] + [(off, new) for off, orig, new in foil_items])
         rec[p] = ([{'off': off, 'orig': orig.hex(), 'new': new.hex()} for off, orig, new in todo]
-                  + [{'off': off, 'orig': orig.hex(), 'new': new.hex(), 'foil': True} for off, orig, new in foil_items])
+                  + [{'off': off, 'orig': orig.hex(), 'new': new.hex(), 'foil': True, 'scenes': list(scenes)} for off, orig, new in foil_items])
     return rec, bad, []
 
 

@@ -3,14 +3,52 @@
 2026-12-21 从 server.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 server_base 取；
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
 import shutil
+from types import SimpleNamespace
 
-from . import errlog, privacy
+from . import errlog, phonedirs, privacy
 from .server_base import (ApiError, APP_ID, APP_NAME, CLS_RANK, deque, find_persistent, game_kind, gamefs, hotfix,
     hotfix_intl, json, known_dirs_file, MASTER_NAME, custom_card_paths, norm_custom_cards, norm_faces, norm_foil_scenes, norm_styles,
     note_known_dir, os, other_data_dirs, played_game_dirs, re, same_dir, SkinSwapper, stagemod, swap_list,
-    swap_record, sys, threading, time, titlescreen, traceback, trackerwin, VERSION)
+    swap_record, sys, thirdmod, threading, time, titlescreen, traceback, trackerwin, VERSION)
 from .core_base import (aside_name, petpatch, read_json, StateBusy)
 from .server_hooks import (detect_game_dirs, game_running)
+
+
+_ID_KEYS = ('card_art', 'card_quiet', 'card_style_keepvoice', 'card_style_facevoice', 'frame_gold_cards', 'card_setfx')
+_PAIR_KEYS = ('swaps', 'home_swaps', 'sleeves', 'classic')
+_TEXT_KEYS = ('foil_scenes', 'classic_noframe', 'classic_addframe', 'classic_evo1', 'swap_evo1')
+_DICT_KEYS = ('ui', 'names', 'card_style', 'classic_adjust', 'sleeve_fx', 'stage_swaps', 'custom_cards', 'stages')
+
+
+def clean_profile(d):
+    """配置方案里类型不对的内容（手改过、文件残缺、别的版本导出的）去掉，别的照用。"""
+    def text(x):
+        return isinstance(x, (str, int)) and not isinstance(x, bool) and str(x) != ''
+
+    def pair(x):
+        return isinstance(x, (list, tuple)) and len(x) >= 2 and text(x[0]) and text(x[1]) and (
+            len(x) == 2 or x[2] is None or isinstance(x[2], (list, tuple)))
+    out = {}
+    for k, v in d.items():
+        if k in _DICT_KEYS:
+            ok = isinstance(v, dict)
+        elif k in _ID_KEYS + _PAIR_KEYS + _TEXT_KEYS + ('mods', 'avatar', 'card_faces'):
+            ok = isinstance(v, list)
+            if ok and k in _ID_KEYS:
+                v = [x for x in v if text(x) and str(x).isdigit()]
+            elif ok and k in _PAIR_KEYS:
+                v = [x for x in v if pair(x)]
+            elif ok and k in _TEXT_KEYS:
+                v = [x for x in v if text(x)]
+            elif ok and k == 'avatar':
+                v = [x for x in v if isinstance(x, (list, tuple)) and len(x) == 3 and all(map(text, x))]
+            elif ok:
+                v = [x for x in v if isinstance(x, (list, tuple, dict))]
+        else:
+            ok = v is None or isinstance(v, (bool, int, float, str))
+        if ok:
+            out[k] = v
+    return out
 
 
 class ConfigMixin:
@@ -226,7 +264,7 @@ class ConfigMixin:
                 self.keep_fps()
                 self._backup_game_logs()
                 self._exit_check_due = True
-            if (not name and self._exit_check_due and not self.pending and self.gone_rounds >= 2
+            if (not name and self._exit_check_due and not self.pending and not self.task and self.gone_rounds >= 2
                     and time.time() - (self.gone_since or time.time()) >= 8):
                 # 和待办一样等游戏确实关了（躲开更新后游戏自己重启的空档）；有待办时由待办去替换，这里不重复
                 self._exit_check_due = False
@@ -237,7 +275,31 @@ class ConfigMixin:
                 # 放在退出后的收尾（资源索引、120 帧、备份日志）之后：先让这些做完，替换再开始，免得互相占着任务。
                 # 2026-12-11 复核：连续几轮、前后至少 8 秒都没看到游戏进程才开始，躲开游戏自己重启、启动器拉起游戏之间的空档
                 self._run_pending()
+            try:
+                self._watch_index(bool(name) or exited)
+            except Exception:
+                errlog.note()
             self.quit_event.wait(4)
+
+    def _watch_index(self, playing):
+        """电脑版：没开游戏时资源索引变了，就是用「更新资源」装了新资源（索引在最后才写，文件都已经放好）。等它不再变了，
+        重新读列表、检查替换是不是被新资源冲掉了，不用重开工具。游戏开着和刚退出时不管：退出后有单独的检查。只看修改时间，不打开索引。"""
+        sw = self.sw
+        if not sw or self.demo or self.is_phone():
+            return
+        now = (sw.persist, gamefs.FS.stat_key(sw.meta))
+        seen, last = getattr(self, '_index_seen', None), getattr(self, '_index_new', None)
+        if playing or not seen or seen[0] != now[0]:
+            self._index_seen = now
+            return
+        if now == seen or not now[1] or self.task or self.loading or self.pending:
+            return
+        self._index_new = now
+        if last != now:
+            return                                  # 刚变，下一轮还是这样才算写完
+        self._index_seen = now
+        self.log('游戏的资源索引更新了，重新读取列表并检查替换', 'info')
+        self._start_catalogue(True)
 
     GAME_LOG_KEEP = 30
 
@@ -541,11 +603,13 @@ class ConfigMixin:
             # 会更糊涂，换成说明实际情况（2026-12-19）
             if self.is_phone() and path.replace('\\', '/').endswith('/com.netease.yzs/files'):
                 old = self.cfg.get('game_dir')
-                if not self.sw and old and gamefs.FS.isdir(old) and find_persistent(old):
+                if not self.sw and old and phonedirs.PKG_RE.search(old) and gamefs.FS.isdir(old) and find_persistent(old):
                     self._reopen_phone_dir(old)
                     raise ApiError('正在打开上次用的游戏目录，请稍等几秒')
                 raise ApiError(self._phone_dir_help('目录不存在：' + path))
             raise ApiError('目录不存在：' + path)
+        if self.is_phone():
+            self._phone_only_ours(path)
         if not find_persistent(path):
             raise ApiError('这个目录里没有找到影之诗的资源（应包含 *_Data\\Persistent\\meta）。'
                            '请选择游戏安装目录，例如 E:\\shadowverse')
@@ -568,16 +632,30 @@ class ConfigMixin:
             except (StateBusy, OSError) as ex:
                 raise ApiError(f'工具的替换记录坏了，核对游戏文件时又没读成：{ex}。请过一会儿再打开', 409) from ex
         self._sync_sw(sw)
+        dropped = None
         with self.lock:
+            if self.task:                  # 读新目录的这几秒里开始了替换：不能中途换掉它正在用的目录
+                raise ApiError('正在执行：' + self.task['label'] + '，完成后再更换目录', 409)
+            if self.sw is None or not same_dir(self.sw.persist, sw.persist):
+                self.skins = []            # 换了一个游戏：读完之前不显示上一个的皮肤
+                self.skins_ver += 1
+                if self.pending:           # 记下的是给上一个游戏的，不能做到这个游戏上
+                    dropped, self.pending = self.pending, None
             self.sw = sw
             self.game_error = None
             self.health = None
             self.foreign_info = None       # 「被别的 Mod 改过」的提示属于上一个目录，换目录就清掉（重新扫描后再出）
+            kind, was = game_kind(path), game_kind(self.cfg.get('game_dir') or '')
             self.cfg['game_dir'] = path
-            kind = game_kind(path)
             if kind:
                 self.cfg.setdefault('game_dirs', {})[kind] = path
+            if kind and was and kind != was:
+                # 120 帧开关国服、国际服各记各的：以前共用一个，国服开过的话，切到国际服会自动去改它的主程序
+                by = self.cfg.setdefault('fps120_by', {})
+                by[was], self.cfg['fps120'] = self.cfg.get('fps120'), by.get(kind)
             self._save_cfg()
+        if dropped:
+            self.log(f'换了游戏目录，之前记下的「游戏关闭后自动{dropped["label"]}」取消了，需要的话请重新点一次', 'warn')
         if not quiet:
             self.log(f'已载入游戏目录：{path}', 'ok')
         self._note_dir(sw)                 # 2026-12-11 记下用过的数据目录，见 note_known_dir
@@ -607,8 +685,19 @@ class ConfigMixin:
                      '游戏里看不到效果。点顶部提示里的「换成它」，再「一键替换」', 'warn')
         return runs[0]
 
-    def _sync_sw(self, sw):
-        """把配置里的卡面类设置同步给替换引擎。"""
+    def _applying(self):
+        """正在一键替换（演示模式不算）。"""
+        return bool(self.task and self.task.get('kind') == 'apply' and self.sw and not self.demo)
+
+    def _live(self):
+        """改设置时要同步过去的替换引擎。正在替换时返回一个用完就扔的：换到一半设置变了，会把没写进游戏的新设置
+        记成已生效（2026-12-25）。新设置已经存进配置，替换结束后 _sync_sw 会同步过去，界面提示有改动没替换。"""
+        return SimpleNamespace() if self._applying() else self.sw
+
+    def _sync_sw(self, sw, force=False):
+        """把配置里的卡面类设置同步给替换引擎。正在替换时先不动它（见 _live），force：替换刚结束。"""
+        if sw is self.sw and self._applying() and not force:
+            return
         sw.card_art = [int(c) for c in self.cfg.get('card_art') or []]
         sw.card_style = norm_styles(self.cfg.get('card_style'))
         sw.card_quiet = [int(c) for c in self.cfg.get('card_quiet') or []]
@@ -630,7 +719,7 @@ class ConfigMixin:
         sw.custom_cards = self._custom_cards()
         sw.stages = self._stages()
         sw.stage_swaps = self._stage_swaps()
-        self._sync_classic(sw)
+        self._sync_classic(sw, force)
 
     # ------------------------------------------------------------ 国服 / 国际服切换
     def _found_dirs(self):
@@ -686,12 +775,28 @@ class ConfigMixin:
         return os.path.join(self.data_dir, 'profiles.json')
 
     def _load_profiles(self):
-        try:
-            with open(self._profiles_path(), encoding='utf-8') as fp:
-                data = json.load(fp)
-            return [p for p in data if isinstance(p, dict) and p.get('name') and isinstance(p.get('data'), dict)]
-        except Exception:
-            return []
+        """保存过的配置。读不了时报错，不能当成没有：再存一份就把原来的全盖掉了，用到的图片也会被当成没用的清掉。"""
+        path, why = self._profiles_path(), ''
+        for k in range(4):
+            if k:
+                time.sleep(0.3)                   # 可能正被杀毒、网盘占着
+            try:
+                with open(path, encoding='utf-8') as fp:
+                    data = json.load(fp)
+                if isinstance(data, list):
+                    return [dict(p, name=str(p['name']), data=clean_profile(p['data'])) for p in data
+                            if isinstance(p, dict) and p.get('name') and isinstance(p.get('data'), dict)]
+                why = '内容不对'
+                break
+            except FileNotFoundError:
+                return []
+            except ValueError as ex:
+                why = f'内容坏了：{ex}'
+                break
+            except OSError as ex:
+                why = str(ex)
+        raise ApiError(f'保存过的配置读不了（{why}）。文件没有动，在 {path}。被别的程序占用的话，关掉它再试；'
+                       '内容坏了的话，把这个文件挪走就能重新保存')
 
     def _save_profiles(self, items):
         os.makedirs(self.data_dir, exist_ok=True)
@@ -701,7 +806,7 @@ class ConfigMixin:
         os.replace(tmp, self._profiles_path())
 
     def _drop_missing_images(self):
-        """cfg 里自定义卡面 / 战场背景引用的图片文件不在了就去掉那一项，返回去掉几项（调用方持锁）。"""
+        """cfg 里自定义卡面 / 战场背景引用的图片、卡背 Mod 不在了就去掉那一项，返回去掉几项（调用方持锁）。"""
         lost = 0
         cc = norm_custom_cards(self.cfg.get('custom_cards'))
         for k in list(cc):
@@ -721,6 +826,12 @@ class ConfigMixin:
                 lost += 1
         if 'stages' in self.cfg:
             self.cfg['stages'] = st
+        sl = self.cfg.get('sleeves') or []
+        pre = thirdmod.MOD_PREFIX
+        kept = [x for x in sl if not str(x[1]).startswith(pre) or thirdmod.load_mod(self._mods_dir(), str(x[1])[len(pre):])]
+        if len(kept) != len(sl):                 # 卡背 Mod 已经删了
+            lost += len(sl) - len(kept)
+            self.cfg['sleeves'] = kept
         if lost:
             self._save_cfg()
         return lost
@@ -829,7 +940,7 @@ class ConfigMixin:
             data = f.get('data') if isinstance(f, dict) else None
             if not isinstance(data, dict) or f.get('kind') != 'profile':
                 raise ApiError('这不是本工具导出的配置文件')
-            data = {k: data[k] for k in self.PROFILE_KEYS if k in data}
+            data = clean_profile({k: data[k] for k in self.PROFILE_KEYS if k in data})
             base = str(f.get('name') or '导入的配置').strip()[:36] or '导入的配置'
             nm, k = base, 2
             while any(p['name'] == nm for p in items):
@@ -845,22 +956,33 @@ class ConfigMixin:
             data = items[idx]['data']
             want_fps = data.get('fps120')
             with self.lock:
-                for k in self.PROFILE_KEYS:
-                    if k == 'fps120':
-                        continue
-                    if k in data:
-                        self.cfg[k] = json.loads(json.dumps(data[k]))
-                    elif k != 'ui' and k not in self.PROFILE_LATE_KEYS:
-                        self.cfg.pop(k, None)
-                # 自定义卡面、战场图片存在工具数据目录里，配置文件只记文件名：别的电脑导入的配置图片不在，这几张跳过
-                lost = self._drop_missing_images()
-                self.cfg['swaps'] = [swap_record(*x) for x in swap_list(self.cfg.get('swaps', []))]
-                self._save_cfg()
-                if self.sw:
-                    self._sync_sw(self.sw)
+                old = json.loads(json.dumps(self.cfg))
+                try:
+                    for k in self.PROFILE_KEYS:
+                        if k == 'fps120':
+                            continue
+                        if k in data:
+                            self.cfg[k] = json.loads(json.dumps(data[k]))
+                        elif k != 'ui' and k not in self.PROFILE_LATE_KEYS:
+                            self.cfg.pop(k, None)
+                    # 自定义卡面、战场图片存在工具数据目录里，配置文件只记文件名：别的电脑导入的配置图片不在，这几张跳过
+                    lost = self._drop_missing_images()
+                    self.cfg['swaps'] = [swap_record(*x) for x in swap_list(self.cfg.get('swaps', []))]
+                    if self.sw:
+                        self._sync_sw(self.sw)
+                    self.state()                      # 界面要用的都算一遍：有认不出的内容在这里就发现，不能存下来
+                    self._save_cfg()
+                except Exception as ex:
+                    self.cfg.clear()
+                    self.cfg.update(old)
+                    self._save_cfg()
+                    if self.sw:
+                        self._sync_sw(self.sw)
+                    self.log(traceback.format_exc(), 'debug')
+                    raise ApiError(f'这份配置的内容不对，没有载入，现在的设置没变（{ex}）') from ex
             self.log(f'已载入配置「{name}」：{self._profile_summary(data)}。点「一键替换」写进游戏', 'ok')
             if lost:
-                self.log(f'配置里有 {lost} 张自定义卡面 / 战场图片在这台电脑上找不到（配置是从别的电脑导入的？），已跳过这几张', 'warn')
+                self.log(f'配置里有 {lost} 项自定义卡面 / 战场图片 / 卡背 Mod 在这台电脑上找不到（删掉了，或者配置是从别的电脑导入的？），已跳过这几项', 'warn')
             if want_fps is not None and bool(want_fps) != bool(self.cfg.get('fps120')) and self.sw and not self.demo:
                 if self.running or game_running():
                     self.log('配置里的 120 帧设置和现在不同；游戏正在运行，退出游戏后到「设置」里切换', 'warn')
@@ -888,6 +1010,8 @@ class ConfigMixin:
                         return
                     self.skins = skins
                     self.skins_ver += 1
+                    if str(self.game_error or '').startswith('读取皮肤列表失败'):
+                        self.game_error = None
                 n_ok = sum(1 for s in skins if s['downloaded'])
                 self.log(f'共 {len(skins)} 个主战者皮肤，其中 {n_ok} 个已下载到本地', 'info')
                 if not getattr(self, 'demo', False) and hasattr(sw, 'foreign_scan'):
@@ -912,13 +1036,16 @@ class ConfigMixin:
                     else:
                         self.log(msg + '，都没有被游戏换回', 'info')
             except Exception as ex:
+                if sw is not self.sw:              # 已经换到别的目录：这个目录的结果和界面无关了
+                    return
                 self.log(f'读取皮肤列表失败：{ex}', 'error')
                 self.log(traceback.format_exc(), 'debug')
                 with self.lock:
                     self.game_error = f'读取皮肤列表失败：{ex}'
             finally:
                 with self.lock:
-                    self.loading = False
+                    if sw is self.sw:
+                        self.loading = False
             self.refresh_meta()
             # 2026-12-16 挪到皮肤列表之后：手机上换旧版游戏代码要经 Shizuku 复制几十 MB，以前排在列表前面，
             # 这段时间主页一直是灰色占位块（现象：手机版主页不显示主战头像）
@@ -976,6 +1103,19 @@ class ConfigMixin:
 
         with ThreadPoolExecutor(max_workers=6) as ex:
             list(ex.map(one, ids))
+
+    def _phone_only_ours(self, path):
+        """2.7.4 及更早的安装包把赛马娘等别的 Cygames 游戏也当成影之诗，还会自动选中：改去打开真正的影之诗。"""
+        m = re.search(r'/Android/data/([^/]+)', path.replace('\\', '/'))
+        if not m or phonedirs.PKG_RE.search(m.group(1)):
+            return
+        infos = phonedirs.scan()
+        dirs = phonedirs.usable(infos)
+        if not dirs:
+            raise ApiError(phonedirs.explain(infos))
+        old = str(self.cfg.get('game_dir') or '')
+        self._reopen_phone_dir(old if old in dirs else dirs[0])
+        raise ApiError('正在打开影之诗的游戏目录，请稍等几秒')
 
     def _reopen_phone_dir(self, path):
         """手机版启动时标准位置没扫到，但上次用的目录（「重新扫描」在深处找到的）还在：接着用，不用每次打开都重新扫描。

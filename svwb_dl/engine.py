@@ -13,6 +13,7 @@ import re
 import shutil
 import sqlite3
 import ssl
+import struct
 import threading
 import time
 import urllib.parse
@@ -20,6 +21,7 @@ import urllib.parse
 import xxhash
 
 from svwb_skinswap import remote
+from svwb_skinswap.crypto import xor_file
 
 from . import locate, manifest
 
@@ -101,13 +103,95 @@ def read_index(meta, tries=20):
     raise Problem('游戏的资源索引正在写入或没有写完。先启动一次游戏再退出，然后重新检查')
 
 
-def wanted(rows):
-    """游戏还没下载、可以代下的条目。"""
+def _pck_end(fp, size, key):
+    """Wwise 语音包里记的内容结束位置；表读不完整时返回比文件大的数。"""
+    fp.seek(0)
+    head = fp.read(28)
+    if len(head) < 28:
+        return size + 1
+    _hdr, _ver, lang, *tables = struct.unpack_from('<6I', head, 4)
+    end = 28 + lang + sum(tables)
+    if end > size:
+        return end
+    fp.seek(0)
+    data = xor_file(fp.read(end), key)       # 前 256 字节是明文，后面的表要解开才能看
+    off = 28 + lang
+    for table, fmt in zip(tables, ('<IIIII', '<IIIII', '<QIIII')):
+        step = struct.calcsize(fmt)
+        count = struct.unpack_from('<I', data, off)[0] if table >= 4 else 0
+        if 4 + count * step > max(table, 4):
+            return size + 1
+        for i in range(count):
+            _id, block, length, start, _lang = struct.unpack_from(fmt, data, off + 4 + i * step)
+            end = max(end, start * (block or 1) + length)
+        off += table
+    return end
+
+
+def damaged(path, size, key=0):
+    """已登记的文件是不是坏了：丢失、空文件、只写了一半。大小和索引不同但内容完整的（装了 Mod）不算坏，看不出来的也不算。"""
+    try:
+        now = os.path.getsize(path)
+        if now == size:
+            return False
+        if now == 0:
+            return True
+        with open(path, 'rb') as fp:
+            head = fp.read(512)
+            if not head.strip(b'\0'):
+                return True
+            if head[:8] == b'UnityFS\0':     # 文件头里记着整个文件的大小
+                i = head.index(b'\0', head.index(b'\0', 12) + 1) + 1
+                return struct.unpack_from('>q', head, i)[0] > now      # 工具箱会在后面补零凑够长度
+            if head[:4] == b'AKPK':
+                return _pck_end(fp, now, key) > now
+    except FileNotFoundError:
+        return True
+    except (ValueError, struct.error):
+        return True                          # 文件头都不完整
+    except OSError as ex:
+        log(f'读不了 {path}：{ex}')          # 被别的程序占用时不能当成坏文件换掉
+    return False
+
+
+class Disk:
+    """游戏目录里的资源文件。文件夹一次列出来，几万个文件也很快。"""
+
+    def __init__(self, persist, keys):
+        self.dat, self.keys, self.folders = os.path.join(persist, 'dat'), keys, {}
+
+    def broken(self, name, h, size):
+        d = h[:2]
+        if d not in self.folders:
+            try:
+                with os.scandir(os.path.join(self.dat, d)) as it:
+                    self.folders[d] = {e.name: e.stat().st_size for e in it if e.is_file()}
+            except FileNotFoundError:
+                self.folders[d] = {}
+        now = self.folders[d].get(h)
+        return now is None or (now != size and damaged(stage_file(self.dat, h), size, self.keys.get(name, 0)))
+
+
+def read_keys(meta):
+    """{名字: 解密用的数}"""
+    con = sqlite3.connect('file:' + urllib.parse.quote(meta.replace('\\', '/')) + '?mode=ro&immutable=1', uri=True)
+    try:
+        return dict(con.execute('select n,e from a'))
+    finally:
+        con.close()
+
+
+def fetchable(name, h, size):
+    return size > 0 and bool(_HASH.fullmatch(h or '')) and not name.startswith(SKIP_NAMES)
+
+
+def wanted(rows, disk=None):
+    """游戏还没下载、可以代下的条目；给了 disk 时，也包括标成已下载、其实丢了或坏了的。"""
     skip = set(ON_DEMAND)
     if not any(r[4] == EN_VOICE and r[5] for r in rows):
         skip.add(EN_VOICE)
-    return [r for r in rows if r[5] == 0 and r[2] > 0 and _HASH.fullmatch(r[1] or '') and r[4] not in skip
-            and not r[0].startswith(SKIP_NAMES)]
+    return [r for r in rows if fetchable(*r[:3])
+            and (disk is not None and disk.broken(*r[:3]) if r[5] else r[4] not in skip)]
 
 
 def stage_file(stage, h):
@@ -154,25 +238,38 @@ def check_writable(persist, stage):
         raise NeedAdmin('这个文件夹需要管理员权限才能写入') from ex
 
 
-def compare(local, official, persist):
-    """按官方版本判断要下载的文件。已登记且存在的文件可能装了 Mod，不因内容不同而覆盖。"""
+def drop_stale(plan):
+    """清掉以前预下载、现在的官方版本已经用不上的文件。只能在查过官方清单之后调用。返回清掉的个数。"""
+    keep, n = {r[1] for r in plan.rows}, 0
+    for f in glob.glob(os.path.join(glob.escape(plan.stage), '??', '*')):
+        h = os.path.basename(f).removesuffix('.tmp')
+        if _HASH.fullmatch(h) and h not in keep:
+            try:
+                os.remove(f)
+                n += 1
+            except OSError as ex:
+                log(f'清理不了 {f}：{ex}')
+    if n:
+        log(f'清掉 {n} 个用不上的预下载文件')
+        clean_stage(plan.stage, set())       # 只收拾空文件夹
+    return n
+
+
+def compare(local, official, disk):
+    """按官方版本判断要下载的文件。已登记且完整的文件可能装了 Mod，不因内容不同而覆盖。"""
     old = {r[0]: r for r in local}
     english = any(r[4] == EN_VOICE and r[5] for r in local)
     rows, reasons = [], {}
-    folders = {}
     for name, h, size, checksum, group in official:
-        if group in ON_DEMAND or (group == EN_VOICE and not english) or size <= 0 or name.startswith('//'):
+        if size <= 0 or name.startswith('//'):
             continue
         prev = old.get(name)
         same = prev and prev[1:4] == (h, size, checksum)
         if same and prev[5]:
-            if h[:2] not in folders:
-                try:
-                    folders[h[:2]] = set(os.listdir(os.path.join(persist, 'dat', h[:2])))
-                except FileNotFoundError:
-                    folders[h[:2]] = set()
-            if h in folders[h[:2]]:
+            if not disk.broken(name, h, size):
                 continue
+        elif group in ON_DEMAND or (group == EN_VOICE and not english):
+            continue
         rows.append((name, h, size, checksum, group, 0))
         reasons[name] = '补缺' if same else '更新' if prev else '新增'
     return rows, reasons
@@ -196,11 +293,14 @@ class Plan:
         self.meta = os.path.join(self.persist, 'meta')
         self.stamp = stamp(self.meta)
         rows = read_index(self.meta)
+        if not any(r[2] > 0 for r in rows):
+            raise Problem('游戏的资源索引是空的，看不出缺哪些文件。先启动游戏，等它开始检查或下载资源后退出，再重新检查')
+        disk = Disk(self.persist, read_keys(self.meta))
         if online:
-            rows, self.reasons = compare(rows, official, self.persist)
+            rows, self.reasons = compare(rows, official, disk)
             self.rows = [r for r in rows if not r[0].startswith(SKIP_NAMES)]
         else:
-            self.rows = wanted(rows)
+            self.rows = wanted(rows, disk)
             self.reasons = {r[0]: '补缺' for r in self.rows}
         self.counts = collections.Counter(self.reasons[r[0]] for r in self.rows)
         self.cached = set()
@@ -526,12 +626,12 @@ class Installer:
         if journal_busy(meta):
             raise Problem('游戏的资源索引没有写完。先启动一次游戏再退出，然后重试')
         before = os.stat(meta)
-        current = {r[0]: r for r in read_index(meta)}
+        current, disk = {r[0]: r for r in read_index(meta)}, Disk(self.persist, read_keys(meta))
         rows, pending = [], []
         for r in self.plan.rows:
             old = current.get(r[0])
             if old and old[1:4] == r[1:4]:
-                if not old[5] or not os.path.exists(stage_file(os.path.join(self.persist, 'dat'), r[1])):
+                if not old[5] or disk.broken(*r[:3]):
                     rows.append(r)
             else:
                 pending.append(r)

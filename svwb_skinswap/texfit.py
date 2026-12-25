@@ -5,11 +5,13 @@
   * merge_cabs：把依赖包（进化时间轴、时间轴里生成的特效）的对象并进主包的主文件，随主包一起加载
 """
 import copy
+import hashlib
 import lzma
 import math
 import os
 import struct
 import threading
+import time
 from collections import deque
 
 import attrs
@@ -218,7 +220,6 @@ def set_encode_cache(path):
 
 
 def _enc_cache_key(img, fmt):
-    import hashlib
     h = hashlib.sha1(f'{ENC_CACHE_VER}|{int(fmt)}|{img.mode}|{img.width}x{img.height}'.encode())
     for y in range(0, img.height, 1024):            # 一条一条算，和整张一起算的结果一样，不用多拷一份整图
         h.update(img.crop((0, y, img.width, min(img.height, y + 1024))).tobytes())
@@ -236,6 +237,8 @@ def prune_encode_cache(limit=ENC_CACHE_LIMIT):
                 if e.name.endswith(CACHE_EXTS):
                     st = e.stat()
                     items.append((st.st_mtime, st.st_size, e.path))
+                elif e.name.endswith('.tmp') and time.time() - e.stat().st_mtime > 86400:
+                    os.remove(e.path)           # 写到一半被结束留下的
         total = sum(x[1] for x in items)
         for _, size, path in sorted(items):
             if total <= limit:
@@ -252,8 +255,11 @@ def prune_encode_cache(limit=ENC_CACHE_LIMIT):
 CACHE_EXTS = ('.tex', '.pta', '.fit', '.cm', '.cmb', '.cab')        # 贴图编码 / 一代语音 PTADPCM 编码（classic.pt_encode）/ 资源包定长（core.fit_size）
 
 
+_SEAL = b'SVC1'         # 每项末尾：标记 + 内容的 sha1
+
+
 def cache_get(key, ext):
-    """按内容缓存（texcache 目录）里取一项，没有返回 None。"""
+    """按内容缓存（texcache 目录）里取一项，没有返回 None。残缺、内容坏了的（断电、磁盘出错）当作没有。"""
     d = _ENC_CACHE['dir']
     if not d:
         return None
@@ -262,6 +268,9 @@ def cache_get(key, ext):
         with open(path, 'rb') as fp:
             data = fp.read()
     except OSError:
+        return None
+    data, seal = data[:-24], data[-24:]
+    if seal != _SEAL + hashlib.sha1(data).digest():
         return None
     try:
         os.utime(path)                      # 记为最近用过
@@ -275,11 +284,16 @@ def cache_put(key, ext, data):
     if not d:
         return
     path = os.path.join(d, key + ext)
+    tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
     try:
         os.makedirs(d, exist_ok=True)
-        tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
-        with open(tmp, 'wb') as fp:
-            fp.write(data)
+        try:
+            with open(tmp, 'wb') as fp:
+                fp.write(data)
+                fp.write(_SEAL + hashlib.sha1(data).digest())
+        except BaseException:
+            os.remove(tmp)
+            raise
         os.replace(tmp, path)               # 原子替换：并行线程写同一项也不会读到半截
         with _ENC_LOCK:
             _ENC_CACHE['writes'] += 1

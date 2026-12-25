@@ -4,16 +4,19 @@ import http.server
 import os
 import shutil
 import sqlite3
+import struct
 import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import xxhash
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from svwb_dl import engine, locate  # noqa: E402
+from svwb_dl import engine, gui, locate  # noqa: E402
+from svwb_skinswap.crypto import xor_file  # noqa: E402
 
 bad = 0
 
@@ -132,6 +135,7 @@ def test_flow(game, per, files, keys):
     half = put(stage, keys['half'], b'') + '.tmp'
     os.replace(half[:-4], half)
     put(os.path.join(per, 'dat'), keys['ingame'], files[keys['ingame']])
+    put(os.path.join(per, 'dat'), keys['have'], files[keys['have']])
     mine = os.path.join(stage, '别人的文件.txt')
     with open(mine, 'w') as fp:
         fp.write('x')
@@ -266,6 +270,93 @@ def test_manifest(root):
             check('官方清单异常仍允许仅检查本地', bool(engine.Plan(game).rows))
 
 
+def bundle(n):
+    """头里记的大小和文件大小一致的资源包。"""
+    head = b'UnityFS\0' + struct.pack('>I', 8) + b'5.x.x\0' + b'2022.3\0'
+    return (head + struct.pack('>q', n)).ljust(n, b'u')
+
+
+def pck(n, key):
+    """一段声音的语音包，表在 256 字节以后，要解密才读得到。"""
+    lang = 300
+    sounds = struct.pack('<I', 1) + struct.pack('<IIIII', 7, 1, n - 400, 400, 0)
+    head = b'AKPK' + struct.pack('<6I', 0, 1, lang, 4, len(sounds), 4)
+    data = head + b'\0' * lang + struct.pack('<I', 0) + sounds + struct.pack('<I', 0)
+    return xor_file(data.ljust(n, b'v'), key)
+
+
+def test_damaged(root):
+    """标成已下载、其实坏了的要补；装了 Mod 的完整文件不能动。"""
+    game, per, files, keys = build(os.path.join(root, 'damaged'))
+    meta, dat, key = os.path.join(per, 'meta'), os.path.join(per, 'dat'), 123456789
+    put(dat, keys['have'], files[keys['have']])
+    cases = {'空文件': (b'', True), '全是零': (b'\0' * 900, True), '只写了一半的资源包': (bundle(3000)[:900], True),
+             '文件头不完整': (b'UnityFS\0', True), '只写了一半的语音包': (pck(3000, key)[:900], True), '语音包头不完整': (b'AKPK12', True),
+             '大小不同的完整资源包': (bundle(900), False), '大小不同的完整语音包': (pck(900, key), False), '看不出来的格式': (b'x' * 900, False)}
+    want, rows = set(), []
+    for name, (body, bad_one) in cases.items():
+        h, data = make('d' + name, 5000)
+        files[h] = data
+        rows.append((name, h, 5000, engine.signed(xxhash.xxh64_intdigest(data)), 65536 if name == '空文件' else 4, key))
+        put(dat, h, body)
+        if bad_one:
+            want.add(name)
+    con = sqlite3.connect(meta)
+    con.execute('update a set s=1')
+    con.execute('delete from a where h<>? and n not like ?', (keys['have'], '//%'))
+    con.executemany('insert into a (n,h,l,c,g,e,s) values (?,?,?,?,?,?,1)', rows)
+    con.commit()
+    con.close()
+    local = engine.Plan(game)
+    check('仅查本地能查出坏文件，不误报 Mod', {r[0] for r in local.rows} == want, {r[0] for r in local.rows} ^ want)
+    with patch.object(engine.manifest, 'fetch', return_value=([r[:5] for r in engine.read_rows(meta)], 'http://127.0.0.1:1/')):
+        plan = engine.Plan(game, online=True)
+        check('查官方清单时结果一样', {r[0] for r in plan.rows} == want and set(plan.counts) == {'补缺'}, plan.counts)
+        for r in plan.rows:
+            put(plan.stage, r[1], files[r[1]])
+        kept = {n: open(engine.stage_file(dat, h), 'rb').read() for n, h, *_ in rows if n not in want}
+        ins = engine.Installer(plan, {r[1] for r in plan.rows}, running=lambda: False)
+        ins.install()
+        check('坏文件换成好的，Mod 不动', (ins.installed, ins.left) == (len(want), 0) and not engine.Plan(game, online=True).rows
+              and all(open(engine.stage_file(dat, h), 'rb').read() == kept[n] for n, h, *_ in rows if n in kept))
+        old = put(plan.stage, 'Q' * 26, b'old')
+        put(plan.stage, 'R' * 26, b'old')
+        other = put(plan.stage, 'note.txt', b'x')
+        engine.drop_stale(engine.Plan(game, online=True))
+        check('用不上的预下载会清掉，别的文件不动', not os.path.exists(old) and not os.path.exists(os.path.dirname(old))
+              and os.path.exists(other))
+    con = sqlite3.connect(meta)
+    con.execute('delete from a')
+    con.commit()
+    con.close()
+    try:
+        engine.Plan(game)
+        ok = False
+    except engine.Problem as ex:
+        ok = '空的' in str(ex)
+    check('索引是空的时不说没有要下载的', ok)
+
+
+def test_view():
+    """每种结束情况显示的文字和颜色。"""
+    def show(installed, left, preloaded=0, err=''):
+        app = gui.App.__new__(gui.App)
+        app.phase = 'done'
+        app.plan = SimpleNamespace(code=0, online=True, total=100)
+        app.e = SimpleNamespace(done_bytes=installed, last_error=err)
+        app.ins = SimpleNamespace(installed=installed, left=left, preloaded=preloaded, error='')
+        _pct, state, sub, color, info, button = app.view()
+        return state + sub + info, color, button
+    text, color, button = show(0, 5, err='超时')
+    check('全部没下成时不说可以启动', '可以启动' not in text and '超时' in text and color == gui.RED and button == '重新检查', text)
+    text, color, button = show(3, 2)
+    check('只下成一部分时说明还差几个', '还差 2 个' in text and '可以启动' not in text and color == gui.RED, text)
+    text, color, button = show(5, 0)
+    check('全部装好才说可以启动', '可以启动游戏了' in text and color == gui.GREEN and button == '完成', text)
+    text, color, button = show(0, 0, 4)
+    check('只有预下载时等待游戏同步', '可以启动游戏了' not in text and color == gui.GOLD, text)
+
+
 def main():
     root = tempfile.mkdtemp(prefix='svwb_dltest_')
     engine.APP_DIR = os.path.join(root, 'app')
@@ -275,6 +366,8 @@ def main():
         test_flow(game, per, files, keys)
         test_guard(game, per)
         test_manifest(root)
+        test_damaged(root)
+        test_view()
     finally:
         shutil.rmtree(root, ignore_errors=True)
     print('全部通过' if not bad else f'{bad} 项没通过')

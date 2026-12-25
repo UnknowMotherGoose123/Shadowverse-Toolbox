@@ -227,6 +227,8 @@ function setClassicPage(p) {
       const first = ((((S.state || {}).classic || {}).applied) || []).concat(S.classicSel || [])
         .map((x) => x.source).find((id) => (S.classicById || {})[id]);
       if (first) classicAdjSelect(first);
+    } else if (!S.classicAdjPending && !S.classicAdjSaving) {
+      classicAdjSelect(S.classicAdjId);     // 离开这页期间可能载入了别的配置：按现在存着的重新填，不然动一项就把旧的整份存回去
     }
     renderClassicAdjGrid();
     renderClassicAdjPanel(false);
@@ -557,9 +559,10 @@ async function classicAdjFlush() {
   S.classicAdjTimer = null;
   S.classicAdjPending = null;
   if (!p) return;
+  S.classicAdjSaving = (S.classicAdjSaving || 0) + 1;
   try {
     onState(await api('/api/classic/adjust', { id: p.cid, adjust: p.val }));
-  } catch (e) { fail(e); }
+  } catch (e) { fail(e); } finally { S.classicAdjSaving--; }
   if (S.classicPage === 'adj') {
     renderClassicAdjGrid();
     if (S.classicAdjId) $('#classicAdjState').textContent = classicAdjStateText(S.classicAdjId);

@@ -180,6 +180,8 @@ class MetaMixin:
             os.makedirs(os.path.dirname(bp), exist_ok=True)
             with open(tmp, 'wb') as fp:
                 fp.write(raw)
+                fp.flush()
+                os.fsync(fp.fileno())         # 断电时不能只留下一个大小对、内容全是 0 的备份
             os.replace(tmp, bp)
         except BaseException:
             try:
@@ -188,12 +190,43 @@ class MetaMixin:
                 pass
             raise
 
+    def _content_ok(self, row, raw):
+        """raw（加密的原样文件）是不是完整的：官方原版，或者别的 Mod 写的完整文件。断电、磁盘出错后会留下
+        大小对、内容却坏了的文件（多半全是 0）。row 是 None（索引里已经没有）或格式认不出时，只看是不是空的。"""
+        if not raw or not any(raw[:4096]):
+            return False
+        if row is None or self._verify(row, raw) or self._foreign_check(row, raw) is not None:
+            return True
+        if raw[:8] == b'UnityFS\0':
+            try:
+                i = raw.index(b'\0', raw.index(b'\0', 12) + 1) + 1
+                return struct.unpack_from('>q', raw, i)[0] <= len(raw)      # 工具写的会在后面补零凑够长度
+            except (ValueError, struct.error):
+                return False
+        return row['n'] != MASTER_NAME and not row['n'].lower().endswith(('.pck', '.usm'))
+
+    def _good_backup(self, h, rec):
+        """要写回游戏的备份：内容是完整的就返回它，丢了或者坏了返回 None。"""
+        try:
+            with open(self._backup_path(h), 'rb') as fp:
+                raw = fp.read()
+        except FileNotFoundError:
+            return None
+        return raw if self._backup_ok(h, rec) and self._content_ok(self._row_by_h(h, rec.get('name')), raw) else None
+
+    def _is_broken(self, h, rec, cur):
+        """游戏里这个文件（和记录对不上）是坏的，不是游戏更新过或别的 Mod 改过的。"""
+        return cur is not None and not self._content_ok(self._row_by_h(h, rec.get('name')), cur)
+
     def _backup_ok(self, h, rec=None):
         """备份在不在、完不完整。2026-12-19 审查复现：以前备份直接往正式文件里拷，C 盘满时留下半截，下次替换当成原版用，
         「全部还原」就把半截写回游戏。比索引记的小、又不是完整的 Mod 文件，就是半截的。"""
         bp = self._backup_path(h)
         try:
             n = os.path.getsize(bp)
+            with open(bp, 'rb') as fp:
+                if not any(fp.read(4096)):
+                    return False                  # 断电后留下的：大小对，内容全是 0
         except OSError:
             return False
         if rec and rec.get('foreign'):
@@ -214,7 +247,7 @@ class MetaMixin:
         if os.path.exists(bp):
             with open(bp, 'rb') as fp:
                 old = fp.read()
-            if not row or self._verify(row, old) or len(old) >= size or self._foreign_check(row, old) is not None:
+            if (len(old) >= size and self._content_ok(row, old)) or self._foreign_check(row, old) is not None:
                 return len(old) != size
             self.log(f'{name} 以前留下的备份不完整（{len(old)} / {size} 字节），重新备份', 'warn')
         raw = gamefs.FS.read(p)
@@ -239,6 +272,45 @@ class MetaMixin:
             return True                       # 大多数资源按内容 MD5 命名，比算 xxh64 快
         return checksum(raw) == row['c']      # 语音、视频、主数据不按内容命名，用校验值
 
+    def _base_sig(self, row):
+        """这个目标文件「替换前」的内容不是官方原版（别的 Mod 改过）时返回它的指纹，是原版返回 ''。结果缓存的键要带上：
+        生成时用它当底子，光看索引里的哈希，换回官方原版后还会用 Mod 底子做的结果（2026-12-25）。按修改时间和大小记住。"""
+        h, bp = row['h'], self._backup_path(row['h'])
+        own = h in self.state.get('files', {}) and os.path.exists(bp)
+        try:
+            st = os.stat(bp) if own else None
+            key = [st.st_mtime_ns, st.st_size] if own else list(gamefs.FS.stat_key(self._path(h)) or [])
+            memo = self.__dict__.get('_base_sigs')
+            if memo is None:
+                memo = self._base_sigs = self._load_json(self._base_sig_file()) or {}
+            hit = memo.get(('b' if own else 'g') + h)
+            if hit and hit[0] == key:
+                return hit[1]
+            if own:
+                with open(bp, 'rb') as fp:
+                    raw = fp.read()
+            else:
+                raw = gamefs.FS.read(self._path(h))
+        except OSError:
+            return ''
+        sig = '' if self._verify(row, raw) else sha1(raw)
+        memo[('b' if own else 'g') + h] = [key, sig]
+        self._base_sigs_new = True
+        return sig
+
+    def _base_sig_file(self):
+        return os.path.join(self.state_dir, f'base_sig_{os.path.basename(self.backup_dir)}.json')
+
+    def _save_base_sigs(self):
+        if self.__dict__.pop('_base_sigs_new', False):
+            try:
+                tmp = self._base_sig_file() + '.tmp'
+                with open(tmp, 'w', encoding='utf-8') as fp:
+                    json.dump(dict(self._base_sigs), fp)
+                os.replace(tmp, self._base_sig_file())
+            except OSError:
+                pass                                        # 只是省得下次再读一遍
+
     def _orig_cache_path(self, h):
         return os.path.join(self.state_dir, 'orig_cache', h)
 
@@ -250,9 +322,11 @@ class MetaMixin:
         h = row['h']
         cp = self._orig_cache_path(h)
         try:
-            if os.path.getsize(cp) == row['l']:
-                with open(cp, 'rb') as fp:
-                    return fp.read()
+            with open(cp, 'rb') as fp:
+                raw = fp.read()
+            if self._verify(row, raw):
+                return raw
+            os.remove(cp)                         # 缓存坏了（断电、磁盘出错）：重新取
         except OSError:
             pass
         raw = None
@@ -507,7 +581,7 @@ class MetaMixin:
                     os.replace(bp + '.import.tmp', bp)
                     placed.append(bp)
                 files = self.state.setdefault('files', {})
-                if not files and not self.state.get('hotfix'):
+                if not files and not self._code_records():
                     # 当前目录什么都没替换过：那边的其它记录（方案、游戏代码补丁等）一起接过来，「全部还原」才能连代码补丁一起还原。
                     # 指纹（fp）不要：它按那边的配置算，留着会让下次替换误以为什么都不用做
                     for k, v in src.items():
@@ -557,7 +631,7 @@ class MetaMixin:
     def _merge_hotfix(self, src):
         """把那份状态里当前没有的游戏代码补丁记录（按文件路径）合并进 self.state['hotfix']，返回合并的条数。
         还原时会先核对游戏文件里还是补丁后的字节（hotfix.revert），过时的记录不会误改文件。"""
-        src_hf = src.get('hotfix') if isinstance(src.get('hotfix'), dict) else {}
+        src_hf = self._code_records(src)
         cur = self.state.get('hotfix') if isinstance(self.state.get('hotfix'), dict) else {}
         add = {k: v for k, v in src_hf.items() if k not in cur}
         info = getattr(self, 'last_import', None)
@@ -579,7 +653,7 @@ class MetaMixin:
         braw = None
         if rec and os.path.exists(bp):
             braw = open(bp, 'rb').read()               # 本工具改过的文件：替换前的样子在备份里
-            if len(braw) == row['l']:
+            if len(braw) == row['l'] and any(braw[:4096]):
                 return xor_file(braw, row['e'])
             data = self._foreign_check(row, braw)
             if data is not None:
@@ -593,7 +667,7 @@ class MetaMixin:
                 game = None                            # 游戏里是本工具写的版本
                 ours = True
             else:
-                if len(game) == row['l']:
+                if len(game) == row['l'] and any(game[:4096]):
                     return xor_file(game, row['e'])
                 data = self._foreign_check(row, game)
                 if data is not None:
@@ -1100,7 +1174,15 @@ class MetaMixin:
         with _META_LOCAL_LOCK:
             # 2026-12-18 手机体检包：读皮肤列表、启动检查、索引状态检查在不同线程同时把 meta 拷到同一个临时文件名，
             # 先拷完的把 game_meta.local.tmp 改名拿走，后面的报 No such file，皮肤列表加载不出来
-            p = gamefs.FS.local_path(self.meta, self.cache_dir)
+            # 每个游戏一个文件夹：2.7.4 及更早的安装包里副本只按文件名起名，换到另一个游戏再换回来会读到另一个的
+            own = os.path.join(self.cache_dir, 'meta_' + sha1(self.meta.replace('\\', '/').lower().encode('utf-8'))[:12])
+            p = gamefs.FS.local_path(self.meta, own)
+            old = os.path.join(self.cache_dir, 'game_meta.local')
+            if os.path.isfile(old):                # 以前的副本，没人用了，几十 MB
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
         try:
             return intl.plain_meta(p, self.state_dir, self.cache_dir, src=self.meta)
         except intl.IntlError as ex:

@@ -411,6 +411,26 @@ def _apply_raw(raw, rules, title=None, pet=None):
     return bytes(raw), changed
 
 
+def _apply_known(raw, norm, title, pet):
+    """三种补丁一起打；有认不出的（游戏更新改了那一处）只去掉那一种，别的照打。返回 (新字节, 是否改了, [原因])。"""
+    try:
+        return (*_apply_raw(raw, norm, title, pet), [])
+    except HotfixError as ex:
+        first = ex
+    ok, why = {}, []
+    for k, label, args in (('norm', '乐园小人', (norm, None, None)), ('title', '登录界面', ((), title, None)), ('pet', '伙伴显示', ((), None, pet))):
+        ok[k] = None
+        if any(args):
+            try:
+                _apply_raw(raw, *args)
+                ok[k] = next(filter(None, args))
+            except HotfixError as ex:
+                why.append(f'{label}：{ex}')
+    if not why:
+        raise first                         # 单独都行、放在一起不行：不是认不出代码
+    return (*_apply_raw(raw, ok['norm'] or (), ok['title'], ok['pet']), why)
+
+
 @by_content()
 def state_of(raw):
     """{'state': 'orig'|'patched'|'partial'|'unknown', 'rules': [...], 'title': [画面, 音乐] 或 None, 'pet': 编号或 None, 'why': ''}"""
@@ -418,7 +438,6 @@ def state_of(raw):
         a = _Asm(_plain(raw))
         rules, title, pet, ok = _current(a)
         if not rules and not title and not pet:
-            _site(a)
             return {'state': 'orig', 'rules': [], 'title': None, 'pet': None}
         return {'state': 'patched' if ok else 'partial', 'rules': [list(r) for r in rules],
                 'title': list(title) if title else None, 'pet': pet}
@@ -495,7 +514,8 @@ def apply(data_dir, rules, title=None, pet=None):
             continue
         try:
             cur = gamefs.FS.read(p)
-            new_plain, changed = _apply_raw(bytes(_plain(cur)), norm, title, pet)
+            new_plain, changed, why = _apply_known(bytes(_plain(cur)), norm, title, pet)
+            (skipped if stale else bad).extend((p, w) for w in why)
             if changed:
                 gamefs.FS.write_atomic(p, _encode_like(cur, new_plain))
                 n += 1
@@ -505,8 +525,9 @@ def apply(data_dir, rules, title=None, pet=None):
 
 
 def revert(data_dir):
-    """所有副本去掉补丁（乐园小人 + 登录界面 + 伙伴显示），返回去掉的份数。"""
-    n = 0
+    """所有副本去掉补丁（乐园小人 + 登录界面 + 伙伴显示），返回去掉的份数。
+    有文件读不了或写不进去时，其余的照样还原完，最后抛 gamefs.FilesBusy。"""
+    n, busy, err = 0, [], ''
     for p in copies(data_dir):
         try:
             cur = gamefs.FS.read(p)
@@ -514,9 +535,15 @@ def revert(data_dir):
             if changed:
                 gamefs.FS.write_atomic(p, _encode_like(cur, new_plain))
                 n += 1
+        except OSError as ex:
+            if gamefs.FS.getsize(p) >= 0:
+                busy.append(p)
+                err = str(ex)
         except Exception:
             errlog.note()
             continue
+    if busy:
+        raise gamefs.FilesBusy(busy, n, err)
     return n
 
 

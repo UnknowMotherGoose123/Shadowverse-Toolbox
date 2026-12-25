@@ -654,6 +654,7 @@ def image_for(asset_name, leader, pack, vs_adjust=None, class_adjust=None):
             try:
                 return fn(w, h)
             except Exception:
+                errlog.note()
                 return None
         return mk
     def by_face(kind, head_ratio, top_pad=0.06, adjust=None):

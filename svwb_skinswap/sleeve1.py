@@ -28,11 +28,14 @@ class SleevePack:
         self.path = path
         self._zf = zipfile.ZipFile(path)
         self._lock = threading.Lock()
-        self.meta = json.loads(self._zf.read('pack.json').decode('utf-8'))
-        if self.meta.get('kind') != KIND:
-            self._zf.close()
-            raise ValueError('不是一代卡背数据包')
-        self.items = {str(x['id']): x for x in self.meta.get('sleeves', [])}
+        try:
+            self.meta = json.loads(self._zf.read('pack.json').decode('utf-8'))
+            if self.meta.get('kind') != KIND:
+                raise ValueError('不是一代卡背数据包')
+            self.items = {str(x['id']): x for x in self.meta.get('sleeves', [])}
+        except Exception:
+            self._zf.close()                    # 不关的话，导入失败后文件删不掉
+            raise
         st = os.stat(path)
         self.ident = f'{st.st_size}-{int(st.st_mtime)}-{self.meta.get("made", "")}'
 

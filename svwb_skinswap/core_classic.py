@@ -4,9 +4,9 @@
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
 from . import errlog
 from .core_base import (_check, _classic_bg_child, _classic_bg_workers, _classic_gb, _classic_warm, _classic_workers, _encode_workers,
-    _texfit, _UI_TPL_LOCK, ASSET_ANY, CATEGORIES, categorize, classic, CLASSIC_PROCS, FIRST_COMPLETED,
+    _texfit, _UI_TPL_LOCK, ASSET_ANY, Cancelled, CATEGORIES, categorize, classic, CLASSIC_PROCS, FIRST_COMPLETED,
     FIT_CACHE_VER, FRAME_PARTS, functools, hashlib, hotfix, IMAGE_PREFIXES, is_skin_asset, is_special, json,
-    MASTER_NAME, memuse, procwatch, re, sha1, short, SLEEVE_PARTS, SPECIAL_FRAME_TYPES, ThreadPoolExecutor, tok,
+    MASTER_NAME, memuse, os, procwatch, re, sha1, short, SLEEVE_PARTS, SPECIAL_FRAME_TYPES, ThreadPoolExecutor, tok,
     UnityPy, wait_futures, wants, xor_file)
 from .core_classic_gen import HEAVY, ClassicJob, ClassicRunner
 
@@ -375,6 +375,7 @@ class ClassicMixin:
         seq, jobs = [], []
         spool = memuse.Spool(self._spool_dir())
         hits = {}
+        pk = self.classic_pack
 
         def add(job):
             hit = self._cache_get(job.key)
@@ -386,9 +387,10 @@ class ClassicMixin:
         runner = ClassicRunner(self, rows, jobs, hits, spool, stats, self._classic_evo_vo, grow, bg)
         todo = [i for i in range(len(jobs)) if i not in hits]
         if bg is not None:
-            if todo:
-                runner.background(todo)
-            return len(todo)
+            if self.classic_pack is not pk:
+                raise Cancelled()                # 列任务时换了数据包：键是旧包的，内容会是新包的
+            self._classic_bg_failed = runner.background(todo) if todo else 0
+            return len(todo) - self._classic_bg_failed
         runner.run(todo, progress, total)
         return self._classic_collect(seq, jobs, hits, files, stats, report, frame_groups)
 
@@ -531,6 +533,16 @@ class ClassicMixin:
             parts.append(f'{classic.UI_FRAME_VER}:icon')
         if how in ('frame', 'medal') and classic.frame_sig(cid):
             parts.append(classic.frame_sig(cid))             # 附加边框包（2026-12-13 路西法 1530）：换了图会重画
+        if (how == 'icon' or how == 'medal' and not arg) and not self._ui_frame_template(self._rows(), how):
+            parts.append('no-template')                      # 普通皮肤的图下载得太少，求不出默认框：按旧画法画的，下载齐了要重画
+        base_sig = self._base_sig(dst)
+        if base_sig:                                         # 底子不是官方原版（别的 Mod 改过）
+            parts.append(f'base:{base_sig}')
+        if cid in classic.UMA_IDS and not self.classic_pack.has(f'idle/{cid}/meta.json'):
+            z = classic._classic_idle_zip()                  # 数据包里没有动画，用 exe 旁边那个 zip 的
+            if z:
+                st = os.stat(z.filename)
+                parts.append(f'idle:{st.st_size}-{int(st.st_mtime)}')
         return hashlib.sha1('\0'.join(parts).encode()).hexdigest()
 
     def _classic_collect(self, seq, jobs, hits, files, stats, report, frame_groups):
@@ -582,6 +594,7 @@ class ClassicMixin:
         bc7_each[0] = min(2, _encode_workers(w))
         pool = ProcessPoolExecutor(max_workers=w, initializer=_classic_bg_child)
         set_pool(pool)
+        failed = 0
         order = sorted(todo, key=lambda i: (self.CLASSIC_HEAVY.get(jobs[i][5], 3), i))
         ex = ThreadPoolExecutor(max_workers=w)
         try:
@@ -593,9 +606,12 @@ class ClassicMixin:
             while left:
                 ok, left = wait_futures(left, timeout=0.2, return_when=FIRST_COMPLETED)
                 for fut in ok:
-                    self._cache_put(jobs[futs[fut]][9], fut.result())
+                    res = fut.result()
+                    failed += bool(res[2].get('failed'))
+                    self._cache_put(jobs[futs[fut]][9], res)
                 _check(cancel)
             procwatch.close(pool)
+            return failed
         except BaseException:
             procwatch.kill(pool)
             raise

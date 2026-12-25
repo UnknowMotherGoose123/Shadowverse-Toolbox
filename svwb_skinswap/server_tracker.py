@@ -236,7 +236,7 @@ class TrackerMixin:
         with self.lock:
             self.cfg['card_tracker'] = bool(on)
             self._save_cfg()
-            self.sw.card_tracker = bool(on)
+            self._live().card_tracker = bool(on)
         if self._game_busy():
             self.when_closed('wait', 'apply')
         else:
@@ -360,6 +360,10 @@ class TrackerMixin:
         if info and self.cfg.get('fps120') and info['state'] == '120' and info.get('needCap') and allow \
                 and not self.task and not self.running and not fps.game_running(self.cfg.get('game_dir')):
             # 手机版：旧版工具开的 120 帧没有限制分辨率，补上（降低发热，帧率不变）
+            with self.lock:
+                if self.task:
+                    return
+                self.task = {'kind': 'fps', 'label': '120 帧降发热', 'done': 0, 'total': 0, 'text': '', 'started': time.time()}   # 同 _fps_switch
             try:
                 lines = []
                 fps.enable_120(self.cfg.get('game_dir'), log=lines.append)
@@ -368,6 +372,9 @@ class TrackerMixin:
                 self.log('120 帧降发热：已把最高渲染分辨率限制在 894（游戏设置里「相机分辨率」100% 档原来是手机原生分辨率），帧率仍是 120', 'ok')
             except Exception as ex:
                 self.log(f'120 帧降发热没能打上：{ex}', 'warn')
+            finally:
+                with self.lock:
+                    self.task = None
             self.refresh_fps()
             return
         if not info or not self.cfg.get('fps120') or info['state'] == '120':

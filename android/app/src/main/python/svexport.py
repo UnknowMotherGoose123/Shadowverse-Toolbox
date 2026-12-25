@@ -80,6 +80,7 @@ def free_bytes():
 def export(pkg, label='', version='', device=''):
     """把 pkg 的数据打成 zip，存到 下载/影之诗怀旧服数据/。进度写在 STATE 里（界面轮询 progress()）。"""
     STATE.update(phase='scan', done=0, total=0, bytes=0, total_bytes=0, file='', result='', error='')
+    part = ''
     try:
         files = []
         for root in ROOTS:
@@ -100,7 +101,8 @@ def export(pkg, label='', version='', device=''):
                  f'共 {len(files)} 个文件，{_gb(total)}', '',
                  '说明：只包含 Android/data、Android/obb、Android/media 下的数据；应用私有目录（/data/data）读不到，不包括。', '']
         skipped = []
-        with gopen(out, 'wb') as fo, zipfile.ZipFile(fo, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+        part = out + '.part'                # 全部写完才改成正式的名字：中途失败时不能留下一个看着正常的半截 zip
+        with gopen(part, 'wb') as fo, zipfile.ZipFile(fo, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
             for path, size in files:
                 STATE['file'] = path
                 try:
@@ -118,6 +120,9 @@ def export(pkg, label='', version='', device=''):
             if skipped:
                 lines += ['', f'读不了、跳过的 {len(skipped)} 个文件：'] + skipped
             zf.writestr('清单.txt', '\n'.join(lines))
+        if not GameFs.rename(part, out):
+            raise RuntimeError('打包好的文件改不了名字')
+        part = ''
         with gopen(f'{OUT_DIR}/{pkg}_{stamp}_清单.txt', 'wb') as fp:
             fp.write('\n'.join(lines).encode('utf-8'))
         STATE.update(phase='done', result=f'已打包 {len(files) - len(skipped)} 个文件（{_gb(total)}）到\n'
@@ -125,6 +130,11 @@ def export(pkg, label='', version='', device=''):
                                          + (f'\n有 {len(skipped)} 个文件读不了，跳过了（清单里有列出）' if skipped else ''))
     except Exception as ex:
         STATE.update(phase='error', error=str(ex))
+        if part:
+            try:
+                GameFs.delete(part)
+            except Exception:
+                pass                        # 服务断了删不掉：名字带 .part，不会被当成好的
     return json.dumps(STATE, ensure_ascii=False)
 
 

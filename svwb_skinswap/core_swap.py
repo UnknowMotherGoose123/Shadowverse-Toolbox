@@ -108,7 +108,11 @@ class SwapPlan:
         got = thirdmod.sleeve_asset(mf) if mf else None
         raw = thirdmod.read_mod_asset(self.sw.mods_dir, b, got[1]) if got else None
         na = f'Sleeve/Materials/sleeve_{a}_M'
-        if raw is None or na not in self.rows:
+        if raw is None:
+            self.count('failed')
+            self.sw._note_failed(grp, f'卡背 Mod {b[len(thirdmod.MOD_PREFIX):]} 不见了，没有换')
+            return
+        if na not in self.rows:
             self.count('no_target')
             return
         nb = got[0]
@@ -243,6 +247,7 @@ class SwapBuilder:
                     self.sw._inc_note_skip(f'skin:{a}' if k0 is None else self.plan.groups[k0])
 
     def _fit(self, *args):
+        _check(self.cancel)
         args = list(args)
         if callable(args[6]):
             args[6] = args[6]()
@@ -325,9 +330,13 @@ class SwapBuilder:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             pending = {pool.submit(self._fit, *args): (k, key) for k, key, args in todo}
             todo.clear()
-            for n, fut in enumerate(as_completed(list(pending)), 1):
-                _check(self.cancel)
-                k, key = pending.pop(fut)
-                self._keep(k, key, fut.result())
-                del fut
-                self.tell(min(n, max(0, self.total - 1)), items[k][3])
+            try:
+                for n, fut in enumerate(as_completed(list(pending)), 1):
+                    _check(self.cancel)
+                    k, key = pending.pop(fut)
+                    self._keep(k, key, fut.result())
+                    del fut
+                    self.tell(min(n, max(0, self.total - 1)), items[k][3])
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)       # 取消或出错：还没开始的不做了
+                raise

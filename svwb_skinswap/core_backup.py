@@ -3,7 +3,7 @@
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
 from . import errlog
-from .core_base import (content_name, gamefs, hotfix, json, MIRROR_STATE, os, parkpatch, re, sha1, titlescreen)
+from .core_base import (checksum, content_name, gamefs, hotfix, json, MIRROR_STATE, MASTER_NAME, os, parkpatch, re, sha1, titlescreen)
 
 
 class BackupMixin:
@@ -64,7 +64,8 @@ class BackupMixin:
             if not re.fullmatch(r'[A-Z2-7]{26}', h):
                 continue
             mp, p, bp = f'{self.mirror_dir}/{h}', self._path(h), self._backup_path(h)
-            if h in files and os.path.exists(bp):
+            known = h in files
+            if known and os.path.exists(bp):
                 continue
             if by_h is None:
                 try:
@@ -76,23 +77,19 @@ class BackupMixin:
                 continue                              # 索引里已经没有这个资源（游戏更新换掉了），用不上
             name, row = hit
             try:
-                cur = self._read_game(p)
+                orig = gamefs.FS.read(mp)
+                cur = None if known else self._read_game(p)
             except OSError:
                 continue                              # 暂时读不了：看不出是不是原版，保留的备份先留着
+            if not known and (cur is None or cur == orig or self._is_official(row, cur)):
+                self._mirror_drop(h)                  # 游戏文件已经是原版（游戏重新下载过）或没了：保留的备份没用了
+                continue
             # 原版核对用 _verify：主数据、语音、视频不按内容命名，只能比校验值。以前一律比 content_name，
             # 主数据的保留副本永远被当成「不完整」跳过（2026-12-18 手机体检包：43 个只接回 39 个，主数据原版没接回来）
-            if cur is None or self._verify(row, cur):
-                if h not in files:
-                    self._mirror_drop(h)              # 游戏文件已经是原版（游戏重新下载过）或没了：保留的备份没用了
-                continue
-            try:
-                orig = gamefs.FS.read(mp)
-            except OSError:
-                continue
-            if not self._verify(row, orig):
+            if not (self._content_ok(row, orig) if known else self._verify(row, orig)):
                 continue                              # 备份本身不完整，不能用
             self._write_backup(bp, orig)
-            if h not in files:
+            if not known:
                 files[h] = {'name': name, 'new': sha1(cur)}
             n += 1
         if n:
@@ -122,20 +119,29 @@ class BackupMixin:
                  '请退出游戏后点一次「全部重新替换」（不想要了就点「全部还原」）。坏掉的那份另存在工具的数据目录里', 'warn')
         return len(files)
 
+    @staticmethod
+    def _is_official(row, raw):
+        """能确定是官方原版。语音、视频不能靠校验值：工具写语音包时把校验值也做成了和原版一样的（2026-12-25），要和备份比。"""
+        return content_name(raw) == row['h'] or (row['n'] == MASTER_NAME and checksum(raw) == row['c'])
+
     def _own_change(self, h, rec, name, row):
         """对照备份看游戏里的这个文件是不是工具改过的：是就返回它的记录，已经是原版或没了返回 None。
         rec：原来的记录（可能没有）。文件被占用读不了的抛 OSError。"""
         bp, cur = self._backup_path(h), self._read_game(self._path(h))
-        if cur is None or (row and self._verify(row, cur)):
+        if cur is None:
             return None
-        if not os.path.isfile(bp):
-            return rec
-        with open(bp, 'rb') as fp:
-            raw = fp.read()
+        raw = None
+        if os.path.isfile(bp):
+            with open(bp, 'rb') as fp:
+                raw = fp.read()
         if cur == raw:
             return None
         new = sha1(cur)
         if rec and rec.get('new') == new:
+            return rec
+        if row and (self._is_official(row, cur) or (raw is None and self._verify(row, cur))):
+            return None
+        if raw is None:
             return rec
         out = {'name': name or (rec or {}).get('name') or '', 'new': new}
         if row and len(raw) != row['l'] and (len(raw) >= row['l'] or self._foreign_check(row, raw) is not None):
@@ -197,40 +203,92 @@ class BackupMixin:
     def revert_all(self):
         """把本工具改过的缓存文件原样拷回。被游戏重新下载/更新过的文件不动。"""
         self._wait_precompute(None)
-        with self._io_lock, gamefs.buffered():      # 游戏代码文件改好几遍只写一次
-            return self._revert_locked()
+        res = None
+        with self._io_lock:
+            try:
+                with gamefs.buffered():             # 游戏代码文件改好几遍只写一次
+                    res = self._revert_locked()
+            except gamefs.FilesBusy as ex:
+                if res is None:
+                    raise
+                self._code_busy.update({p: str(ex) for p in ex.paths})
+            self._code_done()
+            return res
+
+    def _code_done(self):
+        """游戏代码都写回去了：去掉旧的补丁记录。读不了、写不进去的留着记录，算作没还原，下次再点「全部还原」能接着做。"""
+        rec = self.state.pop('hotfix_old', None) or {}
+        busy, self._code_busy = self._code_busy, {}
+        left = {p: rec[p] for p in rec if p in busy}
+        if left:
+            self.state['hotfix_old'] = left
+        lost = self.last_code_lost = self._code_lost(busy)
+        if lost:
+            self.log('游戏代码里还有卡面异画、主页语音或暗金卡框的补丁，但当时的记录丢了，撤不掉。'
+                     '请用游戏启动器（或 Steam、Epic）的修复功能换回原版的游戏代码', 'warn')
+        if busy or lost:
+            self.state['code_left'] = len(busy) + lost
+            self.last_unreverted += len(busy) + lost
+            self.last_busy += len(busy)
+            for p, why in busy.items():
+                self.log(f'游戏代码 {p} 正被别的程序占用，没还原，可以再点一次「全部还原」（{why}）', 'warn')
+        self._save_state()
+
+    def _code_lost(self, busy):
+        """还原之后，游戏会加载的代码里还带着靠记录才撤得掉的补丁的有几份：2.7.4 及更早的版本中途断电、文件被占用时会丢记录。"""
+        try:
+            sts = self._code_patch().status(self.data_dir)
+            if not self.is_intl():
+                sts = hotfix.live_copies(sts)
+        except Exception:
+            errlog.note()
+            return 0
+        held = {os.path.normcase(os.path.abspath(p)) for p in busy}
+        return sum(1 for st in sts if os.path.normcase(os.path.abspath(st['path'])) not in held and any(st.get(k) == 'patched' for k in ('state', 'home', 'frame_gold')))
+
+    def _revert_code(self, fn, *args):
+        """撤一种代码补丁，返回撤了几份；读不了、写不进去的记在 _code_busy。"""
+        try:
+            return fn(*args)
+        except gamefs.FilesBusy as ex:
+            self._code_busy.update({p: str(ex) for p in ex.paths})
+            return ex.done
 
     def _revert_locked(self):
+        self._code_busy = {}
         self._claim_unfinished()
         reverted, skipped, left, busy = 0, 0, {}, 0
         files = dict(self.state.get('files', {}))
         for (h, rec), got in zip(files.items(), self._put_back(files.items())):
             p, bp = self._path(h), self._backup_path(h)
-            if got == 'back':
-                reverted += 1
-            elif got == 'busy':                          # 读不了：不知道是不是自己写的那份，备份和记录都留着，下次再还原
-                self.log(f'{rec.get("name") or h} 正被别的程序占用，读不了，这个文件没还原（备份留着，可以再点一次「全部还原」）', 'warn')
-                left[h] = rec
-                busy += 1
-                continue
-            elif got == 'bad':
+            if got == 'bad':
                 if not self._recover_backup(h, rec):     # 备份丢了、不完整：先从官方取回原版
                     # 记录要留着：删掉的话工具以后认不出这是自己改的，会把它当原版备份（2026-12-19）
                     self.log(f'{rec.get("name") or h} 的原版备份丢了或不完整，也没能从官方取回，这个文件没还原', 'warn')
                     left[h] = rec
                     continue
-                self._restore_file(h, rec, p, bp)
+                got = 'back' if self._restore_file(h, rec, p, bp) else 'busy'
+            if got == 'back':
                 reverted += 1
+            elif got == 'busy':                          # 读不了或写不进去：备份和记录都留着，下次再还原
+                self.log(f'{rec.get("name") or h} 正被别的程序占用，这个文件没还原（备份留着，可以再点一次「全部还原」）', 'warn')
+                left[h] = rec
+                busy += 1
+                continue
             else:
                 skipped += 1                             # 被游戏更新过、已经没了的不动
             if os.path.exists(bp):
                 os.remove(bp)
             self._mirror_drop(h)
-        if self.state.get('hotfix'):
-            reverted += self._code_patch().revert(self.state['hotfix'])
+        code = self._code_records()
+        if not self.is_intl():
+            # 国服的闪卡、进化位置、记牌器补丁自己带着标记，没有记录也撤得掉：以前丢了记录的（2026-12-25 前的版本）也能还原
+            code = {**{p: [] for p in hotfix.copies(self.data_dir)}, **code}
+        if code:
+            reverted += self._revert_code(self._code_patch().revert, code)
         if not self.is_intl():
             try:
-                reverted += parkpatch.revert(self.data_dir)
+                reverted += self._revert_code(parkpatch.revert, self.data_dir)
             except Exception:
                 errlog.note()
             self._phone_sync()
@@ -249,11 +307,16 @@ class BackupMixin:
         except Exception:
             errlog.note()
         self.state = {'engine': 'inplace', 'files': left, 'applied': []}
+        if code:
+            self.state['hotfix_old'] = code          # 代码这时可能还在写入缓冲里，写进游戏后由 _code_done 去掉
         if title_left:
             self.state['title_left'] = True
         self.last_unreverted = len(left) + title_left
         self.last_busy = busy + title_left            # 其中有几个是被占用、写不进去（不是备份丢了）
-        self._save_state()
+        if isinstance(gamefs.FS, gamefs._WriteBuffer):
+            self._save_state()
+        else:
+            self._code_done()
         return reverted, skipped
 
     @property

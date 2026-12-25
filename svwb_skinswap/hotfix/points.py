@@ -39,6 +39,12 @@ class _Asm:
     """只读出补丁要用的部分：节表、元数据流、TypeDef/MethodDef 表。"""
 
     def __init__(self, plain):
+        try:
+            self._load(plain)
+        except (struct.error, IndexError, ValueError) as ex:       # 残缺的文件（复制到一半）：按认不出处理，别中断整次替换
+            raise HotfixError(f'文件不完整（{ex}）') from ex
+
+    def _load(self, plain):
         r = self.raw = plain
         if r[:2] != b'MZ':
             raise HotfixError('文件头不对（不是程序集）')

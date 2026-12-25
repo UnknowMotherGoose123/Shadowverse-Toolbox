@@ -86,7 +86,7 @@ def make_game(root):
     for i, (nm, plain) in enumerate([(core.MASTER_NAME, None)] + res, 1):
         e = 0 if plain is None else 1000003 * i          # 主数据在索引里没有密钥；贴图包有
         disk = master if plain is None else crypto.xor_file(plain, e)
-        h = hashlib.md5(disk).hexdigest()[:26].upper()
+        h = core.content_name(disk)                     # 和真的一样按内容命名（base32）
         p = os.path.join(per, 'dat', h[:2], h)
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, 'wb') as fp:

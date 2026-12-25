@@ -4,7 +4,7 @@
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
 from . import errlog
 from .server_base import (_drive_of, _free_gb, _is_classic_patch, ApiError, app_dir, cards1, cardvoice, check_components, classic,
-    CLASSIC_ENABLED, custom_card_paths, CUSTOM_FITS, exe_replaced, EXE_REPLACED_MSG, find_persistent, LOW_SPACE_GB, MASTER_NAME, memuse,
+    CLASSIC_ENABLED, custom_card_paths, CUSTOM_FITS, exe_replaced, EXE_REPLACED_MSG, find_persistent, json, LOW_SPACE_GB, MASTER_NAME, memuse,
     norm_custom_cards, norm_faces, norm_foil_scenes, norm_styles, os, re, SkinSwapper, sleeve1, stagemod,
     swap_list, swap_record, thirdmod, threading, time, titlescreen)
 from .core_base import petpatch
@@ -217,14 +217,14 @@ class ContentMixin:
         if not ext:
             raise ApiError('只支持 JPG、PNG、WebP、GIF、BMP 格式的图片')
         os.makedirs(self.data_dir, exist_ok=True)
-        for e in ('jpg', 'png', 'webp', 'gif', 'bmp'):
-            old = os.path.join(self.data_dir, f'ui_bg.{e}')
-            if os.path.isfile(old):
-                os.remove(old)
         dst = os.path.join(self.data_dir, f'ui_bg.{ext}')
         with open(dst + '.tmp', 'wb') as fp:
             fp.write(raw)
         os.replace(dst + '.tmp', dst)
+        for e in ('jpg', 'png', 'webp', 'gif', 'bmp'):          # 新图写好了再删别的格式的旧图
+            old = os.path.join(self.data_dir, f'ui_bg.{e}')
+            if e != ext and os.path.isfile(old):
+                os.remove(old)
         with self.lock:
             ui = dict(self.cfg.get('ui') or {})
             ui.setdefault('bgAlpha', 60)
@@ -315,7 +315,7 @@ class ContentMixin:
             self.cfg['card_setfx'] = ids
             self._save_cfg()
             if self.sw:
-                self.sw.card_setfx = ids
+                self._live().card_setfx = ids
         return self.state()
 
     def set_card_art(self, ids, quiet=None):
@@ -333,8 +333,8 @@ class ContentMixin:
             self.cfg['card_quiet'] = quiet
             self._save_cfg()
             if self.sw:
-                self.sw.card_art = ids
-                self.sw.card_quiet = quiet
+                self._live().card_art = ids
+                self._live().card_quiet = quiet
         return self.state()
 
     def sleeves_payload(self):
@@ -471,7 +471,7 @@ class ContentMixin:
             self.cfg['foil_scenes'] = norm
             self._save_cfg()
             if self.sw:
-                self.sw.foil_scenes = norm
+                self._live().foil_scenes = norm
         return self.state()
 
     def _names(self):
@@ -586,7 +586,7 @@ class ContentMixin:
             self.cfg['avatar'] = clean
             self._save_cfg()
             if self.sw:
-                self.sw.avatar = [tuple(x) for x in clean]
+                self._live().avatar = [tuple(x) for x in clean]
         return self.state()
 
     def names_payload(self):
@@ -616,7 +616,7 @@ class ContentMixin:
             self.cfg['names'] = clean
             self._save_cfg()
             if self.sw:
-                self.sw.names = clean
+                self._live().names = clean
         return self.state()
 
     def receive_mod_upload(self, rfile, n, name):
@@ -705,7 +705,9 @@ class ContentMixin:
                 if not d or os.path.normcase(os.path.normpath(d)) == cur_dir or not find_persistent(d):
                     continue
                 try:
-                    extra_rows.append(SkinSwapper(d, self.data_dir)._rows())
+                    other = SkinSwapper(d, self.data_dir)
+                    other.hold_meta = bool(game_running())      # 开着的可能就是那一份游戏：读索引的副本，别去打开它正在用的
+                    extra_rows.append(other._rows())
                 except Exception:
                     errlog.note()
             mf = thirdmod.scan_and_import(src_path, self._mods_dir(), rows, ASSET_ANY, categorize,
@@ -834,12 +836,12 @@ class ContentMixin:
                 self.cfg['frame_gold_cards'] = gold
             self._save_cfg()
             if self.sw:
-                self.sw.card_style = st
-                self.sw.card_style_keepvoice = keep_voice
-                self.sw.card_style_facevoice = face_voice
-                self.sw.card_style_voice = bool(voice)
+                self._live().card_style = st
+                self._live().card_style_keepvoice = keep_voice
+                self._live().card_style_facevoice = face_voice
+                self._live().card_style_voice = bool(voice)
                 if gold is not None:
-                    self.sw.frame_gold_cards = gold
+                    self._live().frame_gold_cards = gold
         return self.state()
 
     def _card_faces(self):
@@ -867,7 +869,7 @@ class ContentMixin:
             self.cfg['card_faces'] = faces
             self._save_cfg()
             if self.sw:
-                self.sw.card_faces = faces
+                self._live().card_faces = faces
         return self.state()
 
     def _custom_cards_dir(self):
@@ -897,14 +899,35 @@ class ContentMixin:
             }
         return out
 
+    def _other_states(self, key):
+        """别的游戏目录（国服 / 国际服、另一份安装）的替换记录里的 key：那边游戏里正用着的图片不能清。读不了时抛 ApiError。"""
+        mine, out = os.path.normcase(getattr(self.sw, 'state_path', '') or ''), []
+        for fn in os.listdir(self.data_dir):
+            p = os.path.join(self.data_dir, fn)
+            if re.fullmatch(r'state_\w+\.json', fn) and os.path.normcase(p) != mine:
+                try:
+                    with open(p, encoding='utf-8') as fp:
+                        st = json.load(fp)
+                except FileNotFoundError:
+                    continue
+                except (OSError, ValueError) as ex:
+                    raise ApiError(f'{fn} 读不了（{ex}）') from ex
+                if isinstance(st, dict):
+                    out.append(st.get(key))
+        return out
+
     def _prune_custom_card_files(self):
         if getattr(self, '_cfg_trouble', ''):
             return                              # 配置没读全：看着没用到的图，可能是原来那份配置里的
         d = self._custom_cards_dir()
         if not os.path.isdir(d):
             return
-        keep = self._profile_image_files('custom_cards')
-        for src in (self._custom_cards(), self._custom_cards_applied()):
+        try:
+            keep = self._profile_image_files('custom_cards')
+            others = [norm_custom_cards(x) for x in self._other_states('custom_cards')]
+        except ApiError:
+            return                                # 不知道配置里用到哪些图，这次不清
+        for src in (*others, self._custom_cards(), self._custom_cards_applied(), norm_custom_cards(self.sw.custom_cards) if self._applying() else {}):
             for item in src.values():
                 keep.update(custom_card_paths(item))
         for fn in os.listdir(d):
@@ -945,7 +968,7 @@ class ContentMixin:
                 self.cfg['custom_cards'] = left
                 self._save_cfg()
                 if self.sw:
-                    self.sw.custom_cards = left
+                    self._live().custom_cards = left
                 self._prune_custom_card_files()
             self.log('已清空全部' + ('一代卡面' if kind == 'c1' else '自定义卡面'), 'info')
             return self.state()
@@ -963,7 +986,7 @@ class ContentMixin:
                 self.cfg['custom_cards'] = cc
                 self._save_cfg()
                 if self.sw:
-                    self.sw.custom_cards = cc
+                    self._live().custom_cards = cc
                 self._prune_custom_card_files()
             self.log(f'已移除自定义卡面：{self._card_name(cid)}', 'info')
             return self.state()
@@ -984,7 +1007,7 @@ class ContentMixin:
                 self.cfg['custom_cards'] = norm_custom_cards(cc)
                 self._save_cfg()
                 if self.sw:
-                    self.sw.custom_cards = self._custom_cards()
+                    self._live().custom_cards = self._custom_cards()
                 self._prune_custom_card_files()
             return self.state()
 
@@ -1064,7 +1087,7 @@ class ContentMixin:
             self.cfg['custom_cards'] = normed
             self._save_cfg()
             if self.sw:
-                self.sw.custom_cards = normed
+                self._live().custom_cards = normed
             self._prune_custom_card_files()
 
     # ------------------------------------------------------------ 一代卡面数据包（见 cards1.py）：设置和自定义卡面存在一起
@@ -1218,8 +1241,13 @@ class ContentMixin:
         d = self._stages_dir()
         if not os.path.isdir(d):
             return
-        keep = {v['file'] for src in (self._stages(), self._stages_applied()) for v in src.values()}
-        keep |= self._profile_image_files('stages')
+        busy = stagemod.norm_stages(self.sw.stages) if self._applying() else {}         # 正在替换：开始时的图还要用
+        keep = {v['file'] for src in (self._stages(), self._stages_applied(), busy) for v in src.values()}
+        try:
+            keep |= self._profile_image_files('stages')
+            keep |= {v['file'] for x in self._other_states('stages') for v in stagemod.norm_stages(x).values()}
+        except ApiError:
+            return                                # 不知道配置里用到哪些图，这次不清
         for fn in os.listdir(d):
             if fn not in keep:
                 try:
@@ -1338,7 +1366,7 @@ class ContentMixin:
             self.cfg['stage_swaps'] = stagemod.norm_stage_swaps(ss)
             self._save_cfg()
             if self.sw:
-                self.sw.stage_swaps = self._stage_swaps()
+                self._live().stage_swaps = self._stage_swaps()
         if act == 'clear':
             self.log('已清空全部场景互换', 'info')
         elif act == 'remove' or str(t) not in self.cfg['stage_swaps']:
@@ -1359,7 +1387,7 @@ class ContentMixin:
                 self.cfg['stages'] = {}
                 self._save_cfg()
                 if self.sw:
-                    self.sw.stages = {}
+                    self._live().stages = {}
                 self._prune_stage_files()
             self.log('已清空全部战场背景', 'info')
             return self.state()
@@ -1389,7 +1417,9 @@ class ContentMixin:
             if len(raw) > self.BG_MAX:
                 raise ApiError('图片太大了（请换 30 MB 以内的图片）')
             try:
-                im = memuse.open_image(raw, 'RGB', 8192)
+                im = memuse.open_image(raw, 'RGBA', 8192)
+                if im.getextrema()[3][0] == 255:
+                    im = im.convert('RGB')           # 不带透明的按普通图存；带透明的留着，「中间一块」要用
                 if max(im.size) > 8192:
                     im.thumbnail((8192, 8192), Image.LANCZOS)
                 buf = io.BytesIO()
@@ -1414,7 +1444,7 @@ class ContentMixin:
             self.cfg['stages'] = stagemod.norm_stages(st)
             self._save_cfg()
             if self.sw:
-                self.sw.stages = self._stages()
+                self._live().stages = self._stages()
             self._prune_stage_files()
         if act == 'set':
             self.log(f'已给 {sid} 号场地选了战场背景图片，点「一键替换」生效', 'ok')
@@ -1458,9 +1488,23 @@ class ContentMixin:
         try:
             self._cpack = classic.Pack(paths)
         except Exception as ex:
-            self.log(f'一代主战者数据包读不了：{ex}', 'error')
+            if getattr(self, '_cbad', None) != paths:          # 状态每秒读一次，同一个坏包只报一次
+                self._cbad = paths
+                self.log(f'一代主战者数据包读不了：{ex}', 'error')
             self._cpack = None
         return self._cpack
+
+    def _broken_packs(self):
+        """方案里选了一代的内容、数据包却读不了：返回说明。照常替换的话会当成没选，把游戏里已经换好的还原掉。"""
+        s1 = self.cfg.get('sleeve1_pack')
+        for used, name, files, pack in (
+                (CLASSIC_ENABLED and self.cfg.get('classic'), '一代主战者', self._classic_paths(), self._classic_pack),
+                (any(str(x[1]).startswith(sleeve1.PREFIX) for x in self.cfg.get('sleeves') or []), '一代卡背',
+                 [s1] if s1 and os.path.isfile(s1) else [], self._sleeve1_pack)):
+            if used and files and not pack():
+                return (f'{name}数据包读不了，这次没有替换，游戏里已经换好的{name}没有动。请关掉可能占用它的程序再试，或者重新导入数据包；'
+                        f'不想用了就删掉这个文件：{"、".join(files)}')
+        return ''
 
     def _classic_plan(self):
         if not CLASSIC_ENABLED:
@@ -1590,8 +1634,8 @@ class ContentMixin:
             return []
         return [[str(a), str(c)] for a, c in self.sw.state.get('classic') or []]
 
-    def _sync_classic(self, sw):
-        if sw is None:
+    def _sync_classic(self, sw, force=False):
+        if sw is None or (sw is self.sw and self._applying() and not force):
             return
         sw.classic_pack = self._classic_pack()
         sw.classic = self._classic_plan()
@@ -1615,7 +1659,9 @@ class ContentMixin:
         try:
             self._s1pack = sleeve1.SleevePack(p)
         except Exception as ex:
-            self.log(f'一代卡背数据包读不了：{ex}', 'error')
+            if getattr(self, '_s1bad', None) != p:
+                self._s1bad = p
+                self.log(f'一代卡背数据包读不了：{ex}', 'error')
             self._s1pack = None
         return self._s1pack
 
@@ -1825,6 +1871,13 @@ class ContentMixin:
             return None
         return pk.read(L['files'][key])
 
+    def _set_env_problem(self, level, text):
+        """界面顶部的提示。已经有别的（配置文件坏了）就接在后面，级别取高的。"""
+        old = self.env_problem
+        if old:
+            level, text = 'danger' if 'danger' in (level, old['level']) else level, old['text'].rstrip('。') + '。' + text
+        self.env_problem = {'level': level, 'text': text}
+
     def _check_env(self):
         """启动自检：原生组件能不能用、临时目录和数据目录所在的盘还剩多少空间。结果显示在界面顶部。"""
         import tempfile
@@ -1845,7 +1898,7 @@ class ContentMixin:
                 why = (f'多半是{_drive_of(tmp)}空间不足{free}：工具每次启动都要先把组件解压到临时目录（{tmp}），'
                        '空间不够就解压不全。请清理出至少 5 GB 空间，然后完全关闭工具再重新打开（只腾空间不重启没用）。')
             text = f'工具有组件没加载成功（{"；".join(bad)[:240]}）。{why}在这之前替换会大量失败。'
-            self.env_problem = {'level': 'danger', 'text': text}
+            self._set_env_problem('danger', text)
             self.log(text, 'error')
         elif low:
             d, f = min(low, key=lambda x: x[1])
@@ -1855,7 +1908,7 @@ class ContentMixin:
                     os.path.join(app_dir(), 'data')):
                 text += (f'工具的数据目录（{self.data_dir}）也在这个盘：可以先点「全部还原」，再在工具 exe 旁边新建一个叫 '
                          'data 的文件夹，重新打开工具后设置、备份和缓存就都放到 exe 所在的盘了（便携模式）。')
-            self.env_problem = {'level': 'warn', 'text': text}
+            self._set_env_problem('warn', text)
             self.log(text, 'warn')
 
     def _copy_pack(self, path, dst, label):
@@ -2212,7 +2265,7 @@ class ContentMixin:
             if 'diagBattle' in opts:
                 self.cfg['diag_battle'] = bool(opts['diagBattle'])
                 if self.sw:
-                    self.sw.diag_battle = self.cfg['diag_battle']
+                    self._live().diag_battle = self.cfg['diag_battle']
             ui = opts.get('ui')
             if isinstance(ui, dict):
                 cur = dict(self.cfg.get('ui') or {})

@@ -144,7 +144,7 @@ def backend_for(data_dir):
     b.data_dir = data_dir
     b.cfg_path = os.path.join(data_dir, 'config.json')
     b.cache_dir = os.path.join(data_dir, 'cache')
-    b.demo = False
+    b.demo, b.sw, b.task = False, None, None
     b.lock = threading.RLock()
     b.logs = deque(maxlen=50)
     b.log_seq = 0
@@ -918,6 +918,36 @@ def addframe_cases(T, cfg, rows):
     T.against_full(f'只替换选中的 {busy} ← {x} 后再一键替换', c3, pick, prep=lambda t: t.run(c1, True))
 
 
+def busy_revert_case(T, cfg):
+    """审查 7：增量替换要换回原版的文件正被占用。允许报错、允许留着「没做完」的标记、也允许自动改成整套做完；
+    不允许的是：下次一键替换说「没有需要改的」，游戏里却和整套替换的结果不一样。"""
+    sw = T.sw
+    print('\n【审查 7：还原时文件被占用，不能把没做完的当成做完】', flush=True)
+    T.restore(T.s0)
+    swaps = T.sync(cfg)
+    T.vfs.fail_copy_in = True
+    try:
+        sw.apply_auto(swaps)
+        err = ''
+    except Exception as ex:
+        err = str(ex)
+    T.vfs.fail_copy_in = False
+    if not err:                       # 像 server._do_apply 那样记上指纹
+        sw.state['fp'] = 'test-fp'
+        sw.state['code_stat'] = {p: list(gamefs.FS.stat_key(p) or []) for p in sw.code_files()}
+    T.b.sw = sw
+    skip = T.b._quick_skip_ok('test-fp')
+    over, st = dict(T.vfs.over), state_view(sw.state)
+    T.restore(T.s0)
+    T.run(cfg, True)
+    full = state_view(sw.state)
+    diff = len(T.vfs.diff(over, dict(T.vfs.over))) + sum(st.get(k) != full.get(k) for k in full)
+    ok = not (skip and diff)
+    print(f'  （{"报错：" + err if err else "没报错"}；下次{"会" if skip else "不会"}快速跳过；和整套替换有 {diff} 处不同）')
+    print('  ✓ 没有把没做完的当成做完' if ok else '  ✗ 没做完，下次一键替换却会说「没有需要改的」', flush=True)
+    T.results.append(('审查 7：还原时文件被占用', ok, '' if ok else '没做完却会被快速跳过'))
+
+
 def inc_equivalence(game, data_dir, tmp, no_guard=False):
     """增量替换和整套替换等价检查。返回有问题的组合数。"""
     import copy
@@ -1100,26 +1130,7 @@ def inc_equivalence(game, data_dir, tmp, no_guard=False):
     print('  ✓ 保留了界面新改的设置' if ok5 else '  ✗ 替换结束把界面新改的设置恢复成了开始时的旧值', flush=True)
     T.results.append(('审查 5：替换期间界面改的设置', ok5, '' if ok5 else '被恢复成旧值'))
 
-    # 审查 7：增量替换还原到一半出错后，「设置没变就跳过」不能直接说没有要改的
-    print('\n【审查 7：还原到一半出错后不能快速跳过】', flush=True)
-    T.restore(T.s0)
-    sw.state['fp'] = 'test-fp'
-    sw._save_state()
-    T.sync(c1)
-    T.vfs.fail_copy_in = True
-    try:
-        sw.apply_auto(T.b._engine_swaps())
-        err = ''
-    except Exception as ex:
-        err = str(ex)
-    T.vfs.fail_copy_in = False
-    T.b.sw = sw
-    skip = (T.b._quick_skip_ok('test-fp') if hasattr(T.b, '_quick_skip_ok')
-            else 'test-fp' == sw.state.get('fp') and sw.quick_intact())     # 没修的版本：原来的判断
-    ok7 = bool(err) and not skip
-    print(f'  （还原时出错：{err or "没出错"}）')
-    print('  ✓ 不会快速跳过，下次一键替换会整套重做' if ok7 else '  ✗ 下次一键替换会直接说「没有需要改的」', flush=True)
-    T.results.append(('审查 7：还原到一半出错后快速跳过', ok7, '' if ok7 else '会被快速跳过'))
+    busy_revert_case(T, c1)
 
     bad = [r for r in T.results if not r[1]]
     print(f'\n增量等价检查：{len(T.results)} 项，{len(bad)} 项有问题；用时 {time.time() - t0:.0f} 秒', flush=True)

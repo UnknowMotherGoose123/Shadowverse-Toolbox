@@ -1,0 +1,452 @@
+"""还原和替换遇到「文件读不了、写不进去、写到一半断电、内容坏了」的自测（2026-12-25 审查复现过的）。
+
+用法：python tools/test_recover.py [View.bytes 所在的文件夹]
+资源文件用 test_minigame 的迷你游戏。游戏代码不能进仓库：没给文件夹时用假的代码和假的补丁函数，给了就再用真代码的副本跑一遍。
+只在系统临时目录下 svwb_ 开头的文件夹里读写，用完删掉。全部通过退出码 0。
+"""
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_minigame as mini  # noqa: E402
+from svwb_skinswap import core, core_classic_gen, filememo, gamefs, hotfix, parkpatch, remote, texfit  # noqa: E402
+from svwb_skinswap.core_classic_gen import ClassicJob, ClassicRunner  # noqa: E402
+
+check = mini.check
+A, B = mini.SKIN_A, mini.SKIN_B
+PIC = f'Prefabs/LeaderSkin/vs_{A}'
+PCK = f'sound/Windows/d/Japanese(JP)/dx_btl_{A}.pck'
+SWAPS = [(A, B, None)]
+
+
+class Lab:
+    """一份迷你游戏 + 工具的数据目录。"""
+
+    def __init__(self, root, code=None):
+        self.game, self.data = os.path.join(root, 'game'), os.path.join(root, 'data')
+        self.files = mini.make_game(self.game)
+        self.view = ''
+        for sub in ('Release', os.path.join('Windows', 'Release')) if code else ():
+            d = os.path.join(self.game, 'Fake_Data', 'StreamingAssets', 'Hotfix', sub)
+            os.makedirs(d)
+            for name, raw in code.items():
+                with open(os.path.join(d, name), 'wb') as fp:
+                    fp.write(raw)
+            self.view = self.view or os.path.join(d, 'View.bytes')
+        self.origin = mini.tree(self.game)
+        self.open()
+
+    def open(self):
+        self.logs = []
+        self.sw = core.SkinSwapper(self.game, self.data, log=lambda m, level='info': self.logs.append(m))
+        return self.sw
+
+    def path(self, name):
+        return self.sw._path(self.files[name][0])
+
+    def diff(self):
+        now = mini.tree(self.game)
+        return sorted(k for k in set(now) | set(self.origin) if now.get(k) != self.origin.get(k))
+
+    def saved(self):
+        with open(self.sw.state_path, encoding='utf-8') as fp:
+            return json.load(fp)
+
+
+def put(p, b):
+    with open(p, 'wb') as fp:
+        fp.write(b)
+
+
+def get(p):
+    with open(p, 'rb') as fp:
+        return fp.read()
+
+
+class Locked:
+    """这些文件读不了（read=True），或者能读不能写。"""
+
+    def __init__(self, *paths, read=False):
+        self.paths, self.read = {os.path.normcase(os.path.abspath(p)) for p in paths}, read
+
+    def __enter__(self):
+        fs, me = gamefs.LocalFS, self
+        self.real = {k: getattr(fs, k) for k in ('read', 'copy_out', 'write_atomic', 'copy_in')}
+
+        def wrap(name, which):
+            fn = self.real[name]
+
+            def call(self, *a):
+                if os.path.normcase(os.path.abspath(str(a[which]))) in me.paths:
+                    raise PermissionError(13, '文件被占用', str(a[which]))
+                return fn(self, *a)
+            setattr(fs, name, call)
+        wrap('write_atomic', 0)
+        wrap('copy_in', 1)
+        if self.read:
+            wrap('read', 0)
+            wrap('copy_out', 0)
+
+    def __exit__(self, *exc):
+        for k, fn in self.real.items():
+            setattr(gamefs.LocalFS, k, fn)
+
+
+def raises(fn):
+    try:
+        fn()
+    except Exception as ex:
+        return str(ex) or type(ex).__name__
+    return ''
+
+
+def test_resources(new):
+    print('[有一个资源文件只读]')
+    lab = Lab(new())
+    lab.sw.apply(SWAPS)
+    p = lab.path(PIC)
+    os.chmod(p, stat.S_IREAD)
+    n, _skip = lab.sw.revert_all()
+    check(n > 0 and lab.diff() == [os.path.relpath(p, lab.game)] and (lab.sw.last_unreverted, lab.sw.last_busy) == (1, 1),
+          '别的照常还原，这个算没还原，不留临时文件')
+    os.chmod(p, stat.S_IREAD | stat.S_IWRITE)
+    lab.open().revert_all()
+    check(not lab.diff() and not lab.sw.last_unreverted, '能写以后再还原一次就好')
+
+    print('[工具写过的文件后来坏了]')
+    for how, mess in (('全是 0', lambda b: bytes(len(b))), ('空文件', lambda b: b''), ('只剩一半', lambda b: b[:len(b) // 2])):
+        lab = Lab(new())
+        lab.sw.apply(SWAPS)
+        put(lab.path(PIC), mess(get(lab.path(PIC))))
+        lab.sw.revert_all()
+        check(not lab.diff(), f'{how}：全部还原会用备份换回原版')
+        lab.sw.apply(SWAPS)
+        good = mini.tree(lab.game)
+        put(lab.path(PIC), mess(get(lab.path(PIC))))
+        lab.sw.apply(SWAPS)
+        check(mini.tree(lab.game) == good, f'{how}：再替换一次就好')
+        lab.sw.revert_all()
+        check(not lab.diff(), f'{how}：坏的没有被存成原版备份')
+    lab = Lab(new())
+    lab.sw.apply(SWAPS)
+    other = core.xor_file(lab.files[f'Prefabs/LeaderSkin/vs_{B}'][1], 0)
+    put(lab.path(PIC), other)
+    lab.sw.revert_all()
+    check(get(lab.path(PIC)) == other, '别的 Mod 换进来的完整文件：照旧不动')
+
+    print('[备份或原版缓存大小对、内容全是 0]')
+    lab = Lab(new())
+    lab.sw.apply(SWAPS)
+    h, disk, _e = lab.files[PIC]
+    put(lab.sw._backup_path(h), bytes(len(disk)))
+    lab.sw.revert_all()
+    check(lab.sw.last_unreverted == 1 and any(get(lab.path(PIC))), '取不回原版时不把坏备份写进游戏')
+    cache = lab.sw._orig_cache_path(h)
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
+    put(cache, bytes(len(disk)))
+    lab.sw._fetch_fails = {}
+    remote.download = lambda d, plat, x, size: disk if x == h else None
+    try:
+        lab.sw.revert_all()
+    finally:
+        remote.download = mini.no_network
+    check(not lab.diff() and not lab.sw.last_unreverted, '坏的缓存不用，重新下载后还原好')
+
+
+def test_voice(new):
+    print('[语音包：校验值和原版一样，要和备份比]')
+    lab = Lab(new())
+    lab.sw.apply(SWAPS)
+    h, _disk, _e = lab.files[PCK]
+    row = next(r for r in lab.sw._rows().values() if r['h'] == h)
+    check(lab.sw._verify(row, get(lab.path(PCK))), '（前提）工具写的语音包也能通过校验值核对')
+    st = lab.saved()
+    st['files'].pop(h)
+    st['inc_dirty'] = True
+    put(lab.sw.state_path, json.dumps(st).encode())
+    lab.open().revert_all()
+    check(not lab.diff(), '写到一半断电、语音没记上：全部还原不会漏')
+    lab.sw.apply(SWAPS)
+    lab.sw.state_broken = '测试'
+    lab.sw.repair_state()
+    check(h in lab.sw.state['files'], '记录坏了重新核对：语音还算工具改过的')
+    keep = os.path.join(new(), 'keep')
+    os.makedirs(keep)
+    for f in os.listdir(lab.sw.backup_dir):
+        shutil.copy(os.path.join(lab.sw.backup_dir, f), keep)
+    for what, files in (('记录也没了', {}), ('记录还在', lab.sw.state['files'])):
+        shutil.rmtree(lab.sw.backup_dir)
+        lab.sw.mirror_dir, lab.sw.state = keep, {'engine': 'inplace', 'files': dict(files), 'applied': []}
+        lab.sw._adopt_mirror()
+        check(h in lab.sw.state['files'] and os.path.isfile(lab.sw._backup_path(h)) and os.path.isfile(os.path.join(keep, h)),
+              f'手机卸载重装、{what}：语音的原版备份接得回来，不会被删')
+    lab.sw.revert_all()
+    check(not lab.diff(), '接回来以后能全部还原')
+
+
+def test_half(new):
+    print('[替换写到一半出错，再只替换别的一项]')
+    lab = Lab(new())
+    sleeve = (mini.SLEEVE_A, mini.SLEEVE_B, core.SLEEVE_PARTS)
+    with Locked(lab.path(PIC)):
+        check('占用' in raises(lambda: lab.sw.apply([*SWAPS, sleeve])), '（前提）替换出错')
+    lab.open()
+    _n, report = lab.sw.apply([*SWAPS, sleeve], only={f'sleeve:{sleeve[0]}'})
+    done = mini.tree(lab.game)
+    lab.sw.apply([*SWAPS, sleeve])
+    sw = lab.sw
+    sw.setfx_effective = lambda: sorted(map(int, sw.card_setfx))
+    sw.card_setfx = [10001110]
+    sw.apply([*SWAPS, sleeve], only={f'sleeve:{sleeve[0]}'})
+    check(sw.state['card_setfx'] == [] and sw.card_setfx == [10001110], '没勾卡面：兑换券特效不跟着写进去')
+    sw.card_setfx = []
+    check('整套' in report[0] and mini.tree(lab.game) == done and not lab.sw.state['inc_dirty'], '没写成的一起补上，不会当成已生效')
+
+
+def test_code(new, code, patched, setup):
+    """patched(内容)：这份代码还带着补丁。setup(sw)：打开会改代码的设置。"""
+    def start():
+        lab = Lab(new(), code)
+        setup(lab.sw)
+        lab.sw.apply(SWAPS)
+        return lab
+    lab = start()
+    check(patched(get(lab.view)) and 'hotfix_old' not in lab.saved() and lab.saved()['hotfix'], '（前提）代码打上了补丁，旧记录清掉了')
+    lab.sw.revert_all()
+    check(not lab.diff(), '全部还原后逐字节一样')
+    for how, read in (('能读不能写', False), ('读不了', True)):
+        lab = start()
+        with Locked(lab.view, read=read):
+            lab.sw.revert_all()
+            left = [k for k in lab.diff() if k.endswith('View.bytes')]
+            check(left == [os.path.relpath(lab.view, lab.game)] and lab.sw.last_unreverted == lab.sw.last_busy == 1,
+                  f'还原时代码文件{how}：算没还原，另一份照常还原')
+        lab.open().revert_all()
+        check(not lab.diff() and not lab.sw.last_unreverted and 'hotfix_old' not in lab.saved(), '    解除占用、重开工具再还原：好了')
+
+        lab = start()
+        with Locked(lab.view, read=read):
+            why = raises(lambda: lab.sw.apply(SWAPS))
+        if read:
+            check(not why or '占用' in why, '（读不了只在真的占用时能提前发现）')
+        else:
+            lab.sw.foil_scenes = []
+            with Locked(lab.view):
+                why = raises(lambda: lab.sw.apply(SWAPS))
+            check('占用' in why and lab.saved()['inc_dirty'], f'替换时代码文件{how}：说明是哪个文件，下次整套重做')
+        lab.open().revert_all()
+        check(not lab.diff(), '    之后全部还原不会漏掉代码')
+
+    lab = start()
+    real = lab.sw._apply_inner
+
+    def die(*a, **k):
+        put(os.path.join(lab.data, 'crash.json'), get(lab.sw.state_path))      # 断电那一刻磁盘上的记录
+        raise RuntimeError('断电')
+    lab.sw._apply_inner = die
+    before = get(lab.view)
+    raises(lambda: lab.sw.apply(SWAPS))
+    lab.sw._apply_inner = real
+    put(lab.view, before)
+    shutil.move(os.path.join(lab.data, 'crash.json'), lab.sw.state_path)
+    lab.open().revert_all()
+    check(not lab.diff(), '替换刚开始就断电：全部还原不会漏掉代码')
+
+
+def test_half_code(new, code):
+    print('[游戏不加载的旧代码副本只剩前一半]')
+    for name in ('View.bytes', 'Presentation.bytes'):
+        lab = Lab(new(), code)
+        for sub, ver in (('Release', b'1.0.0.2'), (os.path.join('Windows', 'Release'), b'1.0.0.1')):
+            put(os.path.join(lab.game, 'Fake_Data', 'StreamingAssets', 'Hotfix', sub, 'version_windows.txt'), ver)
+        old = os.path.join(lab.game, 'Fake_Data', 'StreamingAssets', 'Hotfix', 'Windows', 'Release', name)
+        put(old, code[name][:len(code[name]) // 2])
+        lab.origin = mini.tree(lab.game)
+        lab.sw.foil_scenes, lab.sw.pet_show = ['battle'], 1000201
+        _n, report = lab.sw.apply(SWAPS)
+        rec = lab.saved()['hotfix']
+        check(hotfix.analyze(get(lab.view))['foil'] == 'patched' and parkpatch.applied_pet(lab.sw.data_dir) == 1000201 and any(k.endswith(os.path.join('Hotfix', 'Release', 'View.bytes')) for k in rec),
+              f'{name}：正在用的那份照常打上、有记录')
+        check(not any('认不出' in x for x in report), '    旧副本认不出不当成失败')
+        lab.sw.revert_all()
+        check(not lab.diff(), '    能全部还原')
+
+
+def test_lost(new, code):
+    print('[以前的版本弄丢了代码补丁的记录]')
+    lab = Lab(new(), code)
+    hotfix.apply(lab.sw.data_dir, card=True, home=True)
+    lab.sw.revert_all()
+    n = len(hotfix.copies(lab.sw.data_dir))
+    check(lab.sw.last_code_lost == lab.sw.last_unreverted == n and any('修复功能' in x for x in lab.logs), '撤不掉的如实说，教怎么换回原版')
+    for p in hotfix.copies(lab.sw.data_dir):
+        put(p, code['View.bytes'])
+    lab.sw.revert_all()
+    check(not lab.sw.last_unreverted and 'code_left' not in lab.saved(), '换回原版后不再提示')
+
+
+def test_memo(new):
+    print('[读不了文件时的结果不能存]')
+    p = os.path.join(new(), 'x.bytes')
+    put(p, b'hello')
+
+    def look(path):
+        try:
+            return gamefs.FS.read(path).decode()
+        except OSError:
+            return '认不出'
+    with Locked(p, read=True):
+        first = filememo.call('test.look', look, p)
+    check((first, filememo.call('test.look', look, p)) == ('认不出', 'hello'), '解除占用后重新算')
+    check(filememo.call('test.look', look, p + '.none') == '认不出', '本来就没有的文件照常')
+
+
+def test_cancel_busy(new):
+    print('[取消一组时它的文件正被占用]')
+    lab = Lab(new())
+    lab.sw.apply_auto(SWAPS)
+    with Locked(lab.path(PIC)):
+        lab.sw.apply_auto([])
+    check(lab.sw.state['inc_dirty'] and any('占用' in w for w in lab.sw.state['failed'].values()), '算没做完，写明哪个文件')
+    lab.sw.apply_auto([])
+    check(not lab.sw.state['inc_dirty'] and not lab.sw.state['failed'] and get(lab.path(PIC)) == lab.files[PIC][1], '解除占用再替换一次：换回原版')
+
+
+def test_cache(new):
+    print('[结果缓存：坏的不用，只对这一次有效的不存]')
+    d = new()
+    old, texfit._ENC_CACHE['dir'] = texfit._ENC_CACHE['dir'], d
+    try:
+        texfit.cache_put('k', '.tex', b'DATA' * 500)
+        p = os.path.join(d, 'k.tex')
+        whole = get(p)
+        check(texfit.cache_get('k', '.tex') == b'DATA' * 500, '编码缓存：存进去的取得出来')
+        for how, raw in (('空文件', b''), ('只剩一半', whole[:len(whole) // 2]), ('全是 0', bytes(len(whole))), ('旧格式，没有校验', b'DATA' * 500)):
+            put(p, raw)
+            check(texfit.cache_get('k', '.tex') is None, f'编码缓存{how}：当作没有')
+        for name, age in (('old.tmp', 2 * 86400), ('new.tmp', 0)):
+            put(os.path.join(d, name), b'x')
+            os.utime(os.path.join(d, name), (time.time() - age,) * 2)
+        texfit.prune_encode_cache()
+        check(not os.path.exists(os.path.join(d, 'old.tmp')) and os.path.exists(os.path.join(d, 'new.tmp')), '写到一半留下的临时文件过一天清掉，正在写的不动')
+    finally:
+        texfit._ENC_CACHE['dir'] = old
+    lab = Lab(new())
+    sw = lab.sw
+    for name, res, keep in (('正常结果', (b'ok', [], {}), True), ('确定放不下', (None, ['放不进原文件'], {'too_big': 1}), True),
+                            ('图片没画出来', (None, ['失败：x'], {'failed': 1}), False), ('来源读不到', (None, ['跳过'], {'skipped': 1}), False),
+                            ('旧版存下的空结果', (None, [], {}), False), ('内存不够时退一步做的', (b'x', ['重绘失败，改用整包替换：x'], {'degraded': 1}), False)):
+        sw._cache_put(name, res)
+        check((sw._cache_get(name) is not None) == keep, f'{name}：{"存" if keep else "不存，下次重做"}')
+    job = ClassicJob('1', 'n', A, 'pic', {}, 'image', None, None, None, 'k', None, None)
+    check(raises(lambda: ClassicRunner.finish(job, {'img_fail': True}, True)) and ClassicRunner.finish(job, {'img_fail': True}, False)[2] == {'failed': 1},
+          '一代图片两次都没画出来：算失败，不算放不下')
+    row = next(r for r in sw._rows().values() if r['h'] == lab.files[PIC][0])
+    p, whole = lab.path(PIC), get(lab.path(PIC))
+    check(sw._base_sig(row) == '', '原版底子：缓存的键不变')
+    put(p, whole[:-1] + bytes([whole[-1] ^ 1]))
+    os.utime(p, (1, 1))
+    check(sw._base_sig(row), '底子被别的 Mod 改过：键带上它的指纹')
+
+    done = []
+    runner = ClassicRunner.__new__(ClassicRunner)
+    runner.sw, runner.jobs, runner.stats, runner.proc = sw, [job] * 5, {}, None
+    runner.gen, runner._keep = lambda j: ClassicRunner.gen(runner, j), lambda i, r: done.append(i)
+    runner.pack, runner.finish, runner.task = None, lambda *a: (b'', [], {}), lambda *a: None
+    ev, real = threading.Event(), core_classic_gen._classic_job
+    sw._cancel_point = lambda: core._check(ev)
+    core_classic_gen._classic_job = lambda t: ev.set()
+    workers, core_classic_gen._classic_workers = core_classic_gen._classic_workers, lambda n: 1
+    sw._skin_label = str
+    try:
+        why = raises(lambda: runner.run(list(range(5))))
+    finally:
+        core_classic_gen._classic_job, core_classic_gen._classic_workers = real, workers
+    check(why and done == [0], '一项一项生成时点取消：做完手上这项就停')
+
+
+class FakePatch:
+    """假的代码补丁：在末尾加一段，靠记录才撤得掉。"""
+    __name__ = 'fake.patch'
+    TAG = b'<PATCH>'
+
+    def copies(self, data_dir):
+        return hotfix.copies(data_dir)
+
+    def apply(self, data_dir, foil_scenes=(), **kw):
+        rec = {}
+        for p in self.copies(data_dir) if foil_scenes else ():
+            raw = gamefs.FS.read(p)
+            gamefs.FS.write_atomic(p, raw + self.TAG)
+            rec[p] = [{'off': len(raw), 'orig': '', 'new': self.TAG.hex()}, {'foil': list(foil_scenes)}]
+        return rec, [], []
+
+    def revert(self, rec):
+        n, busy = 0, []
+        for p, items in rec.items():
+            try:
+                raw = gamefs.FS.read(p)
+                if items and raw.endswith(self.TAG):
+                    gamefs.FS.write_atomic(p, raw[:-len(self.TAG)])
+                    n += 1
+            except OSError:
+                busy.append(p)
+        if busy:
+            raise gamefs.FilesBusy(busy, n, '占用')
+        return n
+
+    def status(self, data_dir):
+        return []
+
+
+def main(argv):
+    os.makedirs(mini.TMP_ROOT, exist_ok=True)
+    top = tempfile.mkdtemp(prefix='svwb_recover_', dir=mini.TMP_ROOT)
+    remote.download = mini.no_network
+    sleep, time.sleep = time.sleep, lambda s: sleep(min(s, 0.01))
+
+    def new():
+        return tempfile.mkdtemp(dir=top)
+    try:
+        test_memo(new)
+        test_resources(new)
+        test_voice(new)
+        test_half(new)
+        test_cancel_busy(new)
+        test_cache(new)
+        print('[游戏代码：假的补丁]')
+        fake, real = FakePatch(), core.SkinSwapper._code_patch
+        core.SkinSwapper._code_patch = lambda self: fake
+        try:
+            test_code(new, {'View.bytes': b'VIEW' * 100}, lambda b: b.endswith(fake.TAG), lambda sw: setattr(sw, 'foil_scenes', ['battle']))
+        finally:
+            core.SkinSwapper._code_patch = real
+        if argv:
+            print('[游戏代码：真的补丁]')
+            code = {f: get(os.path.join(argv[0], f)) for f in ('View.bytes', 'Presentation.bytes')}
+            box = Lab(new(), code)
+            hotfix.revert({p: [] for p in hotfix.copies(box.sw.data_dir)})
+            parkpatch.revert(box.sw.data_dir)
+            code = {f: get(os.path.join(os.path.dirname(box.view), f)) for f in code}
+            st = hotfix.analyze(code['View.bytes'])
+            if {st['state'], st['home'], st['frame_gold'], st['foil'], st['evo']} != {'orig'}:
+                print('  - 这份代码打过认不回来的补丁，不能用来测')
+            else:
+                test_code(new, code, lambda b: hotfix.analyze(b)['foil'] == 'patched', lambda sw: setattr(sw, 'foil_scenes', ['battle']))
+                test_half_code(new, code)
+                test_lost(new, code)
+    finally:
+        time.sleep = sleep
+        shutil.rmtree(top, ignore_errors=True)
+    print('\n全部通过' if not mini.FAILS else f'\n{len(mini.FAILS)} 项没通过')
+    return 1 if mini.FAILS else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

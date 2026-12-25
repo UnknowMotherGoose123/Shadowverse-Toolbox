@@ -55,6 +55,22 @@ def main(path):
         ck(pk._apply_raw(raw, rules, title, 1000201) == (raw, False), f'{tag}：再打一次不变')
         ck(pk._apply_raw(raw, rules, title)[0] == pk._apply_raw(base, rules, title)[0], f'{tag}：只关伙伴显示，别的补丁不动')
         ck(pk._unpatch_raw(raw)[0] == base, f'{tag}：全部拆掉后逐字节一致')
+    # 游戏更新改了其中一处：只有那一种打不上，另外两种照打（2026-12-25 审查）
+    rules, title, pet = ((1, 10, 20, 1),), (10000, 10001), 1000201
+    for mod, fn, want, label in ((pk, '_body', ((), title, pet), '乐园小人'), (pk, '_title_body', (rules, None, pet), '登录界面'),
+                                 (pt, 'body', (rules, title, None), '伙伴显示')):
+        real = getattr(mod, fn)
+
+        def gone(*_a):
+            raise pk.HotfixError('找不到')
+        setattr(mod, fn, gone)
+        try:
+            raw, changed, why = pk._apply_known(base, rules, title, pet)
+        finally:
+            setattr(mod, fn, real)
+        ck(changed and pk._current(_Asm(bytearray(raw))) == (*want, True) and len(why) == 1 and why[0].startswith(label), f'{label}认不出：另外两种照打')
+        ck(pk._unpatch_raw(raw)[0] == base, f'{label}认不出：拆掉后逐字节一致')
+    ck(pk._apply_known(base, rules, title, pet) == (*pk._apply_raw(base, rules, title, pet), []), '都认得出：和以前一样')
     print('全部通过' if not bad else f'{bad} 项没通过')
     return 1 if bad else 0
 

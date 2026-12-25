@@ -193,6 +193,28 @@ def test_trouble(tmp):
     check('日志记录器' in tail.trouble(True) and not tail.trouble(False), '游戏开着却一条日志都没有：提示手机的日志设置')
 
 
+def test_clock(tmp):
+    print('[手机时间往回调、双开]')
+    row = lambda t, pid, n: f'{t:.3f} {pid} {pid} I Unity   : Card 1 BattleCardUniqueId({n})/CardId(10000010)'      # noqa: E731
+    tail = phonelog.Tail(os.path.join(tmp, 'clock.json'))
+    for i in range(3):
+        tail.line(row(5000 + i, 1, i))
+    tail._replay = True                               # 断线后接着读，这时手机的时间已经调早了
+    for i in range(5):
+        tail.line(row(1000 + i, 1, 10 + i))
+    check(len(tail.lines) == 8, f'时间调早以后的行照样收：{len(tail.lines)} / 8')
+    tail._replay = True
+    tail.line(row(1003, 1, 13))
+    check(len(tail.lines) == 8, '真的重放还是去掉')
+    tail.line(row(1010, 2, 20))
+    tail.line(row(1011, 1, 21))
+    check(tail.pid == 2, '双开：跟着后开的那个，先开的不混进来')
+    tail.line(row(1011 + tail.QUIET, 1, 22))
+    check(tail.pid == 1 and '(22)' in tail.lines[-1], '后开的关掉以后，换回先开的')
+    tail.line(row(1012 + tail.QUIET, 2, 23))
+    check(tail.pid == 1, '换回来以后也不会来回跳')
+
+
 def test_cut():
     print('[出牌清单被截断]')
     ids = [10000010 + 10 * (i % 50) for i in range(300)]
@@ -294,6 +316,7 @@ if __name__ == '__main__':
     try:
         test_follow(tmp)
         test_trouble(tmp)
+        test_clock(tmp)
         test_cut()
         test_backend(tmp)
     finally:

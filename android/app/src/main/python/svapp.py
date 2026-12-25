@@ -15,7 +15,7 @@ from svmobile import GAME_DIR, GameFs, glist, gopen
 
 PKG = 'com.netease.yzs'
 PREFERRED_PORT = 47321
-PKG_WORDS = re.compile(r'(?i)yzs|shadowverse|cygames')
+PKG_WORDS = re.compile(r'(?i)yzs|shadowverse')         # 不能只认 cygames：赛马娘的目录里也有 meta 和 dat
 
 _started = {}
 _current = {'pkg': PKG}
@@ -37,7 +37,7 @@ def _fps_running(game_dir=None):
 
 
 def scan_game_dirs():
-    """手机上找影之诗：各用户（主用户 0、应用双开 999 等）的 Android/data 下，包名带 yzs / shadowverse / cygames、
+    """手机上找影之诗：各用户（主用户 0、应用双开 999 等）的 Android/data 下，包名带 yzs / shadowverse、
     files（或 files/Persistent）里有 meta 和 dat 的。国服 com.netease.yzs、主用户排前面。"""
     from svwb_skinswap import core
     users = ['0']
@@ -89,7 +89,7 @@ def game_label(game_dir):
     pkg = m.group(2)
     low = pkg.lower()
     name = ('官服' if pkg == PKG else 'B 站服' if 'bili' in low
-            else '国际服' if 'yzs' not in low and ('shadowverse' in low or 'cygames' in low) else pkg)
+            else '国际服' if 'yzs' not in low and 'shadowverse' in low else pkg)
     return name + ('' if m.group(1) == '0' else '（双开）')
 
 
@@ -107,6 +107,48 @@ def pick_game_dir(dirs, saved=''):
         return dirs[0], ''
     best = max(dirs, key=lambda d: (_last_played(d), -dirs.index(d)))
     return best, '最近玩过的'
+
+
+def _copy_pack(backend, src, total, dst):
+    """手机上的数据包 → App 自己的目录。中途断开时把写了一半的删掉（几百 MB，在私有目录里，用户看不到也删不了）。"""
+    from svmobile import gopen
+    name, tmp, done = os.path.basename(src), dst + '.tmp', 0
+    backend._progress(0, total, f'正在读取手机数据包 {name}…')
+    try:
+        with gopen(src, 'rb') as fi, open(tmp, 'wb') as fo:
+            while True:
+                b = fi.read(8 << 20)
+                if not b:
+                    break
+                fo.write(b)
+                done += len(b)
+                backend._progress(done, total, f'正在复制数据包 {name}（{done >> 20} / {max(1, total >> 20)} MB）')
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _pack_metas(server, hits):
+    """下载目录里的一代数据包 → ([(路径, 大小, 是不是补充包, 标识)], [打不开的文件名（原因）])。没传完的单独列出来，不能选它。"""
+    import json
+    import zipfile
+    from svmobile import gopen
+    metas, broken = [], []
+    for src, total in hits:
+        name = os.path.basename(src)
+        try:
+            with gopen(src, 'rb') as fp, zipfile.ZipFile(fp) as zf:
+                m = json.loads(zf.read('pack.json').decode('utf-8'))
+                patch = server._is_classic_patch(m, len(m.get('leaders') or []))
+        except Exception as ex:
+            broken.append(f'{name}（{ex}）')
+            continue
+        metas.append((src, total, patch, f'{name}:{total}'))
+    return metas, broken
 
 
 def _patch(server, core, fps, data_dir):
@@ -195,7 +237,6 @@ def _patch(server, core, fps, data_dir):
 
     def _android_import_pack(self, ext, label, sub_dir, prefix, cfg_key, orig_fn, activate_fn, path=None):
         import time
-        from svmobile import gopen
         if path:
             return orig_fn(self, path)
         hits = _scan_phone_packs(ext)
@@ -212,18 +253,7 @@ def _patch(server, core, fps, data_dir):
             os.makedirs(dst_dir, exist_ok=True)
             stamp = time.strftime('%Y%m%d-%H%M%S')
             dst = os.path.join(dst_dir, f'{prefix}-{stamp}{ext}')
-            tmp = dst + '.tmp'
-            done = 0
-            self._progress(0, total, f'正在读取手机数据包 {os.path.basename(src_path)}…')
-            with gopen(src_path, 'rb') as fi, open(tmp, 'wb') as fo:
-                while True:
-                    b = fi.read(8 << 20)
-                    if not b:
-                        break
-                    fo.write(b)
-                    done += len(b)
-                    self._progress(done, total, f'正在复制数据包 {done >> 20} / {max(1, total >> 20)} MB')
-            os.replace(tmp, dst)
+            _copy_pack(self, src_path, total, dst)
             try:
                 return activate_fn(self, dst, cur)
             except Exception:
@@ -236,8 +266,7 @@ def _patch(server, core, fps, data_dir):
         return self._start_task('import', '导入数据包', fn)
 
     def import_classic(self, path=None):
-        import json, time, zipfile
-        from svmobile import gopen
+        import time
         if path:
             return _orig_import_classic(self, path)
         hits = _scan_phone_packs('.svpack')
@@ -249,17 +278,11 @@ def _patch(server, core, fps, data_dir):
         known_srcs = list(self.cfg.get('classic_src_keys') or [])
         known_set = set(known_srcs)
         has_main = bool(self.cfg.get('classic_pack') and os.path.isfile(self.cfg['classic_pack']))
-        metas = []
-        for src_path, total in hits:
-            is_patch = False
-            try:
-                with gopen(src_path, 'rb') as fp, zipfile.ZipFile(fp) as zf:
-                    m = json.loads(zf.read('pack.json').decode('utf-8'))
-                    is_patch = server._is_classic_patch(m, len(m.get('leaders') or []))
-            except Exception:
-                pass  # 认不出的文件按普通数据包处理
-            skey = f'{os.path.basename(src_path)}:{total}'
-            metas.append((src_path, total, is_patch, skey))
+        metas, broken = _pack_metas(server, hits)
+        if not metas:
+            raise server.ApiError('下面的数据包打不开，多半是没传完，请重新传一次：\n' + '\n'.join(broken))
+        for x in broken:
+            self.log(f'跳过打不开的数据包（多半是没传完）：{x}', 'warn')
         if has_main:
             todo = [it for it in metas if it[2] and it[3] not in known_set]
             if not todo:
@@ -280,24 +303,15 @@ def _patch(server, core, fps, data_dir):
                 for idx, (src_path, total, _ip, skey) in enumerate(todo):
                     stamp = time.strftime('%Y%m%d-%H%M%S')
                     dst = os.path.join(dst_dir, f'classic-{stamp}-{idx}.svpack')
-                    tmp = dst + '.tmp'
-                    done = 0
-                    bname = os.path.basename(src_path)
-                    self._progress(0, total, f'正在读取手机数据包 {bname}…')
-                    with gopen(src_path, 'rb') as fi, open(tmp, 'wb') as fo:
-                        while True:
-                            b = fi.read(8 << 20)
-                            if not b:
-                                break
-                            fo.write(b)
-                            done += len(b)
-                            self._progress(done, total, f'正在复制数据包 {bname} ({done >> 20} / {max(1, total >> 20)} MB)')
-                    os.replace(tmp, dst)
-                    copied.append((dst, bname))
+                    _copy_pack(self, src_path, total, dst)
+                    copied.append((dst, os.path.basename(src_path)))
                     if skey not in new_keys:
                         new_keys.append(skey)
-                self.cfg['classic_src_keys'] = new_keys[-20:]
-                return B._activate_classic(self, copied)
+                res = B._activate_classic(self, copied)
+                with self.lock:
+                    self.cfg['classic_src_keys'] = new_keys[-20:]       # 真的导进去了才记成「导过了」
+                    self._save_cfg()
+                return res
             except Exception:
                 for dst, _ in copied:
                     try:

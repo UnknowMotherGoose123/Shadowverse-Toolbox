@@ -131,11 +131,16 @@
     if (viewBtn) viewBtn.textContent = listMode ? '网格' : '列表';
   }
 
+  // 左侧菜单里藏起来的（手机用不了的登录界面、伙伴显示，国际服的记牌器）二级标签里也不列
+  const usable = (k) => { const el = k === 'tracker' ? q('#tabTracker') : q(`#tabs .tab[data-tab="${k}"]`); return !(el && el.hidden); };
+  let subKeys = '';
   function renderSubTabs() {
     const t = S.tab || 'skin';
     const g = GROUPS.find((x) => x[2].includes(t));
     if (!g) { subBar.innerHTML = ''; return; }
-    subBar.innerHTML = g[2].filter((k) => k !== 'tracker' || !q('#tabTracker').hidden).map((k) => {
+    const keys = g[2].filter(usable);
+    subKeys = keys.join();
+    subBar.innerHTML = keys.map((k) => {
       const cnt = k === 'plan' && S.state ? S.state.plan.length : 0;
       const badge = cnt ? `<span class="m-sub-n">${cnt}</span>` : '';
       return `<button type="button" class="m-subtab${k === t ? ' on' : ''}" data-mt="${k}">${LABEL[k] || k}${badge}</button>`;
@@ -265,8 +270,8 @@
     qa('.mpart-row', q('#mPartsList')).forEach((row) => {
       row.addEventListener('click', () => {
         const key = row.dataset.key;
-        if (S.off.has(key)) S.off.delete(key); else S.off.add(key);
-        renderPicker();
+        togglePart(key, S.off.has(key));        // 和电脑版一样：边框和进化点插图这类有关联的一起开关
+        renderPreview();
         syncPartsUI();
       });
     });
@@ -340,7 +345,11 @@
   wrap('renderPicker', () => { syncStepPair(); syncPartsUI(); });
   wrap('renderGrid', decorateListButtons);
   wrap('renderActions', syncDockApply);
-  wrap('renderMbar', syncDockPlan);
+  wrap('renderMbar', () => { syncDockPlan(); syncDockApply(); });        // 主按钮的字在 renderMbar 里才更新
+  wrap('renderRightPanel', () => {                                       // 哪些页用得了要读到状态才知道
+    const g = GROUPS.find((x) => x[2].includes(S.tab || 'skin'));
+    if (g && g[2].filter(usable).join() !== subKeys) renderSubTabs();
+  });
   wrap('setActive', () => { syncStepPair(); decorateListButtons(); });
   wrap('setTab', () => { renderSubTabs(); syncDockApply(); syncStuck(); });
 

@@ -62,9 +62,34 @@ class ImageTooBig(ValueError):
     pass
 
 
+def _upright(im, orientation):
+    """手机竖着拍的照片，像素是横的，方向另外记在文件里：转正。"""
+    from PIL import Image
+    T = Image.Transpose
+    turn = {2: T.FLIP_LEFT_RIGHT, 3: T.ROTATE_180, 4: T.FLIP_TOP_BOTTOM, 5: T.TRANSPOSE, 6: T.ROTATE_270,
+            7: T.TRANSVERSE, 8: T.ROTATE_90}.get(orientation)
+    return im.transpose(turn) if turn is not None else im
+
+
+def to_mode(im, mode):
+    """转成 mode。16 位灰度图按比例换算（直接转会一片白）；要不透明的图时，透明的地方垫黑底（直接转会露出藏着的颜色）。"""
+    from PIL import Image
+    if im.mode.startswith('I;16'):
+        import numpy as np
+        im = Image.fromarray((np.asarray(im).astype(np.uint16) >> 8).astype(np.uint8))
+    elif im.mode == 'I':                         # 旧版 Pillow 把 16 位灰度图读成 32 位
+        im = im.point(lambda v: v * (1 / 256)).convert('L')
+    if mode == 'RGB' and (im.mode in ('RGBA', 'LA', 'PA') or 'transparency' in im.info):
+        im = im.convert('RGBA')
+        out = Image.new('RGB', im.size)
+        out.paste(im, mask=im.getchannel('A'))
+        return out
+    return im.convert(mode)
+
+
 def open_image(raw, mode, side):
     """打开用户选的图片，转成 mode；后面反正会缩到最长边 side。太大的抛 ImageTooBig（说明可以直接给用户看）。
-    BIG_PIXELS 以内的和直接 Image.open().convert() 完全一样。"""
+    照片按记录的方向转正，颜色和透明度的处理见 to_mode。"""
     import io
     from PIL import Image
     src = io.BytesIO(raw) if isinstance(raw, (bytes, bytearray)) else raw
@@ -73,6 +98,10 @@ def open_image(raw, mode, side):
     except Image.DecompressionBombError:
         raise ImageTooBig('图片的像素太多了，请先缩小到 10000×10000 以内再选') from None
     with im:
+        try:
+            orientation = im.getexif().get(0x0112, 1)
+        except Exception:                           # 拍摄信息坏了不影响看图
+            orientation = 1
         if im.width * im.height > BIG_PIXELS:
             im.draft('RGB', (side, side))           # 只对 JPG 有用：解码时直接缩小
         if im.width * im.height > MAX_PIXELS:
@@ -82,10 +111,10 @@ def open_image(raw, mode, side):
         if im.width * im.height > BIG_PIXELS and k > 1:
             out = Image.new(mode, (-(-im.width // k), -(-im.height // k)))
             for y in range(0, im.height, 256 * k):              # 一条一条缩，不用同时多留一份整图
-                part = im.crop((0, y, im.width, min(im.height, y + 256 * k))).convert(mode)
-                out.paste(part.reduce(k), (0, y // k))
-            return out
-        return im.convert(mode)
+                part = im.crop((0, y, im.width, min(im.height, y + 256 * k)))
+                out.paste(to_mode(part, mode).reduce(k), (0, y // k))
+            return _upright(out, orientation)
+        return _upright(to_mode(im, mode), orientation)
 
 
 # ------------------------------------------------------------ 现在还有多少内存能用
