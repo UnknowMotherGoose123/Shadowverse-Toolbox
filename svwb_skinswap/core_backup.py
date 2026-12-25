@@ -153,7 +153,7 @@ class BackupMixin:
         files = self.state.setdefault('files', {})
         try:
             names = [h for h in os.listdir(self.backup_dir) if re.fullmatch(r'[A-Z2-7]{26}', h)]
-        except OSError:
+        except FileNotFoundError:
             return 0
         same = {h for h, rec in files.items() if rec.get('stat') and list(gamefs.FS.stat_key(self._path(h)) or []) == list(rec['stat'])}
         names = [h for h in names if h not in same]
@@ -165,9 +165,9 @@ class BackupMixin:
             old = files.get(h)
             try:
                 rec = self._own_change(h, old, *by_h.get(h, ('', None)))
-            except OSError:
-                self.log(f'{by_h.get(h, (h,))[0]} 正被别的程序占用，读不了，看不出是不是上次替换写的（备份留着，下次再看）', 'warn')
-                continue
+            except OSError as ex:
+                # 尚未记账的文件无法靠 files 重试，必须保留 inc_dirty，不能进入还原或替换的收尾流程。
+                raise OSError(f'无法核对上次中断的替换：{by_h.get(h, (h,))[0] or h} 或备份读不了，请解除占用后重试（{ex}）') from ex
             if rec and rec is not old:
                 files[h] = {**{k: v for k, v in (old or {}).items() if k in ('group', 'groups', 'foreign')}, **rec}
                 n += 1

@@ -17,6 +17,11 @@ def check_no_fmod(exe):
     arc = CArchiveReader(exe)
     bad = [n for n in arc.toc if 'fmod' in n.lower()]
     mods = [m for n, e in arc.toc.items() if e[4] == 'z' for m in arc.open_embedded_archive(n).toc if 'fmod' in m.lower()]
+    if os.path.basename(exe) == 'ShadowverseToolbox.exe':
+        modules = {m for n, e in arc.toc.items() if e[4] == 'z' for m in arc.open_embedded_archive(n).toc}
+        missing = {'svwb_dl.gui', 'svwb_dl.locate', 'svwb_dl.engine', 'svwb_dl.manifest', 'tkinter', 'ssl'} - modules
+        if missing:
+            raise SystemExit(f'内置资源下载器缺少模块：{sorted(missing)}')
     if bad or mods not in ([], ['fmod_toolkit']):
         raise SystemExit(f'exe 里的 FMOD 没去干净，不能发布：文件 {bad[:10]}，模块 {mods[:10]}')
 
@@ -135,12 +140,11 @@ def main():
         '--collect-submodules', 'PIL',
         '--collect-submodules', 'svwb_skinswap',
         # numpy 不再排除：一代主战者语音（HCA 解码）要用，hca.py 直接导入，PyInstaller 自带钩子会收集
-        # 用不到的大块：选文件夹改用系统原生对话框（不要 tkinter）；不联网（不要 ssl/requests/加密库）；
-        # 图片只用 PNG/WebP（不要 AVIF/ICC）；哈希不用 OpenSSL；fsspec 只用本地文件
-        '--exclude-module', 'tkinter', '--exclude-module', '_tkinter', '--exclude-module', 'PIL.ImageTk',
+        # 资源下载器与主程序共用 exe，下载器窗口和 HTTPS 需要 Tk、ssl 和证书。
+        '--add-data', os.path.join(ROOT, 'tools', 'app_icon.ico') + os.pathsep + '.',
+        '--collect-data', 'certifi', '--exclude-module', 'PIL.ImageTk',
         '--exclude-module', 'cv2',             # 战场背景投影有纯 numpy 的插值，不带 OpenCV（约 50MB）
-        '--exclude-module', 'ssl', '--exclude-module', '_ssl',
-        '--exclude-module', 'requests', '--exclude-module', 'urllib3', '--exclude-module', 'certifi',
+        '--exclude-module', 'requests', '--exclude-module', 'urllib3',
         '--exclude-module', 'chardet', '--exclude-module', 'charset_normalizer', '--exclude-module', 'idna',
         '--exclude-module', 'cryptography', '--exclude-module', 'Crypto', '--exclude-module', 'OpenSSL',
         '--exclude-module', 'PIL.AvifImagePlugin', '--exclude-module', 'PIL._avif',

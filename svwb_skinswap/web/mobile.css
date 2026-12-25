@@ -7,6 +7,7 @@
 .m-search-row { display: contents; }
 
 @media (max-width: 720px) {
+  #btnResources { display: none !important; }
   :root {
     --m-bg: #080d12;
     --m-surface: #111922;

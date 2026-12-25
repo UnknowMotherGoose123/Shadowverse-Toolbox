@@ -990,6 +990,16 @@ function bind() {
   });
   $('#btnCheck').addEventListener('click', doCheck);
   $('#btnLaunch').addEventListener('click', doLaunch);
+  $('#btnResources').addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    S.openingResources = btn.disabled = true;
+    try {
+      await api('/api/resources/open', {});
+    } catch (e) { fail(e); }
+    finally {
+      setTimeout(() => { S.openingResources = false; btn.disabled = !!S.state?.task; }, 1500);
+    }
+  });
   $('#verChip').addEventListener('click', onVersionClick);
   $('#fps120').addEventListener('change', onFpsToggle);
   $('#btnIntlKey').addEventListener('click', openIntl);

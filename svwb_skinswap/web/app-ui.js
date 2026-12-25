@@ -360,6 +360,9 @@ async function onBgClear() {
 /* ------------------------------------------------------------------ 国服 / 国际服 */
 function renderServer(st) {
   const sv = st.server || {};
+  // 切服或目录尚未识别时，不能沿用上一个区服的下载入口。
+  $('#btnResources').hidden = !!S.serverBusy || !st.game.resourceDownloader || !!st.game.phone
+    || !!st.game.intl || !!st.intl?.encrypted || (sv.kind !== 'cn' && !(st.app?.demo && !sv.show && !sv.kind));
   const seg = $('#serverSeg');
   seg.hidden = !sv.show;
   if (!sv.show) return;

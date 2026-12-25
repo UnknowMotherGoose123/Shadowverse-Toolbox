@@ -53,6 +53,9 @@ class GameFs:
         return os.open(t, os.O_RDONLY)
 
     ready = staticmethod(lambda: True)
+    rename = staticmethod(lambda src, dst: False)
+    mkdirs = staticmethod(lambda path: False)
+    delete = staticmethod(lambda path: os.remove(real(path)))
     isRunning = staticmethod(lambda pkg: False)
     whoami = staticmethod(lambda: 'uid=2000 pid=1')
 
@@ -205,6 +208,22 @@ try:
         sys.modules.pop('java')
         if keep is not None:
             sys.modules['java'] = keep
+
+    # 文件服务因归属修复失败拒绝写入，原文件不能被替换。
+    reset()
+    put(INTL, {'files/a': b'old'})
+    path = intl_dir + '/a'
+    try:
+        gamefs.FS.write_atomic(path, b'new')
+        ok('重命名失败不能报告成功', False)
+    except OSError:
+        ok('写入被拒绝时保留原文件并清理临时文件',
+           gamefs.FS.read(path) == b'old' and not os.path.exists(real(path + '.svwbtmp')))
+    try:
+        gamefs.FS.makedirs(intl_dir + '/new')
+        ok('目录归属修复失败不能报告成功', False)
+    except OSError as ex:
+        ok('目录归属修复失败时指出目录', intl_dir + '/new' in str(ex))
 
     # 4. 文件夹打不开 / 什么都没装
     reset()

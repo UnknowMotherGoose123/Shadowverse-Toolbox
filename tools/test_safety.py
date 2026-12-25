@@ -176,6 +176,25 @@ def test_unfinished(new_dir):
     sw, fs = half()
     sw.state['inc_dirty'] = False
     ok('    上次正常做完的：不去动记录', sw._claim_unfinished() == 0 and len(sw.state['files']) == 3)
+    sw, fs = half()
+    h = fs[3][0]
+    original = sw._read_game
+
+    def locked(path):
+        if path == sw._path(h):
+            raise PermissionError('busy')
+        return original(path)
+
+    sw._read_game = locked
+    try:
+        sw._revert_locked()
+        ok('未记账的文件被占用时不能报告成功', False)
+    except OSError:
+        ok('未记账的文件被占用时保留恢复标记和备份', sw.state.get('inc_dirty') and os.path.isfile(sw._backup_path(h)))
+    finally:
+        sw._read_game = original
+    sw._revert_locked()
+    ok('解除占用后重试可完整还原', all(read(sw._path(k)) == raw for k, raw in fs))
 
 
 def test_restore_caches(new_dir):

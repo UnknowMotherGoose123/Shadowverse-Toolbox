@@ -2,6 +2,8 @@
 
 2026-12-21 从 server.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 server_base 取；
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
+import sys
+
 from .server_base import (_SEED_LOCK, ApiError, cardtracker, clean_env, find_browser, find_launcher, fps, fps_intl,
     game_kind, hotfix, launcher_token, LAUNCHER_VER, MASTER_NAME, memtracker, os, start_browser, subprocess,
     threading, time, traceback, trackerwin, VERSION, webwin)
@@ -384,6 +386,30 @@ class TrackerMixin:
             self._fps_switch(True, auto=True)
         except ApiError as ex:
             self.log(str(ex), 'warn')
+
+    def has_resource_downloader(self):
+        # 旧版外壳只装热更新包时没有下载器入口，不能拿它再启动一个工具箱。
+        return os.name == 'nt' and not self.is_phone() and (
+            not getattr(sys, 'frozen', False) or getattr(sys, '_svwb_downloader', False))
+
+    def open_resource_downloader(self):
+        if not self.has_resource_downloader():
+            raise ApiError('请使用内置下载器的电脑版工具箱')
+        if self.task:
+            raise ApiError('请等当前任务完成后再打开资源下载器')
+        if not self.demo and (not self.sw or self.sw.is_intl() or self.server_info().get('kind') != 'cn'):
+            raise ApiError('资源下载器仅支持国服电脑版')
+        args = [sys.executable]
+        if not getattr(sys, 'frozen', False):
+            args.append(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'run_skinswap.py'))
+        args.append('--resource-downloader')
+        if not self.demo and self.cfg.get('game_dir'):
+            args.extend(['--game', self.cfg['game_dir']])
+        try:
+            subprocess.Popen(args, env=clean_env(), close_fds=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        except OSError as ex:
+            raise ApiError(f'打开资源下载器失败：{ex}') from ex
+        return {'ok': True}
 
     def launch_game(self):
         """不经过 MuMu 模拟器，直接用合作版启动器启动影之诗高清版（做法同桌面的「影之诗高清版（免模拟器）」快捷方式）。"""

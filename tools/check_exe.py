@@ -64,6 +64,8 @@ def start(exe, data, env, version):
         if ping.get('version') != version:
             raise RuntimeError(f'版本号不对：代码是 {version}，exe 报 {ping.get("version")}')
         page = fetch(base + '/').decode('utf-8')
+        if 'id="btnResources"' not in page or not json.loads(fetch(base + '/api/state'))['game'].get('resourceDownloader'):
+            raise RuntimeError('标题栏缺少内置资源下载器入口')
         refs = re.findall(r'<(?:script|link)\b[^>]*?\b(?:src|href)="([^"?#:]+\.(?:js|css))', page)
         if len(refs) < 5 or not all(len(fetch(f'{base}/{r.lstrip("/")}')) for r in refs):
             raise RuntimeError(f'网页不完整（{len(refs)} 个脚本和样式）')

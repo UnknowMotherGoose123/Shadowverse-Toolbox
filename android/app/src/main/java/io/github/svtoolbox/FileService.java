@@ -66,7 +66,7 @@ public class FileService extends IFileService.Stub {
 
     @Override
     public boolean rename(String from, String to) {
-        if (Process.myUid() == 0) OwnerFix.beforeRename(from, to);
+        if (Process.myUid() == 0 && !OwnerFix.beforeRename(from, to)) return false;
         return new File(from).renameTo(new File(to));
     }
 

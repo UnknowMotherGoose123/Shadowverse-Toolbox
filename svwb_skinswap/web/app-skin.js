@@ -971,6 +971,7 @@ function renderActions(st) {
   // 免模拟器启动：电脑上找到了合作版启动器才显示；游戏在运行或正在替换时不能点
   $('#btnLaunch').hidden = !st.game.launcher;
   $('#btnLaunch').disabled = !!st.game.running || !!st.task;
+  $('#btnResources').disabled = !!st.task || !!S.openingResources;
 }
 
 /* 替换完成：按钮先变成「完成 ✓」一小会儿，再回到平时的文字 */

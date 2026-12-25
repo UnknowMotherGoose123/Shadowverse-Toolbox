@@ -783,7 +783,7 @@ class ApplyMixin:
                         eff_clean.append((a, b, parts))
                 eff = eff_clean
                 sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
-                saved = {k: getattr(self, k) for k in ('classic', 'classic_addframe', 'card_art', 'card_style', 'card_quiet',
+                saved = {k: getattr(self, k) for k in ('classic', 'classic_addframe', 'classic_noframe', 'card_art', 'card_style', 'card_quiet',
                                                        'card_style_keepvoice', 'card_style_facevoice', 'card_style_voice', 'card_faces',
                                                        'custom_cards', 'foil_scenes', 'avatar', 'stages',
                                                        'stage_swaps')}
@@ -888,6 +888,8 @@ class ApplyMixin:
         self.classic_addframe = {str(a) for a in prev.get('classic_addframe') or [] if f'skin:{a}' not in only} | \
                                 {str(a) for a in self.classic_addframe or () if f'skin:{a}' in only}
         more = self._hosts_moved(eff, only, prev)
+        self.classic_noframe = {a for a in self.applied_noframe() if f'skin:{a}' not in only} | \
+                               {a for a in self.classic_noframe if f'skin:{a}' in only}
         if not more:
             return only, sel
         only = only | more

@@ -73,7 +73,7 @@ public final class GameFs {
         }
     };
 
-    static final int SERVICE_REV = 6;     // 1：加了只读的 diag(pkg)；2：diag 的日志过滤改了；3：加了 forceStop；4：修死绑卡死与自动重连；5：加了 trackerLog（记牌器）；6：以 root 运行时写的文件归游戏所有，加了 fixOwners
+    static final int SERVICE_REV = 7;     // 6：以 root 运行时修复文件归属；7：归属修复失败时保留原文件
 
     static Shizuku.UserServiceArgs args() {
         return new Shizuku.UserServiceArgs(new ComponentName(BuildConfig.APPLICATION_ID, FileService.class.getName()))

@@ -116,6 +116,12 @@ def main():
     sw = make(one, ['1001'], {'1001': keep})
     check('只替换选中的：包被占走的跟着重做', sw._hosts_moved([('9016', '1002', None)], {'skin:9016'}, prev) == {'skin:1001'})
     check('没被占的不重做', sw._hosts_moved([('1002', '1003', None)], {'skin:1002'}, prev) == set())
+    pairs = [('1201', '9001'), ('1203', '9002')]
+    partial = make(pairs, [])
+    partial.state.update(classic=pairs, classic_noframe=['1203'])
+    partial.classic_noframe = {'1201'}
+    partial._pick_classic([], [], {'skin:1201'}, partial.state, pairs)
+    check('专属边框只更新选中组，未选中的沿用旧设置', partial.classic_noframe == {'1201', '1203'})
     from svwb_skinswap import core_classic
     keep_hf = core_classic.hotfix
     try:

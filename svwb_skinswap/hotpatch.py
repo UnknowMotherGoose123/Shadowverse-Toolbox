@@ -29,7 +29,7 @@ import time
 import zipfile
 import zlib
 
-SHELL_RUNTIME = 1
+SHELL_RUNTIME = 2
 PKG = 'svwb_skinswap'
 MAX_TRIES = 2
 

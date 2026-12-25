@@ -59,6 +59,18 @@ const toasts = (p) => [...p.d.querySelectorAll('#toasts .toast')].map((t) => [t.
 
 async function pages(name, ui, w, h) {
   const p = await open(ui, w, h);
+  const resource = p.$('#btnResources');
+  const renderKind = (kind, phone) => p.ev(`renderServer({...S.state, app: {demo:false}, server: {kind:${JSON.stringify(kind)}},
+    game: {resourceDownloader:true, phone:${phone}, intl:false}, intl:{encrypted:false}})`);
+  renderKind('intl', false);
+  ok(!shown(resource), name + '：国际服隐藏更新资源');
+  renderKind('cn', true);
+  ok(!shown(resource), name + '：手机端隐藏更新资源');
+  renderKind(null, false);
+  ok(!shown(resource), name + '：区服未识别时隐藏更新资源');
+  renderKind('cn', false);
+  ok(shown(resource) === (w > 720), name + '：切回电脑版国服恢复更新资源');
+  p.ev('renderServer(S.state)');
   const bad = [];
   for (const t of ['skin', 'classic', 'avatar', 'mods', 'art', 'face', 'card1', 'customcard', 'style', 'name', 'sleeve', 'home', 'stage', 'title', 'pet', 'plan', 'checkup', 'settings']) {
     p.ev(`setTab(${JSON.stringify(t)})`);

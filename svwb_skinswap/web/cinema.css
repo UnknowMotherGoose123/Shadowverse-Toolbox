@@ -318,14 +318,19 @@
 }
 
 /* ---------- 窄一点的窗口 ---------- */
-@media (min-width: 721px) and (max-width: 1380px) {
+@media (min-width: 721px) and (max-width: 1420px) {
   [data-ui="cinema"] .topbar { padding: 4px 18px 0; gap: 6px; }
   [data-ui="cinema"] .brand-en { display: none; }
   [data-ui="cinema"] .top-actions, [data-ui="cinema"] .top-tail { gap: 6px; }
   [data-ui="cinema"] .gnav button { padding: 0 14px; }
   [data-ui="cinema"] .app.film-open .browser .quickbar .qchip[data-q="evopoint"] { display: none; }
 }
+@media (min-width: 721px) and (max-width: 1330px) {
+  [data-ui="cinema"] .top-actions .btn { padding-inline: 9px; gap: 4px; }
+  [data-ui="cinema"] .gnav button { padding-inline: 10px; }
+}
 @media (min-width: 721px) and (max-width: 1279px) {
+  [data-ui="cinema"] .brand-text { display: none; }
   [data-ui="cinema"] .cine-a { left: 42%; opacity: .24; }
   [data-ui="cinema"] .app:not(.film-open) #pickCard { width: 360px; }
   :root[data-ui="cinema"] .app:not(.film-open) .main > .browser { padding: 0 300px 0 0; grid-template-columns: 150px minmax(0, 1fr) auto; }
@@ -333,13 +338,29 @@
   :root[data-ui="cinema"] .app[data-tab="skin"]:not(.film-open) .main > .stage { width: 274px; right: 20px; }
   [data-ui="cinema"] #btnPick, [data-ui="cinema"] #btnFull { padding: 0 4px; }
 }
-@media (min-width: 721px) and (max-width: 1120px) {
-  [data-ui="cinema"] .brand-text { display: none; }
+@media (min-width: 721px) and (max-width: 1160px) {
+  [data-ui="cinema"] .top-actions :is(#btnResources, #btnLaunch, #cineTracker) .ico { display: none; }
   [data-ui="cinema"] .top-tail .side-patch { width: 34px; padding: 0; font-size: 0; gap: 0; }
   [data-ui="cinema"] .top-tail .side-patch .side-patch-text { display: none; }
   [data-ui="cinema"] .gnav button { padding: 0 11px; font-size: 13px; }
+}
+@media (min-width: 721px) and (max-width: 1120px) {
   [data-ui="cinema"] .app.film-open .browser .quickbar { display: none; }
   [data-ui="cinema"] .plan-bars { grid-template-columns: 1fr; }
+}
+@media (min-width: 721px) and (max-width: 1030px) {
+  [data-ui="cinema"] .top-actions #cineTracker, [data-ui="cinema"] .top-actions #btnLaunch {
+    width: 34px; font-size: 0; gap: 0; padding: 0; justify-content: center;
+  }
+  [data-ui="cinema"] .top-actions .btn:is(#btnLaunch, #cineTracker) .ico { display: block; }
+  [data-ui="cinema"] .gnav button { padding-inline: 6px; }
+}
+@media (min-width: 721px) and (max-width: 930px) {
+  [data-ui="cinema"] .topbar:has(#btnResources:not([hidden])) {
+    display: grid; grid-template-columns: 1fr auto auto auto; height: auto; padding-block: 8px 0;
+  }
+  [data-ui="cinema"] .gnav { grid-column: 1 / -1; grid-row: 2; }
+  [data-ui="cinema"] .gnav button { padding-inline: 14px; }
 }
 /* ---------- 矮屏（1366×768 这类笔记本） ---------- */
 @media (min-width: 721px) and (max-height: 819px) {

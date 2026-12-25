@@ -122,7 +122,8 @@ class ShizukuFS:
 
     def makedirs(self, p):
         self._forget(p + '/x')
-        GameFs.mkdirs(p)
+        if not GameFs.mkdirs(p):
+            raise OSError(f'创建目录或设置归属失败：{p}')
 
     def local_path(self, p, cache_dir=None):
         """sqlite3 只能打开本地文件：游戏里的 meta 拷一份到 App 自己的目录，文件变了才重新拷。"""

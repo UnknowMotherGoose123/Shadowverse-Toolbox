@@ -52,15 +52,16 @@ final class OwnerFix {
             Os.chmod(path, mode);           // chown 会清掉特殊权限位，所以放在后面
         } catch (ErrnoException e) {
             StructStat now = stat(path);
-            return now != null && now.st_uid == app.st_uid;
+            return now != null && now.st_uid == app.st_uid && (now.st_mode & PERM) == mode;
         }
-        return true;
+        StructStat now = stat(path);
+        return now != null && now.st_uid == app.st_uid;
     }
 
     /** 临时文件换进游戏之前先改好，换进去的那一刻游戏就读得了。 */
-    static void beforeRename(String from, String to) {
+    static boolean beforeRename(String from, String to) {
         StructStat app = app(to);
-        if (app != null) give(from, app, stat(to));
+        return app == null || give(from, app, stat(to));
     }
 
     /** 建目录，新建的每一层都归应用所有。 */
@@ -69,7 +70,7 @@ final class OwnerFix {
         for (File d = dir; d != null && !d.exists(); d = d.getParentFile()) made.add(d.getPath());
         boolean ok = dir.isDirectory() || dir.mkdirs();
         StructStat app = app(dir.getPath());
-        if (app != null) for (String d : made) give(d, app, null);
+        if (app != null) for (String d : made) ok &= give(d, app, null);
         return ok;
     }
 

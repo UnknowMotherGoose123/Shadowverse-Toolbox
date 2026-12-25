@@ -315,6 +315,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                          'persist': self.sw.persist if self.sw else None,
                          'error': self.game_error, 'running': self.running,
                          'launcher': bool(self.launcher),
+                         'resourceDownloader': self.has_resource_downloader(),
                          # 2026-12-11 canWait：游戏开着时可以「等游戏关闭后自动替换」；pending：记下的待办
                          # canClose：能「现在关闭游戏」（电脑版；手机版要外壳的文件服务有 forceStop）；phone：界面按手机说法提示
                          'canWait': self.can_wait, 'canClose': self.can_close(), 'phone': self.is_phone(),
@@ -656,6 +657,7 @@ class Handler(BaseHTTPRequestHandler):
         '/api/browse': 'browse_dir',
         '/api/intl_key': 'capture_intl_key',
         '/api/launch': 'launch_game',
+        '/api/resources/open': 'open_resource_downloader',
         '/api/tracker/open': 'tracker_open',
         '/api/tracker/stop': 'tracker_stop',
         '/api/xstyles_download': 'download_xstyles',

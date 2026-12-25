@@ -48,4 +48,9 @@ if __name__ == '__main__':
         multiprocessing.freeze_support()
         sys.exit(0)
     multiprocessing.freeze_support()
+    sys._svwb_downloader = True
+    if sys.argv[1:2] == ['--resource-downloader']:
+        from svwb_dl.gui import main
+        del sys.argv[1]
+        sys.exit(main())
     _load_main()()
