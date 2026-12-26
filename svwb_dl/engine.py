@@ -615,7 +615,7 @@ class Installer:
         self.game, self.persist, self.stage_dir, self.good = plan.game, plan.persist, plan.stage, good
         self.running = running or (lambda: locate.running(self.game))
         # 查一次进程列表约 9 毫秒，几万个文件逐个查要多花几分钟：搬文件时隔一会儿查一次，提交索引和回滚仍然每次都查
-        self.probe_every, self.probed = 0 if running else 0.2, 0
+        self.probe_every, self.probed = 0 if running else 0.2, float('-inf')
         self.stage = self.error = self.backup = ''
         self.n = self.total = self.installed = self.left = 0
         self.ok = self.busy = self.stopping = self.waiting = False
