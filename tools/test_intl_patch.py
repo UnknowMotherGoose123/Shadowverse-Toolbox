@@ -36,6 +36,20 @@ def main(path):
         new = put(base, scenes)
         got = hx._foil_plan(new, ())
         ck((got[0], tuple(got[2])) == ('patched', scenes) and put(new, ()) == base, f'{"、".join(scenes)}：读得回来，还原逐字节一致')
+    # 2.6.1～2.7.6 查错了表（查不到卡，普通卡照旧显示）：查的必须是卡牌表，装着旧补丁的要认得出、能换成新的
+    loc, pe = hx._foil_locate(base), hx._Pe(base)
+    off = pe.off(loc['tryfind'])
+    ck(hx._call_target(base, pe, off + 32) == hx._call_target(base, pe, hx._locate_premium(base) + 0x1d), '「按卡号查卡牌数据」查的是卡牌表')
+    if loc['tryfind_old']:
+        real = hx._foil_locate
+        hx._foil_locate = lambda raw: {**real(raw), 'tryfind': loc['tryfind_old']}
+        try:
+            old = put(base, every)
+        finally:
+            hx._foil_locate = real
+        got = hx._foil_plan(old, ())
+        ck(got[0] == 'partial' and core.foil_outdated({'foil': got[0], 'foil_scenes': got[2], 'foil_lost': got[4]}, list(every)), '查错表的旧补丁：认得出，会提示重新替换')
+        ck(put(old, every) == put(base, every) and put(old, ()) == base, '旧补丁换成新的和直接打一样，也能还原')
     sites = hx._FOIL_SITES['collection']
     hx._FOIL_SITES['collection'] = (('sp', 0, 'de ad be ef de ad be ef de ad be ef'), *sites)
     try:

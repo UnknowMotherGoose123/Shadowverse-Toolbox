@@ -702,7 +702,11 @@ _FOIL_INLINE = {
     'matvar': (21, '48 8b 0d ?? ?? ?? ?? 83 b9 e0 00 00 00 00 75 ?? e8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 45 33 c9 c6 44 24 28 00 44 0f b6 c7 8b d6 c6 44 24 20 01 8b cd e8 ?? ?? ?? ??'),   # 0x695cbff
     'deckvfx': (24, 'e8 ?? ?? ?? ?? 33 d2 48 8b cd e8 ?? ?? ?? ?? 48 85 c0 0f 84 ?? ?? ?? ?? ?? ?? ?? 33 d2 48 8b cd 89 46 5c e8 ?? ?? ?? ?? 48 85 c0 0f 84 ?? ?? ?? ?? 8b 40 78'),   # 0x6e6078a
 }
-SIG_TRYFIND = '48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48 89 7c 24 20 41 56 48 83 ec 20 8b d9 4c 8b f2 33 c9 e8 ?? ?? ?? ?? 48 85 c0'
+# TryFindCardMasterByCardId(int, out CardMaster)。每张表都有一个长得一样的，靠「取哪张表」来认：要和 IsHighPremiumCard 用的
+# 是同一张（_locate_tryfind）。2.6.1～2.7.6 只按形状认，认成了别的表的（SIG_TRYFIND_OLD）：查不到卡，普通卡照旧显示
+SIG_TRYFIND = ('48 89 5c 24 08 57 48 83 ec 20 8b f9 48 8b da 33 c9 e8 ?? ?? ?? ?? 48 85 c0 74 ?? 33 d2 48 8b c8 e8 ?? ?? ?? ?? '
+               '48 85 c0 74 ?? 45 33 c9 4c 8b c3 8b d7 48 8b c8 48 8b 5c 24 30 48 83 c4 20 5f e9')
+SIG_TRYFIND_OLD = '48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48 89 7c 24 20 41 56 48 83 ec 20 8b d9 4c 8b f2 33 c9 e8 ?? ?? ?? ?? 48 85 c0'
 _FOIL_INLINE_ORIG = {
     'gtc': bytes.fromhex('48895c2408'),             # mov [rsp+8], rbx（GetTextureCardId 入口）
     'tex2d': bytes.fromhex('33c0488d4c243833d2'),   # xor eax,eax; lea rcx,[rsp+0x38]; xor edx,edx
@@ -833,8 +837,22 @@ def _all_caves(raw, pe):
     return out
 
 
+def _call_target(raw, pe, off):
+    return pe.rva(off) + 5 + struct.unpack_from('<i', raw, off + 1)[0]
+
+
+def _locate_tryfind(raw, pe):
+    """「按卡号查卡牌数据」函数：(rva, 以前认错的那个的 rva 或 None)。"""
+    table = _call_target(raw, pe, _locate_premium(raw) + 0x1d)                  # IsHighPremiumCard 里取卡牌表的那次调用
+    hits = [o for o in _find_all(raw, SIG_TRYFIND) if _call_target(raw, pe, o + 32) == table]
+    if len(hits) != 1:
+        raise HotfixError(f'「按卡号查卡牌数据」函数找到 {len(hits)} 处（游戏可能更新了）')
+    old = _find_all(raw, SIG_TRYFIND_OLD)
+    return pe.rva(hits[0]), pe.rva(old[0]) if len(old) == 1 else None
+
+
 def _foil_locate(raw):
-    """找补丁点：返回 {'calls': [(场景组, kind, 文件偏移)], 'inline': {名字: 偏移}, 'tryfind': 偏移, 'lost': {场景: 原因}}。
+    """找补丁点：返回 {'calls': [(场景组, kind, 文件偏移)], 'inline': {名字: 偏移}, 'tryfind' / 'tryfind_old': rva, 'lost': {场景: 原因}}。
     一组里有一处认不出，这一组就整组不要，用到它的场景记在 lost；别的场景照常（2026-12-25：以前「收藏」有 3 处变了，
     「对战」「牌组」也跟着用不了）。认不出的那组不可能打着补丁：补丁只写在认得出的文件里。"""
     calls, inline, miss = [], {}, {}
@@ -856,7 +874,8 @@ def _foil_locate(raw):
             lost[sc] = why
     if len(lost) == len(FOIL_SCENES):
         raise HotfixError(next(iter(lost.values())))
-    return {'calls': calls, 'inline': inline, 'tryfind': _one(raw, SIG_TRYFIND, '「按卡号查卡牌数据」函数'), 'lost': lost}
+    right, wrong = _locate_tryfind(raw, _Pe(raw))
+    return {'calls': calls, 'inline': inline, 'tryfind': right, 'tryfind_old': wrong, 'lost': lost}
 
 
 def _scene_parts(scenes):
@@ -879,19 +898,19 @@ def _scene_parts(scenes):
 
 def _foil_read(raw, pe, loc):
     """读出现在文件里闪卡补丁的样子：
-    {'calls': {偏移: (kind, 原目标 rva, 跳板段 rva 列表或 None)}, 'inline': {名字: 已打?}, 'chains': [段 rva…], 'gp': [段]}
+    {'calls': {偏移: (kind, 原目标 rva, 跳板段 rva 列表或 None)}, 'inline': {名字: 已打?}, 'chains': [段 rva…], 'gp': [段], 'stale': 是不是查错表的旧补丁}
     认不出（字节既不是原版也不是本工具写的）抛 HotfixError。"""
-    gp_chain = None
+    gp_chain, stale = None, False
     chains = []
     calls = {}
 
     def take_gp(gp_rva):
-        nonlocal gp_chain
+        nonlocal gp_chain, stale
         if gp_chain is None:
             r = _read_chain(raw, pe, 'gp', gp_rva)
-            if r is None or pe.rva(loc['tryfind']) != r[1].get('tryfind'):
+            if r is None or r[1].get('tryfind') not in (loc['tryfind'], loc['tryfind_old']):
                 raise HotfixError('「普卡显示为闪卡」的跳板对不上（文件被别的工具改过？）')
-            gp_chain = r[0]
+            gp_chain, stale = r[0], r[1]['tryfind'] != loc['tryfind']
         elif gp_chain[0] != gp_rva:
             raise HotfixError('「普卡显示为闪卡」的跳板对不上（有两份闪卡跳板）')
 
@@ -935,7 +954,7 @@ def _foil_read(raw, pe, loc):
             take_gp(r[1]['gp'])
             inline[name] = tuple(r[0])
             chains.append(tuple(r[0]))
-    return {'calls': calls, 'inline': inline, 'chains': chains, 'gp': gp_chain}
+    return {'calls': calls, 'inline': inline, 'chains': chains, 'gp': gp_chain, 'stale': stale}
 
 
 def _foil_scenes_of(loc, cur):
@@ -1000,7 +1019,7 @@ def _foil_plan(raw, scenes):
     except HotfixError as ex:
         return 'unknown', str(ex), [], [], {}
     have, partial = _foil_scenes_of(loc, cur)
-    state = 'partial' if partial else ('patched' if have else 'orig')
+    state = 'partial' if partial or cur['stale'] else ('patched' if have else 'orig')          # 旧补丁也要重打
     want = tuple(sc for sc in FOIL_SCENES if sc in set(scenes or ()) and sc not in loc['lost'])
     # 先在内存里把旧补丁全拆掉，得到干净文件
     clean = bytearray(raw)
@@ -1021,7 +1040,7 @@ def _foil_plan(raw, scenes):
         groups, inl = _scene_parts(want)
         writes = []
         gp = slots['gp']
-        writes += _build_chain('gp', gp, {'tryfind': pe.rva(loc['tryfind'])})
+        writes += _build_chain('gp', gp, {'tryfind': loc['tryfind']})
         targets = {}
         for sc, kind, off in loc['calls']:
             if sc not in groups:

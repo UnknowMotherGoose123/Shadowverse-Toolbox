@@ -147,7 +147,7 @@
 
 1. 手机上先装好游戏、登录，进游戏把资源下载完。
 2. 安装 [Shizuku](https://shizuku.rikka.app/)，打开它并用「无线调试」启动（手机重启后要重新启动一次）。普通 App 读写不了 `Android/data` 下别的应用的文件，工具要靠 Shizuku 以 adb 的身份读写游戏缓存，**不需要 root**。模拟器上用 root 启动 Shizuku 的，安装包要 v2.7.3 或更新，旧安装包写出来的文件游戏可能读不了，替换后会卡在标题画面。
-3. 在 [Releases](../../releases) 下载 `Shadowverse-Toolbox-*.apk` 安装，打开后按提示授权 Shizuku。如果最新版本没有 APK，可安装最近一版带 APK 的版本（如 [v2.7.5](../../releases/tag/v2.7.5)），再打开工具检查更新。文件名带 `-patch-` 的 zip 是更新包，不能直接安装。
+3. 在 [Releases](../../releases) 下载 `Shadowverse-Toolbox-*.apk` 安装，打开后按提示授权 Shizuku。如果最新版本没有 APK，可安装最近一版带 APK 的版本（如 [v2.7.7](../../releases/tag/v2.7.7)），再打开工具检查更新。文件名带 `-patch-` 的 zip 是更新包，不能直接安装。
 4. 选好「我装备的」和「换成」的皮肤，加入方案，点「一键替换」生效。**替换和还原前要完全退出游戏**（在最近任务里划掉即可）。
 
 和电脑版的区别：
