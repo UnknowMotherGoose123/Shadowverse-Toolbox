@@ -529,6 +529,22 @@ class SystemMixin:
                     except OSError:
                         continue                         # 刚被别的线程删掉
 
+    def _tidy_caches(self, sw):
+        """打开工具后在后台把以前版本留下的缓存换成省地方的存法（core_compute.tidy_caches）。只有第一次要几秒，
+        之后没有要换的，马上就完。开始替换、打开游戏、退出工具时停下，下次打开接着做。"""
+        def stop():
+            return self.quit_event.is_set() or sw is not self.sw or bool(self.task or self.running)
+        if self.demo or not sw or stop():
+            return
+        try:
+            before = self.cache_info()['bytes']
+            sw.tidy_caches(stop)
+            freed = before - self.cache_info()['bytes']
+            if freed >= 50 << 20:
+                self.log(f'整理了缓存的存法，省出 {freed >> 20} MB（缓存都还在，不用重新生成）', 'info')
+        except Exception as ex:
+            self.log(f'整理缓存时出错：{ex}', 'debug')
+
     def cache_info(self):
         return {'bytes': sum(n for _p, n in self._cache_files())}
 

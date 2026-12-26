@@ -1262,7 +1262,7 @@ def selftest(args):
         rows = sw._orig_rows()
         tpl, _ = IMAGE_KINDS['thumb'][0]
         row = rows[tpl.format(id=sid)]
-        import UnityPy
+        from .unitypy import UnityPy
         env = UnityPy.load(sw._read_row_file(row))
         for obj in env.objects:
             if obj.type.name == 'Texture2D':
@@ -1520,8 +1520,8 @@ def main(argv=None):
         if not (restarted and backend.last_seen > t0) or webwin.runtime_dll():
             proc = open_window(url, data_dir, (backend.cfg.get('ui') or {}).get('theme') or 'dark', lambda t: backend.log(t, 'info'))
             backend.win_proc = proc
-            if isinstance(proc, webwin.Window):
-                webwin.close_edge_windows()          # 旧版留下的 Edge 窗口
+            if isinstance(proc, webwin.Window) and not webwin.close_edge_windows():          # 旧版留下的 Edge 窗口
+                threading.Thread(target=webwin.trim_edge_profile, args=(data_dir,), daemon=True).start()
         queue.leave()
         started = time.time()
         while not backend.quit_event.wait(1.0):

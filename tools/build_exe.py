@@ -7,15 +7,69 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+AV_PACK = 'av.tar.xz'            # 和 tools/rth_av.py 里的名字一致
+
+
+def is_av(name):
+    return name.replace('\\', '/').split('/')[0] in ('av', 'av.libs')
+
+
+def pack_av(a, build_dir):
+    """PyAV（自带整套 FFmpeg，70 MB）从 exe 的文件清单里拿出来，压成一个 av.tar.xz 再放回去。由 spec 文件调用（见 write_spec）。
+    单文件 exe 每次启动都要把所有文件解压到临时目录，而视频组件只有换视频、解码语音时才用：
+    平时不解压，第一次 import av 时由 tools/rth_av.py 解开。xz 也比 exe 自己的压缩小 9 MB 左右。"""
+    import lzma
+    move = {n: src for n, src, _ in a.binaries + a.datas if is_av(n)}
+    if not any(n.startswith('av.libs') for n in move):
+        raise SystemExit('没找到 av.libs，视频组件没法单独打包')
+    out = os.path.join(build_dir, AV_PACK)
+    # 先放 av.libs：同类文件挨着，压得更小
+    names = sorted(move, key=lambda n: (not n.startswith('av.libs'), os.path.splitext(n)[1], n))
+    filters = [{'id': lzma.FILTER_X86}, {'id': lzma.FILTER_LZMA2, 'preset': 9}]
+    with lzma.open(out, 'wb', filters=filters) as fp, tarfile.open(fileobj=fp, mode='w') as tar:
+        for n in names:
+            tar.add(move[n], n.replace('\\', '/'), recursive=False)
+    a.binaries = [x for x in a.binaries if not is_av(x[0])]
+    a.datas = [x for x in a.datas if not is_av(x[0])] + [(AV_PACK, out, 'DATA')]
+    print(f'视频组件：{len(names)} 个文件，{sum(os.path.getsize(p) for p in move.values()) / 1048576:.1f} MB '
+          f'→ {os.path.getsize(out) / 1048576:.1f} MB')
+
+
+def write_spec(build_dir, args):
+    """用 pyi-makespec 生成 spec 文件，在收集完文件之后插一句 pack_av。返回 spec 的路径。"""
+    from PyInstaller.utils.cliutils import makespec
+    old, sys.argv = sys.argv, ['pyi-makespec', '--specpath', build_dir] + args
+    try:
+        makespec.run()
+    finally:
+        sys.argv = old
+    path = os.path.join(build_dir, args[args.index('--name') + 1] + '.spec')
+    with open(path, encoding='utf-8') as fp:
+        text = fp.read()
+    if text.count('\npyz = PYZ(') != 1:
+        raise SystemExit('认不出 PyInstaller 生成的 spec 文件，视频组件没法单独打包')
+    text = text.replace('\npyz = PYZ(', f'\nimport sys\nsys.path.insert(0, {os.path.dirname(os.path.abspath(__file__))!r})\n'
+                        f'import build_exe\nbuild_exe.pack_av(a, {build_dir!r})\npyz = PYZ(')
+    with open(path, 'w', encoding='utf-8') as fp:
+        fp.write(text)
+    return path
 
 
 def check_no_fmod(exe):
     """exe 里不能有 FMOD：不能有名字带 fmod 的文件，Python 模块只允许 tools/stubs 里的空壳 fmod_toolkit。"""
     from PyInstaller.archive.readers import CArchiveReader
     arc = CArchiveReader(exe)
-    bad = [n for n in arc.toc if 'fmod' in n.lower()]
+    names = list(arc.toc)
+    if AV_PACK in arc.toc:
+        import io
+        with tarfile.open(fileobj=io.BytesIO(arc.extract(AV_PACK)), mode='r:xz') as tar:
+            names += tar.getnames()
+    bad = [n for n in names if 'fmod' in n.lower()]
     mods = [m for n, e in arc.toc.items() if e[4] == 'z' for m in arc.open_embedded_archive(n).toc if 'fmod' in m.lower()]
     if os.path.basename(exe) == 'ShadowverseToolbox.exe':
         modules = {m for n, e in arc.toc.items() if e[4] == 'z' for m in arc.open_embedded_archive(n).toc}
@@ -32,10 +86,10 @@ def build(name, tmp_name, script, extra):
         subprocess.check_call([sys.executable, os.path.join(ROOT, 'tools', 'make_icon.py'), icon])
     dist = os.path.join(ROOT, 'dist')
     build_dir = os.path.join(ROOT, 'build', tmp_name)
-    cmd = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--windowed',
-           '--name', tmp_name, '--icon', icon,
-           '--distpath', dist, '--workpath', build_dir, '--specpath', build_dir] + extra + [os.path.join(ROOT, script)]
-    subprocess.check_call(cmd, cwd=ROOT)
+    os.makedirs(build_dir, exist_ok=True)
+    spec = write_spec(build_dir, ['--onefile', '--windowed', '--name', tmp_name, '--icon', icon] + extra + [os.path.join(ROOT, script)])
+    subprocess.check_call([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
+                           '--distpath', dist, '--workpath', build_dir, spec], cwd=ROOT)
     src = os.path.join(dist, tmp_name + '.exe')
     check_no_fmod(src)
     dst = os.path.join(dist, name + '.exe')
@@ -136,7 +190,9 @@ def main():
         # fmod_toolkit 换成 tools/stubs 里的空壳，打包后由 check_no_fmod 核对
         '--paths', os.path.join(ROOT, 'tools', 'stubs'), '--exclude-module', 'pyfmodex',
         '--collect-all', 'archspec',          # etcpak、astc_encoder 用它判断 CPU 指令集（需要其 json 数据）
-        '--collect-all', 'av',                # 视频放不进原文件时重新编码成 VP9（含 FFmpeg/libvpx）
+        '--collect-all', 'av',                # 视频放不进原文件时重新编码成 VP9（含 FFmpeg/libvpx），打包时单独压成一份（pack_av）
+        '--runtime-hook', os.path.join(ROOT, 'tools', 'rth_scan.py'),
+        '--runtime-hook', os.path.join(ROOT, 'tools', 'rth_av.py'),
         '--collect-submodules', 'PIL',
         '--collect-submodules', 'svwb_skinswap',
         # numpy 不再排除：一代主战者语音（HCA 解码）要用，hca.py 直接导入，PyInstaller 自带钩子会收集

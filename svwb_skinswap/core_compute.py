@@ -2,7 +2,7 @@
 
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
-from . import errlog
+from . import errlog, intl
 from .core_base import (_AnySet, _check, _free_mem_gb, _texfit, can_resize, Cancelled, classic, CLASSIC_BG_FREE_GB,
     CLASSIC_PROCS, FIT_CACHE_LIMIT, FIT_CACHE_VER, fit_size, forge_pck, has_textures, hashlib, IMAGE_PREFIXES,
     json, merge_cabs, os, pck_grow_len, pck_room, pck_slow, re, repaint_bundle, rewrite_bundle, rewrite_pck, sha1,
@@ -323,17 +323,34 @@ class ComputeMixin:
             h.update(hashlib.sha1(e).digest())
         return h.hexdigest()
 
+    # 结果缓存的存法（2026-12-25 起）：<键>.json 记说明和内容的 sha1，内容放在 c-<sha1>.bin，内容一样的几项共用一份。
+    # 同一个来源换到不同设置、不同目标时内容经常一样，以前每项各存一份（实测 1 GB 里有 400 MB 是重复的）。
+    # 2.7.5 及更早是 <键>.json + <键>.bin，照样认，清理时改名成新的（_cache_share）
+    def _cache_blob(self, digest):
+        return os.path.join(self.cache_dir, f'c-{digest}.bin')
+
     def _cache_get(self, key):
         p = os.path.join(self.cache_dir, key)
         try:
             with open(p + '.json', encoding='utf-8') as fp:
                 meta = json.load(fp)
-            with open(p + '.bin', 'rb') as fp:
-                data = fp.read()
-            if sha1(data) != meta['sha1'] or self._not_final(None if meta.get('none') else data, meta['notes'], meta['add']):
+            blob, data = self._cache_blob(meta['sha1']), None
+            for path in (blob, p + '.bin', blob):            # 最后再看一次新名字：可能正好在这时改了名（_cache_share）
+                try:
+                    with open(path, 'rb') as fp:
+                        data = fp.read()
+                    break
+                except FileNotFoundError:
+                    continue
+            if data is None:
+                return None
+            if sha1(data) != meta['sha1']:
+                os.remove(path)            # 坏了：删掉，不然重新做出来的看见它在就不写了
+                return None
+            if self._not_final(None if meta.get('none') else data, meta['notes'], meta['add']):
                 return None
             now = time.time()
-            os.utime(p + '.bin', (now, now))
+            os.utime(path, (now, now))
             if meta.get('none'):
                 return None, meta['notes'], meta['add']
             return data, meta['notes'], meta['add']
@@ -364,10 +381,14 @@ class ComputeMixin:
         try:
             os.makedirs(self.cache_dir, exist_ok=True)
             p = os.path.join(self.cache_dir, key)
-            with open(p + '.bin.tmp', 'wb') as fp:
-                fp.write(fitted)
-            os.replace(p + '.bin.tmp', p + '.bin')
             meta = {'sha1': sha1(fitted), 'notes': notes, 'add': add}
+            path = self._cache_blob(meta['sha1'])
+            if os.path.isfile(path) and os.path.getsize(path) == len(fitted):
+                os.utime(path)                 # 刚用过，别当成最旧的清掉
+            else:
+                with open(p + '.bin.tmp', 'wb') as fp:
+                    fp.write(fitted)
+                os.replace(p + '.bin.tmp', path)
             if none:
                 meta['none'] = True
             with open(p + '.json', 'w', encoding='utf-8') as fp:
@@ -375,15 +396,51 @@ class ComputeMixin:
         except OSError:
             pass
 
+    def _cache_share(self):
+        """2.7.5 及更早存下的结果：内容改名成 c-<sha1>.bin，已经有同样内容的就删掉重复的。只看记录里的 sha1，不读内容
+        （用的时候 _cache_get 会核对）。"""
+        for f in os.listdir(self.cache_dir):
+            if not re.fullmatch(r'[0-9a-f]{40}\.bin', f):
+                continue
+            old = os.path.join(self.cache_dir, f)
+            try:
+                with open(old[:-4] + '.json', encoding='utf-8') as fp:
+                    path = self._cache_blob(json.load(fp)['sha1'])
+                st = os.stat(old)
+                if os.path.isfile(path):               # 已经有了就以它为准：旧文件可能是没写完记录就被结束时留下的
+                    if os.path.getmtime(path) < st.st_mtime:
+                        os.utime(path, (st.st_mtime, st.st_mtime))
+                    os.remove(old)
+                else:
+                    os.replace(old, path)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue                   # 没有记录或正被占用：留着，照旧按大小清理
+
+    def tidy_caches(self, stop=lambda: False):
+        """把以前版本留下的缓存换成省地方的存法，删掉没人用的旧索引副本。内容都不变，照样命中；只动缓存，不碰备份。"""
+        for d in {self.cache_dir, self.state_dir}:
+            for f in os.listdir(d) if os.path.isdir(d) else ():
+                if intl.OLD_COPY_RE.fullmatch(f):
+                    try:
+                        os.remove(os.path.join(d, f))
+                    except OSError:
+                        pass  # 删不掉只是多占空间，下次再删
+        if os.path.isdir(self.cache_dir):
+            self._cache_share()
+        if not stop():
+            _texfit.pack_encode_cache(stop)
+
     def _cache_prune(self, limit=FIT_CACHE_LIMIT):
         self._save_base_sigs()
         try:
+            self._cache_share()
             items = []
             for f in os.listdir(self.cache_dir):
                 if f.endswith('.bin'):
                     st = os.stat(os.path.join(self.cache_dir, f))
                     items.append((st.st_mtime, st.st_size, f[:-4]))
             total = sum(x[1] for x in items)
+            gone = set()
             for _, size, key in sorted(items):
                 if total <= limit:
                     break
@@ -392,7 +449,18 @@ class ComputeMixin:
                         os.remove(os.path.join(self.cache_dir, key + ext))
                     except OSError:
                         pass
+                gone.add(key[2:])
                 total -= size
+            for f in os.listdir(self.cache_dir) if gone else ():       # 内容删掉了，用它的记录也删
+                if re.fullmatch(r'[0-9a-f]{40}\.json', f):
+                    p = os.path.join(self.cache_dir, f)
+                    try:
+                        with open(p, encoding='utf-8') as fp:
+                            dead = json.load(fp).get('sha1') in gone
+                        if dead:
+                            os.remove(p)
+                    except (OSError, ValueError, AttributeError):
+                        pass
         except OSError:
             pass
         _texfit.prune_encode_cache()

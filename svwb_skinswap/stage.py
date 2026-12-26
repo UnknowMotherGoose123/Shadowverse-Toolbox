@@ -16,7 +16,7 @@ import math
 
 import numpy as np
 from PIL import Image
-import UnityPy
+from .unitypy import UnityPy
 from . import errlog
 
 VER = 'stage-2026.12.21-2'      # 12-21：铺满改用面片盒子（不靠天空盒）、关掉场景的调色和雾、国际服能用

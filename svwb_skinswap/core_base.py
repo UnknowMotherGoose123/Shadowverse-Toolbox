@@ -20,7 +20,7 @@ import warnings
 
 warnings.filterwarnings('ignore')
 
-import UnityPy  # noqa: E402
+from .unitypy import UnityPy  # noqa: E402
 
 import math  # noqa: E402
 
@@ -51,8 +51,6 @@ from . import darkframe  # noqa: E402  暗金卡框：把默认卡框资源换�
 from . import thirdmod  # noqa: E402   第三方主战者 Mod 自动扫描与读取
 from . import stage as stagemod  # noqa: E402   战场背景替换
 from . import titlescreen  # noqa: E402   登录界面：固定成某一套 / 换成自己的图
-
-UnityPy.config.FALLBACK_UNITY_VERSION = "2022.3.0f1"
 
 MASTER_NAME = 'Master/mastermemory.bytes'
 # 工具自带的各服原版主数据（lzma 压缩，按资源索引里的 xxh64 校验值命名），游戏里那份被别的 Mod 改过时用
@@ -1447,7 +1445,7 @@ def _classic_job_run(t):
     return {'fitted': fitted, 'notes': notes}
 
 
-FIT_CACHE_LIMIT = 3 * 1024 ** 3          # 结果缓存最多占 3GB，超出删最久没用的
+FIT_CACHE_LIMIT = 2 * 1024 ** 3          # 结果缓存最多占 2GB，超出删最久没用的（内容一样的只存一份）
 
 
 def fit_size(kind, plain: bytes, size: int, grow=False):

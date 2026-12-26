@@ -138,6 +138,35 @@ def focus_existing(port):
         return False
 
 
+# 浏览器自己下载的组件和缓存，删了会按需重新生成；界面设置（Default/Local Storage 等）不在里面
+EDGE_JUNK = ('component_crx_cache', 'extensions_crx_cache', 'ProvenanceData', 'Edge Wallet', 'Edge Entity Extraction', 'Subresource Filter',
+             'ShaderCache', 'GPUPersistentCache', 'Default/Cache', 'Default/Code Cache', 'Default/GPUCache')
+
+
+def trim_edge_profile(data_dir):
+    """用上自己的窗口以后，以前 Edge 应用窗口的配置目录（window）就闲着了，里面的组件和缓存能有几百 MB：删掉这些。
+    界面设置留着，万一 WebView2 开不了还要退回 Edge。那个窗口还开着就不动。返回删了多少字节。"""
+    import shutil
+    base = os.path.join(data_dir, 'window')
+    if not os.path.isfile(os.path.join(base, 'Local State')) or os.path.islink(base) or os.path.exists(os.path.join(base, 'lockfile')):
+        return 0
+    freed = 0
+    for n in EDGE_JUNK:
+        d = os.path.join(base, *n.split('/'))
+        if not os.path.isdir(d) or os.path.islink(d):
+            continue
+        size = 0
+        for root, _dirs, files in os.walk(d):
+            for f in files:
+                try:
+                    size += os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    pass
+        shutil.rmtree(d, ignore_errors=True)
+        freed += 0 if os.path.exists(d) else size
+    return freed
+
+
 def close_edge_windows():
     """关掉以前用 Edge / Chrome 应用模式开的工具主窗口，返回关了几个。
     从旧版换上来时它可能还开着：会连上新后台、刷新成新界面，但还带着标题栏，关掉新窗口后台也退不了（2026-12-19 实测）。
@@ -398,6 +427,7 @@ class _Host:
 
     def create_env(self):
         os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = ('--disable-features=Translate,msImplicitSignin --disable-background-mode '
+                                                              '--disk-cache-size=52428800 '        # 同 start_browser：不限的话会涨到几百 MB
                                                               + os.environ.get('SVWB_WIN_TEST', '')).strip()        # 后一截只有测试脚本用
         data = os.path.join(self.data_dir, 'window_wv')
         os.makedirs(data, exist_ok=True)

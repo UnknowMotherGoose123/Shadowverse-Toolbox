@@ -153,7 +153,7 @@ def _set_active(env, names, active):
 
 def build_custom(orig, img, logo=True, fx=False):
     """原版 title_10000 资源包 + 用户图 → 新资源包字节（背景换掉，logo / 水波特效按开关隐藏）。"""
-    import UnityPy
+    from .unitypy import UnityPy
     from . import texfit
     env = UnityPy.load(orig)
     tex = [o.read() for o in env.objects if o.type.name == 'Texture2D']

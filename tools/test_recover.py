@@ -4,6 +4,7 @@
 资源文件用 test_minigame 的迷你游戏。游戏代码不能进仓库：没给文件夹时用假的代码和假的补丁函数，给了就再用真代码的副本跑一遍。
 只在系统临时目录下 svwb_ 开头的文件夹里读写，用完删掉。全部通过退出码 0。
 """
+import hashlib
 import json
 import os
 import shutil
@@ -318,6 +319,51 @@ def test_cancel_busy(new):
     check(not lab.sw.state['inc_dirty'] and not lab.sw.state['failed'] and get(lab.path(PIC)) == lab.files[PIC][1], '解除占用再替换一次：换回原版')
 
 
+def test_cache_share(sw):
+    d = sw.cache_dir
+
+    def bins():
+        return sorted(f for f in os.listdir(d) if f.endswith('.bin'))
+    for f in os.listdir(d):
+        os.remove(os.path.join(d, f))
+    k1, k2, k3 = ('%040x' % i for i in (1, 2, 3))
+    body, other = b'same' * 1000, b'other' * 1000
+    sw._cache_put(k1, (body, ['甲'], {}))
+    sw._cache_put(k2, (body, ['乙'], {}))
+    check(len(bins()) == 1 and sw._cache_get(k1) == (body, ['甲'], {}) and sw._cache_get(k2) == (body, ['乙'], {}), '内容一样的两项只存一份，各记各的说明')
+    p = os.path.join(d, bins()[0])
+    put(p, b'x' * len(body))
+    check(sw._cache_get(k1) is None, '共用的那份坏了：当作没有')
+    sw._cache_put(k1, (body, ['甲'], {}))
+    check(sw._cache_get(k2) == (body, ['乙'], {}), '重新做出来以后两项都好了')
+    os.remove(p)
+    for k, x, t in ((k1, body, 1000), (k2, body, 3000), (k3, other, 2000)):       # 换成 2.7.5 的存法
+        put(os.path.join(d, k + '.bin'), x)
+        os.utime(os.path.join(d, k + '.bin'), (t, t))
+        with open(os.path.join(d, k + '.json'), 'w', encoding='utf-8') as fp:
+            json.dump({'sha1': hashlib.sha1(x).hexdigest(), 'notes': [k], 'add': {}}, fp)
+    put(p, body)                           # 新的共用内容已经在了，旧文件是另一份没写完记录的：不能盖掉新的
+    put(os.path.join(d, k1 + '.bin'), b'half')
+    os.utime(os.path.join(d, k1 + '.bin'), (1000, 1000))
+    os.utime(p, (3000, 3000))
+    put(os.path.join(sw.state_dir, 'intl_meta_plain.db.ba80a52d1f'), b'old')
+    put(os.path.join(d, 'intl_meta_plain.db'), b'old')
+    now = f'intl_meta_plain.db.ba80a52d1f.{"0" * 16}.db'
+    put(os.path.join(d, now), b'now')
+    sw.tidy_caches()
+    check(len(bins()) == 2 and all(f.startswith('c-') for f in bins()) and os.path.getmtime(p) == 3000, '以前存下的：重复的只留一份，按最近用过的算')
+    check(not os.path.exists(os.path.join(sw.state_dir, 'intl_meta_plain.db.ba80a52d1f')) and not os.path.exists(os.path.join(d, 'intl_meta_plain.db'))
+          and os.path.exists(os.path.join(d, now)), '早先版本的索引副本删掉，正在用的留着')
+    check(sw._cache_get(k1) == (body, [k1], {}), '残留的旧文件不会盖掉好的内容')
+    os.utime(p, (1000, 1000))
+    sw._cache_put(k2, (body, [k2], {}))    # 内容早就有了：算刚用过，不会被当成最旧的清掉
+    check(os.path.getmtime(p) > 3000, '内容一样的再存一次：更新使用时间')
+    os.utime(p, (3000, 3000))
+    sw._cache_prune(limit=len(body) + 10)
+    check(sw._cache_get(k3) is None and not os.path.exists(os.path.join(d, k3 + '.json')) and sw._cache_get(k1) == (body, [k1], {}) and sw._cache_get(k2) is not None,
+          '超过上限：删最久没用的，连同它的记录')
+
+
 def test_cache(new):
     print('[结果缓存：坏的不用，只对这一次有效的不存]')
     d = new()
@@ -330,6 +376,31 @@ def test_cache(new):
         for how, raw in (('空文件', b''), ('只剩一半', whole[:len(whole) // 2]), ('全是 0', bytes(len(whole))), ('旧格式，没有校验', b'DATA' * 500)):
             put(p, raw)
             check(texfit.cache_get('k', '.tex') is None, f'编码缓存{how}：当作没有')
+        os.remove(p)
+        big = b'0123456789abcdef' * 40000
+        noise = os.urandom(300000)
+        texfit.cache_put('big', '.tex', big)
+        texfit.cache_put('noise', '.tex', noise)
+        bp = os.path.join(d, 'big.tex')
+        check(os.path.getsize(bp) < len(big) / 3 and texfit.cache_get('big', '.tex') == big and texfit.cache_get('noise', '.tex') == noise,
+              '编码缓存：压缩着存，取出来一个字节不差')
+        packed = get(bp)
+        put(bp, packed[:100] + bytes([packed[100] ^ 255]) + packed[101:])
+        check(texfit.cache_get('big', '.tex') is None, '压缩的内容坏了：当作没有')
+        old = lambda x: x + b'SVC1' + hashlib.sha1(x).digest()  # noqa: E731
+        put(bp, old(big))
+        put(os.path.join(d, 'noise.tex'), old(noise))
+        os.utime(bp, (1000, 1000))
+        check(texfit.cache_get('noise', '.tex') == noise, '2.7.5 存下的没压缩的照样认')
+        check(texfit.pack_encode_cache(lambda: True) == 0 and texfit.pack_encode_cache() == 2 and texfit.pack_encode_cache() == 0, '旧的压一遍，只压一次')
+        check(get(bp) == packed and os.path.getmtime(bp) == 1000 and texfit.cache_get('noise', '.tex') == noise, '压过以后内容、上次使用时间都不变')
+        put(os.path.join(d, 'dead.tex'), big)
+        put(os.path.join(d, 'dead.cm'), b'x')
+        check(texfit.pack_encode_cache() == 2 and not os.path.exists(os.path.join(d, 'dead.tex')) and not os.path.exists(os.path.join(d, 'dead.cm'))
+              and texfit.cache_get('big', '.tex') == big, '没有标记的（2.7.4 及更早，已经不认了）：删掉')
+        put(bp, old(big))
+        texfit.prune_encode_cache(400000)
+        check(texfit.cache_get('big', '.tex') == big and texfit.cache_get('noise', '.tex') == noise, '超过上限：先压缩，放得下就不删')
         for name, age in (('old.tmp', 2 * 86400), ('new.tmp', 0)):
             put(os.path.join(d, name), b'x')
             os.utime(os.path.join(d, name), (time.time() - age,) * 2)
@@ -344,6 +415,7 @@ def test_cache(new):
                             ('旧版存下的空结果', (None, [], {}), False), ('内存不够时退一步做的', (b'x', ['重绘失败，改用整包替换：x'], {'degraded': 1}), False)):
         sw._cache_put(name, res)
         check((sw._cache_get(name) is not None) == keep, f'{name}：{"存" if keep else "不存，下次重做"}')
+    test_cache_share(sw)
     job = ClassicJob('1', 'n', A, 'pic', {}, 'image', None, None, None, 'k', None, None)
     check(raises(lambda: ClassicRunner.finish(job, {'img_fail': True}, True)) and ClassicRunner.finish(job, {'img_fail': True}, False)[2] == {'failed': 1},
           '一代图片两次都没画出来：算失败，不算放不下')

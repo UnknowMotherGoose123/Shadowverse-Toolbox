@@ -1080,6 +1080,7 @@ class ConfigMixin:
                 self._refresh_checkup_alert()      # 游戏开着没备份：按已有的备份看上次游戏有没有出错
             self._prewarm(sw)
             self._kick_classic_bg(sw)
+            self._tidy_caches(sw)
 
         threading.Thread(target=run, daemon=True).start()
 

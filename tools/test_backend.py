@@ -401,6 +401,25 @@ def cards1_tests(c, b, tmp):
     build_classic_cards.main(src, meta, pack, vo)
     b._import_cards1_file(pack)
     b._import_cards1_file(pack)                      # 再导入一次：换成新的一份，旧的删掉
+    b.LINK_MIN = 0
+    b._import_cards1_file(pack)
+    linked = b.cfg['cards1_pack']
+    check(os.path.samefile(linked, pack) == (os.name == 'nt'), '同一个盘上的大数据包：连过去，不多占一份空间')
+    b._cards1_pack()
+    if os.name == 'nt':
+        try:
+            with open(pack, 'r+b'):
+                wrote = True
+        except PermissionError:
+            wrote = False
+        check(not wrote, '工具正在用的时候，连着的原文件不让覆盖')
+    moved = pack + '.bak'
+    os.rename(pack, moved)
+    check(len(b._cards1_pack().items) == 2, '原文件挪走以后照样能用')
+    os.rename(moved, pack)
+    del b.LINK_MIN
+    b._import_cards1_file(pack)
+    check(os.path.isfile(pack) and not os.path.samefile(b.cfg['cards1_pack'], pack), '换成别的数据包：只删工具里的，原文件还在；小的照旧复制')
     st = c.call('/api/state')[1]
     check(st['cards1']['count'] == 2 and len(os.listdir(os.path.join(b.data_dir, 'cards1'))) == 1, '导入成功，缺图的不收，旧包清掉了')
     lst = c.call('/api/cards1_list')[1]['cards']

@@ -191,7 +191,7 @@ def _plain(raw, row):
 def _preview(assets):
     """从导出的资源里挑一张图做预览（缩略图 > 头像 > 对战立绘 > 模型）。返回 PNG 字节或 None。"""
     try:
-        import UnityPy
+        from .unitypy import UnityPy
         from PIL import Image
     except Exception:
         return None

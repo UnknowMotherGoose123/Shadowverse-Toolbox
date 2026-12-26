@@ -27,6 +27,8 @@ _PLAIN_LOCK = threading.Lock()
 KEY_FILE = 'intl_meta_key.txt'     # 游戏更新后口令变了，把新口令放到工具数据目录的这个文件里即可
 BUILTIN_KEY = b'ftPhutWcfHX4W68QdAoMe6a0T9iAbgjlJNhSTQqDItU='
 CACHE_NAME = 'intl_meta_plain.db'
+# 早先版本的副本名字：不带游戏目录标识，或者没带内容标识（现在的见 _plain_copy）。没人用了，每份 20 多 MB
+OLD_COPY_RE = re.compile(r'intl_meta_plain\.db(\.[0-9a-f]{10})?(\.sig)?')
 
 _SQLITE_OPEN_READWRITE = 2
 _SQLITE_OPEN_CREATE = 4

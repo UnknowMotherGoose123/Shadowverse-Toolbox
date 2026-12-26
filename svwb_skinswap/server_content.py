@@ -1142,6 +1142,7 @@ class ContentMixin:
 
     def _cards1_pack(self):
         p = self.cfg.get('cards1_pack')
+        self._hold_linked('cards1', [p])
         cur = getattr(self, '_c1pack', None)
         if not p or not os.path.isfile(p):
             return None
@@ -1480,6 +1481,7 @@ class ContentMixin:
 
     def _classic_pack(self):
         paths = self._classic_paths()
+        self._hold_linked('classic', paths)
         cur = getattr(self, '_cpack', None)
         if not paths:
             return None
@@ -1651,6 +1653,7 @@ class ContentMixin:
     # ------------------------------------------------------------ 一代卡背数据包（卡背选项卡里当来源用）
     def _sleeve1_pack(self):
         p = self.cfg.get('sleeve1_pack')
+        self._hold_linked('sleeve1', [p])
         cur = getattr(self, '_s1pack', None)
         if not p or not os.path.isfile(p):
             return None
@@ -1882,7 +1885,7 @@ class ContentMixin:
         """启动自检：原生组件能不能用、临时目录和数据目录所在的盘还剩多少空间。结果显示在界面顶部。"""
         import tempfile
         try:
-            bad = check_components()
+            bad = check_components(full=True)
         except Exception as ex:
             bad = [repr(ex)]
         tmp = tempfile.gettempdir()
@@ -1911,10 +1914,60 @@ class ContentMixin:
             self._set_env_problem('warn', text)
             self.log(text, 'warn')
 
+    LINK_MIN = 256 << 20          # 小的补充包照旧复制：经常重新制作、原地覆盖，连着用会跟着变
+
+    def _link_pack(self, path, dst):
+        """数据包和数据目录在同一个盘时用硬链接：两边是同一份内容，不多占空间，也不用等复制；原文件删掉、改名都不影响工具。
+        原文件被别的包原地覆盖时这边会跟着变：工具开着时不让覆盖（_hold_linked），关着时被换掉的，下次打开按新内容读。
+        放不了（不同的盘、FAT、网盘占位文件、只读文件）返回 False，照旧复制。"""
+        try:
+            st = os.stat(path)
+            # 0x1 只读；0x400 重解析点、0x1000 脱机、0x40000/0x400000 用到才下载：都是网盘占位文件
+            if os.name != 'nt' or st.st_size < self.LINK_MIN or getattr(st, 'st_file_attributes', 0) & 0x441401:
+                return False
+            os.link(path, dst)
+            return True
+        except OSError:
+            return False
+
+    _held, _held_lock = None, threading.Lock()
+
+    def _hold_linked(self, kind, paths):
+        """正在用的数据包和用户手里的原文件是同一份（_link_pack）时占住它：允许读、删除、改名，不允许写。
+        不然工具开着时拿新的包覆盖同名旧文件，读到一半内容就变了；占住以后系统会提示文件正在使用。"""
+        if os.name != 'nt':
+            return
+        paths = [p for p in paths if p]
+        with self._held_lock:
+            if self._held is None:
+                self._held = {}
+            old = self._held.get(kind, ([], []))
+            if old[0] == paths:
+                return
+            import ctypes
+            from ctypes import wintypes
+            k = ctypes.WinDLL('kernel32')
+            k.CreateFileW.restype, k.CloseHandle.argtypes = wintypes.HANDLE, [wintypes.HANDLE]
+            k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+            for h in old[1]:
+                k.CloseHandle(h)
+            hs = []
+            for p in paths:
+                try:
+                    if os.stat(p).st_nlink > 1:
+                        h = k.CreateFileW(p, 0x80000000, 0x1 | 0x4, None, 3, 0, None)       # 读；允许别人读、删除
+                        if h and h != wintypes.HANDLE(-1).value:
+                            hs.append(h)
+                except OSError:
+                    continue
+            self._held[kind] = (paths, hs)
+
     def _copy_pack(self, path, dst, label):
-        """导入数据包：复制到工具的数据目录，返回最终要用的路径。目标盘空间不够、或复制到一半写满了，
+        """导入数据包：放进工具的数据目录（能连就连，见 _link_pack，不能就复制），返回最终要用的路径。目标盘空间不够、或复制到一半写满了，
         就不复制，直接用原位置的文件（2026-12-04 出现过 C 盘满，2.6 GB 的高清数据包导入失败 4 次）。"""
         import errno
+        if self._link_pack(path, dst):
+            return dst
         total = os.path.getsize(path)
         free = _free_gb(os.path.dirname(dst))
         need = total / 2 ** 30 + 0.5

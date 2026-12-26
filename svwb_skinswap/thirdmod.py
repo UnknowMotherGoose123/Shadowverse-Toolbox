@@ -17,7 +17,7 @@ import zipfile
 
 from . import errlog
 from . import memuse        # 要在 UnityPy（numpy）之前
-import UnityPy
+from .unitypy import UnityPy
 
 from . import modformat
 from .crypto import xor_file

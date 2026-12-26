@@ -8,6 +8,7 @@ import gc
 import http.client
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -253,6 +254,12 @@ def test_unitypy():
     finally:
         M.done = real
     ok('读资源包会自动计入回收', seen == [3021])
+    # 打开工具时不载入 UnityPy；之后不管从哪里第一次载入，工具的调整都要生效（手机版的诊断是直接 import 的）
+    check = ("import sys; sys.path.insert(0, sys.argv[1]); from svwb_skinswap import server, texfit; first = 'UnityPy' in sys.modules; import UnityPy; "
+             "from UnityPy.helpers import CompressionHelper as C; "
+             "print(first, UnityPy.config.FALLBACK_UNITY_VERSION, hasattr(UnityPy.load, '_svwb_mem'), C.compress_lzma is texfit._compress_lzma_fast)")
+    r = subprocess.run([sys.executable, '-c', check, ROOT], capture_output=True, text=True)
+    ok('打开工具时不载入 UnityPy，第一次用到时载入并调整好', r.stdout.split() == ['False', '2022.3.0f1', 'True', 'True'])
 
 
 def test_lazy():

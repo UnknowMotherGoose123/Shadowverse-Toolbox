@@ -15,11 +15,12 @@ import time
 from collections import deque
 
 import attrs
+import lz4.block
 from . import errlog
 from . import memuse        # 要在 UnityPy（numpy）之前
-import UnityPy
+from . import unitypy
+from .unitypy import UnityPy
 from PIL import Image, ImageChops, ImageFilter, ImageOps
-from UnityPy.export.Texture2DConverter import image_to_texture2d
 
 # ASTC 编码档位（2026-12-09 手机端提速）。手机游戏的贴图是 ASTC，替换时每张都要重新编码；
 # UnityPy 默认 quality=100（穷举档），一张 1024×1024 要 12.8 秒。实测：60 档 0.54 秒（PSNR 只降 0.4 dB），
@@ -46,11 +47,6 @@ def _fast_astc_context():
                                 flags=_A.ASTCConfigFlags.USE_DECODE_UNORM8)
         return _A.ASTCContext(cfg)
     _T._get_astc_context = _ctx
-
-
-_fast_astc_context()
-
-UnityPy.config.FALLBACK_UNITY_VERSION = "2022.3.0f1"   # 游戏包里的版本号被抹掉了
 
 
 def _compress_lzma_fast(data, write_decompressed_size=False):
@@ -137,8 +133,14 @@ def _install_fast_lzma():
         errlog.note()
 
 
-_install_fast_lzma()
-memuse.watch_unitypy(UnityPy)
+@unitypy.on_load
+def _tune_unitypy(mod):
+    """UnityPy 第一次载入后做的调整（见 unitypy.py）。"""
+    _fast_astc_context()
+    mod.config.FALLBACK_UNITY_VERSION = '2022.3.0f1'        # 游戏包里的版本号被抹掉了
+    _install_fast_lzma()
+    memuse.watch_unitypy(mod)
+
 
 # ---------------------------------------------------------------- 多进程 BC7 编码
 from . import procwatch  # noqa: E402
@@ -209,7 +211,7 @@ def _bc7_parallel(img: Image.Image) -> bytes:
 # 改了编码方式（etcpak / BC7 / ASTC 的参数）要把 ENC_CACHE_VER 加一。
 ENC_CACHE_VER = 'enc-1'
 ENC_CACHE_MIN_PIXELS = 128 * 128            # 小图编码本来就快，不缓存（省得一堆小文件）
-ENC_CACHE_LIMIT = 1024 ** 3                 # 最多占 1GB，超出删最久没用的
+ENC_CACHE_LIMIT = 512 << 20                 # 最多占 512MB，超出删最久没用的。存的时候压缩（见 _seal），能放的内容比以前不压缩的 1GB 还多
 _ENC_CACHE = {'dir': None, 'writes': 0}
 _ENC_LOCK = threading.Lock()
 
@@ -231,15 +233,11 @@ def prune_encode_cache(limit=ENC_CACHE_LIMIT):
     if not d:
         return
     try:
-        items = []
-        with os.scandir(d) as it:
-            for e in it:
-                if e.name.endswith(CACHE_EXTS):
-                    st = e.stat()
-                    items.append((st.st_mtime, st.st_size, e.path))
-                elif e.name.endswith('.tmp') and time.time() - e.stat().st_mtime > 86400:
-                    os.remove(e.path)           # 写到一半被结束留下的
+        items = _enc_items(d)
         total = sum(x[1] for x in items)
+        if total > limit and pack_encode_cache():       # 先把以前没压缩的压一遍，还是超了才删
+            items = _enc_items(d)
+            total = sum(x[1] for x in items)
         for _, size, path in sorted(items):
             if total <= limit:
                 break
@@ -252,10 +250,98 @@ def prune_encode_cache(limit=ENC_CACHE_LIMIT):
         pass
 
 
+def _enc_items(d):
+    """[(修改时间, 大小, 路径)]，顺手删掉写到一半被结束留下的临时文件。"""
+    items = []
+    with os.scandir(d) as it:
+        for e in it:
+            if e.name.endswith(CACHE_EXTS):
+                st = e.stat()
+                items.append((st.st_mtime, st.st_size, e.path))
+            elif e.name.endswith('.tmp') and time.time() - e.stat().st_mtime > 86400:
+                os.remove(e.path)
+    return items
+
+
+def pack_encode_cache(stop=lambda: False):
+    """2.7.5 存下的内容没有压缩：压一遍，内容不变，照样能用。更早的没有末尾的标记，cache_get 早就不认了，只是占地方：删掉
+    （2026-12-25 在一台电脑上看到 1 GB 全是这种）。返回处理了几个；stop() 为真时停下，剩下的下次再做。"""
+    d, n = _ENC_CACHE['dir'], 0
+    if not d or not os.path.isdir(d):
+        return 0
+    for mtime, size, path in _enc_items(d):
+        if stop():
+            break
+        try:
+            with open(path, 'rb') as fp:
+                fp.seek(-min(24, size), os.SEEK_END)
+                mark = fp.read(4)
+                if mark in (_SEAL_LZ4, _SEAL_RAW) or mark == _SEAL and size < _PACK_MIN + 24:
+                    continue
+                fp.seek(0)
+                data = _unseal(fp.read()) if mark == _SEAL else None
+            if data is None:                    # 没有标记，或者已经坏了
+                os.remove(path)
+                n += 1
+                continue
+            parts = _seal(data)
+            if parts[1][:4] == _SEAL:           # 压不小的保持原样，换个标记，下次不再试
+                parts = data, _SEAL_RAW + parts[1][4:]
+            _write_parts(path, parts)
+            os.utime(path, (mtime, mtime))      # 压缩不算用过
+            n += 1
+        except OSError:
+            continue                            # 正在用或刚被删：下次再说
+    return n
+
+
 CACHE_EXTS = ('.tex', '.pta', '.fit', '.cm', '.cmb', '.cab')        # 贴图编码 / 一代语音 PTADPCM 编码（classic.pt_encode）/ 资源包定长（core.fit_size）
 
 
 _SEAL = b'SVC1'         # 每项末尾：标记 + 内容的 sha1
+_SEAL_LZ4 = b'SVC2'     # 前面的内容用 lz4 压过，sha1 是没压时的（2026-12-25：贴图能压到三分之一，解压比读硬盘快）
+_SEAL_RAW = b'SVC3'     # 和 SVC1 一样没压，但试过压不小
+_PACK_MIN = 64 << 10    # 太小的不值得压
+
+
+def _seal(data):
+    """内容 → (写进文件的内容, 末尾的标记和 sha1)。"""
+    sha = hashlib.sha1(data).digest()
+    if len(data) < _PACK_MIN:
+        return data, _SEAL + sha
+    packed = lz4.block.compress(data)
+    if len(packed) > len(data) * 0.9:
+        return data, _SEAL_RAW + sha
+    return packed, _SEAL_LZ4 + sha
+
+
+def _unseal(raw):
+    """文件内容 → 原内容；残缺、内容坏了的返回 None。"""
+    mark, sha = raw[-24:-20], raw[-20:]
+    if mark == _SEAL_LZ4:
+        try:
+            data = lz4.block.decompress(memoryview(raw)[:-24])
+        except (lz4.block.LZ4BlockError, ValueError, MemoryError):
+            return None
+    elif mark in (_SEAL, _SEAL_RAW):
+        data = raw[:-24]
+    else:
+        return None
+    return data if hashlib.sha1(data).digest() == sha else None
+
+
+def _write_parts(path, parts):
+    """先写临时文件再改名：并行线程写同一项也不会读到半截。"""
+    tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
+    try:
+        with open(tmp, 'wb') as fp:
+            for x in parts:
+                fp.write(x)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def cache_get(key, ext):
@@ -266,11 +352,10 @@ def cache_get(key, ext):
     path = os.path.join(d, key + ext)
     try:
         with open(path, 'rb') as fp:
-            data = fp.read()
+            data = _unseal(fp.read())
     except OSError:
         return None
-    data, seal = data[:-24], data[-24:]
-    if seal != _SEAL + hashlib.sha1(data).digest():
+    if data is None:
         return None
     try:
         os.utime(path)                      # 记为最近用过
@@ -283,18 +368,9 @@ def cache_put(key, ext, data):
     d = _ENC_CACHE['dir']
     if not d:
         return
-    path = os.path.join(d, key + ext)
-    tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
     try:
         os.makedirs(d, exist_ok=True)
-        try:
-            with open(tmp, 'wb') as fp:
-                fp.write(data)
-                fp.write(_SEAL + hashlib.sha1(data).digest())
-        except BaseException:
-            os.remove(tmp)
-            raise
-        os.replace(tmp, path)               # 原子替换：并行线程写同一项也不会读到半截
+        _write_parts(os.path.join(d, key + ext), _seal(data))
         with _ENC_LOCK:
             _ENC_CACHE['writes'] += 1
             due = _ENC_CACHE['writes'] % 50 == 0
@@ -326,6 +402,7 @@ def _encode_image(img: Image.Image, fmt) -> bytes:
                 POOL_OK = False             # 这台电脑现在开不动子进程：后面的都在本进程里编码，别每张图都等一遍
                 print(f'[贴图编码] {ex}，改在本进程里编码', flush=True)
             shutdown_pool()
+    from UnityPy.export.Texture2DConverter import image_to_texture2d
     data, _ = image_to_texture2d(img, fmt)
     return data
 

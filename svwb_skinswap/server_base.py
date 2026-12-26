@@ -240,15 +240,14 @@ def _drive_of(path):
 LOW_SPACE_GB = 2.0          # 临时目录 / 数据目录所在盘剩余空间低于这个就在界面顶部提示
 
 
-def check_components():
+def check_components(full=False):
     """真正调用一次用到的原生组件。单文件 exe 每次启动都把它们解压到临时目录，C 盘满了会解压不全，
     之后替换时一堆「No module named 'etcpak._etcpak_none'」（2026-12-04 出现过：87 项全部失败）。
-    返回有问题的组件说明列表。"""
+    返回有问题的组件说明列表。full：连同第一次读资源包时才载入的一起查（约 0.1 秒，启动最早那次不查）。"""
     bad = []
     try:
-        from PIL import Image
-        from .texfit import encode_image
-        encode_image(Image.new('RGBA', (4, 4)), 12)          # DXT5 → etcpak
+        import etcpak                       # 直接调用，不经过 UnityPy：启动时就要查，它载入要半秒（见 unitypy.py）
+        etcpak.compress_bc3(bytes(64), 4, 4)
     except Exception as ex:
         bad.append(f'贴图编码（{ex}）')
     try:
@@ -262,6 +261,11 @@ def check_components():
         numpy.fft.rfft(numpy.zeros(8))
     except Exception as ex:
         bad.append(f'numpy（{ex}）')
+    for name, zh in (('texture2ddecoder', '贴图解码'), ('astc_encoder', 'ASTC 贴图编码')) if full else ():
+        try:
+            __import__(name)
+        except Exception as ex:
+            bad.append(f'{zh}（{ex}）')
     return bad
 
 

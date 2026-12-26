@@ -92,7 +92,7 @@ class SleevePack:
 def paint(bundle, target_id, img, template_id=None):
     """把图案拉伸画进卡背材质包里的主贴图 sleeve_<target_id>（尺寸、格式、mipmap 不变）。返回新的包。
     借别的卡背当底子时包里的编号改了，贴图对象的名字还是底子的 sleeve_<template_id>。"""
-    import UnityPy
+    from .unitypy import UnityPy
     from PIL import Image
     from . import classic
     env = UnityPy.load(bundle)
@@ -288,7 +288,7 @@ def apply_fx(bundle, target_id, template_id, img, mask, fx, texmap, level=100):
     """二代动态卡背的材质包（编号已改成目标的、需要的闪卡贴图包已并进来）→ 一代豪华卡背：
     主图、遮罩画成一代的；texmap {一代贴图名: (二代包里的贴图名, None 或 (PIL, 环绕U, 环绕V))}：
     None = 直接用二代同名贴图，否则把一代贴图画进这张（借来当载体的）贴图；材质参数按一代的改。返回新的包。"""
-    import UnityPy
+    from .unitypy import UnityPy
     from PIL import Image
     from . import classic
     env = UnityPy.load(bundle)

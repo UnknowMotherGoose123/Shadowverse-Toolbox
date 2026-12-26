@@ -251,7 +251,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
     adjust：用户在「位置调整」里设的这一界面（kind）的偏移/缩放（2026-12-08），None = 自动摆放。
     evo_voice：这个目标的语音包也由一代替换生成（双形态语音的进化后新事件在里面）。False = 语音包不归一代管（普通换皮设了
     语音、没下载），进化后动作不改事件名，免得播不存在的事件没声音（2026-12-08）。"""
-    import UnityPy
+    from ..unitypy import UnityPy
     env = UnityPy.load(data_a)
     tas = [o for o in env.objects if o.type.name == 'TextAsset']
     skels = [(o, o.read()) for o in tas]
@@ -514,7 +514,7 @@ def paint_bundle(data_a, make_image, bits=0, scale=1.0):
     纹理尺寸、格式不变；用到这张纹理的紧密网格 Sprite 改成整块矩形。
     放不进原文件时的后备办法：scale < 1 贴图降分辨率（Sprite 区域按比例换算，游戏里显示大小不变）；
     bits > 0 每通道只留这么多位（会出现色带，最后才用）。"""
-    import UnityPy
+    from ..unitypy import UnityPy
     from .. import texfit
     env = UnityPy.load(data_a)
     by_tex = texfit._sprites_by_texture(env)
