@@ -44,7 +44,7 @@ function renderFaceGrid() {
   const list = (S.faces || []).filter((c) => (tok || !c.token) && (!cls || String(c.cls) === cls)
     && (!q || c.name.includes(q) || String(c.id).includes(q) || c.also.some((n) => n.includes(q))));
   $('#faceGrid').innerHTML = list.length ? list.map((c) => `<button type="button" class="home-tile face-tile" data-id="${c.id}" title="${esc(c.name + (c.also.length ? '\n同一张卡面：' + c.also.join('、') : ''))}">
-      <img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"><i class="face-mark" hidden></i>${c.hp ? '<i class="face-hp" title="有动态异画">异画</i>' : ''}<span>${esc(c.name)}</span></button>`).join('')
+      <img src="/img/cardtex/${c.tex}" alt="" loading="lazy" data-err="hide"><i class="face-mark" hidden></i>${c.hp ? '<i class="face-hp" title="有动态异画">异画</i>' : ''}<span>${esc(c.name)}</span></button>`).join('')
     : '<div class="plan-empty">没有找到这张卡</div>';
   renderFacePick();
 }
@@ -193,7 +193,7 @@ function renderStageGrid() {
     const badge = sw ? `<i class="cc-badge">换成 ${sw.scene}</i>` : has ? '<i class="cc-badge">已改</i>' : '';
     const nm = stSceneName(s.id);
     return `<button type="button" class="home-tile${has || sw ? ' is-cc' : ''}${S.stSid === s.id ? ' is-a' : ''}" data-st="${s.id}" ${s.downloaded ? '' : 'title="游戏里还没下载这个场地"'}>
-      <img src="/img/stage/${s.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${badge}<span>${s.id} 号场地${nm ? `（${esc(nm)}）` : ''}${s.downloaded ? '' : '（未下载）'}</span></button>`;
+      <img src="/img/stage/${s.id}" alt="" loading="lazy" data-err="hide">${badge}<span>${s.id} 号场地${nm ? `（${esc(nm)}）` : ''}${s.downloaded ? '' : '（未下载）'}</span></button>`;
   }), '<div class="plan-empty">没有找到场地（游戏还没下载对战资源？）</div>');
 }
 // 2026-12-13 显示方式：sky 铺满背景 / panel 中间一块（后台 stage.norm_recipe）。切回铺满要明确传 mode: 'sky'，
@@ -727,7 +727,7 @@ function renderCustomCardGrid() {
     const has = String(c.id) in cc;
     const isCur = S.ccCid === c.id;
     return `<button type="button" class="home-tile face-tile${has ? ' is-cc' : ''}${isCur ? ' is-a' : ''}" data-id="${c.id}" title="${esc(c.name + (c.also.length ? '\n同一卡面：' + c.also.join('、') : ''))}">
-      <img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${has ? '<i class="cc-badge">已改</i>' : ''}<span>${esc(c.name)}</span></button>`;
+      <img src="/img/cardtex/${c.tex}" alt="" loading="lazy" data-err="hide">${has ? '<i class="cc-badge">已改</i>' : ''}<span>${esc(c.name)}</span></button>`;
   }), '<div class="plan-empty">没有找到符合条件的卡牌</div>');
   $('#ccCount').textContent = `已自定义 ${Object.keys(cc).length} 张 / 共 ${(S.faces || []).length} 张`;
 }
@@ -787,7 +787,7 @@ function renderCard1Grid() {
   setTiles($('#c1WbGrid'), S.faces, list.map((c) => {
     const has = String(c.id) in cc;
     return `<button type="button" class="home-tile face-tile${has ? ' is-cc' : ''}${S.c1Cid === c.id ? ' is-a' : ''}" data-id="${c.id}" title="${esc(c.name + (c.also.length ? '\n同一卡面：' + c.also.join('、') : ''))}">
-      <img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${has ? '<i class="cc-badge">一代</i>' : ''}<span>${esc(c.name)}</span></button>`;
+      <img src="/img/cardtex/${c.tex}" alt="" loading="lazy" data-err="hide">${has ? '<i class="cc-badge">一代</i>' : ''}<span>${esc(c.name)}</span></button>`;
   }), '<div class="plan-empty">没有找到符合条件的卡牌</div>');
   $('#c1WbCount').textContent = `已换 ${Object.keys(cc).length} 张 / 共 ${(S.faces || []).length} 张`;
 }
@@ -881,7 +881,7 @@ function fillCards1(pre, type, evo) {
   setTiles($(`${pre}Grid`), S.cards1, list.map((c) => {
     const key = c.id + (evo && c.evo ? 1 : 0);
     return `<button type="button" class="home-tile face-tile${S.c1From === c.id ? ' is-a' : ''}" data-key="${key}" title="${esc(`${c.name}\n${c.jp || ''}\n${c.set} · ${c.id}${(c.voice || []).length ? '\n有语音' : ''}`)}">
-      <img src="/img/card1/${key}?v=${encodeURIComponent(S.cards1Ident)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"><span>${esc(c.name)}</span></button>`;
+      <img src="/img/card1/${key}?v=${encodeURIComponent(S.cards1Ident)}" alt="" loading="lazy" data-err="hide"><span>${esc(c.name)}</span></button>`;
   }), '<div class="plan-empty">没有找到符合条件的一代卡面</div>');
   return list.length;
 }

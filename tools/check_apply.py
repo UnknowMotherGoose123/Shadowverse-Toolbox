@@ -38,7 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
 
 import UnityPy  # noqa: E402
-from svwb_skinswap import gamefs, classic  # noqa: E402
+from svwb_skinswap import gamefs, classic, stage  # noqa: E402
 from svwb_skinswap.core import SkinSwapper, bundle_cabs  # noqa: E402
 from svwb_skinswap.crypto import xor_file  # noqa: E402
 from svwb_skinswap.texfit import _main_file, _cab_of  # noqa: E402
@@ -229,6 +229,13 @@ class Checker:
                                  f'{getattr(om, "_m_target_platform", None)}（加载不了）')
         except Exception:
             pass
+
+        # 自定义战场背景：泛光阈值没抬高的话，亮的图片会让整个画面泛白
+        if any(o.type.name == 'GameObject' and o.read().m_Name.startswith((stage.PANEL, stage.BOX)) for o in objs):
+            low = [o for o in objs if o.type.name == 'MonoBehaviour' and stage._script_name(o) == 'Bloom'
+                   and o.read_typetree()['threshold']['m_Value'] < stage.BLOOM_THRESHOLD - 1e-4]
+            if low:
+                probs.append(f'战场背景：{len(low)} 处泛光阈值没有抬高，图片会泛白')
 
         # 3. 外部引用都要能加载到
         own = {c.lower() for c in env.file.files.keys()}

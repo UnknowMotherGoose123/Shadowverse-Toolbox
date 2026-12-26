@@ -139,6 +139,13 @@ def check_tests():
     check((r['patch']['download'], r['patch']['runtime']) == ('W', 2), '电脑版拿电脑版的更新包')
     a = updates.check('2.9.9', UA, 'android')['patch']
     check((a['download'], a['runtime'], a['sha256']) == ('A', 3, 'ab' * 32), '手机版拿手机版的更新包')
+    rows = {'windows': ('2.10.0', '甲（乙）'), 'android': ('2.8.0', '丙')}
+    ans[updates._API_LATEST] = (200, json.dumps(dict(rel, body='改了\n\n' + updates.installer_text(rows) + '\n\nSHA256 (Tool.exe): ' + 'ef' * 32
+                                                    + ' build 5\n')).encode())
+    w, a = updates.check('2.9.9', UA), updates.check('2.9.9', UA, 'android')
+    check((w['installer'], a['installer']) == ({'since': '2.10.0', 'why': '甲（乙）'}, {'since': '2.8.0', 'why': '丙'}), '读出两个平台的安装包改动')
+    check(w['notes'] == '改了' and w['sha256'] == 'ef' * 32 and r['installer'] is None, '安装包说明不混进更新内容，以前没写的发布照常')
+    need_tests(w, a)
     ans[updates._API_LATEST] = (403, b'')
     check(raises(lambda: updates.check('1', UA), updates.UpdateError, '太频繁'), '被限流时说清楚')
     ans[updates._API_LATEST] = (404, b'')
@@ -150,6 +157,24 @@ def check_tests():
         (('v2.0.0', '二', False), ('v2.0.1', '三', False), ('v2.0.2', '草稿', True), ('v2.1.0', '四', False), ('v3.0.0', '五', False))]).encode())
     got = [(x['version'], x['notes']) for x in updates.release_notes('2.0.0', '2.1.0', UA)]
     check(got == [('2.1.0', '四'), ('2.0.1', '三')], '更新说明只列中间那几版，新的在前，不含草稿')
+
+
+def need_tests(win, phone):
+    """要不要重新下载安装包：比的是安装包自带的版本，不是正在跑的版本。"""
+    from unittest.mock import patch
+    from svwb_skinswap import server
+
+    def need(info, shell, runtime=3, is_phone=False, **kw):
+        b = server.Backend.__new__(server.Backend)
+        b.app_update, b._patch_need_full, b.is_phone = dict(info, **kw), '', lambda: is_phone
+        with patch.dict(os.environ, SVWB_BUILTIN_VERSION=shell, SVWB_SHELL_RUNTIME=str(runtime), SVWB_HOTPATCH_ROOT='x'):
+            return b.installer_need()
+    check(need(win, '2.9.9') == ('advise', '甲（乙）'), '安装包比那次改动旧：建议重新下载，写明原因')
+    check(need(win, '2.10.0') == ('no', ''), '安装包已经包含那次改动：不用重新下载')
+    check(need(phone, '2.8.0', is_phone=True)[0] == 'no' and need(phone, '2.7.9', is_phone=True)[0] == 'advise', '手机版看手机安装包的版本')
+    check(need(win, '2.9.9', runtime=1)[0] == 'must' and need(phone, '2.9.9', 2, True)[0] == 'must', '装不了更新包：必须重新下载')
+    check(need(win, '2.9.9', newer=False)[0] == '' and need(phone, '2.9.9', 3, True, patch=None)[0] == '', '没有新版本、手机版安装文件还没传上去：不提示')
+    check(need(win, '2.9.9', installer=None)[0] == 'no', '以前的发布没写这一段：按不用重新下载')
 
 
 def patch_zip(path, ver='99.0.0', **kw):
@@ -313,6 +338,17 @@ def notice_tests(tmp):
 
     with patch.object(server, 'VERSION', '2.7.4'), patch.object(updates, 'release_notes') as fetch:
         check(start({}).whats_new, '全新安装可离线查看公告')
+        b = start({})
+        b.demo = False
+        b._mark_first_use()
+        check(b.cfg.get('guide'), '没有配置文件时出现首次使用向导')
+        b.guide_done()
+        with open(b.cfg_path, encoding='utf8') as fp:
+            check('guide' not in json.load(fp), '走完向导后不再记录')
+        b.cfg = {'game_dir': 'x'}
+        b._mark_first_use()
+        check('guide' not in b.cfg, '老用户升级不出现向导')
+        os.remove(b.cfg_path)
         check(start({'last_version': '2.7.3'}).whats_new['from'] == '2.7.3', '升级后显示原版本')
         cfg = {'last_version': '2.7.4'}
         b = start(cfg)
@@ -321,6 +357,33 @@ def notice_tests(tmp):
         b.ack_whats_new()
         with open(b.cfg_path, encoding='utf8') as fp:
             check(not b.whats_new and not start(json.load(fp)).whats_new, '确认后重启不再弹出')
+
+
+def performance_tests(tmp):
+    from unittest.mock import patch
+    import bench_apply
+    import release
+
+    ref = {'全量': [1.0, 0.9, 1.1], '重复': [0.02]}
+    check(not bench_apply.report({'全量': [1.0, 1.1, 9.0], '重复': [0.04]}, ref, 20), '偶发抖动不触发性能回退')
+    check(bench_apply.report({'全量': [1.3, 1.4, 1.0], '重复': [0.04]}, ref, 20) == ['全量'], '持续回退定位到全量替换')
+    check(raises(lambda: bench_apply.report({'不同场景': [1]}, ref, 20), ValueError, '不一致'), '拒绝比较不同场景')
+    path = os.path.join(tmp, 'svwb_bench.json')
+    check(release.benchmark_key({'ui': 'new'}) == release.benchmark_key({}) != release.benchmark_key({'swaps': ['x']}),
+          '性能基准区分替换方案，忽略界面配置')
+    with patch.object(release, 'ROOT', tmp), patch.object(release, 'record_path', return_value=os.path.join(tmp, 'release.json')), \
+            patch.object(release, 'run_test', return_value=(1, '回退', 1)) as run, patch.object(release, 'ok') as mark:
+        release.check_performance('game', None)
+        check(not run.called, '没有本机基准时不使用其他机器的耗时')
+        with open(path, 'w', encoding='utf8') as fp:
+            json.dump({'samples': ref, 'empty': False}, fp)
+        release.check_performance('game', None)
+        check(run.call_args.args[0][-1] == path and mark.call_args.args[1] is False, '发版前自动读取本机基准，回退会阻止通过')
+        with open(path, 'w', encoding='utf8') as fp:
+            json.dump({'plan': 'changed'}, fp)
+        with patch.object(release, 'tool_config', return_value={}):
+            release.check_performance('game', None)
+        check(run.call_count == 1, '自动基准与当前方案不一致时不误报回退')
 
 
 if __name__ == '__main__':
@@ -332,6 +395,7 @@ if __name__ == '__main__':
         check_tests()
         sign_tests(tmp)
         patch_tests(tmp)
+        performance_tests(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print()

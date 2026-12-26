@@ -62,6 +62,12 @@ def shell_runtime():
         return SHELL_RUNTIME
 
 
+def builtin_version():
+    """安装包（exe / APK）自带代码的版本号。从更新包加载时，它比正在跑的版本旧。"""
+    from .version import VERSION
+    return os.environ.get('SVWB_BUILTIN_VERSION') or VERSION
+
+
 def builtin_build():
     """外壳自带代码的构建号（打包时写的 _build.py：那个提交的时间）；没有就是 0。
     同版本号时比构建号（2026-12-09 同版本号的更新包也要能覆盖安装）。"""

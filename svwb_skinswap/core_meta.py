@@ -10,8 +10,8 @@ from .core_base import (_META_LOCAL_LOCK, _META_SNAP_LOCK, APPLY_LOGIC, ASSET_AN
     CATEGORIES, categorize, checksum, CLASS_NAMES, CLASSIC_RETURN_HOME, content_name, fit_size, FRAME_ASSET,
     frame_native, gamefs, HOME_ASSET, HOME_BANK, HOME_LABEL, HOME_PREFAB, hotfix, hotfix_intl, IMAGE_KINDS,
     IMAGE_LOGIC, intl, is_special, json, LABEL_NUM_RE, LABEL_PATTERN, MASTER_NAME, MasterMemory, memuse,
-    MERGE_LOGIC, model_bound, NATIVE_MASTER_DIR, os, re, rep, sha1, shutil, sleeve1, SLEEVE_PARTS, sqlite3, struct,
-    swap_list, threading, time, TOKEN_NUM_RE, UnityPy, wants, wwise, xor_file, xstyle)
+    MERGE_LOGIC, model_bound, NATIVE_MASTER_DIR, os, re, rep, sha1, shutil, sleeve1, SLEEVE_PARTS, sqlite3, STATE_SCHEMA, struct,
+    swap_list, take_schema, threading, time, TOKEN_NUM_RE, UnityPy, wants, wwise, xor_file, xstyle)
 
 
 class MetaMixin:
@@ -212,18 +212,38 @@ class MetaMixin:
                 raw = fp.read()
         except FileNotFoundError:
             return None
+        if rec.get('backup_sha') and sha1(raw) != rec['backup_sha']:
+            return None
         return raw if self._backup_ok(h, rec) and self._content_ok(self._row_by_h(h, rec.get('name')), raw) else None
+
+    @staticmethod
+    def _backup_stamp(bp):
+        st = os.stat(bp)
+        return [st.st_size, st.st_mtime_ns, st.st_ino]
+
+    def _remember_backup(self, bp, raw, rec):
+        rec['backup_sha'] = sha1(raw)
+        rec['backup_stat'] = self._backup_stamp(bp)
 
     def _is_broken(self, h, rec, cur):
         """游戏里这个文件（和记录对不上）是坏的，不是游戏更新过或别的 Mod 改过的。"""
         return cur is not None and not self._content_ok(self._row_by_h(h, rec.get('name')), cur)
 
-    def _backup_ok(self, h, rec=None):
+    def _backup_ok(self, h, rec=None, stamp=None):
         """备份在不在、完不完整。2026-12-19 审查复现：以前备份直接往正式文件里拷，C 盘满时留下半截，下次替换当成原版用，
         「全部还原」就把半截写回游戏。比索引记的小、又不是完整的 Mod 文件，就是半截的。"""
         bp = self._backup_path(h)
         try:
-            n = os.path.getsize(bp)
+            stamp = stamp or self._backup_stamp(bp)
+            n = stamp[0]
+            if rec and rec.get('backup_sha'):
+                if stamp == rec.get('backup_stat') and n > 0:
+                    return True
+                with open(bp, 'rb') as fp:
+                    if not n or sha1(fp.read()) != rec['backup_sha'] or self._backup_stamp(bp) != stamp:
+                        return False
+                rec['backup_stat'] = stamp
+                return True
             with open(bp, 'rb') as fp:
                 if not any(fp.read(4096)):
                     return False                  # 断电后留下的：大小对，内容全是 0
@@ -240,20 +260,26 @@ class MetaMixin:
         with open(bp, 'rb') as fp:
             return self._foreign_check(row, fp.read()) is not None
 
-    def _make_backup(self, h, name, row, p):
+    def _make_backup(self, h, name, row, p, record=None):
         """写游戏文件之前备份好原文件。返回底子是不是别的 Mod 改过的（大小和索引不一样）。
         已经有备份、却没有记录（上次替换中途断了）：核对是完整的才用，不然重新备份。"""
         bp, size = self._backup_path(h), (row or {}).get('l', -1)
         if os.path.exists(bp):
             with open(bp, 'rb') as fp:
                 old = fp.read()
-            if (len(old) >= size and self._content_ok(row, old)) or self._foreign_check(row, old) is not None:
+            expected = (record or {}).get('backup_sha')
+            if (not expected or sha1(old) == expected) and (
+                    (len(old) >= size and self._content_ok(row, old)) or self._foreign_check(row, old) is not None):
+                if record is not None:
+                    self._remember_backup(bp, old, record)
                 return len(old) != size
             self.log(f'{name} 以前留下的备份不完整（{len(old)} / {size} 字节），重新备份', 'warn')
         raw = gamefs.FS.read(p)
         if row and os.path.exists(bp) and not self._verify(row, raw):
             raw = self._fetch_original(row) or raw    # 那次断掉时可能已经写过游戏文件：先取官方原版
         self._write_backup(bp, raw)
+        if record is not None:
+            self._remember_backup(bp, raw, record)
         self._mirror_put(h, raw)
         return len(raw) != size
 
@@ -496,7 +522,7 @@ class MetaMixin:
             for n in names:
                 st = self._load_json(os.path.join(d, n))
                 files = (st or {}).get('files') if isinstance(st, dict) and st.get('engine') == 'inplace' else None
-                if not isinstance(files, dict):
+                if not isinstance(files, dict) or take_schema(st)[0] > STATE_SCHEMA:
                     continue
                 key = n[len('state_'):-len('.json')]
                 bdir = os.path.join(d, BACKUP_DIRNAME, key)

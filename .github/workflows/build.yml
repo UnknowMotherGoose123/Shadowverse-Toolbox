@@ -13,7 +13,12 @@ permissions:
 
 # 用到的外部组件都写死到某一次提交（后面注释是版本）：标签可以被改指向别的代码，提交号不行
 jobs:
+  verify:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
   build:
+    needs: verify
     runs-on: windows-latest
     env:
       PYTHONUTF8: '1'              # 输出里有中文；不设的话 Windows 机器按 cp1252 输出会报错

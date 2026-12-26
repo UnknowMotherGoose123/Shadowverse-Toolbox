@@ -602,7 +602,7 @@ def skeleton_names_of(skel_bytes):
 
 
 # 别的子模块的名字放在最后导入：几个子模块互相调用，到这里本模块的函数都已经定义好，循环导入不会出错
-from .convert import (FACE_HEAD, FACE_MIN_SCORE, FRAMES, VS_TOP, is_chibi, norm_adjust, place_params,  # noqa: E402
-    placement_head)
 from .paint import (_crop, image_for)  # noqa: E402
+from .convert import (FACE_HEAD, FACE_MIN_SCORE, FRAMES, VS_TOP, is_chibi, norm_adjust, place_params,  # noqa: E402
+                      placement_head)
 from .uma import (_rgba)  # noqa: E402

@@ -190,7 +190,8 @@ def encode(img):
         try:
             for y in range(0, h, step):
                 n = min(step, h - y)
-                strip = img.crop((0, h - y - n, w, h - y)).tobytes('raw', 'RGBA', 0, -1)
+                part = img if n == h else img.crop((0, h - y - n, w, h - y))
+                strip = part.tobytes('raw', 'RGBA', 0, -1)
                 out.append(gpu.run(strip, w, n))
         except Exception as ex:         # 驱动更新、显存不够、显卡被重置：整张改用处理器重做
             _gpu = False

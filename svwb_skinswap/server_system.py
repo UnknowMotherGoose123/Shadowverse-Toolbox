@@ -5,8 +5,8 @@
 import re
 
 from . import errlog, privacy
-from .server_base import (_writable, ApiError, APP_NAME, checkupmod, exe_replaced, FOIL_SCENE_LABELS, game_kind,
-    gamefs, hotfix, hotpatch, launch_exe, norm_foil_scenes, os, restart_args, sys, threading, time, updates,
+from .server_base import (_free_gb, _writable, ApiError, APP_NAME, checkupmod, exe_replaced, FOIL_SCENE_LABELS, game_kind,
+    gamefs, hotfix, hotpatch, launch_exe, LOW_SPACE_GB, norm_foil_scenes, os, restart_args, sys, threading, time, updates,
     VERSION, webwin, xstyle, xstyles_missing_pack)
 from .core import foil_outdated
 from .server_hooks import (game_running)
@@ -251,6 +251,43 @@ class SystemMixin:
         res['alert'] = dict(self.checkup_alert) if self.checkup_alert else None
         res['text'] = checkupmod.render_text(res, APP_NAME)
         return res
+
+    # ------------------------------------------------------------ 首次使用向导（2026-12-26）
+    def guide(self):
+        """第一次使用时的检查结果：游戏、资源、磁盘空间、手机权限和当前区服的功能限制。只读。"""
+        ck, phone = self._ck, self.is_phone()
+        with self._checkup_lock:
+            sw = self.sw
+            try:
+                name = game_running()
+            except Exception:
+                name = None
+            items = self._ck_game(sw, name, bool(sw) and not name and not getattr(sw, 'hold_meta', False))
+            intl = bool(sw) and sw.is_intl()
+        if phone:
+            from . import phonedirs
+            c = phonedirs.compatibility([{'persist': getattr(sw, 'persist', '')}])
+            items.append(ck('文件服务权限', 'warn' if c['mode'] == 'unknown' else 'ok',
+                            {'shell': '调试权限', 'root': 'Root 权限'}.get(c['mode'], '无法确认'),
+                            c['hint'] if c['mode'] == 'unknown' else ''))
+        free = _free_gb(self.data_dir)
+        if free is not None:
+            items.append(ck('可用空间', 'warn' if free < LOW_SPACE_GB else 'ok', f'{free:.1f} GB',
+                            '原版备份和缓存需要空间，请先清理磁盘' if free < LOW_SPACE_GB else ''))
+        if phone:
+            items.append(ck('功能限制', 'info', '手机国际服' if intl else '手机国服',
+                            '卡面异画、120 帧、暗金卡框、普卡显示为闪卡和记牌器需要改游戏代码，暂不支持' if intl
+                            else '登录界面换图只有电脑版支持'))
+        return {'items': items, 'ready': bool(sw) and not any(x['status'] == 'bad' for x in items)}
+
+    def guide_done(self):
+        with self.lock:
+            if self.cfg.pop('guide', None):
+                try:
+                    self._save_cfg()
+                except OSError as ex:
+                    self.log(f'无法保存向导状态：{ex}', 'debug')
+        return self.state()
 
     # 体检的四栏。sw：SkinSwapper（没选游戏目录或演示模式时是 None）；meta_ok：现在能不能打开资源索引
     def _ck_game(self, sw, name, meta_ok):
@@ -732,6 +769,20 @@ class SystemMixin:
 
     def _patch_failed(self, info):
         return bool(self._patch_need_full) and self._patch_need_full == info.get('latest')
+
+    def installer_need(self):
+        """这次更新要不要重新下载安装包（exe / APK）：(结论, 说明)。
+        no 只装更新包就行；advise 更新包能装，但有些改动只在新安装包里；must 装不了更新包；空 = 没有新版本，或安装文件还没传上去。"""
+        info = self.app_update or {}
+        patch = info.get('patch') or {}
+        if not info.get('newer') or not (patch.get('download') or (info.get('download') and not self.is_phone())):
+            return '', ''
+        if self.update_mode() != 'patch':
+            return 'must', ''
+        row = info.get('installer') or {}
+        if updates.parse_version(row.get('since')) > updates.parse_version(hotpatch.builtin_version()):
+            return 'advise', row.get('why') or ''
+        return 'no', ''
 
     def can_install(self):
         """能不能一键更新：返回 (能否, 不能的原因)。"""

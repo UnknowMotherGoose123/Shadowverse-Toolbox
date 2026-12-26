@@ -610,7 +610,11 @@
     <div class="dialog dialog-dir" role="dialog" aria-modal="true" aria-labelledby="dirTitle">
       <img src="icon.png" alt="" class="dialog-icon">
       <h2 id="dirTitle">选择影之诗的安装目录</h2>
+      <ol id="dirSteps" class="dir-steps" aria-label="首次使用步骤" hidden>
+        <li>下载游戏资源</li><li>确认目录</li><li>退出游戏后替换</li>
+      </ol>
       <p class="dialog-sub">选择包含 <code>…_Data</code> 文件夹的那一层，例如 <code>E:\shadowverse</code>。</p>
+      <div class="dir-compat" id="dirCompat" role="status" hidden></div>
       <div class="detected" id="detected">
         <div class="detected-loading"><div class="spinner"></div>正在自动查找…</div>
       </div>
@@ -625,6 +629,25 @@
         <button class="btn btn-ghost" id="dirPatch" type="button" hidden>选择更新包…</button>
         <button class="btn btn-ghost" id="dirBrowse" type="button"><svg class="ico"><use href="#i-folder"/></svg>浏览…</button>
         <button class="btn btn-ghost" id="dirCancel" type="button">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 首次使用向导：选好目录以后的检查结果 ================= -->
+  <div class="overlay" id="guideOverlay" hidden>
+    <div class="dialog dialog-dir" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
+      <img src="icon.png" alt="" class="dialog-icon">
+      <h2 id="guideTitle">检查游戏</h2>
+      <p class="dialog-sub" id="guideSub" role="status"></p>
+      <div class="guide-list" id="guideList"></div>
+      <ol class="dir-steps guide-steps" aria-label="第一次替换的步骤">
+        <li>选皮肤，加入方案</li><li>退出游戏，点「一键替换」</li><li>进游戏确认，再加其他设置</li>
+      </ol>
+      <p class="dialog-sub">替换前会自动备份原版文件。想恢复时点「全部还原」，还原完成前不要删除工具的数据目录。</p>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" id="guideDir" type="button"><svg class="ico"><use href="#i-folder"/></svg>更换目录</button>
+        <button class="btn btn-ghost" id="guideRerun" type="button">重新检查</button>
+        <button class="btn btn-gold" id="guideOk" type="button">开始使用</button>
       </div>
     </div>
   </div>
@@ -753,6 +776,7 @@
     <div class="dialog dialog-update" role="dialog" aria-modal="true" aria-labelledby="updTitle">
       <div class="upd-icon"><svg class="ico"><use href="#i-refresh"/></svg></div>
       <h2 id="updTitle">更新到新版本？</h2>
+      <div class="upd-kind" id="updKind" hidden><b id="updKindTitle"></b><span id="updKindText"></span></div>
       <p class="dialog-sub" id="updText"></p>
       <pre class="upd-notes" id="updNotes" hidden></pre>
       <div class="dialog-actions" id="updActions">
@@ -1206,7 +1230,7 @@
           <!-- 2026-12-12 场景互换：这个场地对战时整套换成别的场景（场景、开场演出、场景音效，BGM 可选），只改主数据 -->
           <div class="st-swap" id="stSwap" hidden>
             <span class="st-swap-lab">对战场景</span>
-            <img class="st-swap-cover" id="stSwapCover" alt="" onerror="this.style.visibility='hidden'" onload="this.style.visibility=''">
+            <img class="st-swap-cover" id="stSwapCover" alt="" data-err="hide">
             <select id="stScene" class="face-class" aria-label="对战时用哪个场景"></select>
             <select id="stBgm" class="face-class" aria-label="对战 BGM"></select>
             <button type="button" class="btn btn-sm btn-danger-ghost" id="stSwapOff" hidden>换回原场景</button>

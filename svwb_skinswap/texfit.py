@@ -150,7 +150,7 @@ from . import procwatch  # noqa: E402
 BC7 = 25
 _pool = None
 POOL_OK = True      # 一代生成的子进程里关掉（core._classic_job），不然子进程里再开进程池，进程套进程
-_pool_lock = threading.Lock()
+_pool_lock = threading.RLock()
 _pool_users, _pool_drop = 0, False      # 有几张图正在用进程池；用完后要不要关
 
 
@@ -182,8 +182,8 @@ def _get_pool():
 def _using_pool():
     """编码一张大图期间占住进程池。战场背景和普通换皮同时在做时，先做完的一边会调 shutdown_pool，不能把另一边正用的关掉。"""
     global _pool_users
-    pool = _get_pool()
     with _pool_lock:
+        pool = _get_pool()
         _pool_users += 1
     try:
         yield pool
@@ -290,7 +290,8 @@ def set_encode_cache(path):
 def _enc_cache_key(img, fmt):
     h = hashlib.sha1(f'{ENC_CACHE_VER}|{int(fmt)}|{img.mode}|{img.width}x{img.height}'.encode())
     for y in range(0, img.height, 1024):            # 一条一条算，和整张一起算的结果一样，不用多拷一份整图
-        h.update(img.crop((0, y, img.width, min(img.height, y + 1024))).tobytes())
+        part = img if img.height <= 1024 else img.crop((0, y, img.width, min(img.height, y + 1024)))
+        h.update(part.tobytes())
     return h.hexdigest()
 
 
@@ -461,14 +462,14 @@ def encode_image(img: Image.Image, fmt) -> bytes:
     key = _enc_cache_key(img, fmt)
     data = cache_get(key, '.tex')
     if data is None:
-        data = _encode_image(img, fmt)
+        data = _encode_image(img, fmt, try_gpu=False)  # 同张图已尝试过显卡，缓存未命中时直接走 CPU
         cache_put(key, '.tex', data)
     return data
 
 
-def _encode_image(img: Image.Image, fmt) -> bytes:
+def _encode_image(img: Image.Image, fmt, try_gpu=True) -> bytes:
     global POOL_OK
-    if int(fmt) == BC7:
+    if try_gpu and int(fmt) == BC7:
         from . import gpubc7
         data = gpubc7.encode(img)
         if data is not None:

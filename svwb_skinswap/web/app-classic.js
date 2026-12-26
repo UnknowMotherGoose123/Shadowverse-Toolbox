@@ -166,7 +166,7 @@ function renderClassic() {
       : '没有专属边框，放一代主战者后不显示一代边框（要边框请选标「可带边框」的皮肤）';
     const mark = (id) => fr.has(id) ? '<i class="face-mark frame-ok">可带边框</i>' : sp.has(id) ? '<i class="face-mark">通用进化</i>' : '';
     grid.innerHTML = list.length ? list.map((s) => `<button type="button" class="home-tile${pk.a === s.id ? ' is-a' : ''}" data-id="${s.id}" title="${esc(s.name + '：' + tip(s.id))}">
-      <img src="${thumbSrc(s.id)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(s.id) ? '<i class="face-mark">已选</i>' : mark(s.id)}${skinDup(s.id) ? `<span class="dup-l">${dupNameHtml(s.name, s.id)}</span>` : `<span>${esc(s.name)}</span>`}</button>`).join('')
+      <img src="${thumbSrc(s.id)}" alt="" loading="lazy" data-err="hide">${used.has(s.id) ? '<i class="face-mark">已选</i>' : mark(s.id)}${skinDup(s.id) ? `<span class="dup-l">${dupNameHtml(s.name, s.id)}</span>` : `<span>${esc(s.name)}</span>`}</button>`).join('')
       : '<div class="plan-empty">没有找到皮肤（皮肤的模型要先在游戏里下载）</div>';
     $('#classicCount').textContent = wantFrame ? `能带边框的 ${list.length} 个`
       : `可放的皮肤 ${list.length} 个（能带边框 ${[...fr].filter((x) => S.classicTargets.has(x)).length} 个）`;
@@ -179,7 +179,7 @@ function renderClassic() {
     grid.classList.add('classic-sv1');
     const FRAME_TIP = { own: '有一代专属边框', group: '有一代系列专属边框', default: '用一代通用边框' };
     grid.innerHTML = list.length ? list.map((L) => `<button type="button" class="home-tile${pk.b === L.id ? ' is-b' : ''}" data-id="${L.id}" title="${esc(L.name + (L.nameJp ? '（' + L.nameJp + '）' : '') + ' · ' + L.clsName + ' · 语音 ' + L.voices + ' 句' + (L.texts ? '' : ' · 没有台词字幕') + ' · ' + (FRAME_TIP[L.frame] || FRAME_TIP.default) + '：要显示边框，请放到标「可带边框」的皮肤上')}">
-      <img src="/classic/head/${L.id}.webp" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${L.frame === 'own' || L.frame === 'group' ? '<i class="face-mark frame-ok">专属边框</i>' : ''}${classicTileName(L)}</button>`).join('')
+      <img src="/classic/head/${L.id}.webp" alt="" loading="lazy" data-err="hide">${L.frame === 'own' || L.frame === 'group' ? '<i class="face-mark frame-ok">专属边框</i>' : ''}${classicTileName(L)}</button>`).join('')
       : '<div class="plan-empty">没有找到这个主战者</div>';
     $('#classicCount').textContent = `一代主战者 ${list.length} / ${(S.classic || []).length} 个`;
     $('#classicNote').hidden = true;
@@ -259,7 +259,7 @@ function renderClassicAdjGrid() {
   const where = (id) => done(id) ? ' · 已替换在 ' + onSkin[id].map((x) => wbName(x)).join('、') + ' 上' : '';
   const top = grid.scrollTop;
   grid.innerHTML = list.length ? list.map((L) => `<button type="button" class="home-tile${S.classicAdjId === L.id ? ' is-b' : ''}" data-id="${L.id}" title="${esc(L.name + ' · ' + L.clsName + where(L.id) + (used.has(L.id) ? ' · 在方案里' : '') + (adj[L.id] ? ' · 调整过位置' : ''))}">
-      <img src="/classic/head/${L.id}.webp" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${done(L.id) ? '<i class="face-mark frame-ok">已替换</i>' : adj[L.id] ? '<i class="face-mark frame-ok">已调整</i>' : used.has(L.id) ? '<i class="face-mark">方案中</i>' : ''}${classicTileName(L)}</button>`).join('')
+      <img src="/classic/head/${L.id}.webp" alt="" loading="lazy" data-err="hide">${done(L.id) ? '<i class="face-mark frame-ok">已替换</i>' : adj[L.id] ? '<i class="face-mark frame-ok">已调整</i>' : used.has(L.id) ? '<i class="face-mark">方案中</i>' : ''}${classicTileName(L)}</button>`).join('')
     : `<div class="plan-empty">${onlyUsed ? '还没有替换过一代主战者、方案里也没有，先到「选择主战者」里加入，或取消「只看已替换和方案里的」' : '没有找到这个主战者'}</div>`;
   grid.scrollTop = top;
   $('#classicAdjCount').textContent = `一代主战者 ${list.length} 个（已替换 ${Object.keys(onSkin).length} 个，方案里 ${used.size} 个）`;

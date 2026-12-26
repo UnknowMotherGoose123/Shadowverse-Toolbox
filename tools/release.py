@@ -1,7 +1,9 @@
 """发版检查和打包，一条命令做完，有一项不过就停（2026-12-19）。
 
     python tools/release.py check                发版前检查：先 git add 好要发的文件再跑，大约五分钟
+    python tools/release.py check --baseline baseline.json  额外对照同机同方案的替换耗时
     python tools/release.py build                打正式包：先提交再跑；只认刚检查过的那份代码
+    python tools/release.py apk [文件]           核对编译好的手机安装包（签名、版本、代码），上传前跑
     python tools/release.py verify [版本] [--wait 分钟]   核对线上：推送标签以后跑
 
 这里没有推送：推送、打标签要人确认后另外做。
@@ -203,6 +205,36 @@ def tail(text, n=6):
     return '\n      ' + '\n      '.join(text.strip().splitlines()[-n:])
 
 
+def benchmark_key(config):
+    """本机基准只记录方案摘要，换主题、看过公告等不影响工作量。"""
+    ignore = {'ui', 'last_version', 'whats_new_seen', 'thumb_flags', 'auto_rescan', 'diag_battle', 'tracker', 'guide', 'schema', 'schema_by'}
+    plan = {k: v for k, v in config.items() if k not in ignore}
+    return hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+
+
+def check_performance(game, baseline):
+    """只在准备过本机基准的环境执行，避免拿不同电脑的耗时比较。"""
+    if not baseline:
+        baseline = os.path.join(os.path.dirname(record_path()), 'svwb_bench.json')
+        if not os.path.isfile(baseline):
+            baseline = os.path.join(ROOT, 'build', 'svwb_bench.json')
+        if not os.path.isfile(baseline):
+            print('未配置本机性能基准，跳过耗时对比。')
+            return
+        with open(baseline, encoding='utf8') as f:
+            key = json.load(f).get('plan')
+        if key and key != benchmark_key(tool_config()):
+            print('当前替换方案与本机基准不同，跳过耗时比较。请为新方案重新测量基准。')
+            return
+    path = os.path.abspath(baseline)
+    if not os.path.isfile(path):
+        ok('指定的性能基准存在', False, path)
+        return
+    print('性能回归检查，独立测量三轮……', flush=True)
+    code, text, sec = run_test(['tools/bench_apply.py', game, '--rounds', '3', '--baseline', path], 2400)
+    ok(f'替换耗时未明显回退（检查用时 {sec:.0f} 秒）', code == 0, tail(text, 12))
+
+
 def cmd_check(opt):
     sys.path.insert(0, ROOT)
     from svwb_skinswap import core
@@ -247,6 +279,8 @@ def cmd_check(opt):
     a, b = re.search(r'检查了 (\d+) 个资源包：0 个有问题', text), re.search(r'增量等价检查：(\d+) 项，0 项有问题', text)
     ok(f'完整替换检查（{a and a.group(1)} 个资源包、增量 {b and b.group(1)} 项，{sec:.0f} 秒）',
        code == 0 and a and int(a.group(1)) > 0 and b and int(b.group(1)) > 0, f'退出码 {code}{tail(text, 12)}')
+    if code == 0:
+        check_performance(game, opt.get('--baseline'))
     after = real_files(datas)
     ok(f'真实的游戏文件和工具状态没被动过（{len(before)} 个）', before == after,
        '、'.join(k for k in {**before, **after} if before.get(k) != after.get(k)))
@@ -321,6 +355,57 @@ def cmd_build(opt):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ==================================================================== 手机安装包
+APK_CERT = '31f96dae09f6e6d84b7a3c7ed229b5bbfec52b72ecfa50f85b2281d35fa8b766'      # 作者签名证书的 SHA-256。换了证书，用户就不能覆盖安装
+
+
+def apk_cert(raw):
+    """APK 签名块（v2/v3）里第一张证书的 SHA-256，没有返回空字符串。只认证书，完整性由附件校验值和逐文件比对保证。"""
+    u32 = lambda b, i: int.from_bytes(b[i:i + 4], 'little')                                               # noqa: E731
+    part = lambda b, i=0: b[i + 4:i + 4 + u32(b, i)]                                                      # noqa: E731
+    end = raw.rfind(b'PK\x05\x06')
+    cd = u32(raw, end + 16) if end >= 0 else 0
+    if raw[cd - 16:cd] != b'APK Sig Block 42':
+        return ''
+    size = int.from_bytes(raw[cd - 24:cd - 16], 'little')
+    i, stop = cd - size, cd - 24
+    while i < stop:
+        n = int.from_bytes(raw[i:i + 8], 'little')
+        if n < 4:
+            return ''
+        if u32(raw, i + 8) in (0x7109871a, 0xf05368c0):
+            signed = part(part(part(raw[i + 12:i + 8 + n])))
+            return sha256(part(part(signed, 4 + u32(signed, 0))))
+        i += 8 + n
+    return ''
+
+
+def check_apk(raw, ref, v):
+    """手机安装包：作者签名、版本号，里面的工具代码和这次提交逐文件一致。"""
+    ok('手机安装包：作者签名', apk_cert(raw) == APK_CERT, apk_cert(raw) or '没有签名')
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        app = zipfile.ZipFile(io.BytesIO(z.read('assets/chaquopy/app.imy')))
+    lf = lambda b: b.replace(b'\r\n', b'\n')                                                              # noqa: E731
+    inside = {n for n in app.namelist() if n.startswith('svwb_skinswap/') and n.endswith('.py') and not n.endswith('/_build.py')}
+    want = {n for n in git('ls-tree', '-r', '--name-only', ref, 'svwb_skinswap').split('\n') if n.endswith('.py')}
+    diff = sorted(inside ^ want) + [n for n in sorted(inside & want) if lf(app.read(n)) != lf(git('show', f'{ref}:{n}', raw=True))]
+    ok(f'手机安装包：{len(inside)} 个代码文件和提交一致', inside and not diff, '、'.join(diff[:6]))
+    ver = app.read('svwb_skinswap/version.py').decode() if 'svwb_skinswap/version.py' in inside else ''
+    ok(f'手机安装包：版本是 {v}', re.search(rf"^VERSION = ['\"]{re.escape(v)}['\"]", ver, re.M))
+
+
+def cmd_apk(opt):
+    """上传前核对本机编译好的安装包。默认取 Shadowverse-Toolbox-v<版本>.apk，和当前提交比。"""
+    v = version()
+    path = (opt.get('args') or [os.path.join(ROOT, f'Shadowverse-Toolbox-v{v}.apk')])[0]
+    ok('找到安装包', os.path.isfile(path), path)
+    stop_if_bad()
+    with open(path, 'rb') as fp:
+        check_apk(fp.read(), 'HEAD', v)
+    stop_if_bad()
+    print('安装包核对通过。')
+
+
 # ==================================================================== verify
 def fetch(url, timeout=60):
     return urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': UA}), timeout=timeout).read()
@@ -359,15 +444,17 @@ def cmd_verify(opt):
     packs = {f'Shadowverse-Toolbox-{tag}-patch-r{rt}.zip': 'windows'}
     if NO_PHONE not in msg:
         packs[f'Shadowverse-Toolbox-{tag}-patch-r{rt}-android.zip'] = 'android'
-    apk = f'Shadowverse-Toolbox-{tag}.apk'                          # 手机安装包在本机签名，发布后手动传上去，不是每版都有
-    ok('附件齐全，没有别的', set(assets) - {apk} == {exe, xs, *packs}, '、'.join(sorted(assets)) or '没有附件')
-    print('手机安装包：' + ('已附上' if apk in assets else f'没有附。这版改了手机外壳的话，要把 {apk} 传到发布页'))
+    apk = f'Shadowverse-Toolbox-{tag}.apk'                          # 手机安装包在本机签名，发布后手动传上去，每版都要有
+    ok('附件齐全，没有别的', set(assets) == {exe, xs, apk, *packs}, '、'.join(sorted(assets)) or '没有附件')
     stop_if_bad()
     digest = lambda n: (assets[n].get('digest') or '').replace('sha256:', '').lower()                   # noqa: E731
     body = d['body'].replace('\r\n', '\n')
     ok('更新说明和提交说明一致，没有署名行', msg.split('\n')[0] in body and 'co-authored-by' not in body.lower(), body[:60])
     ok('更新说明里的 exe 校验值和附件一致', digest(exe) and digest(exe) in body.lower())
     ok('联动风格数据包没变', digest(xs) == sha256(git('show', f'{tag}:svwb_skinswap/data/xstyles.zip', raw=True)))
+    raw = fetch(assets[apk]['browser_download_url'], 300)
+    ok('手机安装包：校验值', sha256(raw) == digest(apk))
+    check_apk(raw, tag, v)
     lf = lambda b: b.replace(b'\r\n', b'\n')                                                              # noqa: E731
     sys.path.insert(0, ROOT)
     from svwb_skinswap import patchsig, updates
@@ -386,6 +473,7 @@ def cmd_verify(opt):
     if older and tag == tags()[-1]:
         for plat in set(packs.values()):
             r = updates.check(older[-1][1:], UA, platform=plat)
+            ok(f'{"手机" if plat == "android" else "电脑"}版：发布说明写了要不要重新下载安装包', r.get('installer'))
             ok(f'{older[-1]} 的{"手机" if plat == "android" else "电脑"}版能收到更新', r['newer'] and r['latest'] == v, str(r.get('latest')))
     stop_if_bad()
     print(f'\n线上 {tag} 全部核对通过。')
@@ -396,7 +484,7 @@ def main():
     argv, opt = sys.argv[2:], {'args': []}
     while argv:
         a = argv.pop(0)
-        if a in ('--game', '--wait') and argv:
+        if a in ('--game', '--wait', '--baseline') and argv:
             opt[a] = argv.pop(0)
         elif a == '--no-install':
             opt[a] = True
@@ -404,7 +492,7 @@ def main():
             raise SystemExit(f'不认识的参数 {a}\n\n{__doc__}')
         else:
             opt['args'].append(a)
-    cmd = {'check': cmd_check, 'build': cmd_build, 'verify': cmd_verify}.get(sys.argv[1] if len(sys.argv) > 1 else '')
+    cmd = {'check': cmd_check, 'build': cmd_build, 'apk': cmd_apk, 'verify': cmd_verify}.get(sys.argv[1] if len(sys.argv) > 1 else '')
     if not cmd:
         raise SystemExit(__doc__)
     cmd(opt)

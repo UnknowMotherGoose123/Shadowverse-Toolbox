@@ -8,7 +8,8 @@
   server_base.py     类定义之前的全部内容（常量、工具函数）+ Backend 要用的启动器 / 浏览器 / 构建号等函数
   server_hooks.py    game_running / detect_game_dirs 的转接（见下）
   server_config.py   ConfigMixin：配置和日志、用过的数据目录、游戏目录、国服 / 国际服切换、配置方案（保存 / 载入 / 导入导出）
-  server_content.py  ContentMixin：各类设置：自选背景图、登录界面、皮肤目录和预览、卡面 / 卡背 / 主页 / 乐园小人 / 改名 / 第三方 Mod / 卡牌风格 / 卡面互换 / 自定义卡面、战场背景和场景互换、一代主战者、一代卡背数据包
+  server_content.py  ContentMixin：背景图、登录界面、皮肤目录和预览、一代主战者和卡背等
+  server_content_cards.py / server_content_mods.py / server_content_stages.py：卡牌和头像、第三方 Mod、战场背景
   server_tasks.py    TasksMixin：后台任务：一键替换、增量替换、按组替换、全部还原、游戏开着时等关闭后自动执行
   server_tracker.py  TrackerMixin：记牌器小窗、120 帧开关、国际服口令
   server_system.py   SystemMixin：体检、工具新版本和更新包
@@ -47,6 +48,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
         self.demo = demo
         self.lock = threading.RLock()
         self.cfg = self._load_cfg()
+        self._mark_first_use()
         self._keep_good_cfg()
         keeps = [p for p in ([self.cfg.get('classic_pack')] + list(self.cfg.get('classic_patches') or [])) if p and os.path.isfile(p)]
         if keeps:
@@ -136,6 +138,11 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
             t.daemon = True
             t.start()
             self._init_whats_new()
+
+    def _mark_first_use(self):
+        """没有配置文件就是第一次使用：选好目录后先给用户看一遍检查结果（见 guide）。没走完就关掉，下次继续。"""
+        if not self.demo and not any(os.path.exists(self.cfg_path + x) for x in ('', '.bak')):
+            self.cfg['guide'] = True
 
     def _init_whats_new(self):
         """优先使用随包公告。旧客户端曾在联网前写入 last_version，它不能证明用户读过公告。"""
@@ -434,9 +441,11 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                 'foreign': dict(self.foreign_info) if self.foreign_info else None,
                 'appUpdate': dict(self.app_update or {}, checking=self.app_update_checking, current=VERSION,
                                   canInstall=self.can_install()[0], installWhy=self.can_install()[1],
-                                  mode=self.update_mode(), phone=self.is_phone()),
+                                  mode=self.update_mode(), phone=self.is_phone(),
+                                  installerNeed=self.installer_need()[0], installerWhy=self.installer_need()[1]),
                 'fps': dict(self.fps, want=self.cfg.get('fps120')) if self.fps else None,
                 'intl': self.intl_info(),
+                'guide': bool(self.cfg.get('guide')),
                 'whatsNew': dict(self.whats_new) if self.whats_new else None,
                 'checkupAlert': dict(self.checkup_alert) if self.checkup_alert else None,
                 # 「一键替换」这次只重做哪几项（mode: inc 只改有变化的 / full 整套）；算好之前是 None
@@ -484,9 +493,17 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # ---------------------------------------------------------------- helpers
+    # 页面只能执行工具自己的脚本文件：数据包、第三方 Mod 里的文字万一漏了转义，也跑不起来脚本。
+    # 写在标签里的样式照常可用；data: 和 blob: 只给图片、字体和声音
+    CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+           "font-src 'self' data:; media-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'; "
+           "frame-ancestors 'self'")
+
     def _send(self, status, body: bytes, ctype, headers=None):
         self.send_response(status)
         self.send_header('Content-Type', ctype)
+        if ctype.startswith('text/html'):
+            self.send_header('Content-Security-Policy', self.CSP)
         self.send_header('Content-Length', str(len(body)))
         for k, v in (headers or {}).items():
             self.send_header(k, v)
@@ -660,6 +677,7 @@ class Handler(BaseHTTPRequestHandler):
         '/api/tracker': 'tracker',
         '/api/cards': 'cards_payload',
         '/api/checkup': 'checkup',
+        '/api/guide': 'guide',
         '/api/profiles': 'profiles',
         '/api/groups': 'apply_groups',
         '/api/classic': 'classic_payload',
@@ -681,6 +699,7 @@ class Handler(BaseHTTPRequestHandler):
         '/api/restart_replaced': 'restart_replaced',
         '/api/app_update/install': 'install_update',
         '/api/whats_new/ack': 'ack_whats_new',
+        '/api/guide/done': 'guide_done',
         '/api/diag': 'diag_report',
         '/api/checkup/save': 'checkup_save',
         '/api/restore_meta': 'restore_meta',
@@ -732,7 +751,12 @@ class Handler(BaseHTTPRequestHandler):
                 if path == '/api/preview':
                     return self._json(b.preview((qs.get('target') or [''])[0], (qs.get('source') or [''])[0]))
                 if path == '/api/detect':
-                    return self._json({'dirs': b.detect()})
+                    dirs = b.detect()
+                    result = {'dirs': dirs}
+                    if b.is_phone():
+                        from . import phonedirs
+                        result['compatibility'] = phonedirs.compatibility(dirs)
+                    return self._json(result)
                 if path == '/api/classic/preview':
                     # 位置调整预览（2026-12-08）：?id=一代ID&kind=class|vs&x=&y=&s=，界面拖滑块时防抖请求
                     q1 = lambda k, d='': (qs.get(k) or [d])[0]

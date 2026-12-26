@@ -46,7 +46,7 @@ function avatarRender() {
 }
 // 无变身套装替换：子页面里的「已设置的」列表 + 乐园小人页入口按钮上的摘要（都带缩略图）
 const morphIcon = (id) => `/api/avatar_icon?kind=tops&id=${encodeURIComponent(id)}`;
-const MORPH_NOIMG = `onerror="this.outerHTML='<div class=&quot;avatar-noimg&quot;>无图</div>'"`;
+const MORPH_NOIMG = 'data-err="noimg"';
 function morphTopImg(id) {
   const t = AVATAR.tops.find((x) => x.id === String(id));
   return t && t.icon ? `<img src="${morphIcon(id)}" alt="" loading="lazy" ${MORPH_NOIMG}>` : '<div class="avatar-noimg">无图</div>';
@@ -261,7 +261,7 @@ async function avatarInit() {
     const paintEmo = () => {
       const g = $('#emoteSrcGrid');
       g.innerHTML = AVATAR.emotes.length ? AVATAR.emotes.map((e) => `<button type="button" class="emote-chip${e.id === MP.emo ? ' on' : ''}" data-id="${esc(e.id)}" title="${esc(e.name)}">`
-        + (e.icon ? `<img src="${icon('emote', e.id)}" alt="" loading="lazy" onerror="this.remove()">` : '')
+        + (e.icon ? `<img src="${icon('emote', e.id)}" alt="" loading="lazy" data-err="remove">` : '')
         + `<span>${esc(e.name)}</span></button>`).join('') : '<p class="dialog-sub">读不到动作。</p>';
       pick(g, 'emo', () => { paintEmo(); paintText(); });
     };

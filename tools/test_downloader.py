@@ -224,6 +224,98 @@ def test_guard(game, per):
     check('重试前再次检查索引', ok and attempts == [meta] and open(meta, 'rb').read() == raw)
 
 
+def test_interrupted_install(root):
+    for cause in ('索引变化', '游戏启动', '目标变化', '用户取消'):
+        game, per, files, _ = build(os.path.join(root, cause))
+        plan = engine.Plan(game)
+        plan.rows = plan.rows[:3]
+        for _, h, *_ in plan.rows:
+            put(plan.stage, h, files[h])
+        moved = []
+        move = engine.move
+        ins = engine.Installer(plan, {r[1] for r in plan.rows}, running=lambda: cause == '游戏启动' and bool(moved))
+        second = plan.rows[1][1]
+
+        def interrupt(src, dst):
+            move(src, dst)
+            moved.append(dst)
+            if cause == '索引变化':
+                os.utime(plan.meta, ns=(1, 1))
+            elif cause == '目标变化':
+                put(os.path.join(per, 'dat'), second, b'other')
+            elif cause == '用户取消':
+                ins.stopping = True
+
+        with patch.object(engine, 'move', interrupt):
+            try:
+                ins.install()
+            except engine.Problem as ex:
+                check(cause + '后停止提交并保留暂存', len(moved) == 1 and os.path.isfile(engine.stage_file(plan.stage, second)))
+                check(cause + '后正确区分重新检查和直接重试',
+                      isinstance(ex, engine.RecheckNeeded) == (cause in ('索引变化', '目标变化')))
+            else:
+                check(cause + '应中断', False)
+        if cause == '目标变化':
+            with open(engine.stage_file(os.path.join(per, 'dat'), second), 'rb') as fp:
+                check('其他程序写入的目标保持原样', fp.read() == b'other')
+        else:
+            retry = engine.Installer(plan, ins.good, running=lambda: False)
+            retry.install()
+            check(cause + '重试时复用已移动的文件', retry.installed == 3 and retry.left == 0)
+
+
+def test_probe_interval(root):
+    """搬大量文件时不逐个查进程，提交索引前一定再查一次。"""
+    game, per, files, _ = build(os.path.join(root, 'probe'))
+    plan = engine.Plan(game)
+    plan.rows = plan.rows[:3]
+    for _, h, *_ in plan.rows:
+        put(plan.stage, h, files[h])
+    calls = []
+    ins = engine.Installer(plan, {r[1] for r in plan.rows})
+    ins.probe_every = 3600
+    with patch.object(engine.locate, 'running', lambda g: bool(calls.append(ins.stage))):
+        ins.install()
+    check('搬文件时只查一次进程', calls.count('正在移动文件') == 1)
+    check('提交索引前重新查进程', '正在更新索引' in calls and ins.installed == 3)
+
+
+def test_rollback(root):
+    for changed in (False, True):
+        game, per, files, _ = build(os.path.join(root, 'rollback' + str(changed)))
+        plan = engine.Plan(game)
+        plan.rows = plan.rows[:3]
+        dat = os.path.join(per, 'dat')
+        a, b, c = (r[1] for r in plan.rows)
+        old = put(dat, a, b'before')
+        empty = put(dat, b, b'')
+        for h in (a, b, c):
+            put(plan.stage, h, files[h])
+        ins = engine.Installer(plan, {a, b, c}, running=lambda: False)
+        meta = open(plan.meta, 'rb').read()
+
+        def fail(*args):
+            if changed:
+                put(dat, a, b'external')
+            raise PermissionError('index locked')
+
+        with patch.object(ins, '_write_index', fail):
+            try:
+                ins.install()
+            except PermissionError:
+                pass
+            else:
+                check('写入索引失败必须上报', False)
+        check('回滚不覆盖外部改动' if changed else '回滚恢复原有文件',
+              open(old, 'rb').read() == (b'external' if changed else b'before'))
+        check('空文件与不存在的文件分别恢复', os.path.getsize(empty) == 0 and not os.path.exists(engine.stage_file(dat, c)))
+        check('回滚保留索引和可重试的下载', open(plan.meta, 'rb').read() == meta and ins.rolled_back == 3 - changed
+              and all(open(engine.stage_file(plan.stage, h), 'rb').read() == files[h] for h in (b, c)))
+        if not changed:
+            ins.install()
+            check('回滚后能直接重试', ins.installed == 3 and ins.left == 0)
+
+
 def test_manifest(root):
     game, per, files, keys = build(os.path.join(root, 'new'))
     meta = os.path.join(per, 'meta')
@@ -319,6 +411,10 @@ def test_damaged(root):
         ins.install()
         check('坏文件换成好的，Mod 不动', (ins.installed, ins.left) == (len(want), 0) and not engine.Plan(game, online=True).rows
               and all(open(engine.stage_file(dat, h), 'rb').read() == kept[n] for n, h, *_ in rows if n in kept))
+        for name, h, *_ in rows:
+            if name in want and cases[name][0]:
+                with open(os.path.join(ins.repair_backup, h), 'rb') as fp:
+                    check('装入前保留已有内容 ' + name, fp.read() == cases[name][0])
         old = put(plan.stage, 'Q' * 26, b'old')
         put(plan.stage, 'R' * 26, b'old')
         other = put(plan.stage, 'note.txt', b'x')
@@ -360,6 +456,16 @@ def test_repair(root):
             e.start(1)
             check('重新下载校验通过的文件', wait(e.finished) and e.good == {h} and seen[h] == 1)
             ins = engine.Installer(plan, e.good, running=lambda: False)
+            def corrupt(src, dst):
+                with open(dst, 'wb') as out:
+                    out.write(b'?' * len(damaged))
+            with patch.object(shutil, 'copy2', corrupt):
+                try:
+                    ins.install()
+                except engine.Problem as ex:
+                    check('等长损坏的备份不能用于修复', '备份校验失败' in str(ex) and open(target, 'rb').read() == damaged)
+                else:
+                    check('备份损坏时必须停止修复', False)
             ins.install()
             check('修复成功，备份保留，索引未改动', ins.installed == 1 and open(target, 'rb').read() == files[h]
                   and open(os.path.join(ins.repair_backup, h), 'rb').read() == damaged and open(meta, 'rb').read() == before)
@@ -386,6 +492,13 @@ def test_repair(root):
 
 def test_view():
     """每种结束情况显示的文字和颜色。"""
+    app = gui.App.__new__(gui.App)
+    app.phase = 'run'
+    app.plan = SimpleNamespace(code=0, online=True, total=100, repair=False)
+    app.e = SimpleNamespace(done_bytes=100)
+    app.ins = SimpleNamespace(error='目标变化', recheck_needed=True)
+    check('目标变化时提示重新检查', app.view()[-1] == '重新检查')
+
     def show(installed, left, preloaded=0, err=''):
         app = gui.App.__new__(gui.App)
         app.phase = 'done'
@@ -415,6 +528,9 @@ def main():
         test_locate(root, game)
         test_flow(game, per, files, keys)
         test_guard(game, per)
+        test_interrupted_install(root)
+        test_probe_interval(root)
+        test_rollback(root)
         test_manifest(root)
         test_damaged(root)
         test_repair(root)

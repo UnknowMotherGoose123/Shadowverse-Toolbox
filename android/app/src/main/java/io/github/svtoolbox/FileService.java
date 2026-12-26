@@ -249,7 +249,7 @@ public class FileService extends IFileService.Stub {
     }
 
     private static String run(String... cmd) throws Exception {
-        java.lang.Process p = Runtime.getRuntime().exec(cmd);
+        java.lang.Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();      // 错误输出不读走，写满管道就会卡住
         java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
         byte[] buf = new byte[65536];
         int n;

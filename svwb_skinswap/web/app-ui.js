@@ -545,7 +545,7 @@ function renderHomes() {
     const badge = !src ? '' : appliedMap.get(h.id) === src ? '<i class="face-mark">已生效</i>'
       : '<i class="face-mark" title="已在方案中，点右边「一键替换」后写入游戏">待应用</i>';
     return `<button type="button" class="home-tile${pk.a.includes(h.id) ? ' is-a' : ''}${pk.b === h.id ? ' is-b' : ''}" data-id="${h.id}"${h.downloaded ? '' : ' disabled title="这张主页插画还没下载"'}>
-      <img src="/img/home/${h.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${badge}${h.voice ? '<i class="home-vo">语音</i>' : ''}${dup.has(h.name) ? `<span class="dup-l">${dupNameHtml(h.name, h.id)}</span>` : `<span>${esc(h.name)}</span>`}</button>`;
+      <img src="/img/home/${h.id}" alt="" loading="lazy" data-err="hide">${badge}${h.voice ? '<i class="home-vo">语音</i>' : ''}${dup.has(h.name) ? `<span class="dup-l">${dupNameHtml(h.name, h.id)}</span>` : `<span>${esc(h.name)}</span>`}</button>`;
   }).join('')
     : '<div class="plan-empty">没有找到这张插画</div>';
   $('#homeCount').textContent = `已选 ${S.homeSel.length} 组 / 共 ${all.length} 张`;
@@ -654,7 +654,7 @@ function renderSleeves() {
     && (!animOnly || x.anim) && (!gen || (gen === 'mod' ? !!x.mod : (gen === 'c1') === !!x.classic && !x.mod)));
   const used = new Set(S.sleeveSel.map((p) => p.target));
   setTiles($('#sleeveGrid'), S.sleeves, list.map((x) => `<button type="button" class="home-tile sleeve-tile${pk.a.includes(x.id) ? ' is-a' : ''}${pk.b === x.id ? ' is-b' : ''}" data-id="${x.id}"${x.downloaded ? '' : ' disabled title="这个卡背还没下载"'} title="${esc(x.name)}${x.nameJp ? '（日文名：' + esc(x.nameJp) + '）' : ''}（${x.id}${x.cat ? ' · ' + esc(x.cat) : ''}）">
-      <img src="${x.mod ? esc(x.thumbUrl || '') : '/img/sleeve/' + x.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">${used.has(x.id) ? '<i class="face-mark">已换</i>' : ''}${x.anim || x.classic || x.mod ? `<i class="home-vo${x.classic || x.mod ? ' gen-c1' : ''}">${[x.classic && '一代', x.mod && 'Mod', x.anim && '动态'].filter(Boolean).join(' · ')}</i>` : ''}<span>${esc(sleeveName(x.id))}</span></button>`),
+      <img src="${x.mod ? esc(x.thumbUrl || '') : '/img/sleeve/' + x.id}" alt="" loading="lazy" data-err="hide">${used.has(x.id) ? '<i class="face-mark">已换</i>' : ''}${x.anim || x.classic || x.mod ? `<i class="home-vo${x.classic || x.mod ? ' gen-c1' : ''}">${[x.classic && '一代', x.mod && 'Mod', x.anim && '动态'].filter(Boolean).join(' · ')}</i>` : ''}<span>${esc(sleeveName(x.id))}</span></button>`),
     `<div class="plan-empty">${gen === 'c1' && !all.some((x) => x.classic) ? '还没有导入一代卡背数据包：点上面的「导入一代卡背…」'
       : gen === 'mod' && !all.some((x) => x.mod) ? '还没有导入卡背 Mod：点上面的「导入卡背 Mod…」' : '没有找到这个卡背'}</div>`);
   const nC1 = all.filter((x) => x.classic || x.mod).length;

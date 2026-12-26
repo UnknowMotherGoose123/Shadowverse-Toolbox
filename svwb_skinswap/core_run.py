@@ -503,7 +503,7 @@ class RunMixin:
                             self._stuck[h] = rec
                             return None
                     else:
-                        foreign = self._make_backup(h, name, rows.get(name), p)
+                        foreign = self._make_backup(h, name, rows.get(name), p, rec)
                 gamefs.FS.write_atomic(p, enc)
             gl = ['master'] if name == MASTER_NAME else sorted(contrib.get(h) or ([groups[h]] if groups.get(h) else []))
             rec2 = {'name': name, 'new': new_sha, 'group': 'master' if name == MASTER_NAME else groups.get(h),
@@ -513,6 +513,8 @@ class RunMixin:
                  'groups': gl, 'sig': self._file_sig(gl, inc_target, inc_glob)}
             if foreign:
                 rec2['foreign'] = True
+            if rec.get('backup_sha') and rec.get('backup_stat'):
+                rec2.update(backup_sha=rec['backup_sha'], backup_stat=rec['backup_stat'])
             if len(enc) != (rows.get(name) or {}).get('l', len(enc)):
                 rec2['size'] = len(enc)               # 实验开关写入的更大文件：记下实际大小，_file_ok 认它
             return rec2, same

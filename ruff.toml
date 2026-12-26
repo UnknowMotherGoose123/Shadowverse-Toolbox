@@ -1,10 +1,11 @@
-# 静态检查（自动检查里跑，见 .github/workflows/test.yml）。只查会出错的和没用的：没定义的名字、重复定义、没用到的导入和变量。
+# 静态检查（自动检查里跑，见 .github/workflows/test.yml）。只查会出错的和没用的：没定义的名字、重复定义、没用到的导入和变量；
+# 还有错误的 __all__ / 格式串等（PLE）、可变的默认参数（B006）、不写类型的 except（E722）、和 None / True 用 == 比（E711、E712）、写错的转义（W605）。
 # 本机跑：pip install ruff 后  ruff check
 line-length = 130
 extend-exclude = ["android/pyvendor"]        # 第三方代码，不改
 
 [lint]
-select = ["E9", "F"]
+select = ["E9", "F", "PLE", "B006", "E711", "E712", "E722", "W605"]
 
 [lint.per-file-ignores]
 # 这两个文件把名字统一导出给别的模块、测试和手机外壳用（tools/test_package.py 按快照核对），自己不一定用到

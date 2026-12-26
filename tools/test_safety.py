@@ -85,6 +85,52 @@ def put_mod(sw, i, h):
     return new
 
 
+def test_quick_integrity(new_dir):
+    from svwb_skinswap import gamefs, texfit
+    from unittest.mock import patch
+    sw, files = fake_sw(new_dir(), 1)
+    h, raw = files[0]
+    put_mod(sw, 0, h)
+    rec, bp = sw.state['files'][h], sw._backup_path(h)
+    rec['stat'] = list(gamefs.FS.stat_key(sw._path(h)))
+    sw.code_files = lambda strict=False: []
+    ok('旧记录有完整备份时仍可快速跳过', sw.quick_intact())
+    write(bp, b'')
+    ok('旧记录的空备份拦住快速跳过', not sw.quick_intact())
+    write(bp, raw)
+    sw._remember_backup(bp, raw, rec)
+    ok('记录备份后可以快速跳过', sw.quick_intact())
+    write(bp, b'!' * len(raw))
+    os.utime(bp, ns=(1, 1))
+    ok('等长备份损坏不跳过、不用于还原', not sw.quick_intact() and not sw._rec_intact(h, rec)
+       and sw._good_backup(h, rec) is None)
+    write(bp, raw)
+    ok('备份恢复后复核内容并继续', sw.quick_intact())
+    sw.code_files = lambda strict=False: ['new.bytes']
+    ok('出现新的代码副本不能跳过', not sw.quick_intact())
+
+    closed = []
+    pool = types.SimpleNamespace(shutdown=lambda **kw: closed.append(True))
+    started = threading.Event()
+
+    def close():
+        started.set()
+        texfit.shutdown_pool()
+
+    def acquire():
+        worker.start()
+        started.wait(2)
+        worker.join(0.05)
+        return pool
+
+    worker = threading.Thread(target=close)
+    with patch.object(texfit, '_pool', pool), patch.object(texfit, '_get_pool', acquire):
+        with texfit._using_pool():
+            worker.join(2)
+            ok('取得编码池期间的关闭请求延迟到释放后', not worker.is_alive() and not closed)
+        ok('归还后只关闭一次', closed == [True])
+
+
 def test_backup(new_dir):
     sw, fs = fake_sw(new_dir())
     h, raw = fs[0]
@@ -327,6 +373,52 @@ def test_cfg(new_dir):
         ok('配置只被占用一下：等一等照常读到', n[0] == 2 and not b._cfg_trouble and got['game_dir'] == '')
     finally:
         core_base.time = time
+
+
+def test_schema(new_dir):
+    """设置和替换记录的格式版本（2026-12-26）：旧文件照常升级；更新的工具写的，设置先另存、替换记录不接着用。"""
+    from svwb_skinswap import core, core_base, server, server_config
+    ok('升级步数和格式版本一致', len(server_config.CFG_STEPS) == core_base.CFG_SCHEMA)
+    tmp = new_dir()
+    b = backend(server, tmp)
+    write(b.cfg_path, json.dumps({'frame_gold': True, 'swaps': [['1001', '1002', ['other']]], 'names': {'1': 'a'}}).encode())
+    b.cfg = b._load_cfg()
+    ok('没有版本号的旧设置：照常升级', 'frame_gold' not in b.cfg and 'home' in b.cfg['swaps'][0][2] and not b._cfg_trouble, b.cfg)
+    b._save_cfg()
+    got = json.loads(read(b.cfg_path))
+    ok('存盘写上版本号，程序里用的那份不带', got['schema'] == core_base.CFG_SCHEMA and got['schema_by'] == server.VERSION and 'schema' not in b.cfg)
+    new = json.dumps({**got, 'schema': 99, 'schema_by': '9.9.9', 'later': 1}).encode()
+    write(b.cfg_path, new)
+    b.cfg = b._load_cfg()
+    ok('更新的工具存的设置：能用的照用，写明原因', b.cfg['names'] == {'1': 'a'} and '9.9.9' in b._cfg_trouble, b._cfg_trouble)
+    b._save_cfg()
+    aside = [f for f in os.listdir(tmp) if '更新版本的' in f]
+    ok('    原来那份另存，新设置项也留着', len(aside) == 1 and read(os.path.join(tmp, aside[0])) == new and json.loads(read(b.cfg_path))['later'] == 1)
+    b.cfg = b._load_cfg()
+    ok('    只提示一次', not b._cfg_trouble)
+
+    tmp = new_dir()
+    sw, fs = fake_sw(tmp, n=2, online=False)
+    sw.state_path, sw.state_broken = os.path.join(tmp, 'state_x.json'), ''
+    del sw._save_state
+    put_mod(sw, 0, fs[0][0])
+    sw.state.update(engine='inplace')
+    sw._save_state()
+    got = json.loads(read(sw.state_path))
+    ok('替换记录写上版本号，读回来和原来一样', got['schema'] == core_base.STATE_SCHEMA and sw._load_state() == sw.state and 'schema' not in sw.state)
+    newer = json.dumps({**got, 'schema': 99, 'schema_by': '9.9.9'}).encode()
+    write(sw.state_path, newer)
+
+    def refused(fn):
+        try:
+            fn()
+        except core.StateNewer as ex:
+            return '9.9.9' in str(ex) and '更新工具' in str(ex)
+        return False
+    ok('更新的工具写的替换记录：不接着用，提示更新工具，文件不动', refused(sw._load_state) and read(sw.state_path) == newer)
+    sw.state, sw.mirror_dir = {}, os.path.join(tmp, 'mirror')
+    write(os.path.join(sw.mirror_dir, core.MIRROR_STATE), newer)
+    ok('卸载保留的那份也一样', refused(sw._adopt_mirror) and not sw.state.get('files'))
 
 
 def test_state(new_dir):
@@ -921,8 +1013,8 @@ if __name__ == '__main__':
         os.makedirs(made[-1])
         return made[-1]
     try:
-        for t in (test_backup, test_unfinished, test_restore_caches, test_busy, test_cfg, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_start_queue, test_takeover, test_phone_key,
-                  test_cancel, test_shared_groups, test_partial_cleanup, test_missing_retry):
+        for t in (test_backup, test_unfinished, test_restore_caches, test_busy, test_cfg, test_schema, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_start_queue, test_takeover, test_phone_key,
+                  test_cancel, test_shared_groups, test_partial_cleanup, test_missing_retry, test_quick_integrity):
             t(new_dir)
     finally:
         shutil.rmtree(top, ignore_errors=True)

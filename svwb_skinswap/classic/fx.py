@@ -706,6 +706,6 @@ def texfit_flags(env):
 
 
 # 别的子模块的名字放在最后导入：几个子模块互相调用，到这里本模块的函数都已经定义好，循环导入不会出错
-from .convert import (EVOLVED_SUFFIX, attachment_region, convert_skeleton, evolved_base, hide_background,  # noqa: E402
-    scale_skeleton)
+from .convert import (EVOLVED_SUFFIX, evolved_base, hide_background, scale_skeleton)  # noqa: E402
+from .spine42 import (attachment_region, convert_skeleton)  # noqa: E402
 from .uma import (EVOHI_SLOT, _LAZY_LOCK, _rgba)  # noqa: E402

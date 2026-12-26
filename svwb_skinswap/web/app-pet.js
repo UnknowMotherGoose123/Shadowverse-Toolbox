@@ -19,7 +19,7 @@ function renderPets() {
     : c.id ? `「${esc(petName(c.id))}」已写进游戏` : '没有打开，游戏里保持原样';
   const tile = (id, name, img, off) => `<button type="button" class="home-tile pet-tile${c.id === id ? ' is-b' : ''}" data-pet="${id}" aria-pressed="${c.id === id}"${off ? ' disabled title="游戏里还没下载这个伙伴的资源"' : ''}>${img}${c.id === id ? '<i class="cc-badge">已选</i>' : ''}<span>${esc(name)}</span></button>`;
   setTiles($('#petGrid'), S.pets, [tile(0, '不显示（原版）', '<em class="pet-off" aria-hidden="true">关</em>', false)].concat(
-    S.pets.map((p) => tile(p.id, p.name, `<img src="/api/avatar_icon?kind=pet&id=${p.id}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`, !p.downloaded))), '');
+    S.pets.map((p) => tile(p.id, p.name, `<img src="/api/avatar_icon?kind=pet&id=${p.id}" alt="" loading="lazy" data-err="hide">`, !p.downloaded))), '');
 }
 async function openPets() {
   renderPets();

@@ -182,8 +182,8 @@ class ApplyMixin:
 
     def _rec_intact(self, h, rec):
         """上次写进游戏的这个文件还是写完时的样子、备份也在吗。"""
-        p, bp = self._path(h), self._backup_path(h)
-        if not os.path.exists(bp):
+        p = self._path(h)
+        if not self._backup_ok(h, rec):
             return False
         try:
             st = rec.get('stat')
@@ -278,8 +278,8 @@ class ApplyMixin:
         if any(sleeve1.is_classic(b) for _a, b, _p in swap_list(st.get('applied') or [])) \
                 and st.get('sleeve1_algo') != sleeve1.VER:
             out.append('工具更新了一代卡背的生成方式')
-        if stagemod.has_sky(st.get('stages')) and st.get('stage_algo') != stagemod.VER:
-            out.append('工具修复了战场背景「铺满背景」画面发黑的问题')
+        if stagemod.norm_stages(st.get('stages')) and st.get('stage_algo') != stagemod.VER:
+            out.append('工具修复了自定义战场背景泛白的问题')
         if custom_cards_stale(st):
             out.append('工具修复了自定义卡面在游戏里被拉长、牌组横条挡住卡名的问题')
         if st.get('classic') and st.get('classic_algo') != classic.ALGO_VER:
@@ -623,18 +623,17 @@ class ApplyMixin:
         verified = {}
         for h, rec in files.items():
             try:
-                st = os.stat(self._backup_path(h))
+                st = self._backup_stamp(self._backup_path(h))
             except OSError:
                 continue
-            if self._backup_ok(h, rec):
-                verified[h] = (st.st_size, st.st_mtime_ns, st.st_ino)
+            if self._backup_ok(h, rec, st):
+                verified[h] = st
         self._fetch_ahead([(h, rec) for h, rec in files.items() if h not in verified and ours(h, rec)])
         for h, rec in list(files.items()):
             p, bp = self._path(h), self._backup_path(h)
             ok = False
             try:
-                bs = os.stat(bp)
-                good = verified.get(h) == (bs.st_size, bs.st_mtime_ns, bs.st_ino)
+                good = verified.get(h) == self._backup_stamp(bp)
             except OSError:
                 good = False
             if not good:
@@ -677,8 +676,8 @@ class ApplyMixin:
         return intact
 
     def quick_intact(self):
-        """上次整体替换写进游戏的文件和改过的游戏代码，都还是写完时的样子吗（只比修改时间和大小，几毫秒）。
-        备份也要都在。旧记录没有 stat 的一律当不确定（返回 False）。"""
+        """核对上次写入的资源状态、备份完整性和当前代码副本集合。
+        备份属性变化时重新比对内容。旧记录没有游戏文件 stat 时返回 False。"""
         files = self.state.get('files') or {}
         code = self.state.get('code_stat') or {}
         if not files and not code:
@@ -688,26 +687,32 @@ class ApplyMixin:
                 st = rec.get('stat')
                 if not st or list(gamefs.FS.stat_key(self._path(h)) or []) != list(st):
                     return False
-                if not os.path.exists(self._backup_path(h)):
+                if not self._backup_ok(h, rec):
                     return False
+            if set(code) != set(self.code_files(strict=True)):
+                return False
             for p, st in code.items():
-                if list(gamefs.FS.stat_key(p) or []) != list(st or []):
+                if not st or list(gamefs.FS.stat_key(p) or []) != list(st):
                     return False
         except OSError:
             return False
         return True
 
-    def code_files(self):
+    def code_files(self, strict=False):
         """替换可能改的游戏代码文件（热更新程序集各副本、乐园小人那份、国际服 GameAssembly.dll）。"""
         ps = set((self.state.get('hotfix') or {}).keys())
         try:
             ps.update(self._code_patch().copies(self.data_dir))
-        except Exception:
+        except Exception as ex:
+            if strict:
+                raise OSError('无法核对游戏代码副本') from ex
             errlog.note()
         if not self.is_intl():
             try:
                 ps.update(parkpatch.copies(self.data_dir))
-            except Exception:
+            except Exception as ex:
+                if strict:
+                    raise OSError('无法核对乐园代码副本') from ex
                 errlog.note()
         return sorted(ps)
 
@@ -723,6 +728,7 @@ class ApplyMixin:
             if raw is None or not self._verify(row, raw):
                 return False
             self._write_backup(self._backup_path(h), raw)
+            self._remember_backup(self._backup_path(h), raw, rec)
             self._mirror_put(h, raw)
             self.log(f'{rec.get("name") or h} 的原版备份丢了，已从官方资源服务器取回')
             return True

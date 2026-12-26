@@ -148,6 +148,42 @@ try:
     ok('诊断：列出目录内容，另存的文件也补上', 'files/il2cpp/' in r['text'] and '没有权限读' in r['text'] and r['text'].startswith('原报告')
        and gopen(r['path']).read().decode('utf-8') == r['text'], r['text'])
     print(r['text'])
+    from unittest.mock import patch
+    from svwb_skinswap import phonedirs
+    ok('调试模式只统计实际资源目录', phonedirs.compatibility([{'persist': None}, {'persist': intl_dir}])['found'] == 1)
+    with patch.object(GameFs, 'whoami', return_value='uid=0 pid=9'):
+        ok('Root 未找到资源时提示兼容限制', '未验证' in phonedirs.compatibility([])['hint'])
+        e, _ = err(b.browse_dir)
+        ok('Root 不等于私有目录已兼容', '已使用 Root' in e and '未验证' in e and '调试权限' not in e, e)
+    with patch.object(GameFs, 'whoami', side_effect=OSError()):
+        ok('服务不可用时不误报授权', phonedirs.compatibility([])['mode'] == 'unknown')
+        ok('身份查询失败时仍能生成诊断', '无法确认文件服务权限' in b.diag_report()['text'])
+    import svdiag
+    from unittest.mock import MagicMock
+    java = MagicMock()
+    app = java.jclass.return_value.getPlatform.return_value.getApplication.return_value
+    app.getPackageManager.return_value.getPackageInfo.return_value = types.SimpleNamespace(
+        versionName='2.7.7', versionCode=9, lastUpdateTime=0)
+    methods = app.getClassLoader.return_value.loadClass.return_value.getDeclaredMethods
+    methods.return_value = [types.SimpleNamespace(getName=lambda: 'fitBars')]
+    with patch.dict(sys.modules, {'java': java}):
+        lines = []
+        svdiag._basic(lines, None)
+        ok('通过应用加载器读取状态栏适配信息', '状态栏留位置：有' in ''.join(lines))
+        methods.side_effect = RuntimeError('无法反射')
+        lines = []
+        svdiag._basic(lines, None)
+        ok('反射失败时仍显示安装包版本', '安装包：2.7.7' in ''.join(lines) and '状态栏留位置：未知' in ''.join(lines))
+
+    reset()
+    ext = f'/storage/ABCD-1234/Android/data/{INTL}/files'
+    for folder in (ext, ext + '/svtoolbox_backup/old', ext.replace('/data/', '/media/')):
+        os.makedirs(real(folder + '/dat'))
+        with gopen(folder + '/meta', 'wb') as fp:
+            fp.write(b'm')
+    diag = b.diag_report()['text']
+    ok('仅外置卷有资源时能诊断，排除备份，不自动写入', ext in diag and ext.replace('/data/', '/media/') in diag
+       and 'svtoolbox_backup' not in diag and b.detect() == [], diag)
 
     # 2. 资源在更深的位置：能找到
     reset()
@@ -304,6 +340,7 @@ try:
         def boom(*a):
             if '正在复制' in a[2]:
                 raise OSError('断开了')
+        shutil.rmtree(b.data_dir)               # 前面导入成功的那份本来就该留着，不算半截
         b._progress = boom
         for fn in (b.import_classic, b.import_sleeve1):
             pack('背.svsleeve', 0)

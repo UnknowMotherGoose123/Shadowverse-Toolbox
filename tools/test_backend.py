@@ -637,7 +637,7 @@ def main_test(tmp):
         cut = stage.panel_source(art, {'mode': 'panel', 'white': 50, 'feather': 0})
         check(cut.getpixel((2, 2))[3] == 0 and cut.getpixel((20, 20)) == (227, 127, 127, 255), '透明图放中间一块：透明的地方还是透明，白化只改颜色')
         check(memuse.to_mode(art, 'RGB').getpixel((2, 2)) == (0, 0, 0), '透明图铺满：垫黑底')
-        check(stage.has_sky(sky) and not stage.has_sky(mid) and not stage.has_sky(None), '分得清铺满和中间一块')
+        check(not stage.is_panel(stage.norm_stages(sky)['1']) and stage.is_panel(stage.norm_stages(mid)['1']), '分得清铺满和中间一块')
         m, fov, near = stage.camera_fixed(([0, 0, 0], [10, 0, 0]))
         check(abs(m[1, 3] + 200 / 512) < 1e-6 and abs(m[2, 2] * 512 - 1) < 1e-6 and (fov, near) == (60.0, 0.3), '没有相机预设时的固定镜头算得对')
         import numpy as np
@@ -648,10 +648,11 @@ def main_test(tmp):
         faces = stage.project_faces(Image.new('RGB', (64, 36), (200, 80, 40)), 60.0, 64, 10)
         check(sorted(faces) == list(range(6)) and {len(v) for v in faces.values()} == {64 * 64 // 2}, '六个面都生成了贴图')
         old = b.sw.state
-        b.sw.state = dict(old, stages=sky)
-        why = [w for w in b.sw._update_reasons_iter([]) if '铺满背景' in w]
-        b.sw.state = dict(old, stages=sky, stage_algo=stage.VER)
-        check(len(why) == 1 and not [w for w in b.sw._update_reasons_iter([]) if '铺满背景' in w], '旧版做的铺满背景会提示重新替换，做过就不再提示')
+        for name, st in (('铺满', sky), ('中间一块', mid)):
+            b.sw.state = dict(old, stages=st)
+            why = [w for w in b.sw._update_reasons_iter([]) if '泛白' in w]
+            b.sw.state = dict(old, stages=st, stage_algo=stage.VER)
+            check(len(why) == 1 and not [w for w in b.sw._update_reasons_iter([]) if '泛白' in w], f'旧版做的战场背景（{name}）会提示重新替换，做过就不再提示')
         b.sw.state = old
 
         print('[导出诊断]')

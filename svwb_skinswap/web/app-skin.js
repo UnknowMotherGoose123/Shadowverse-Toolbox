@@ -504,7 +504,7 @@ function renderRightPanel(st) {
     const evBit = evoOk ? `<label class="mini-switch" title="打开：用一代的进化动画，随从进化时放大的卡牌放到左上角（不挡主战者的脸）；关掉：用二代的进化动画，卡牌照原样放在中间。改完点「一键替换」生效"><input type="checkbox" data-ev-s="${x.target}"${evOn.has(x.target) ? ' checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span>进化卡牌放左上角</label>` : '';
     const cur = tab === 'skin' && S.a === x.target && S.b === x.source;
     return `<div class="rp-item${cur ? ' cur' : ''}" data-skin="${x.target}" data-s="${x.source}" tabindex="0" title="点一下：在上面打开这一组">
-      <span class="rp-avs"><img src="${imgSrc('icon', x.target)}" alt="" onerror="this.style.visibility='hidden'"><img src="${imgSrc('icon', x.source)}" alt="" onerror="this.style.visibility='hidden'"></span>
+      <span class="rp-avs"><img src="${imgSrc('icon', x.target)}" alt="" data-err="hide"><img src="${imgSrc('icon', x.source)}" alt="" data-err="hide"></span>
       <span class="rp-txt">${rpPair(rpSide(A ? A.name : x.target, A ? x.target : null), rpSide(B ? B.name : x.source, B ? x.source : null))}<small><span title="${esc(ps)}">${esc(ps)}</span>${evBit}</small></span>
       ${rpStatus(ok, st, (st.failed || {})[`skin:${x.target}`])}
       <button type="button" class="rp-x" data-del-skin="${x.target}" title="从方案中移除" aria-label="移除"><svg class="ico"><use href="#i-close"/></svg></button></div>`;
@@ -530,7 +530,7 @@ function renderRightPanel(st) {
         ? `<label class="mini-switch" title="打开：用一代的进化动画，随从进化时放大的卡牌放到左上角（不挡主战者的脸）；关掉：用二代的进化动画，卡牌照原样放在中间。改完点「一键替换」生效"><input type="checkbox" data-ev-c="${i}"${evo1 ? ' checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span>一代进化动画</label>`
         : ` · <span>${evo1 ? '一代进化动画' : '二代进化动画'}</span>`;
       return `<div class="rp-item" data-classic="${i}">
-        <span class="rp-avs"><img src="${imgSrc('icon', p.target)}" alt="" onerror="this.style.visibility='hidden'"><img class="c1" src="/classic/head/${p.source}.webp" alt="" onerror="this.style.visibility='hidden'"></span>
+        <span class="rp-avs"><img src="${imgSrc('icon', p.target)}" alt="" data-err="hide"><img class="c1" src="/classic/head/${p.source}.webp" alt="" data-err="hide"></span>
         <span class="rp-txt">${rpPair(rpSide(wbName(p.target, true), skinDup(p.target) ? p.target : null), rpSide('一代 ' + classicName(p.source), null))}<small>${frBit}${evBit}</small></span>
         ${rpStatus(ok, st, (st.failed || {})[`skin:${p.target}`])}
         <button type="button" class="rp-x" data-del-c="${i}" title="从方案中移除" aria-label="移除"><svg class="ico"><use href="#i-close"/></svg></button></div>`;
@@ -876,10 +876,10 @@ function renderPlan() {
     const ps = partsSummary(x.parts);
     const evBit = evoOk ? `<div class="plan-evo"><label class="mini-switch" title="打开：用一代的进化动画，随从进化时放大的卡牌放到左上角（不挡主战者的脸）；关掉：用二代的进化动画，卡牌照原样放在中间。改完点「一键替换」生效"><input type="checkbox" data-ev-s="${x.target}"${evOn.has(x.target) ? ' checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span>进化卡牌放左上角</label></div>` : '';
     return `<div class="plan-row" data-t="${x.target}" data-s="${x.source}" tabindex="0" title="点击在右边查看这一组">
-      <img class="av a" src="${imgSrc('icon', x.target)}" alt="" onerror="this.style.visibility='hidden'">
+      <img class="av a" src="${imgSrc('icon', x.target)}" alt="" data-err="hide">
       <span class="nm">${esc(A ? A.name : x.target)}<small>#${x.target}</small></span>
       <svg class="ico to"><use href="#i-arrow"/></svg>
-      <img class="av b" src="${imgSrc('icon', x.source)}" alt="" onerror="this.style.visibility='hidden'">
+      <img class="av b" src="${imgSrc('icon', x.source)}" alt="" data-err="hide">
       <span class="nm">${esc(B ? B.name : x.source)}<small>#${x.source}${ps ? ` · <span class="parts" title="${esc(ps)}">${esc(ps)}</span>` : ''}</small></span>
       ${ok && (st.failed || {})[`skin:${x.target}`] ? `<span class="pill pill-wait" title="${esc(st.failed[`skin:${x.target}`])}">没换成</span>` : ok ? '<span class="pill pill-ok"><svg class="ico"><use href="#i-check"/></svg>已生效</span>' : '<span class="pill pill-wait">待应用</span>'}
       <button class="rm" type="button" title="从方案中移除" aria-label="移除"><svg class="ico"><use href="#i-close"/></svg></button>${evBit}

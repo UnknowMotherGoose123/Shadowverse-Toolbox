@@ -30,10 +30,10 @@ from . import core_base as _core_base
 globals().update({_k: _v for _k, _v in vars(_core_base).items() if not _k.startswith('__')})
 
 # 这个文件里的方法自己用到的（显式写出来，读代码和检查工具都看得到出处）
-from .core_base import (_level_log, _texfit, aside_name, BACKUP_DIRNAME, classic, classic_lowimg_stale, custom_cards_stale, find_persistent,
+from .core_base import (_level_log, _texfit, aside_name, BACKUP_DIRNAME, check_state_schema, classic, classic_lowimg_stale, custom_cards_stale, find_persistent,
     fit_bundle, gamefs, hashlib, hotfix, json, LSM_COLS_FIX, MASTER_NAME, MIRROR, MIRROR_STATE, norm_faces,
-    norm_foil_scenes, norm_styles, os, parkpatch, read_json, sha1, sleeve1, stagemod, StateBusy, swap_list, threading, titlescreen,
-    xstyle)  # noqa: E402,F811
+    norm_foil_scenes, norm_styles, os, parkpatch, read_json, sha1, sleeve1, stagemod, stamped, STATE_SCHEMA, StateBusy, StateNewer, swap_list, threading,
+    titlescreen, xstyle)  # noqa: E402,F811
 from .core_meta import MetaMixin  # noqa: E402
 from .core_backup import BackupMixin  # noqa: E402
 from .core_apply import ApplyMixin  # noqa: E402
@@ -130,6 +130,8 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
         if self.mirror_dir:
             try:
                 self.adopted = self._adopt_mirror()
+            except StateNewer:
+                raise
             except Exception as ex:
                 self.log(f'读取保留的备份失败：{ex}')
 
@@ -145,7 +147,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
         if st is None and why:
             self.state_broken = why
             st = read_json(self.state_path + '.bak')[0]
-        st = st or {}
+        st = check_state_schema(st or {})
         if st.get('engine') != 'inplace':
             # 旧版（改 meta 的）记录：不再使用，只保留已应用列表为空
             st = {'engine': 'inplace', 'files': {}, 'applied': []}
@@ -155,7 +157,8 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
         if self.state_broken and os.path.exists(self.state_path):
             os.replace(self.state_path, aside_name(self.state_path))         # 读不出来的那份另存，不覆盖
         self.state_broken = ''
-        text = json.dumps(self.state, ensure_ascii=False, indent=1)
+        out = stamped(self.state, STATE_SCHEMA)
+        text = json.dumps(out, ensure_ascii=False, indent=1)
         # 替换做到一半的不留副本：坏了的时候用最近一份完整的
         for p in (self.state_path,) + (() if self.state.get('inc_dirty') else (self.state_path + '.bak',)):
             with open(p + '.tmp', 'w', encoding='utf-8') as fp:
@@ -167,7 +170,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
             try:
                 gamefs.FS.makedirs(self.mirror_dir)
                 gamefs.FS.write_atomic(f'{self.mirror_dir}/{MIRROR_STATE}',
-                                       json.dumps(self.state, ensure_ascii=False).encode('utf-8'))
+                                       json.dumps(out, ensure_ascii=False).encode('utf-8'))
             except Exception as ex:
                 self.log(f'保留状态失败：{ex}')
 
@@ -290,8 +293,8 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
             yield '工具更新了一代卡背的生成方式（动态卡背的特效恢复成一代的亮度），需要重新替换一次'
         if self.sleeve_fx_effective(want) != self.applied_sleeve_fx():
             yield '一代动态卡背的特效亮度有变化'
-        if stagemod.has_sky(self.state.get('stages')) and self.state.get('stage_algo') != stagemod.VER:
-            yield '工具修复了战场背景选「铺满背景」时画面发黑的问题，需要重新替换一次'
+        if stagemod.norm_stages(self.state.get('stages')) and self.state.get('stage_algo') != stagemod.VER:
+            yield '工具修复了自定义战场背景泛白的问题，需要重新替换一次'
         if custom_cards_stale(self.state):
             yield '工具修复了自定义卡面在游戏里被拉长、牌组横条挡住卡名的问题，需要重新替换一次'
         yield from self._frame_reasons()

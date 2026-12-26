@@ -903,6 +903,36 @@ class StateBusy(RuntimeError):
     """替换记录正被别的程序占用，读不了：不能当成没有记录接着用。"""
 
 
+class StateNewer(StateBusy):
+    """替换记录是更新的工具写的，这个版本认不全：不能接着用，也不能当成没有记录。"""
+
+
+# 设置文件（config.json）和替换记录（state_*.json）的格式版本，存盘时写进文件。只有旧版工具读了会出错的改动才加一，
+# 加新的设置项不用加；设置要跟着改写的，在 server_config.CFG_STEPS 末尾加一步。2026-12-26 以前的文件没有这一项，算 0
+CFG_SCHEMA = 1
+STATE_SCHEMA = 1
+
+
+def stamped(d, schema):
+    """要存盘的内容：带上格式版本和写它的工具版本。"""
+    from .version import VERSION
+    return {**d, 'schema': schema, 'schema_by': VERSION}
+
+
+def take_schema(d):
+    """从读出来的内容里取走格式版本：(格式版本, 写它的工具版本)。"""
+    n, by = d.pop('schema', 0), d.pop('schema_by', '')
+    return (n if type(n) is int else 0), str(by or '更新的版本')
+
+
+def check_state_schema(st):
+    n, by = take_schema(st)
+    if n > STATE_SCHEMA:
+        from .version import VERSION
+        raise StateNewer(f'这个游戏上次是用更新的工具（{by}）替换的，当前的 {VERSION} 认不全它的记录。请先更新工具，再替换或还原')
+    return st
+
+
 def read_json(path):
     """读一份设置 / 记录：(内容, '', False)；没有这个文件 (None, '', False)；有却读不了 (None, 原因, 是不是被占用)。
     被占用的等一下再试。2026-12-22：以前读不了就当没有，下次存盘把原来的覆盖掉。"""
@@ -923,9 +953,9 @@ def read_json(path):
     return None, why, True
 
 
-def aside_name(path):
-    """读不了的那份另存成什么名字。"""
-    return f'{path[:-5]}-读不了的-{time.strftime("%Y%m%d-%H%M%S")}.json'
+def aside_name(path, why='读不了的'):
+    """读不了的（或更新的工具写的）那份另存成什么名字。"""
+    return f'{path[:-5]}-{why}-{time.strftime("%Y%m%d-%H%M%S")}.json'
 
 
 def _each(fn, items, least=4):

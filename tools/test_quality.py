@@ -24,7 +24,7 @@ KNOWN = {
     'android/app/src/main/python/svapp.py:_patch': 184,
     'svwb_skinswap/classic/fx.py:graft_fx': 210,
     'svwb_skinswap/classic/paint.py:rewrite_spine_bundle': 197,
-    'svwb_skinswap/classic/uma.py:clean_uma_spine': 296,
+    'svwb_skinswap/classic/uma_clean.py:clean_uma_spine': 296,
     'svwb_skinswap/classic/uma.py:static_idle': 278,
     'svwb_skinswap/classic/voice.py:rewrite_voice_pck': 167,
     'svwb_skinswap/core_apply.py:ApplyMixin._apply_locked': 157,

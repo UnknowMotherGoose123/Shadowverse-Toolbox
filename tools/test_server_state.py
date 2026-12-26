@@ -13,7 +13,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_minigame as mini  # noqa: E402
-from svwb_skinswap import checkup, phonedirs, server, server_config, server_content, server_tasks, server_tracker, updates  # noqa: E402
+from svwb_skinswap import checkup, core_base, phonedirs, server, server_config, server_content, server_tasks, server_tracker, updates  # noqa: E402
 
 check = mini.check
 OTHER = str(mini.OTHER)
@@ -205,7 +205,9 @@ def test_profiles(b):
         b._save_profiles(items)
         why = fails(load, '漏网')
         with open(b.cfg_path, encoding='utf-8') as fp:
-            disk = json.dumps(json.load(fp), sort_keys=True)
+            disk = json.load(fp)
+        core_base.take_schema(disk)             # 存盘时多写的格式版本，不算设置
+        disk = json.dumps(disk, sort_keys=True)
         check('没有载入' in why and json.dumps(b.cfg, sort_keys=True) == cfg == disk, '载入出错：设置和配置文件都退回原样')
     finally:
         server_config.clean_profile = real

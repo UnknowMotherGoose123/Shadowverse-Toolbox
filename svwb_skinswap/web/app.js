@@ -10,6 +10,19 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const base = (p) => String(p).split('/').pop();
 
+/* 图片加载失败时怎么办，写在 <img data-err="…"> 上：hide 先藏起来（之后加载成功再显示），remove 去掉，noimg 换成「无图」。
+   页面的安全策略（server.py 的 CSP）不允许 onerror="…" 这类写在标签里的脚本。 */
+document.addEventListener('error', (e) => {
+  const el = e.target, how = el instanceof HTMLImageElement && el.dataset.err;
+  if (how === 'hide') { el.style.visibility = 'hidden'; el.dataset.failed = '1'; }
+  else if (how === 'remove') el.remove();
+  else if (how === 'noimg') el.replaceWith(Object.assign(document.createElement('div'), { className: 'avatar-noimg', textContent: '无图' }));
+}, true);
+document.addEventListener('load', (e) => {
+  const el = e.target;
+  if (el instanceof HTMLImageElement && el.dataset.failed) { el.style.visibility = ''; delete el.dataset.failed; }
+}, true);
+
 const CLASSES = [
   { cls: 'all', name: '全部', icon: 'i-all' },
   { cls: 1, name: '精灵', icon: 'i-c1', color: 'var(--c1)' },
@@ -199,6 +212,7 @@ function onState(st) {
   $('#tabTracker').hidden = !!(st.game.phone && st.game.intl);      // 手机国际服没有能打补丁的热更新代码
   renderFps(st);
   renderIntl(st);
+  renderGuide(st);
   renderWhatsNew(st);
   renderServer(st);
   if (JSON.stringify(st.ui || {}) !== S.uiSig && !S.uiBusy) { S.uiSig = JSON.stringify(st.ui || {}); applyUI(st.ui || {}); }

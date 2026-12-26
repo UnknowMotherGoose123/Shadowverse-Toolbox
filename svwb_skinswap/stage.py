@@ -19,7 +19,7 @@ from PIL import Image
 from .unitypy import UnityPy
 from . import errlog
 
-VER = 'stage-2026.12.21-2'      # 12-21：铺满改用面片盒子（不靠天空盒）、关掉场景的调色和雾、国际服能用
+VER = 'stage-2026.12.26-1'      # 12-21：铺满改用面片盒子（不靠天空盒）、关掉场景的调色和雾、国际服能用；12-26：抬高泛光阈值
 COVER = 'UI/BattleStage/utx_pict_stage_{}'
 SCENES = ('Scenes/BGb{:05d}_Reduction', 'Scenes/BGb{:05d}_FullBake_Reduction')
 FLATS = ('Battle/Textures/FieldLow/Field{:02d}', 'Battle/Textures/FieldSuperLow/Field{:02d}')
@@ -30,9 +30,12 @@ FOV = 60.0                       # 战场相机的竖直视角（读不到相机
 RENDERERS = ('MeshRenderer', 'SkinnedMeshRenderer', 'ParticleSystemRenderer', 'TrailRenderer', 'LineRenderer',
              'Terrain', 'BillboardRenderer')
 # 场景自带的后处理调色（2026-12-21）：战场相机会对整个画面做一遍。4 号场地是曝光 -2、对比度 +30，
-# 按公式中灰 118 只剩 21、白色也只有 122，稍暗的图看上去就是全黑，所以铺满时关掉。泛光不关（游戏会自己重新打开）
+# 按公式中灰 118 只剩 21、白色也只有 122，稍暗的图看上去就是全黑，所以铺满时关掉。泛光另外处理，见 _tame_bloom
 GRADING = frozenset(('ColorAdjustments', 'Tonemapping', 'LiftGammaGain', 'WhiteBalance', 'DepthOfField', 'Vignette',
                      'ShadowsMidtonesHighlights', 'SplitToning', 'ColorCurves', 'ChannelMixer', 'ChromaticAberration'))
+# 泛光的亮度阈值（2026-12-26）：场景自带多在 0.3～1.25，图片里亮的地方会触发泛光，散开后整个画面蒙上一层白。
+# 游戏换算成线性值 1.4^2.2 ≈ 2.1，从它的一半开始起作用，所以不超过 1 的图片碰不到，更亮的特效仍然发光
+BLOOM_THRESHOLD = 1.4
 FOG_OWNERS = ('LightEnvironment', 'SceneEnvironment')
 FOG_FAR = (9000.0, 10000.0)
 MESH_SWITCHER = 'Wizard2BattleMeshSwitcher'      # 按画质设置把一部分网格重新显示出来的组件
@@ -443,6 +446,18 @@ class _Quads:
             self._new(self.scene, self.tpl[k], tree)
 
 
+def _tame_bloom(env):
+    """抬高泛光阈值，图片不会泛白。不能只关掉泛光或把强度改成 0：游戏进对战时会重新打开并改写强度
+    （BattleVolumeController.FadeBattleBloom），但不改阈值。"""
+    for o in env.objects:
+        if o.type.name == 'MonoBehaviour' and _script_name(o) == 'Bloom':
+            t = o.read_typetree()
+            p = t.get('threshold')
+            if p and not (p.get('m_OverrideState') and p['m_Value'] >= BLOOM_THRESHOLD):
+                t['threshold'] = dict(p, m_OverrideState=type(p['m_OverrideState'])(1), m_Value=BLOOM_THRESHOLD)
+                o.save_typetree(t)
+
+
 def _save_checked(env, name, count):
     """存成新的场景包（LZ4），重新读一遍确认面片都在。"""
     out = env.file.save(packer='lz4')
@@ -457,6 +472,7 @@ def add_panel(plain, img, cam, fov, near, shader_ref, recipe, cancel=None):
     from .texfit import encode_image
     env = UnityPy.load(plain)
     quads = _Quads(env, shader_ref)
+    _tame_bloom(env)
     # 贴图：渐隐边缘的图，最长边不超过 2048，宽高取 4 的倍数（块压缩）
     src = panel_source(img, recipe)
     k = min(1.0, PANEL_MAX / max(src.size))
@@ -608,6 +624,7 @@ def rebuild_scene(plain, img, cam, fov, shader_ref, size=None, cancel=None, face
     env = UnityPy.load(plain)
     quads = _Quads(env, shader_ref)
     _clear_scene(env)                                   # 先清空再加面片，不然新面片也被关掉
+    _tame_bloom(env)
     size = size or (4096 if img.width > 1600 else 2048)
     side = min(size, 1024)                              # 画面基本都在正前方那面，其它面只有边上一窄条
     fmt = 45 if quads.mobile else 10                    # 手机 ETC2_RGB，电脑 DXT1
@@ -651,11 +668,6 @@ def norm_stages(d):
             continue
         out[str(sid)] = dict({'sid': sid, 'file': str(v['file']), 'sha1': str(v['sha1'])}, **norm_recipe(v))
     return out
-
-
-def has_sky(d):
-    """设置里有没有「铺满背景」的场地。"""
-    return any(not is_panel(v) for v in norm_stages(d).values())
 
 
 def stages_sig(d):

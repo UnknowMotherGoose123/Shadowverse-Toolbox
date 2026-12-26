@@ -51,6 +51,10 @@ class NeedAdmin(Problem):
     pass
 
 
+class RecheckNeeded(Problem):
+    """目标已变化，不能用当前下载计划直接重试。"""
+
+
 def log(text):
     try:
         with _log_lock:
@@ -610,12 +614,16 @@ class Installer:
         self.plan, self.preloaded = plan, 0
         self.game, self.persist, self.stage_dir, self.good = plan.game, plan.persist, plan.stage, good
         self.running = running or (lambda: locate.running(self.game))
+        # 查一次进程列表约 9 毫秒，几万个文件逐个查要多花几分钟：搬文件时隔一会儿查一次，提交索引和回滚仍然每次都查
+        self.probe_every, self.probed = 0 if running else 0.2, 0
         self.stage = self.error = self.backup = ''
         self.n = self.total = self.installed = self.left = 0
         self.ok = self.busy = self.stopping = self.waiting = False
+        self.recheck_needed = False
 
     def start(self):
         self.busy, self.ok, self.error = True, False, ''
+        self.rollback_note = ''
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
@@ -624,8 +632,11 @@ class Installer:
             self.ok = True
             log(f'装入 {self.installed} 个，还缺 {self.left} 个，索引备份 {self.backup}')
         except Exception as ex:              # 显示在窗口里，由用户决定要不要重试
+            self.recheck_needed = isinstance(ex, RecheckNeeded)
             self.error = ('没有权限写入游戏文件夹，或文件正被别的程序占用' if isinstance(ex, PermissionError)
                           else str(ex) or type(ex).__name__)
+            if getattr(self, 'rollback_note', ''):
+                self.error += '\n' + self.rollback_note
             log(f'装入失败：{type(ex).__name__} {ex}')
         self.busy = False
 
@@ -647,19 +658,91 @@ class Installer:
         for old in sorted(glob.glob(os.path.join(glob.escape(d), 'meta-*')))[:-KEEP_BACKUPS]:
             os.remove(old)
 
-    def _move_all(self, rows):
+    @staticmethod
+    def _backup_resource(dst, saved):
+        """装入和修复共用。写完核对旧内容，失败时保留原目标。"""
+        os.makedirs(os.path.dirname(saved), exist_ok=True)
+        shutil.copy2(dst, saved)
+        original_sum = file_sum(dst)
+        if file_sum(saved) != original_sum:
+            raise Problem('原文件备份校验失败，未覆盖该文件。请检查剩余空间和磁盘状态。')
+        return original_sum
+
+    def _guard_install(self, meta, before, moving=False):
+        if self.stopping:
+            raise Problem('已取消')
+        now = time.monotonic()
+        if not moving or now - self.probed >= self.probe_every:
+            running, self.probed = self.running(), now
+        else:
+            running = False
+        if running:
+            raise Problem('装入期间游戏已启动，请退出游戏后重试。已下载的文件可以复用。')
+        if journal_busy(meta) or file_stamp(meta) != (before.st_mtime_ns, before.st_size, before.st_ino):
+            raise RecheckNeeded('装入期间索引被游戏改过，请重新检查。已下载的文件可以复用。')
+
+    def _move_all(self, rows, before=None, originals=None, changes=None):
         """移动文件，返回已经在游戏目录里、内容核对过的 [(名字, 哈希)]。"""
         ready = []
+        meta = os.path.join(self.persist, 'meta')
+        before = before or os.stat(meta)
+        dat = os.path.join(self.persist, 'dat')
+        if originals is None:
+            originals = {r[1]: file_stamp(stage_file(dat, r[1])) for r in rows}
+        backup = os.path.join(self.persist, '_svwb_repair', str(time.time_ns()))
         for self.n, (name, h, size, want, _g, _s) in enumerate(rows, 1):
             if self.stopping:
                 raise Problem('已取消')
-            src, dst = stage_file(self.stage_dir, h), stage_file(os.path.join(self.persist, 'dat'), h)
+            src, dst = stage_file(self.stage_dir, h), stage_file(dat, h)
             if h in self.good and os.path.isfile(src) and os.path.getsize(src) == size and file_sum(src) == want:
+                self._guard_install(meta, before, moving=True)
+                if file_stamp(dst) != originals[h]:
+                    raise RecheckNeeded('装入前目标资源发生变化，请重新检查。')
+                saved = old_sum = None
+                if originals[h] is not None:
+                    if originals[h][1] == size and file_sum(dst) == want:
+                        ready.append((name, h))
+                        continue
+                    saved = os.path.join(backup, h)
+                    old_sum = self._backup_resource(dst, saved)
+                    self._guard_install(meta, before, moving=True)
+                    if file_stamp(dst) != originals[h]:
+                        raise RecheckNeeded('备份期间目标资源发生变化，请重新检查。')
+                    self.repair_backup = backup
                 move(src, dst)
+                if changes is not None:
+                    changes.append((src, dst, stamp(dst), want, saved, old_sum))
             elif not (os.path.isfile(dst) and os.path.getsize(dst) == size and file_sum(dst) == want):
                 continue
             ready.append((name, h))
         return ready
+
+    def _rollback_install(self, meta, before, changes):
+        """索引未提交时，逆序撤销本轮写入。遇到游戏接管、索引变化或外部改动时保留现场。"""
+        expected = (before.st_mtime_ns, before.st_size, before.st_ino)
+        for src, dst, written, want, saved, old_sum in reversed(changes):
+            try:
+                if self.running() or journal_busy(meta) or file_stamp(meta) != expected:
+                    break
+                if file_stamp(dst) != written or os.path.exists(src) or file_sum(dst) != want:
+                    continue
+                # 先用独占创建保留下载内容，恢复旧文件时只做同盘原子改名。
+                if saved is not None:
+                    if file_sum(saved) != old_sum:
+                        continue
+                    with open(dst, 'rb') as reader, open(src, 'xb') as writer:
+                        shutil.copyfileobj(reader, writer, 1024 * 1024)
+                    if file_sum(src) != want:
+                        continue
+                if self.running() or journal_busy(meta) or file_stamp(meta) != expected or file_stamp(dst) != written:
+                    break
+                if saved is None:
+                    os.rename(dst, src)
+                else:
+                    os.replace(saved, dst)
+                self.rolled_back += 1
+            except OSError as ex:
+                log(f'装入回滚未完成：{ex}')
 
     def _write_index(self, meta, ready, before):
         work = os.path.join(self.persist, 'meta.svwbdl.tmp')
@@ -674,12 +757,10 @@ class Installer:
             finally:
                 con.close()
             for k in range(20):
-                self.wait_game()
-                now = os.stat(meta)
-                if journal_busy(meta) or (now.st_mtime_ns, now.st_size, now.st_ino) != (before.st_mtime_ns, before.st_size, before.st_ino):
-                    raise Problem('装入期间索引被游戏改过，请重试')
+                self._guard_install(meta, before)
                 try:
                     os.replace(work, meta)
+                    self.index_committed = True
                     break
                 except PermissionError:      # 别的程序正好在读索引
                     if k == 19:
@@ -709,8 +790,7 @@ class Installer:
             if h in protected or file_stamp(dst) != plan.original[h]:
                 raise Problem('检查后资源被其他程序改动，已停止修复，请重新检查。')
             if plan.original[h] and plan.original[h][1]:
-                os.makedirs(self.repair_backup, exist_ok=True)
-                shutil.copy2(dst, os.path.join(self.repair_backup, h))
+                self._backup_resource(dst, os.path.join(self.repair_backup, h))
             if file_stamp(dst) != plan.original[h] or self.running() or stamp(meta) != plan.stamp or journal_busy(meta):
                 raise Problem('备份期间游戏或资源有变化，请退出游戏后重新检查。')
             move(src, dst)
@@ -729,11 +809,13 @@ class Installer:
             return self._repair(meta)
         before = os.stat(meta)
         current, disk = {r[0]: r for r in read_index(meta)}, Disk(self.persist, read_keys(meta))
-        rows, pending = [], []
+        rows, pending, originals = [], [], {}
         for r in self.plan.rows:
             old = current.get(r[0])
             if old and old[1:4] == r[1:4]:
+                original = file_stamp(stage_file(disk.dat, r[1]))
                 if not old[5] or disk.broken(*r[:3]):
+                    originals.setdefault(r[1], original)
                     rows.append(r)
             else:
                 pending.append(r)
@@ -743,10 +825,25 @@ class Installer:
             self.stage = '正在备份索引'
             self._backup(meta)
         self.stage, self.total = '正在移动文件', len(rows)
-        ready = self._move_all(rows)
+        changes = []
+        self.rolled_back, self.index_committed = 0, False
+        try:
+            ready = self._move_all(rows, before, originals, changes)
+            if ready:
+                self.stage = '正在更新索引'
+                self._write_index(meta, ready, before)
+        except BaseException:
+            if changes and not self.index_committed:
+                self.stage = '正在撤销本次装入'
+                self._rollback_install(meta, before, changes)
+                self.rollback_note = f'已撤销 {self.rolled_back}/{len(changes)} 个文件。'
+                if self.rolled_back < len(changes):
+                    self.rollback_note += '其余文件未撤销，请退出游戏后重新检查。'
+                    if getattr(self, 'repair_backup', ''):
+                        self.rollback_note += f'原文件备份在 {self.repair_backup}'
+                log(self.rollback_note)
+            raise
         if ready:
-            self.stage = '正在更新索引'
-            self._write_index(meta, ready, before)
             flags = {(r[0], r[1]): r[5] for r in read_index(meta)}
             if any(flags.get(k) != 1 for k in ready):
                 raise Problem('索引核对不一致')

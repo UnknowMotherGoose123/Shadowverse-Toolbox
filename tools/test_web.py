@@ -26,14 +26,16 @@ import test_minigame as mini  # noqa: E402
 from test_minigame import CARD, FAILS, TMP_ROOT, check, make_game, tree  # noqa: E402
 
 # 插在 index.html 最前面：界面脚本运行前就开始记报错
-HOOK = b"""<script>window.__errs=[];addEventListener('error',e=>__errs.push(e.message?`${e.message} @ ${e.filename}:${e.lineno}`:''));
-addEventListener('unhandledrejection',e=>__errs.push('Promise: '+(e.reason&&e.reason.message||e.reason)));</script>"""
+HOOK = b"""window.__errs=[];addEventListener('error',e=>__errs.push(e.message?`${e.message} @ ${e.filename}:${e.lineno}`:''));
+addEventListener('unhandledrejection',e=>__errs.push('Promise: '+(e.reason&&e.reason.message||e.reason)));
+addEventListener('securitypolicyviolation',e=>__errs.push(`CSP ${e.violatedDirective} ${e.blockedURI} @ ${e.sourceFile}:${e.lineNumber}`));"""
 
 # 记牌器小窗：安装包接口和对局内容都由测试页给
-TRACKER_HOOK = b"""<script>if(parent.__sv)window.SvWin=parent.__sv;
-{const f=window.fetch;window.fetch=(u,o)=>u==='/api/tracker'&&parent.__trk?Promise.resolve(new Response(JSON.stringify(parent.__trk))):f(u,o);}</script>"""
+TRACKER_HOOK = b"""if(parent.__sv)window.SvWin=parent.__sv;
+{const f=window.fetch;window.fetch=(u,o)=>u==='/api/tracker'&&parent.__trk?Promise.resolve(new Response(JSON.stringify(parent.__trk))):f(u,o);}"""
 
-PAGE = r"""<!doctype html><meta charset="utf-8"><body style="margin:0"><script>
+PAGE = b'<!doctype html><meta charset="utf-8"><body style="margin:0"><script src="/__test.js"></script>'
+PAGE_JS = r"""
 const SKIN_A = '%A%', SKIN_B = '%B%';
 const out = [];
 const ok = (v, what) => out.push([!!v, what]);
@@ -65,6 +67,26 @@ async function pages(name, ui, w, h) {
     p.$('#newsOk').click();
     await until(() => !p.ev('S.state.whatsNew') && !shown(p.$('#newsOverlay')), '确认公告');
   }
+  p.ev('window.__u = (o) => ({...S.state, task: null, appUpdate: {latest: "9.9.9", newer: true, canInstall: true, mode: "patch", patch: {size: 5242880}, ...o}})');
+  p.$('#helpOverlay').hidden = true;           // 手机宽度第一次打开时会先出帮助
+  const upd = p.$('#updOverlay'), kind = () => p.$('#updKind').dataset.need + '|' + p.$('#updKind').textContent;
+  p.ev('S.verSeen = 0; localStorage.removeItem("svAutoUpd"); $("#confirmOverlay").hidden = false; renderVersion(__u({time: 2, installerNeed: "no"}))');
+  ok(!shown(upd), name + '：开着别的窗口时先不弹新版本');
+  p.ev('$("#confirmOverlay").hidden = true; renderVersion(__u({time: 2, installerNeed: "no"}))');
+  ok(shown(upd) && p.$('#updTitle').textContent.includes('9.9.9') && kind().startsWith('no|不用重新下载安装包') && kind().includes('5.0 MB'), name + '：发现新版本弹窗，写明不用重新下载安装包 ' + kind());
+  const box = p.$('#updOverlay .dialog').getBoundingClientRect();
+  ok(box.left >= 0 && box.right <= w + 1 && box.top >= 0 && box.bottom <= h + 1, name + '：更新窗口没有超出屏幕');
+  p.$('#updLater').click();
+  p.ev('renderVersion(__u({time: 3, installerNeed: "no"}))');
+  ok(!shown(upd), name + '：同一个版本只弹一次');
+  p.ev('S.verManual = true; renderVersion(__u({time: 4, installerNeed: "advise", installerWhy: "<b>某项</b>"}))');
+  ok(shown(upd) && kind().includes('建议重新下载安装包（exe）') && kind().includes('<b>某项</b>') && p.$('#updGo').textContent === '只装更新包', name + '：建议重新下载时写明原因');
+  p.$('#updLater').click();
+  p.ev('S.verManual = true; renderVersion(__u({time: 5, installerNeed: "must", phone: true, canInstall: false, mode: "full"}))');
+  ok(shown(upd) && kind().includes('需要重新下载安装包（APK）') && !shown(p.$('#updGo')), name + '：装不了更新包时让去下载 APK');
+  p.$('#updLater').click();
+  p.ev('S.verManual = false; renderVersion(__u({time: 6, latest: "9.9.10", installerNeed: ""}))');
+  ok(!shown(upd), name + '：安装文件还没传上去时不弹');
   p.ev('S.verManual = true; renderVersion({...S.state, appUpdate: {latest: S.state.app.version, rebuilt: true, newer: true, time: 1}})');
   const alerts = toasts(p).map(t => t[1]);
   ok(alerts.some(t => t.includes('修正版')) && !alerts.some(t => t.includes('已是最新')), name + '：修正版提示不与已是最新同时出现');
@@ -343,6 +365,31 @@ async function audit() {
   const names = [...p.d.querySelectorAll('#mSubTabs button')].map((b) => b.textContent);
   ok(names.length && !names.some((x) => /登录|伙伴/.test(x)), `手机的二级标签不列用不了的页：${names}`);
   ok(p.$('#mBtnGo').textContent.includes(p.$('#mbarApplyText').textContent.trim()), '手机底栏主按钮的字是最新的');
+  const post = p.win.fetch;
+  let acked = 0;
+  p.win.fetch = (u, o) => { if (String(u).includes('/api/guide/done')) acked++; return post(u, o); };
+  p.$('#newsOverlay').hidden = true;
+  p.ev('S.newsShown = false; S.guideOpen = S.guideDone = false; window.__g = (x) => Object.assign({}, S.state, { guide: true, game: Object.assign({}, S.state.game, x) }); renderGuide(__g({ ok: false }))');
+  ok(!shown(p.$('#guideOverlay')), '没选好游戏目录前不出现向导');
+  p.ev('renderGuide(__g({ ok: true })); renderWhatsNew(Object.assign(__g({}), { whatsNew: { to: "9", notes: [] } }))');
+  ok(shown(p.$('#guideOverlay')) && !shown(p.$('#newsOverlay')), '第一次使用先出向导，公告等它走完');
+  await until(() => p.d.querySelectorAll('#guideList .ck-row').length >= 4, '向导检查结果');
+  ok(/可以开始使用|需要先处理/.test(p.$('#guideSub').textContent) && p.$('#guideList').textContent.includes('可用空间'), '向导显示游戏、资源和空间的检查结果');
+  p.$('#guideDir').click();
+  ok(shown(p.$('#dirOverlay')) && !shown(p.$('#guideOverlay')), '向导里能更换目录');
+  p.ev('S.state.guide = true; closeDir()');
+  ok(shown(p.$('#guideOverlay')), '取消更换目录后回到向导');
+  p.$('#guideOk').click();
+  await until(() => acked === 1 && !shown(p.$('#guideOverlay')), '完成向导');
+  p.ev('renderGuide(__g({ ok: true }))');
+  ok(!shown(p.$('#guideOverlay')), '完成后不再出现');
+  p.win.fetch = post;
+  p.ev('openDir(true); dirScan++; S.detected = []; renderDetected({mode:"shell",found:0,hint:"无可用目录"})');
+  ok(shown(p.$('#dirSteps')) && p.$('#dirCompat').textContent.includes('调试权限'), '新用户能看到首次使用步骤和文件服务状态');
+  ok(p.$('#detected').textContent.includes('重新扫描') && p.$('#dirOverlay .dialog-sub').textContent.includes('Shizuku'), '手机首次选目录提示权限与扫描');
+  p.ev('S.detected = [{dir:"/storage/example",kind:"intl",persist:"/storage/example"}]; renderDetected()');
+  ok(p.$('#detected').textContent.includes('国际服 · 已找到资源目录'), '已识别的资源显示区服和目录状态');
+  p.ev('closeDir()');
   ok(!errs(p).length, `手机上没有脚本报错${errs(p).length ? '：' + errs(p).slice(0, 3).join(' | ') : ''}`);
 }
 
@@ -416,7 +463,7 @@ async function tracker() {
   }
   await fetch('/__result', { method: 'POST', headers: { 'X-SVWB': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(out) });
 })();
-</script>"""
+"""
 
 
 def wait_idle(b):
@@ -451,9 +498,15 @@ def main_test(tmp, browser):
     done, got = threading.Event(), []
 
     class Handler(server.Handler):
+        CSP = server.Handler.CSP.replace("script-src 'self'", "script-src 'self' 'unsafe-eval'")       # 测试要用 eval 读页面里的变量
+
         def do_GET(self):
             if self.path == '/__test':
-                return self._send(200, PAGE.replace('%A%', mini.SKIN_A).replace('%B%', mini.SKIN_B).encode(), 'text/html; charset=utf-8')
+                return self._send(200, PAGE, 'text/html; charset=utf-8')
+            js = {'/__test.js': PAGE_JS.replace('%A%', mini.SKIN_A).replace('%B%', mini.SKIN_B).encode(),
+                  '/__hook.js': HOOK, '/__tracker_hook.js': TRACKER_HOOK}.get(self.path)
+            if js is not None:
+                return self._send(200, js, 'text/javascript; charset=utf-8')
             return super().do_GET()
 
         def do_POST(self):
@@ -487,7 +540,7 @@ def main_test(tmp, browser):
             if path not in ('', '/', '/index.html', '/tracker.html'):
                 return super()._static(path)
             with open(os.path.join(self.web_dir, os.path.basename(path) or 'index.html'), 'rb') as fp:
-                hook = HOOK + (TRACKER_HOOK if path == '/tracker.html' else b'')
+                hook = b'<script src="/__hook.js"></script>' + (b'<script src="/__tracker_hook.js"></script>' if path == '/tracker.html' else b'')
                 return self._send(200, fp.read().replace(b'<head>', b'<head>' + hook, 1), 'text/html; charset=utf-8')
 
     buf = io.BytesIO()

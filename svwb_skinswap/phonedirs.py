@@ -46,6 +46,15 @@ def label(pkg):
             else '国际服' if 'worldsbeyond' in low or 'shadowversewb' in low else '影之诗')
 
 
+def _resource_dirs(root, tree):
+    metas, dats = set(), set()
+    for path, is_dir, _ in tree or []:
+        parent, name = posixpath.split(path)
+        if name == ('dat' if is_dir else 'meta') and 'svtoolbox_backup' not in parent.split('/'):
+            (dats if is_dir else metas).add(parent)
+    return [posixpath.join(root, r) if r else root for r in sorted(metas & dats)]
+
+
 def scan():
     """→ [{'pkg', 'user', 'root', 'tree', 'dirs'}]：每个影之诗包一项；dirs = 里面同时有 meta 文件和 dat 文件夹的目录。"""
     from svmobile import glist
@@ -57,10 +66,7 @@ def scan():
                 continue
             root = f'{base}/{n}'
             tree = _tree(root)
-            metas = {posixpath.dirname(r) for r, is_dir, _ in tree or [] if not is_dir and posixpath.basename(r) == 'meta'}
-            dats = {posixpath.dirname(r) for r, is_dir, _ in tree or [] if is_dir and posixpath.basename(r) == 'dat'}
-            # 工具自己放在游戏目录旁边的备份不算
-            dirs = [posixpath.join(root, r) if r else root for r in sorted(metas & dats) if not r.startswith('svtoolbox_backup')]
+            dirs = _resource_dirs(root, tree)
             out.append({'pkg': n, 'user': u, 'root': root, 'tree': tree, 'dirs': dirs})
     return out
 
@@ -81,10 +87,36 @@ def _files_of(info):
     return [r[6:] + ('/' if d else '') for r, d, _ in tree if r.startswith('files/') and '/' not in r[6:]]
 
 
+def _identity():
+    try:
+        from svmobile import GameFs
+        return str(GameFs.whoami())
+    except Exception:
+        return '未知'
+
+
+def _permission_hint(who):
+    if re.search(r'\buid=0\b', who):
+        return '文件服务已使用 Root。工具箱目前只支持在共享存储中替换，未验证私有目录的文件归属和游戏读取权限。'
+    if re.search(r'\buid=2000\b', who):
+        return '当前为调试权限，无法读写游戏私有目录。'
+    return '无法确认文件服务权限，请检查 Shizuku 服务和授权。'
+
+
+def compatibility(dirs):
+    """仅报告可观察到的状态。找到资源不代表有写入权限，首页检测不试写游戏。"""
+    who = _identity()
+    mode = ('root' if re.search(r'\buid=0\b', who) else
+            'shell' if re.search(r'\buid=2000\b', who) else 'unknown')
+    found = sum(bool(d.get('persist')) for d in dirs)
+    return {'mode': mode, 'found': found,
+            'hint': _permission_hint(who) if not found or mode == 'unknown' else '已找到资源，请确认区服并退出游戏后再替换。'}
+
+
 def explain(infos):
     """给界面看的说明：为什么没有可用的游戏目录，接下来怎么做。"""
     if not infos:
-        return ('手机上没有找到影之诗的数据文件夹。请先打开游戏、登录并等资源下载完，再点「重新扫描」。')
+        return '共享存储中没有找到影之诗的数据文件夹。请先登录游戏并下载资源，再点「重新扫描」。' + _permission_hint(_identity())
     parts = []
     for i in infos:
         name = f'{label(i["pkg"])}（{i["pkg"]}）' + ('' if i['user'] == '0' else '（双开）')
@@ -95,22 +127,54 @@ def explain(infos):
         total = sum(s for _, d, s in i['tree'] if not d)
         what = ('没有 files 文件夹' if names is None else 'files 文件夹是空的' if not names
                 else 'files 文件夹里只有：' + '、'.join(names[:MAX_NAMES]) + (f' 等 {len(names)} 项' if len(names) > MAX_NAMES else ''))
-        parts.append(f'找到了{name}，但里面没有游戏资源（meta 文件和 dat 文件夹）。{what}，总共 {_mb(total)}。')
-    parts.append('先进游戏把资源下载完，再点「重新扫描」。如果早就下载完了，到手机「设置 → 应用 → 影之诗 → 存储」看「数据」有多大：'
-                 '有好几 GB，说明游戏把资源存进了它自己的私有目录，Shizuku 没有权限读，手机上就用不了；'
-                 '只有几百 MB，说明资源还没下载完。还弄不清就点「诊断」，把报告发给作者。')
+        parts.append(f'找到了{name}，但可见目录里未找到配套的 meta 文件和 dat 文件夹。{what}，可见文件共 {_mb(total)}。')
+    parts.append('游戏资源下载完成后点「重新扫描」。若已下载完，请点「诊断」查看其他存储位置。'
+                 '仅凭应用占用空间无法确定资源位置。' + _permission_hint(_identity()))
     return ''.join(parts)
+
+
+def _extra_locations(infos):
+    """仅作诊断。外置卷可能只留有旧副本，不能自动选为写入目标。"""
+    from svmobile import glist
+    volumes = [(f'/storage/emulated/{u}', ('obb', 'media')) for u in _users()]
+    try:
+        storage = glist('/storage')
+        if storage is None:
+            yield '无法列举外置存储'
+        for d, _, _, n in storage or []:
+            if d and re.fullmatch(r'(?i)[0-9a-f]{4}-[0-9a-f]{4}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', n):
+                volumes.append((f'/storage/{n}', ('data', 'obb', 'media')))
+    except Exception:
+        yield '无法列举外置存储'
+    for volume, folders in volumes:
+        for folder in folders:
+            base = f'{volume}/Android/{folder}'
+            try:
+                entries = glist(base)
+                if entries is None:
+                    yield f'{base} 不存在或不可读'
+                packages = {pkg for d, _, _, pkg in entries or [] if d and PKG_RE.search(pkg)}
+                if entries is None:
+                    packages.update(i['pkg'] for i in infos)
+                for pkg in sorted(packages):
+                    root = f'{base}/{pkg}'
+                    tree = _tree(root)
+                    if tree is None:
+                        yield f'{root} 不存在或不可读'
+                        continue
+                    size = _mb(sum(s for _, is_dir, s in tree if not is_dir))
+                    dirs = '、'.join(_resource_dirs(root, tree)) or '没有'
+                    yield f'{root} 共 {len(tree)} 项，{size}，有 meta 和 dat 的位置：{dirs}'
+            except Exception:
+                yield f'{base} 扫描未完成'
 
 
 def report(infos):
     """诊断报告里追加的一节：每个影之诗包的目录里实际有什么。"""
-    from svmobile import GameFs, glist
+    from svmobile import glist
     L = ['', '=' * 8 + ' 影之诗各版本的数据放在哪 ' + '=' * 8]
-    try:
-        who = str(GameFs.whoami())
-    except Exception as ex:
-        who = f'读不了（{ex}）'
-    L.append(f'文件服务身份：{who}（uid=2000 读不了应用的私有目录，uid=0 可以）')
+    who = _identity()
+    L.append(f'文件服务身份：{who}。' + _permission_hint(who))
     if not infos:
         L.append('Android/data 下没有影之诗的文件夹')
     for i in infos:
@@ -128,14 +192,12 @@ def report(infos):
             for k in sorted(agg)[:60]:
                 n, t, isd = agg[k]
                 L.append(f'   {k}{"/" if isd else ""}  {n} 个文件  {t} 字节')
-        for top in ('Android/obb', 'Android/media'):
-            t = _tree(f'/storage/emulated/{i["user"]}/{top}/{i["pkg"]}')
-            if t:
-                L.append(f'   {top} 下另有 {len(t)} 项，{_mb(sum(s for _, d, s in t if not d))}：' + '、'.join(r for r, _, _ in t[:10]))
         priv = f'/data/user/{i["user"]}/{i["pkg"]}/files'
         try:
             names = glist(priv)
         except Exception:
             names = None
-        L.append(f'   私有目录 {priv}：' + ('没有权限读' if names is None else '、'.join(n for _, _, _, n in names[:20]) or '空的'))
+        L.append(f'   私有目录 {priv}：' + ('不存在或没有权限读' if names is None else '可列目录，未测试写入和游戏加载'))
+    L.append('其他存储位置（仅供排查，不能确定游戏正在使用这些文件）')
+    L.extend(_extra_locations(infos))
     return '\n'.join(L)

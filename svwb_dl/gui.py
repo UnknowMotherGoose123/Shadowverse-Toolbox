@@ -336,6 +336,8 @@ class App:
             if self.ins.error:
                 if self.plan.repair:
                     self.check(repair=True)
+                elif self.ins.recheck_needed:
+                    self.recheck()
                 else:
                     self.ins.start()
             elif self.e.paused.is_set():
@@ -456,12 +458,14 @@ class App:
                 return pct, f'已预下载 {ins.preloaded} 个文件', '等待游戏同步索引', GOLD, (
                     f'已装入 {ins.installed} 个。请启动游戏，等出现资源下载进度后退出。\n'
                     '点「重新检查」，再点「核对并装入」，校验通过的文件不会重复下载。'), '重新检查'
-            return pct, '已装进游戏' if ins.installed else '资源已经齐了', '可以启动游戏了', GREEN, (
-                f'装入了 {ins.installed} 个文件。' if ins.installed else '') + code, '完成'
+            note = f'装入了 {ins.installed} 个文件。' if ins.installed else ''
+            if getattr(ins, 'repair_backup', ''):
+                note += f'\n原文件备份在 {ins.repair_backup}'
+            return pct, '已装进游戏' if ins.installed else '资源已经齐了', '可以启动游戏了', GREEN, note + code, '完成'
         if ins.error and getattr(p, 'repair', False):
             return pct, '未完成修复', '请退出游戏后重新检查', RED, ins.error, '重新检查'
         if ins.error:
-            return pct, '没能装进游戏', '下好的文件还在', RED, ins.error, '重试'
+            return pct, '没能装进游戏', '下好的文件还在', RED, ins.error, '重新检查' if ins.recheck_needed else '重试'
         if ins.waiting and e.failed:
             return pct, '等待游戏退出', '部分下载失败', RED, '退出游戏后会先装入已下载的文件，剩余文件可重新检查。', ''
         if ins.waiting:

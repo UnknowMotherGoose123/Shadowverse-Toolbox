@@ -1031,6 +1031,9 @@ function bind() {
   $('#ckRevert').addEventListener('click', openConfirm);
   $('#dirChip').addEventListener('click', () => openDir(false));
   $('#dirCancel').addEventListener('click', closeDir);
+  $('#guideOk').addEventListener('click', closeGuide);
+  $('#guideRerun').addEventListener('click', loadGuide);
+  $('#guideDir').addEventListener('click', guideDir);
   $('#dirUse').addEventListener('click', () => useDir($('#dirInput').value));
   $('#dirInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') useDir(e.target.value); });
   $('#dirBrowse').addEventListener('click', browseDir);
@@ -1055,6 +1058,7 @@ function bind() {
       else if (!$('#diagOverlay').hidden) $('#diagClose').click();
       else if (!$('#helpOverlay').hidden) $('#helpOverlay').hidden = true;
       else if (!$('#dirOverlay').hidden) closeDir();
+      else if (!$('#guideOverlay').hidden) closeGuide();
       else if (!$('#logDrawer').hidden) toggleLog(false);
       return;
     }

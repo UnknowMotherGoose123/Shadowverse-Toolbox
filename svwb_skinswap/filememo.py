@@ -12,14 +12,13 @@
 import hashlib
 import json
 import os
-import pickle
 import threading
 
 from . import errlog
 from . import gamefs
 from . import texfit as _texfit
 
-VER = 'fm-3'         # read 记录实际读到的内容，磁盘和还原缓冲之间可复用。
+VER = 'fm-4'         # read 记录实际读到的内容，磁盘和还原缓冲之间可复用。fm-4：缓存改用 JSON 存
 _LOCK = threading.Lock()
 _MEM = {}               # 键 → [条目]（本次运行里的，省得每次读盘）
 _MEM_MAX = 6
@@ -28,6 +27,33 @@ _MEM_MAX = 6
 def _norm(v):
     if isinstance(v, (tuple, list)):
         return [_norm(x) for x in v]
+    return v
+
+
+def _pack(v):
+    """返回值 → 能存成 JSON 的样子。元组、字典、字节带上类型标记，取回来和原来完全一样；别的类型不缓存（抛 TypeError）。"""
+    t = type(v)
+    if v is None or t in (bool, int, float, str):
+        return v
+    if t is list:
+        return [_pack(x) for x in v]
+    if t is tuple:
+        return {'t': [_pack(x) for x in v]}
+    if t is dict:
+        return {'d': [[_pack(k), _pack(x)] for k, x in v.items()]}
+    if t is bytes:
+        return {'b': v.hex()}
+    raise TypeError(f'这种返回值存不了：{t.__name__}')
+
+
+def _unpack(v):
+    if isinstance(v, list):
+        return [_unpack(x) for x in v]
+    if isinstance(v, dict):
+        (kind, x), = v.items()
+        if kind == 'b':
+            return bytes.fromhex(x)
+        return tuple(_unpack(i) for i in x) if kind == 't' else {_unpack(k): _unpack(i) for k, i in x}
     return v
 
 
@@ -66,7 +92,7 @@ class _Recorder:
 
     def _ask(self, m, p, v):
         if self._mine(p):
-            self.q.append((m, str(p), _norm(v)))
+            self.q.append([m, str(p), _norm(v)])
         return v
 
     def _try(self, fn, p, *args):
@@ -85,14 +111,14 @@ class _Recorder:
         try:
             data = self._try(self._base.read, p)
         except OSError:
-            self.q.append(('stat_key', str(p), before))
+            self.q.append(['stat_key', str(p), before])
             raise
-        self.q.append(('content', str(p), [before, len(data), hashlib.sha256(data).digest()]))
+        self.q.append(['content', str(p), [before, len(data), hashlib.sha256(data).hexdigest()]])
         return data
 
     def copy_out(self, src, dst):
         if self._mine(src):
-            self.q.append(('stat_key', str(src), _norm(self._base.stat_key(src))))
+            self.q.append(['stat_key', str(src), _norm(self._base.stat_key(src))])
         return self._try(self._base.copy_out, src, dst)
 
     def getsize(self, p):
@@ -146,7 +172,7 @@ def _valid(ent):
                 stamp, size, digest = v
                 if stamp is not None and _query('stat_key', p) == stamp:
                     continue
-                if gamefs.FS.getsize(p) != size or hashlib.sha256(gamefs.FS.read(p)).digest() != digest:
+                if gamefs.FS.getsize(p) != size or hashlib.sha256(gamefs.FS.read(p)).hexdigest() != digest:
                     return False
             elif _query(m, p) != v:
                 return False
@@ -168,7 +194,7 @@ def _load(key):
     if raw is None:
         return []
     try:
-        ents = pickle.loads(raw)
+        ents = json.loads(raw)
     except Exception:
         return []
     with _LOCK:
@@ -182,7 +208,7 @@ def _save(key, ents):
         while len(_MEM) > 64:
             _MEM.pop(next(iter(_MEM)))
     try:
-        _texfit.cache_put(key, '.cm', pickle.dumps(ents))
+        _texfit.cache_put(key, '.cm', json.dumps(ents).encode('utf-8'))
     except Exception:
         errlog.note()
 
@@ -215,7 +241,7 @@ def call(name, fn, *args, **kw):
                 fs.remove(p)
             else:
                 fs.write_atomic(p, blobs[h])
-        return pickle.loads(ent['res'])
+        return _unpack(ent['res'])
     base = gamefs.FS
     rec = _Recorder(base)
     gamefs.FS = rec
@@ -229,12 +255,12 @@ def call(name, fn, *args, **kw):
         w = []
         for p, data in rec.w.items():
             if data is None:
-                w.append((p, None))
+                w.append([p, None])
                 continue
             h = hashlib.sha1(data).hexdigest()
             _texfit.cache_put(h, '.cmb', data)
-            w.append((p, h))
-        ent = {'q': rec.q, 'w': w, 'res': pickle.dumps(res)}
+            w.append([p, h])
+        ent = {'q': rec.q, 'w': w, 'res': _pack(res)}
         ents = [ent] + [e for e in _load(key) if e['q'] != ent['q']][:_MEM_MAX - 1]
         _save(key, ents)
     except Exception:

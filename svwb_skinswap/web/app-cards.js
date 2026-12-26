@@ -77,8 +77,8 @@ function renderCards() {
     const kindTag = `<i class="art-kind hp">${fxc ? '动态+特效' : '动态异画'}</i>`;
     return `<label class="art-tile${on ? ' on' : ''}${c.downloaded ? '' : ' off'}" title="${esc(tip)}">
       <input type="checkbox" data-id="${c.id}"${on ? ' checked' : ''}${c.downloaded ? '' : ' disabled'}>
-      <span class="art-img">${c.tex ? `<img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`
-        : c.shop ? `<img class="art-img-hp" src="/img/hpcard/${c.shop}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ''}${kindTag}<i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}${c.shop ? `<button type="button" class="art-peek" data-peek="${c.id}" title="看看换成动态异画后是什么样">看异画</button>` : ''}</span>
+      <span class="art-img">${c.tex ? `<img src="/img/cardtex/${c.tex}" alt="" loading="lazy" data-err="hide">`
+        : c.shop ? `<img class="art-img-hp" src="/img/hpcard/${c.shop}" alt="" loading="lazy" data-err="hide">` : ''}${kindTag}<i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}${c.shop ? `<button type="button" class="art-peek" data-peek="${c.id}" title="看看换成动态异画后是什么样">看异画</button>` : ''}</span>
       <span class="art-nm">${esc(c.name)}</span>
       <button type="button" class="quiet-btn${quiet ? ' off' : ''}" data-quiet="${c.id}" title="${esc(QUIET_TIP)}">入场立绘：${quiet ? '关' : '开'}</button>${fxBtn}
     </label>`;
@@ -89,7 +89,7 @@ function renderCards() {
     const tip = c.downloaded ? `${c.name}（#${c.id}）：兑换券风格专属入场特效（只加落场光效，卡面不变）` : '这张卡的入场特效资源还没下载：等游戏下载完整资源（或在对战里见过一次）后再来勾选';
     tiles.push(`<label class="art-tile fx-tile${on ? ' on' : ''}${c.downloaded ? '' : ' off'}" title="${esc(tip)}">
       <input type="checkbox" data-fx="${c.id}"${on ? ' checked' : ''}${c.downloaded ? '' : ' disabled'}>
-      <span class="art-img">${c.tex ? `<img src="/img/cardtex/${c.tex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ''}<i class="art-kind fx">入场特效</i><i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}</span>
+      <span class="art-img">${c.tex ? `<img src="/img/cardtex/${c.tex}" alt="" loading="lazy" data-err="hide">` : ''}<i class="art-kind fx">入场特效</i><i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}</span>
       <span class="art-nm">${esc(c.name)}</span>
       <button type="button" class="quiet-btn fx-btn${on ? '' : ' off'}" data-fxbtn="${c.id}"${c.downloaded ? '' : ' disabled'} title="${esc(SETFX_TIP)}">入场特效：${on ? '开' : '关'}</button>
     </label>`);
@@ -440,14 +440,14 @@ function renderStyles() {
       const cs = c.styles.find((s) => (s.sids || [s.sid]).includes(cur));
       const g = gsel.has(String(c.id));
       return `<button type="button" class="style-mini${cur || g ? ' on' : ''}" data-open="${c.id}" title="${esc(c.name + ((c.also || []).length ? '\n同时换：' + c.also.join('、') : '') + '\n点一下选风格')}">
-        <img src="/img/cardtex/${cs ? cs.tex : c.origTex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+        <img src="/img/cardtex/${cs ? cs.tex : c.origTex}" alt="" loading="lazy" data-err="hide">
         ${g ? '<i class="gold-tag">暗金框</i>' : ''}<b>${esc(c.name)}</b><small>${esc(cs ? cs.name : '原版')}</small></button>`;
     }
     const opt = (s) => {
       const on = s ? (s.sids || [s.sid]).includes(cur) : !cur;
       const tip = s && !s.downloaded ? '这个风格的卡面还没下载' : s && s.darkGold ? darkTip : '';
       return `<button type="button" class="style-opt${on ? ' on' : ''}" data-card="${c.id}" data-sid="${s ? s.sid : 0}"${s && !s.downloaded ? ' disabled' : ''}${tip ? ` title="${esc(tip)}"` : ''}>
-        <img src="/img/cardtex/${s ? s.tex : c.origTex}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+        <img src="/img/cardtex/${s ? s.tex : c.origTex}" alt="" loading="lazy" data-err="hide">
         ${s && s.darkGold ? '<i class="gold-tag">暗金框</i>' : ''}<span>${esc(s ? s.name : '原版')}${s && s.voice ? ' · 语音' : ''}</span></button>`;
     };
     const also = (c.also || []).length ? `<em>同时换：${esc(c.also.join('、'))}</em>` : '';

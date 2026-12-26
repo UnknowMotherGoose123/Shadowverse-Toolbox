@@ -39,6 +39,8 @@ MAX_PATCH = 64 << 20                        # 热更新包最大 64MB（现在�
 _PATCH_NAME = re.compile(r'-patch-r(\d+)\.zip$', re.I)                     # 电脑版（2.4.9 及更早的工具也只认这个）
 _PATCH_NAME_ANDROID = re.compile(r'-patch-r(\d+)-android\.zip$', re.I)      # 手机版（2026-12-09 起分开出包）
 _BUILD_LINE = re.compile(r'^SHA256 \([^)\r\n]+\): [0-9a-fA-F]{64} build (\d{9,11})\s*$', re.M)
+_INSTALLER_HEAD = '【要不要重新下载安装包】'
+_INSTALLER_LINE = re.compile(r'^- (电脑版|手机版)：安装包在 v(\d+(?:\.\d+)+) 更新过（(.+)）。', re.M)
 _SHA_LINE = re.compile(r'SHA256\s*\(([^)\r\n]+)\)\s*[:：]\s*([0-9a-fA-F]{64})')
 
 
@@ -181,11 +183,32 @@ def _json_get(url, user_agent):
     raise UpdateError(f'返回 {status}', status)
 
 
+def installer_text(rows):
+    """version.INSTALLER → 发布说明里给人看的一段，工具用 _installer() 读回来。"""
+    out = [_INSTALLER_HEAD]
+    for key, name, pack in (('windows', '电脑版', 'exe'), ('android', '手机版', 'APK')):
+        ver, why = rows[key]
+        out.append(f'- {name}：安装包在 v{ver} 更新过（{why}）。正在用的安装包比 v{ver} 旧的，建议重新下载 {pack}；其他情况在工具里更新即可。')
+    return '\n'.join(out)
+
+
+def _installer(text, platform):
+    """发布说明里写的安装包改动：{'since': 版本号, 'why': 改了什么}；没写是 None。"""
+    want = '手机版' if platform == 'android' else '电脑版'
+    for name, ver, why in _INSTALLER_LINE.findall(str(text or '').replace('\r\n', '\n')):
+        if name == want:
+            return {'since': ver, 'why': why[:200]}
+    return None
+
+
 def _clean_notes(text):
-    """去掉自动生成的对比链接、署名行和校验值行，只留更新内容。"""
-    keep = []
+    """去掉自动生成的对比链接、署名行、校验值行和安装包说明（更新窗口另外显示），只留更新内容。"""
+    keep, skip = [], False
     for line in str(text or '').replace('\r\n', '\n').split('\n'):
         s = line.strip()
+        skip = s == _INSTALLER_HEAD or (skip and s.startswith('- '))
+        if skip:
+            continue
         if s.lower().startswith(('co-authored-by:', '**full changelog**', 'full changelog')) or _SHA_LINE.search(s):
             continue
         keep.append(line.rstrip())
@@ -247,6 +270,7 @@ def check(current, user_agent, platform='windows', build=0):
                     'sha256': '', 'body': '', 'published': None, 'source': 'github', 'sourceName': 'GitHub'}
     except UpdateError as ex:
         raise UpdateError(f'GitHub {ex.args[0]}')
+    info['installer'] = _installer(info['body'], platform)
     info['notes'] = _clean_notes(info.pop('body'))[:2000]
     info['current'] = current
     mine, latest = parse_version(current), parse_version(info['latest'])

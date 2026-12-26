@@ -10,7 +10,7 @@ from .server_base import (ApiError, APP_ID, APP_NAME, CLS_RANK, deque, find_pers
     hotfix_intl, json, known_dirs_file, MASTER_NAME, custom_card_paths, norm_custom_cards, norm_faces, norm_foil_scenes, norm_styles,
     note_known_dir, os, other_data_dirs, played_game_dirs, re, same_dir, SkinSwapper, stagemod, swap_list,
     swap_record, sys, thirdmod, threading, time, titlescreen, traceback, trackerwin, VERSION)
-from .core_base import (aside_name, petpatch, read_json, StateBusy)
+from .core_base import (aside_name, CFG_SCHEMA, petpatch, read_json, stamped, StateBusy, take_schema)
 from .server_hooks import (detect_game_dirs, game_running)
 
 
@@ -51,28 +51,42 @@ def clean_profile(d):
     return out
 
 
+def _cfg_to_1(cfg):
+    if not cfg.get('parts_home'):
+        for x in cfg.get('swaps', []):
+            if len(x) > 2 and isinstance(x[2], list) and 'other' in x[2] and 'home' not in x[2]:
+                x[2].append('home')
+        cfg['parts_home'] = 1
+    # 2026-12-07 暗金卡框从总开关改成逐张选（frame_gold_cards）：旧开关作废、不自动全选
+    # （总开关就是全选，没装风格的原版卡面也带暗金框，暗金框应该是每张卡区分）
+    cfg.pop('frame_gold', None)
+
+
+# 旧设置升级：第 n 步把格式 n 改成 n + 1。从文件里写的格式开始依次做；步数和 core_base.CFG_SCHEMA 一致
+CFG_STEPS = (_cfg_to_1,)
+
+
 class ConfigMixin:
     # ------------------------------------------------------------ config / log
     def _load_cfg(self):
         cfg = {'game_dir': '', 'auto_rescan': True, 'swaps': []}
-        self._cfg_trouble, self._cfg_aside = '', False       # 给用户看的说明；原来那份还没挪开
+        self._cfg_trouble, self._cfg_aside = '', ''       # 给用户看的说明；原来那份还没挪开
         got, why, _busy = read_json(self.cfg_path)
         if got is None and why:
-            self._cfg_aside = True
+            self._cfg_aside = '读不了的'
             got = read_json(self.cfg_path + '.bak')[0]
             self._cfg_trouble = (f'工具的配置文件读不了（{why}）。' + ('先用了上次打开工具时的那份，之后改过的设置可能没有。'
                                                                   if got is not None else '这次先按没有设置打开。')
                                  + f'原来的文件会另存在 {os.path.dirname(self.cfg_path)}，不会被覆盖')
         cfg.update(got or {})
-        if not cfg.get('parts_home'):
-            for x in cfg.get('swaps', []):
-                if len(x) > 2 and isinstance(x[2], list) and 'other' in x[2] and 'home' not in x[2]:
-                    x[2].append('home')
-            cfg['parts_home'] = 1
+        schema, by = take_schema(cfg)
+        if schema > CFG_SCHEMA:
+            self._cfg_aside = '更新版本的'
+            self._cfg_trouble = (f'工具的设置是更新的版本（{by}）保存的，当前的 {VERSION} 可能有些设置不认识。建议更新工具。'
+                                 f'原来的文件会另存在 {os.path.dirname(self.cfg_path)}，不会被覆盖')
+        for step in CFG_STEPS[max(0, schema):]:
+            step(cfg)
         cfg['swaps'] = [swap_record(*x) for x in swap_list(cfg.get('swaps', []))]
-        # 2026-12-07 暗金卡框从总开关改成逐张选（frame_gold_cards）：旧开关作废、不自动全选
-        # （总开关就是全选，没装风格的原版卡面也带暗金框，暗金框应该是每张卡区分）
-        cfg.pop('frame_gold', None)
         return cfg
 
     def _keep_good_cfg(self):
@@ -87,12 +101,12 @@ class ConfigMixin:
         os.makedirs(self.data_dir, exist_ok=True)
         tmp = self.cfg_path + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as fp:
-            json.dump(self.cfg, fp, ensure_ascii=False, indent=1)
-        if getattr(self, '_cfg_aside', False) and os.path.exists(self.cfg_path):
+            json.dump(stamped(self.cfg, CFG_SCHEMA), fp, ensure_ascii=False, indent=1)
+        if getattr(self, '_cfg_aside', '') and os.path.exists(self.cfg_path):
             # 打开时没读出来的那份先挪开再写新的；挪不开（还被占着）就报错，不覆盖
-            os.replace(self.cfg_path, aside_name(self.cfg_path))
+            os.replace(self.cfg_path, aside_name(self.cfg_path, self._cfg_aside))
         os.replace(tmp, self.cfg_path)
-        self._cfg_aside = False
+        self._cfg_aside = ''
 
     def _append_log_file(self, line):
         try:

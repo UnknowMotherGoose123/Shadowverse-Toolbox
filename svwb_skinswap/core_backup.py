@@ -3,7 +3,8 @@
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
 from . import errlog
-from .core_base import (checksum, content_name, gamefs, hotfix, json, MIRROR_STATE, MASTER_NAME, os, parkpatch, re, sha1, titlescreen)
+from .core_base import (check_state_schema, checksum, content_name, gamefs, hotfix, json, MIRROR_STATE, MASTER_NAME, os, parkpatch, re,
+    sha1, StateNewer, titlescreen)
 
 
 class BackupMixin:
@@ -53,7 +54,9 @@ class BackupMixin:
             try:
                 st = json.loads(gamefs.FS.read(f'{self.mirror_dir}/{MIRROR_STATE}').decode('utf-8'))
                 if st.get('engine') == 'inplace':
-                    self.state = st
+                    self.state = check_state_schema(st)
+            except StateNewer:                  # 当成没有记录的话，改过的文件会被当成原版存成备份
+                raise
             except Exception:
                 errlog.note()
         files = self.state.setdefault('files', {})

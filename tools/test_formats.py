@@ -19,7 +19,7 @@ from test_minigame import FAILS, ROOT, check  # noqa: E402
 
 from svwb_skinswap import (core, crypto, darkframe, hca, intl, modformat, skelbin, spine, texfit, wwise, wwvorbis,  # noqa: E402
                            xstyle, xxforge)
-from svwb_skinswap.classic import convert  # noqa: E402
+from svwb_skinswap.classic import convert, opp_evolve  # noqa: E402
 from svwb_skinswap.master import MasterMemory  # noqa: E402
 
 DATA = os.path.join(ROOT, 'svwb_skinswap', 'data')
@@ -152,9 +152,9 @@ def spine_tests():
             raw = z.read(n)
             for kind in ('class', 'vs'):
                 a = convert.build_skeleton(json.loads(raw), [-100, 500, 100, 700], kind, want)
-                convert.settle_opponent_evolve(a)
+                opp_evolve.settle_opponent_evolve(a)
                 b = convert.build_skeleton(json.loads(raw), [-100, 500, 100, 700], kind, want, adjust={'x': 10, 'y': -20, 's': 1.1})
-                convert.settle_opponent_evolve(b)
+                opp_evolve.settle_opponent_evolve(b)
                 clean = {k: v for k, v in a.items() if not k.startswith('_')}
                 sk = spine.Skel(skelbin.json_to_skel(clean))
                 r1, r2 = a['bones'][0], b['bones'][0]
@@ -325,6 +325,13 @@ def gpu_tests():
     import texture2ddecoder
     from PIL import Image
     from svwb_skinswap import _bc7worker, gpubc7
+    from unittest.mock import patch
+    im = Image.new('RGBA', (128, 128), (21, 64, 190, 255))
+    with patch.dict(texfit._ENC_CACHE, dir='mock'), patch.object(texfit, 'cache_get', return_value=None), \
+            patch.object(texfit, 'cache_put'), patch.object(gpubc7, 'encode', return_value=None) as gpu_try:
+        encoded = texfit.encode_image(im, 25)
+        check(gpu_try.call_count == 1 and encoded == _bc7worker.encode(im.tobytes('raw', 'RGBA', 0, -1), 128, 128),
+              '显卡不适用且缓存未命中时只尝试一次，CPU 输出不变')
 
     def error(enc, a):
         h, w = a.shape[:2]

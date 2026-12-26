@@ -1080,12 +1080,15 @@ def frame_image_for(asset_name: str, cid: str):
 
 
 # 别的子模块的名字放在最后导入：几个子模块互相调用，到这里本模块的函数都已经定义好，循环导入不会出错
-from .convert import (FACE_HEAD, FULL_FIGURE, VS_TOP, _flatten_single_atlas_page, build_skeleton, is_chibi,  # noqa: E402
-    norm_adjust, payload_name, placement_head, rename_atlas_page, scale_skeleton, settle_opponent_evolve,
-    skeleton_payload, trim_region_names)
 from .pack import (FACE_LAYOUT, adjust_box, deck_char, face_crop, leader_face, skeleton_names_of)  # noqa: E402
-from .uma import (CUTIN_CENTER, UMA_CUTIN_SCALE, VS_TRIM, _rgba, apply_evo_tune, drop_missing_regions,  # noqa: E402
-    static_cutin, static_idle, trim_vs_atlas, uma_front, uma_reshow, uma_result_scale)
 from .fx import (WB_EVO_FX, classic_bg, classic_pfx, graft_fx, inject_wb_events, merge_bg_page, texfit_flags,  # noqa: E402
     wb_fx_for)
 from .voice import (evo_voice_keys)  # noqa: E402
+from .atlas import (VS_TRIM, drop_missing_regions, trim_vs_atlas)  # noqa: E402
+from .convert import (FACE_HEAD, FULL_FIGURE, VS_TOP, build_skeleton, is_chibi, norm_adjust,  # noqa: E402
+                      placement_head, scale_skeleton)
+from .opp_evolve import (settle_opponent_evolve)  # noqa: E402
+from .spine42 import (_flatten_single_atlas_page, payload_name, rename_atlas_page, skeleton_payload,  # noqa: E402
+                      trim_region_names)
+from .uma import (_rgba, static_idle, uma_front, uma_reshow, uma_result_scale)  # noqa: E402
+from .uma_cutin import (CUTIN_CENTER, UMA_CUTIN_SCALE, apply_evo_tune, static_cutin)  # noqa: E402

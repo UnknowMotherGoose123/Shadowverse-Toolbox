@@ -34,16 +34,24 @@ function renderVersion(st) {
     S.verSeen = u.time;
     S.verManual = false;
     const where = isPhone() ? '点右上角「⋮」里的「检查更新」' : document.documentElement.dataset.ui === 'cinema' ? '点右上角的版本号' : '点左下角的版本号';
-    if (u.newer) toast('warn', `发现新版本 ${newVer(u)}`, u.canInstall ? `${where}即可自动更新${u.mode === 'patch' ? '（只需下载几 MB 的更新包）' : ''}。` : `${where}打开下载页。`, 8000);
-    // 手机上入口藏在「⋮」菜单里不好找：能一键安装时直接弹出更新窗口（每个版本只弹一次）
+    // 每个新版本弹一次窗口，写明要不要重新下载安装包；安装文件还没传上去的先不弹。弹过的只在角上提示
     const verKey = u.rebuilt ? `${u.latest}-${u.build}` : u.latest;
-    if (u.newer && u.canInstall && isPhone() && !S.updating && localStorage.getItem('svAutoUpd') !== verKey) {
-      localStorage.setItem('svAutoUpd', verKey);
-      openUpdate();
-    }
+    let popped = null;
+    try { popped = localStorage.getItem('svAutoUpd'); } catch (e) { /* 忽略 */ }
+    S.updPop = u.newer && u.installerNeed && (manual || popped !== verKey) ? verKey : '';
+    if (S.updPop) { /* 见 popUpdate */ }
+    else if (u.newer) toast('warn', `发现新版本 ${newVer(u)}`, u.canInstall ? `${where}即可自动更新${u.mode === 'patch' ? '（只需下载几 MB 的更新包）' : ''}。` : `${where}打开下载页。`, 8000);
     else if (manual && u.error) toast('err', '检查新版本失败', u.error, 6500);
     else if (manual && !u.newer) toast('ok', '已是最新版本', `当前 ${cur}，${u.sourceName || 'GitHub'} 上是 v${u.latest}。`);
   }
+  popUpdate(u);
+}
+/* 发现新版本时弹出更新窗口。正在执行任务、开着别的窗口时先不打断，状态每秒刷新，空下来再弹 */
+function popUpdate(u) {
+  if (!S.updPop || !u.newer || S.updating || (S.state && (S.state.task || S.state.guide || S.state.whatsNew)) || $$('.overlay').some((x) => !x.hidden)) return;
+  try { localStorage.setItem('svAutoUpd', S.updPop); } catch (e) { /* 忽略 */ }
+  S.updPop = '';
+  openUpdate(u);
 }
 
 async function onVersionClick() {
@@ -59,17 +67,34 @@ async function onVersionClick() {
 }
 
 /* ------------------------------------------------------------------ 工具自动更新 */
-function openUpdate() {
-  const u = (S.state && S.state.appUpdate) || {};
-  $('#updTitle').textContent = `更新到 ${newVer(u)}？`;
+/* 要不要重新下载安装包：[标题, 说明]，结论由后台给（server_system.installer_need） */
+function installerNote(u, mb) {
+  const pack = u.phone ? '安装包（APK）' : '安装包（exe）';
+  const how = u.phone ? '下载 APK 后直接覆盖安装，不要先卸载' : '下载 exe 后关掉工具，替换现在这个文件';
+  if (u.installerNeed === 'no') return ['不用重新下载安装包', `在工具里更新即可${mb}。`];
+  if (u.installerNeed === 'advise') {
+    return [`建议重新下载${pack}`, `只装更新包也能用，但这项改动只在新安装包里：${u.installerWhy}。点「打开更新页面」，${how}，替换方案和设置都会保留。`];
+  }
+  if (u.installerNeed === 'must' && u.canInstall) return [`这次要换新的${pack}`, '点「立即更新」，工具会自动下载并换好，不用自己去下载。'];
+  if (u.installerNeed === 'must') return [`需要重新下载${pack}`, `这次不能只装更新包。点「打开更新页面」，${how}，替换方案和设置都会保留。`];
+  return null;
+}
+function openUpdate(u = (S.state && S.state.appUpdate) || {}) {
+  S.updPop = '';
+  $('#updTitle').textContent = `发现新版本 ${newVer(u)}`;
   const patch = u.mode === 'patch';
   const sz = patch ? (u.patch && u.patch.size) : u.size;
   const mb = sz ? `（约 ${(sz / 1048576).toFixed(patch ? 1 : 0)} MB）` : '';
   const reopen = u.phone ? '自动重启 App' : '自动重新打开工具';
+  const note = installerNote(u, mb);
+  $('#updKind').hidden = !note;
+  $('#updKind').dataset.need = u.installerNeed || '';
+  if (note) { $('#updKindTitle').textContent = note[0]; $('#updKindText').textContent = note[1]; }
+  $('#updGo').textContent = u.installerNeed === 'advise' ? '只装更新包' : '立即更新';
   $('#updText').textContent = !u.canInstall
     ? `当前 v${u.current}。${u.installWhy || '没法自动更新'}，请打开更新页面手动下载。`
     : patch
-      ? `当前 v${u.current}。只需从 ${u.sourceName || 'GitHub'} 下载更新包${mb}（只更新程序代码，不用重新下载安装包），校验通过后${reopen}，替换方案和设置都会保留。`
+      ? `当前 v${u.current}。只需从 ${u.sourceName || 'GitHub'} 下载更新包${mb}，校验通过后${reopen}，替换方案和设置都会保留。`
       : `当前 v${u.current}。会从 ${u.sourceName || 'GitHub'} 下载新版本${mb}，校验通过后自动替换并重新打开工具，替换方案和设置都会保留。`;
   $('#updNotes').hidden = !u.notes;
   $('#updNotes').textContent = u.notes || '';
@@ -231,7 +256,7 @@ function initPatchDrop() {
 }
 function renderWhatsNew(st) {
   const w = st.whatsNew;
-  if (!w || S.newsShown || S.updating) return;
+  if (!w || S.newsShown || S.updating || st.guide) return;       // 首次使用向导走完再弹公告
   S.newsShown = true;
   $('#newsTitle').textContent = `已更新到 v${w.to}`;
   $('#newsSub').textContent = w.from ? `从 v${w.from} 升级，这次更新了这些内容：` : '这次更新了这些内容：';
@@ -436,27 +461,63 @@ function openDir(firstRun = false) {
   $('#dirError').hidden = !(st && st.game.error && !st.game.ok);
   if (st && st.game.error && !st.game.ok) $('#dirError').textContent = st.game.error;
   $('#dirInput').value = (st && st.game.dir) || '';
-  $('#dirTitle').textContent = firstRun ? '先告诉我影之诗装在哪里' : '更换影之诗的安装目录';
+  const phone = st && st.game.phone;
+  $('#dirSteps').hidden = !firstRun;
+  $('#dirTitle').textContent = firstRun ? '选择影之诗游戏目录' : '更换影之诗的安装目录';
+  if (phone) {
+    $('#dirOverlay .dialog-sub').textContent = '先在游戏里下载资源，再授权 Shizuku。工具会检查共享存储中的游戏目录。';
+    $('#dirInput').placeholder = '粘贴含 meta 和 dat 的目录路径';
+  }
+  refreshDetected();
+}
+let dirScan = 0;
+async function refreshDetected() {
+  const scan = ++dirScan;
+  S.detected = null;
+  $('#dirCompat').hidden = true;
   renderDetected();
-  if (!S.detected) {
-    api('/api/detect').then((d) => { S.detected = d.dirs || []; renderDetected(); }).catch(() => { S.detected = []; renderDetected(); });
+  try {
+    const d = await api('/api/detect');
+    if (scan !== dirScan || !S.dirOpen) return;
+    S.detected = d.dirs || [];
+    renderDetected(d.compatibility);
+  } catch (e) {
+    if (scan !== dirScan || !S.dirOpen) return;
+    S.detected = [];
+    renderDetected();
+    showDirError(e.message || '目录检查失败，请重新扫描。');
   }
 }
 function closeDir() {
   if (!(S.state && S.state.game.ok)) return;
   S.dirOpen = false;
   $('#dirOverlay').hidden = true;
+  renderGuide(S.state);
 }
-function renderDetected() {
+function renderDetected(status) {
+  const compat = $('#dirCompat');
+  compat.hidden = !status;
+  if (status) {
+    const mode = { shell: '调试权限', root: 'Root 权限', unknown: '权限未确认' }[status.mode];
+    const heading = document.createElement('strong');
+    heading.textContent = `Shizuku · ${mode} · 找到 ${status.found} 个资源目录`;
+    compat.replaceChildren(heading, document.createTextNode(status.hint));
+  }
   const box = $('#detected');
   if (!S.detected) { box.innerHTML = '<div class="detected-loading"><div class="spinner"></div>正在自动查找…</div>'; return; }
-  if (!S.detected.length) { box.innerHTML = `<div class="detected-none">没有自动找到，请点「${$('#dirBrowse').textContent.trim()}」或在下面粘贴路径。</div>`; return; }
+  if (!S.detected.length) {
+    box.innerHTML = '<div class="detected-none"></div>';
+    box.firstChild.textContent = S.state && S.state.game.phone
+      ? '未发现可用资源。下载完成后点「重新扫描」，仍找不到请点「诊断」。'
+      : '没有自动找到。点「浏览」选择游戏安装目录，或粘贴路径。';
+    return;
+  }
   const cur = (S.state && S.state.game.ok && S.state.game.dir || '').toLowerCase();
   box.innerHTML = S.detected.map((d) => {
     const isCur = d.dir.toLowerCase() === cur;
     return `<button type="button" class="detected-item${isCur ? ' current' : ''}" data-dir="${esc(d.dir)}">
       <svg class="ico"><use href="#i-folder"/></svg>
-      <span class="p">${esc(d.dir)}<span class="s" style="display:block">${d.kind === 'cn' ? '国服 · ' : d.kind === 'intl' ? '国际服 · ' : ''}自动检测到</span></span>
+      <span class="p">${esc(d.dir)}<span class="s" style="display:block">${d.kind === 'cn' ? '国服 · ' : d.kind === 'intl' ? '国际服 · ' : ''}${d.persist ? '已找到资源目录' : '未找到资源，请先在游戏内下载'}</span></span>
       <span class="go">${isCur ? '当前使用' : '使用这个'}</span></button>`;
   }).join('');
 }
@@ -473,6 +534,7 @@ async function useDir(path) {
     onState(st);
     S.dirOpen = false;
     $('#dirOverlay').hidden = true;
+    renderGuide(st);
     toast('ok', '已载入游戏目录', path);
   } catch (e) { showDirError(e.message); }
 }
@@ -490,9 +552,13 @@ async function browseDir() {
       onState(r.state);
       S.dirOpen = false;
       $('#dirOverlay').hidden = true;
+      renderGuide(r.state);
       toast('ok', '已载入游戏目录', r.path);
     }
-  } catch (e) { showDirError(e.message); } finally { btn.disabled = false; }
+  } catch (e) {
+    showDirError(e.message);
+    if (S.state && S.state.game.phone) await refreshDetected();
+  } finally { btn.disabled = false; }
 }
 
 /* ------------------------------------------------------------------ 日志 */
@@ -606,6 +672,48 @@ async function runCheckup() {
   }
   if (key !== S.gameKey && S.tab === 'checkup') runCheckup();        // 查的时候换了游戏目录：刚才那份是上一个游戏的
 }
+function ckRow(it) {
+  return `<div class="ck-row" data-st="${esc(it.status)}">
+        <svg class="ico ck-ico"><use href="#${CK_ICON[it.status] || 'i-info'}"/></svg>
+        <div class="ck-main">
+          <div class="ck-line"><span class="ck-label">${esc(it.label)}</span><span class="ck-val">${esc(it.value || '')}</span></div>
+          ${it.hint ? `<small class="ck-hint">${esc(it.hint)}</small>` : ''}
+          ${it.list && it.list.length ? `<ul class="ck-list">${it.list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        </div>
+      </div>`;
+}
+/* 首次使用向导：选好目录（或自动检测到）以后给出检查结果，点「开始使用」后不再出现 */
+function renderGuide(st) {
+  if (!st || !st.guide || !st.game.ok || S.dirOpen || S.guideOpen || S.guideDone) return;
+  S.guideOpen = true;
+  $('#helpOverlay').hidden = true;
+  $('#guideOverlay').hidden = false;
+  loadGuide();
+}
+async function loadGuide() {
+  const btn = $('#guideRerun');
+  btn.disabled = true;
+  $('#guideSub').textContent = '正在检查…';
+  $('#guideList').innerHTML = '';
+  try {
+    const r = await api('/api/guide');
+    $('#guideSub').textContent = r.ready ? '检查完成，可以开始使用。' : '有需要先处理的问题，处理后点「重新检查」。';
+    $('#guideList').innerHTML = r.items.map(ckRow).join('');
+  } catch (e) {
+    $('#guideSub').textContent = `检查没有完成：${e.message || e}`;
+  } finally { btn.disabled = false; }
+}
+async function closeGuide() {
+  S.guideDone = true;
+  S.guideOpen = false;
+  $('#guideOverlay').hidden = true;
+  try { onState(await api('/api/guide/done', {})); } catch (e) { /* 下次打开再出现一次 */ }
+}
+function guideDir() {
+  S.guideOpen = false;
+  $('#guideOverlay').hidden = true;
+  openDir(false);
+}
 function renderCheckup() {
   const r = S.ck;
   if (!r) return;
@@ -622,14 +730,7 @@ function renderCheckup() {
   $('#ckRevert').disabled = !r.canRevert || !!(st && st.task);
   $('#ckBody').innerHTML = (r.sections || []).map((sec) => `<div class="set-card ck-card" data-key="${esc(sec.key)}">
       <h3>${esc(sec.title)}</h3>
-      ${(sec.items || []).map((it) => `<div class="ck-row" data-st="${esc(it.status)}">
-        <svg class="ico ck-ico"><use href="#${CK_ICON[it.status] || 'i-info'}"/></svg>
-        <div class="ck-main">
-          <div class="ck-line"><span class="ck-label">${esc(it.label)}</span><span class="ck-val">${esc(it.value || '')}</span></div>
-          ${it.hint ? `<small class="ck-hint">${esc(it.hint)}</small>` : ''}
-          ${it.list && it.list.length ? `<ul class="ck-list">${it.list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
-        </div>
-      </div>`).join('')}
+      ${(sec.items || []).map(ckRow).join('')}
     </div>`).join('');
 }
 /* 导出体检报告：电脑上下载 zip（和「导出最近日志」一样用浏览器下载）；
