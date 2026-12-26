@@ -23,11 +23,11 @@ MAX_LINES = 150
 KNOWN = {
     'android/app/src/main/python/svapp.py:_patch': 184,
     'svwb_skinswap/classic/fx.py:graft_fx': 210,
-    'svwb_skinswap/classic/paint.py:rewrite_spine_bundle': 208,
+    'svwb_skinswap/classic/paint.py:rewrite_spine_bundle': 197,
     'svwb_skinswap/classic/uma.py:clean_uma_spine': 296,
     'svwb_skinswap/classic/uma.py:static_idle': 278,
     'svwb_skinswap/classic/voice.py:rewrite_voice_pck': 167,
-    'svwb_skinswap/core_apply.py:ApplyMixin._apply_locked': 164,
+    'svwb_skinswap/core_apply.py:ApplyMixin._apply_locked': 157,
     'svwb_skinswap/hca.py:HCA._frame': 159,
     'svwb_skinswap/hotfix/foil.py:_foil_apply_raw': 197,
     'svwb_skinswap/hotfix/ops.py:apply': 155,

@@ -3,9 +3,9 @@
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
 from . import errlog, intl
-from .core_base import (_AnySet, _check, _free_mem_gb, _texfit, can_resize, Cancelled, classic, CLASSIC_BG_FREE_GB,
-    CLASSIC_PROCS, FIT_CACHE_LIMIT, FIT_CACHE_VER, fit_size, forge_pck, has_textures, hashlib, IMAGE_PREFIXES,
-    json, merge_cabs, os, pck_grow_len, pck_room, pck_slow, re, repaint_bundle, rewrite_bundle, rewrite_pck, sha1,
+from .core_base import (_AnySet, _check, _free_mem_gb, _texfit, BrokenExecutor, can_resize, Cancelled, classic, CLASSIC_BG_FREE_GB,
+    CLASSIC_PROCS, FIT_CACHE_LIMIT, FIT_CACHE_VER, fit_size, forge_pck, gpubc7, has_textures, hashlib, IMAGE_PREFIXES,
+    json, merge_cabs, os, pck_grow_len, pck_room, pck_slow, procwatch, re, repaint_bundle, rewrite_bundle, rewrite_pck, sha1,
     short, sleeve1, SLEEVE_PARTS, thirdmod, threading, time, UnityPy, usm, wants)
 
 
@@ -109,9 +109,12 @@ class ComputeMixin:
             self._classic_yield = self._classic_yields(swaps)
             donors = self._classic_donor_swaps(user_targets)
             stats = {'changed': 0, 'skipped': 0, 'failed': 0, 'too_big': 0, 'labels': 0, 'no_target': 0, 'native': 0}
-            plan, results, total = self._compute(swaps + donors, rows, stats, None, cancel, keep={d[0] for d in donors})
+            models, total = {}, 1
+            if donors:
+                plan, results, total = self._compute(swaps + donors, rows, stats, None, cancel, keep={d[0] for d in donors})
+                models = self._classic_donor_models(plan, results, donors)
             n = self._classic_files(rows, user_targets, {}, stats, [], None, total,
-                                    self._classic_donor_models(plan, results, donors),
+                                    models,
                                     self._classic_frame_slots(rows, user_targets, swaps), {}, bg=cancel,
                                     hosts=self.classic_hosts_plan(rows, self._classic_pairs(user_targets), swaps))
             _check(cancel)
@@ -143,6 +146,20 @@ class ComputeMixin:
                 progress(k, n, t)
         job['thread'].join()
 
+    def _spare(self, fn, *args):
+        """算一个只看参数的函数。替换开头给一代主战者预开的子进程这时还闲着，有就交给它们，几项才能真正同时算；
+        没有、出错或子进程不动了就在这里算（2026-12-26）。"""
+        pool = getattr(self, '_classic_pool', None)
+        if pool is not None:
+            try:
+                return procwatch.result(pool, pool.submit(fn, *args))
+            except (procwatch.PoolStuck, BrokenExecutor) as ex:
+                self._classic_pool = None              # 池子坏了：后面的一代主战者另开一个
+                print(f'[换皮] 子进程用不了，改在本进程里做：{ex!r}', flush=True)
+            except Exception as ex:
+                print(f'[换皮] 子进程里没做成，在本进程里再做一次：{ex!r}', flush=True)
+        return fn(*args)
+
     def _fit_item(self, k, total, a, b, nb, na, data, dst, cab_maps, emb, progress, cancel=None, keep_voice=False):
         """处理一项资源，返回 (写入的明文 / None, 日志, 统计增量)。"""
         notes, add = [], {}
@@ -155,7 +172,8 @@ class ComputeMixin:
                 if data_a and data_a[:7] == b'UnityFS' and is_image and has_textures(data) and has_textures(data_a):
                     # 图片类包：把来源画面写进原皮肤自己的纹理（尺寸/格式/Sprite 区域都不变）
                     try:
-                        full = repaint_bundle(data_a, data)
+                        # 没有显卡时大图要用本进程的编码进程池，子进程里没有
+                        full = self._spare(repaint_bundle, data_a, data) if gpubc7.available() else repaint_bundle(data_a, data)
                         fitted = fit_size('bundle', full, dst['l'], self.allow_grow)
                         if fitted is None and can_resize(data_a, data):
                             # 放不下：降分辨率（Sprite 跟着换算，显示大小不变），比降颜色精度出色块好得多。
@@ -183,19 +201,19 @@ class ComputeMixin:
                     cm = cab_maps.get(a, {})
                     c1 = na.startswith('Sleeve/Materials/') and sleeve1.is_classic(b)
                     tid = re.search(r'sleeve_(\d+)_M$', nb).group(1) if c1 else b
-                    out = rewrite_bundle(data, tid, a, cm, keep_voice)
+                    out = self._spare(rewrite_bundle, data, tid, a, cm, keep_voice)
                     if keep_voice:
                         notes.append(f'{short(na)}：原插画没有语音，台词保持来源插画的，游戏会直接加载来源插画的语音包')
                     own = [(e[0], e[1]) for e in emb if len(e) == 2]
                     shared = [(e[0], e[1]) for e in emb if len(e) == 3]
                     if own:
                         # 模型自己的进化时间轴/特效：对象并进模型主文件，引用变成文件内引用
-                        out = merge_cabs(out, [rewrite_bundle(d, b, a, cm) for _, d in own])
+                        out = self._spare(merge_cabs, out, [self._spare(rewrite_bundle, d, b, a, cm) for _, d in own])
                         notes.append(f'已把 {"、".join(short(dn) for dn, _ in own)} 并入 {short(na)}')
                     if shared:
                         # 共享依赖包（材质、特效贴图）原样并进来：别的包也在用它们，不改名
                         try:
-                            out = merge_cabs(out, [d for _, d in shared])
+                            out = self._spare(merge_cabs, out, [d for _, d in shared])
                             notes.append(f'{short(na)}：来源引用的 {len(shared)} 个共享材质/特效包原皮肤不会加载，已并入')
                         except Exception as ex:
                             notes.append(f'{short(na)}：来源引用的共享材质包合并失败（{ex}），游戏里可能出现紫色色块')
@@ -327,6 +345,8 @@ class ComputeMixin:
     # 同一个来源换到不同设置、不同目标时内容经常一样，以前每项各存一份（实测 1 GB 里有 400 MB 是重复的）。
     # 2.7.5 及更早是 <键>.json + <键>.bin，照样认，清理时改名成新的（_cache_share）
     def _cache_blob(self, digest):
+        if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{40}', digest):
+            raise ValueError('缓存记录里的内容摘要无效')
         return os.path.join(self.cache_dir, f'c-{digest}.bin')
 
     def _cache_get(self, key):
@@ -383,12 +403,24 @@ class ComputeMixin:
             p = os.path.join(self.cache_dir, key)
             meta = {'sha1': sha1(fitted), 'notes': notes, 'add': add}
             path = self._cache_blob(meta['sha1'])
+            # 共用文件可能由旧缓存迁移而来。不能只凭长度让所有相同结果复用坏文件。
+            same = False
             if os.path.isfile(path) and os.path.getsize(path) == len(fitted):
+                with open(path, 'rb') as fp:
+                    view = memoryview(fitted)
+                    same = all(fp.read(1 << 20) == view[i:i + (1 << 20)] for i in range(0, len(view), 1 << 20))
+            if same:
                 os.utime(path)                 # 刚用过，别当成最旧的清掉
             else:
-                with open(p + '.bin.tmp', 'wb') as fp:
+                tmp = f'{p}.{threading.get_ident()}.bin.tmp'       # 提前生成的和正式的可能同时写同一项
+                with open(tmp, 'wb') as fp:
                     fp.write(fitted)
-                os.replace(p + '.bin.tmp', path)
+                try:
+                    os.replace(tmp, path)
+                except PermissionError:            # 别的线程正好在写或在核对内容一样的这一份：用它的
+                    os.remove(tmp)
+                    if not os.path.isfile(path):
+                        raise
             if none:
                 meta['none'] = True
             with open(p + '.json', 'w', encoding='utf-8') as fp:

@@ -24,19 +24,20 @@ def web_files(resource_dir):
 
 
 def bc7():
-    """多进程 BC7 编码：结果必须和单进程逐字节一致（子进程在 exe 里能不能起来也一起查了）。返回 (一行说明, 对不对)。"""
+    """多进程 BC7 编码：结果必须和单进程逐字节一致（子进程在 exe 里能不能起来也一起查了）。返回 (一行说明, 对不对)。
+    直接调多进程那条路：encode_image 有显卡时走显卡，内容本来就和处理器编的不同。"""
     from PIL import Image
     from UnityPy.export.Texture2DConverter import image_to_texture2d
-    from . import texfit
+    from . import gpubc7, texfit
     probe = Image.frombytes('RGBA', (2048, 2048), bytes((i * 37) & 0xFF for i in range(2048 * 2048 * 4)))
     t0 = time.time()
     try:
-        par = texfit.encode_image(probe, 25)
+        par = texfit._bc7_parallel(probe)
         t1 = time.time()
         same = par == image_to_texture2d(probe, 25)[0]
     finally:
         texfit.shutdown_pool()
-    return f'bc7_parallel={"identical" if same else "MISMATCH"} {t1 - t0:.1f}s', same
+    return f'bc7_parallel={"identical" if same else "MISMATCH"} {t1 - t0:.1f}s, gpu={gpubc7.available() or "none"}', same
 
 
 def _modules():
@@ -62,6 +63,9 @@ def _native():
 def _images():
     import io
     from PIL import Image
+    from . import webpdec
+    if getattr(sys, 'frozen', False) and not webpdec.available():
+        raise RuntimeError('缺少 libwebp，一代主战者的大图解码会变慢、多占内存')
     b = io.BytesIO()
     Image.new('RGBA', (64, 64), (1, 2, 3, 255)).save(b, 'WEBP')
     b.seek(0)

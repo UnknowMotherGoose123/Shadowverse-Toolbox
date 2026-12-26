@@ -337,6 +337,53 @@ def test_damaged(root):
     check('索引是空的时不说没有要下载的', ok)
 
 
+def test_repair(root):
+    game, per, files, keys = build(os.path.join(root, 'repair'))
+    dat, meta = os.path.join(per, 'dat'), os.path.join(per, 'meta')
+    h = keys['have']
+    damaged = b'X' * len(files[h])
+    target = put(dat, h, damaged)
+    before = open(meta, 'rb').read()
+    official = [r[:5] for r in engine.read_rows(meta)]
+    srv, seen = serve(files, keys)
+    try:
+        with patch.object(engine.manifest, 'fetch', return_value=(official, f'http://127.0.0.1:{srv.server_port}/')), \
+                patch.object(engine, 'toolbox_files', return_value=set()) as mods:
+            def scan():
+                return engine.Plan(game, repair_progress=lambda i, total: None)
+            mods.return_value = {h}
+            check('工具箱已登记的换皮跳过', not scan().rows)
+            mods.return_value = set()
+            plan = scan()
+            check('等长损坏列入校验不符，未下载资源不混入修复', plan.uncertain == {h} and len(plan.rows) == 1)
+            e = engine.Engine(plan, 1)
+            e.start(1)
+            check('重新下载校验通过的文件', wait(e.finished) and e.good == {h} and seen[h] == 1)
+            ins = engine.Installer(plan, e.good, running=lambda: False)
+            ins.install()
+            check('修复成功，备份保留，索引未改动', ins.installed == 1 and open(target, 'rb').read() == files[h]
+                  and open(os.path.join(ins.repair_backup, h), 'rb').read() == damaged and open(meta, 'rb').read() == before)
+            check('再次校验正常', not scan().rows)
+            put(dat, h, bytes(len(damaged)))
+            plan = scan()
+            check('等长全零直接修复', not plan.uncertain and len(plan.rows) == 1)
+            put(plan.stage, h, damaged)
+            ins = engine.Installer(plan, {h}, running=lambda: False)
+            ins.install()
+            check('缓存损坏时不写入', ins.left == 1 and open(target, 'rb').read() == bytes(len(damaged)))
+            put(plan.stage, h, files[h])
+            put(dat, h, b'new mod')
+            ins._run()
+            check('校验后新增的 Mod 不被覆盖', bool(ins.error) and open(target, 'rb').read() == b'new mod')
+            os.remove(target)
+            plan = scan()
+            engine.Installer(plan, {h}, running=lambda: False).install()
+            check('丢失的已安装资源可以补回', open(target, 'rb').read() == files[h])
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_view():
     """每种结束情况显示的文字和颜色。"""
     def show(installed, left, preloaded=0, err=''):
@@ -353,6 +400,9 @@ def test_view():
     check('只下成一部分时说明还差几个', '还差 2 个' in text and '可以启动' not in text and color == gui.RED, text)
     text, color, button = show(5, 0)
     check('全部装好才说可以启动', '可以启动游戏了' in text and color == gui.GREEN and button == '完成', text)
+    text, color, button = show(1, 2, 4, '连接超时')
+    check('预下载只成功一部分时优先提示重试', color == gui.RED and button == '重新检查' and '预下载 4 个' in text
+          and '还差 2 个' in text and '连接超时' in text and '请启动游戏' not in text, text)
     text, color, button = show(0, 0, 4)
     check('只有预下载时等待游戏同步', '可以启动游戏了' not in text and color == gui.GOLD, text)
 
@@ -367,6 +417,7 @@ def main():
         test_guard(game, per)
         test_manifest(root)
         test_damaged(root)
+        test_repair(root)
         test_view()
     finally:
         shutil.rmtree(root, ignore_errors=True)

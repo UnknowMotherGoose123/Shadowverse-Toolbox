@@ -292,6 +292,104 @@ def test_lost(new, code):
     check(not lab.sw.last_unreverted and 'code_left' not in lab.saved(), '换回原版后不再提示')
 
 
+def test_speed_guards(new):
+    from unittest.mock import patch
+    from svwb_skinswap import core_base
+    from svwb_skinswap.hotfix.points import _type_names
+    sw = Lab(new()).sw
+    before = sw.group_sigs([])
+    master = sw._global_sig(before)
+    sw.card_art = [10174110]
+    after = sw.group_sigs([])
+    check(before == after and sw._global_sig(after) != master, '只改普通异画时主数据更新，其它资源不重做')
+    sw.xstyles_effective = lambda: {10174110: {}}
+    check(after['cards'] != sw.group_sigs([])['cards'], '联动生效情况变化时仍重做卡牌资源')
+    with patch.object(core_base, '_free_mem_gb', return_value=1):
+        check(core_base._heavy_workers(8) == 1, '内存不足时大模型串行生成')
+    with patch.object(core_base, '_free_mem_gb', return_value=60):
+        check(core_base._heavy_workers(2) == 2 and core_base._heavy_workers(10) <= core_base.CLASSIC_HEAVY_MAX,
+              '大模型并发不能超过工作进程和内存上限')
+    table = b'\x01\x00\x03'
+    check(_type_names('<BBB', table, b'\0A\0') != _type_names('<BBB', table, b'\0B\0'),
+          '字符串等长变更时不能复用旧类型名')
+
+
+def test_late_video(new):
+    """视频在后台编码、最后才等（SwapBuilder.run(wait=False)）：正常、出错、取消。迷你游戏里没有视频，拿对战立绘当视频。"""
+    print('[视频留到最后]')
+    from unittest.mock import patch
+    from svwb_skinswap import core_swap, usm
+    builder = core_swap.SwapBuilder
+    real_look, real_fit, real_close = builder._look_up, core.SkinSwapper._fit_item, builder.close
+    order, closed = [], []
+    video = {'do': None}
+
+    def look(self, k):
+        job = real_look(self, k)
+        return job and (job[0], job[1], self.plan.items[k][3] == PIC)
+
+    def fit(self, *a):
+        if a[5] == PIC:
+            video['do']()
+        order.append(a[5])
+        return real_fit(self, *a)
+
+    def close(self):
+        real_close(self)
+        closed.append(self._video_pool is None and not any(t.name.startswith('late_video') for t in threading.enumerate()))
+    pools = core_swap.ThreadPoolExecutor
+
+    def pool(max_workers):
+        return pools(max_workers=max_workers, thread_name_prefix='late_video' if max_workers == 2 else 'other')
+
+    plain = Lab(new())
+    plain.sw.apply(SWAPS)
+    want = mini.tree(plain.game)
+    records = {h: (r['group'], r['groups'], r['new']) for h, r in plain.sw.state['files'].items()}
+    with patch.object(builder, '_look_up', look), patch.object(core.SkinSwapper, '_fit_item', fit), \
+            patch.object(builder, 'close', close), patch.object(core_swap, 'ThreadPoolExecutor', pool), \
+            patch.object(core_swap, '_free_mem_gb', return_value=1):
+        lab, others = Lab(new()), threading.Event()
+        extras = lab.sw._run_extras
+        lab.sw._run_extras = lambda *a, **k: (extras(*a, **k), others.set())
+        video['do'] = lambda: check(others.wait(20), '别的都做完了才轮到等视频')
+        lab.sw.apply(SWAPS)
+        check(order[-1] == PIC and mini.tree(lab.game) == want, '写出的文件和逐个等的完全一样')
+        check(records == {h: (r['group'], r['groups'], r['new']) for h, r in lab.sw.state['files'].items()}, '记录和归组也一样')
+        check(closed[-1:] == [True], '视频线程已关闭')
+        video['do'] = lambda: check(False, '第二次应当用缓存')
+        lab.open().apply(SWAPS)
+        check(mini.tree(lab.game) == want, '再替换一次用缓存，结果不变')
+
+        def broken():
+            raise RuntimeError('模拟视频编码失败')
+        lab = Lab(new())
+        video['do'], closed[:] = broken, []
+        check('模拟视频编码失败' in raises(lambda: lab.sw.apply(SWAPS)) and not lab.diff() and closed == [True], '编码出错：报出原因，不写游戏，线程已关闭')
+        check(lab.sw.state.get('inc_dirty'), '编码出错：记为没做完')
+        video['do'] = lambda: None
+        lab.sw.apply(SWAPS)
+        check(mini.tree(lab.game) == want and not lab.sw.state.get('inc_dirty'), '编码出错后再替换一次就好')
+
+        lab, slow = Lab(new()), threading.Event()
+        video['do'], closed[:] = lambda: slow.wait(0.2), []
+        lab.sw._run_extras = lambda *a, **k: broken()
+        check('模拟视频编码失败' in raises(lambda: lab.sw.apply(SWAPS)) and not lab.diff() and closed == [True], '别的步骤出错：等视频线程结束再退出')
+
+        lab = Lab(new())
+
+        def cancelled():
+            check(lab.sw.request_cancel(), '等视频时可以取消')
+            raise usm.Cancelled()                    # 编码循环每一帧查一次取消标记
+        video['do'], closed[:] = cancelled, []
+        ex = None
+        try:
+            lab.sw.apply(SWAPS)
+        except core.ApplyCancelled as err:
+            ex = err
+        check(ex is not None and not lab.diff() and closed == [True] and not lab.sw.state.get('inc_dirty'), '取消：不写游戏，记录退回开始前，线程已关闭')
+
+
 def test_memo(new):
     print('[读不了文件时的结果不能存]')
     p = os.path.join(new(), 'x.bytes')
@@ -306,6 +404,21 @@ def test_memo(new):
         first = filememo.call('test.look', look, p)
     check((first, filememo.call('test.look', look, p)) == ('认不出', 'hello'), '解除占用后重新算')
     check(filememo.call('test.look', look, p + '.none') == '认不出', '本来就没有的文件照常')
+
+
+    calls = []
+
+    def read_value():
+        calls.append(1)
+        return gamefs.FS.read(p)
+    key = 'test.buffer.' + p
+    first = filememo.call(key, read_value)
+    with gamefs.buffered(match=lambda path: True):
+        gamefs.FS.write_atomic(p, first)
+        check(filememo.call(key, read_value) == first and len(calls) == 1, '还原缓冲与磁盘内容相同，复用计算结果')
+        changed = bytes([first[0] ^ 1]) + first[1:]
+        gamefs.FS.write_atomic(p, changed)
+        check(filememo.call(key, read_value) == changed and len(calls) == 2, '缓冲里文件等长变化，重新计算')
 
 
 def test_cancel_busy(new):
@@ -332,6 +445,10 @@ def test_cache_share(sw):
     sw._cache_put(k2, (body, ['乙'], {}))
     check(len(bins()) == 1 and sw._cache_get(k1) == (body, ['甲'], {}) and sw._cache_get(k2) == (body, ['乙'], {}), '内容一样的两项只存一份，各记各的说明')
     p = os.path.join(d, bins()[0])
+    # 新结果和缓存里坏掉的文件恰好等长，写缓存也应当能修好它。
+    put(p, b'X' * len(body))
+    sw._cache_put(k1, (body, ['甲'], {}))
+    check(sw._cache_get(k2) == (body, ['乙'], {}), '写入结果时能修复等长损坏的共享缓存')
     put(p, b'x' * len(body))
     check(sw._cache_get(k1) is None, '共用的那份坏了：当作没有')
     sw._cache_put(k1, (body, ['甲'], {}))
@@ -441,6 +558,76 @@ def test_cache(new):
     finally:
         core_classic_gen._classic_job, core_classic_gen._classic_workers = real, workers
     check(why and done == [0], '一项一项生成时点取消：做完手上这项就停')
+    test_batches(sw)
+
+
+def test_batches(sw):
+    print('[几张图片一批、分给子进程]')
+    from concurrent.futures import BrokenExecutor
+    from svwb_skinswap import core_swap
+    jobs = [ClassicJob(cid, 'n', A, f'{kind}{i}', {}, kind, None, None, None, f'k{i}', None, None)
+            for i, (cid, kind) in enumerate([('1', 'class'), ('1', 'image'), ('2', 'image'), ('1', 'image'), ('1', 'image'), ('2', 'voice')])]
+    runner = ClassicRunner.__new__(ClassicRunner)
+    runner.sw, runner.jobs, runner.pack, runner.proc, runner.BATCH = sw, jobs, None, object(), 2
+    check(runner._batches(range(6)) == [[0], [1, 3], [2], [4], [5]], '同一位的图片合成一批，模型和语音单独做')
+    alone = []
+    runner.task, runner.gen_child = lambda job, *a: job.na, lambda job: alone.append(job.na) or (b'one', [], {})
+    ev, answer = threading.Event(), []
+    sw._cancel_point = lambda: core._check(ev)
+
+    def result(_pool, _fut):
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        return answer[0]
+    real, core_classic_gen.procwatch.result = core_classic_gen.procwatch.result, result
+    runner.proc = type('Pool', (), {'submit': lambda self, fn, tasks: tasks})()
+    try:
+        good = {'fitted': b'ok', 'notes': []}
+        answer[:] = [[good, ValueError('坏图'), {'img_fail': True}]]
+        got = [r[0] for r in runner.gen_batch(jobs[1:4])]
+        check(got == [b'ok', b'one', b'one'] and alone == ['image2', 'image3'], '一批里有的没做成：只重做那几项')
+        answer[:], alone[:] = [RuntimeError('子进程没了')], []
+        check([r[0] for r in runner.gen_batch(jobs[1:4])] == [b'one'] * 3 and len(alone) == 3, '整批没做成：一项一项重做')
+        ev.set()
+        alone.clear()
+        check(raises(lambda: runner.gen_batch(jobs[1:4])) and not alone, '取消后不再重做')
+
+        sw._classic_pool = runner.proc
+        answer[:] = [ValueError('算错了')]
+        check(sw._spare(len, b'abc') == 3 and sw._classic_pool is runner.proc, '子进程里没算成：本进程再算一次，池子照用')
+        answer[:] = [BrokenExecutor('没了')]
+        check(sw._spare(len, b'abc') == 3 and sw._classic_pool is None, '池子坏了：本进程算，后面不再用它')
+        check(sw._spare(len, b'abcd') == 4, '没有子进程：直接算')
+    finally:
+        core_classic_gen.procwatch.result = real
+        sw._classic_pool = None
+        del sw._cancel_point
+    class Slow(dict):
+        def __contains__(self, k):
+            found = dict.__contains__(self, k)
+            time.sleep(0.01)                       # 两个线程都看到「有」，再去取
+            return found
+    plan = type('Plan', (), {'items': [(A, B, 'src', f'dst{i}') for i in range(4)], 'mem_srcs': {(A, 'src'): b'data'},
+                             'rows': {f'dst{i}': {} for i in range(4)}, 'src_ids': {}})()
+    fake = type('Sw', (), {'_file_ok': lambda *a: True, '_fit_key': lambda self, *a: a[3], '_cache_get': lambda *a: None})()
+    build = core_swap.SwapBuilder(fake, plan, None, None, None)
+    build.srcs = Slow({(A, 'src'): b'data'})
+    got = []
+    why = raises(lambda: got.extend(job for _k, job in core_swap._ahead(build._look_up, range(4), 4)))
+    check(not why and [j[0] for j in got] == [f'dst{i}' for i in range(4)], '几项用同一份来源：同时查找不会抢' + (why and f'（{why}）'))
+    seen = []
+
+    def slow(x):
+        time.sleep(0.005 * (x % 3))
+        seen.append(x)
+        if x == 7:
+            raise ValueError('第 7 项坏了')
+        return x * 2
+    for n in (1, 4):
+        seen.clear()
+        got = []
+        why = raises(lambda: got.extend(core_swap._ahead(slow, range(30), n)))
+        check(got == [(x, x * 2) for x in range(7)] and '第 7 项' in why and max(seen) <= 7 + n + 1, f'提前算（{n} 个线程）：顺序不乱，出错就停，不会一口气全算')
 
 
 class FakePatch:
@@ -486,6 +673,8 @@ def main(argv):
     def new():
         return tempfile.mkdtemp(dir=top)
     try:
+        test_speed_guards(new)
+        test_late_video(new)
         test_memo(new)
         test_resources(new)
         test_voice(new)

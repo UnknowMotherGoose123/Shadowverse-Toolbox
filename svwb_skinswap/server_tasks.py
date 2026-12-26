@@ -308,9 +308,11 @@ class TasksMixin:
         而且上次替换正常收尾了、没有每次都要重做的组（没下载/失败跳过的）。2026-12-14 复核：原来不看收尾标记，
         增量替换写到一半出错（已经还原了一部分）后，下次可能直接说没有要改的。"""
         st = self.sw.state or {}
-        if st.get('inc_dirty') or (st.get('inc') or {}).get('skip'):
+        if not fp or fp != st.get('fp') or st.get('inc_dirty') or st.get('failed'):
             return False
-        return bool(fp) and fp == st.get('fp') and self.sw.quick_intact()
+        if (st.get('inc') or {}).get('skip') and self.sw.retry_groups():
+            return False
+        return self.sw.quick_intact()
 
     def _apply_fp(self, swaps, cfg=None):
         """整体替换的「输入指纹」：配置、方案、游戏资源索引、各数据包、工具代码版本。都一样，替换结果就一样。"""
@@ -378,6 +380,8 @@ class TasksMixin:
                 if not full and self._quick_skip_ok(fp):
                     self._progress(1, 1, '完成')
                     summary = '游戏里已经是这个替换方案（设置、游戏资源、工具版本都没变），这次没有需要改的'
+                    if (self.sw.state.get('inc') or {}).get('waiting'):
+                        summary += '；还有游戏资源未下载，补齐后再点一次即可'
                     xm = self._xstyle_missing_extra(summary)
                     summary += self._xstyle_missing_note()
                     self.log(summary, 'ok')
@@ -398,9 +402,11 @@ class TasksMixin:
         secs = time.time() - t0
         if info['mode'] == 'inc':
             labs = self._inc_labels(info['groups'])
-            self.log(f'一键替换：只重做了有变化的 {len(labs)} 项（用时 {secs:.0f} 秒）'
-                     + ('：' + '；'.join(labs[:12]) + ('…' if len(labs) > 12 else '') if labs
-                        else '，其它设置没变，只重新核对了主数据和游戏代码'), 'info')
+            if labs:
+                self.log(f'一键替换：只重做了有变化的 {len(labs)} 项（用时 {secs:.0f} 秒）：'
+                         + '；'.join(labs[:12]) + ('…' if len(labs) > 12 else ''), 'info')
+            else:
+                self.log(f'已处理主数据和游戏代码，无需重做独立资源（用时 {secs:.1f} 秒）', 'info')
         elif info['mode'] == 'full':
             self.log(f'整套重新替换（用时 {secs:.0f} 秒）：{info.get("why") or "全部重做"}', 'info')
         with self.lock:
@@ -426,7 +432,10 @@ class TasksMixin:
         st = getattr(self.sw, 'last_stats', {}) or {}
         summary = f'替换完成：{changed} 个资源 · {st.get("labels", 0)} 条字幕'
         if info['mode'] == 'inc':
-            summary += f' · 只重做了有变化的 {len(info["groups"])} 项'
+            if info['groups']:
+                summary += f' · 只重做了有变化的 {len(info["groups"])} 项'
+            elif not changed:
+                summary = '替换完成：已处理主数据和游戏代码，无需重做独立资源'
         if st.get('evolve') or st.get('native'):
             summary += ' · 豪华进化演出已启用'
         if st.get('too_big'):

@@ -56,17 +56,13 @@ def _par_filter(img, flt, pad):
     n = min(8, os.cpu_count() or 1, h // 512)
     if n <= 1:
         return img.filter(flt)
-    step = -(-h // n)
+    step = max(4 * pad, 256, -(-h // (4 * n)))       # 比线程数多切几条，做完一条就贴上去放掉，不用同时多留一整张
+    out = Image.new(img.mode, img.size)
 
     def one(y0):
         y1 = min(h, y0 + step)
         a, b = max(0, y0 - pad), min(h, y1 + pad)
-        return img.crop((0, a, w, b)).filter(flt).crop((0, y0 - a, w, y1 - a))
+        out.paste(img.crop((0, a, w, b)).filter(flt).crop((0, y0 - a, w, y1 - a)), (0, y0))
     with ThreadPoolExecutor(max_workers=n) as ex:
-        parts = list(ex.map(one, range(0, h, step)))
-    out = Image.new(img.mode, img.size)
-    y = 0
-    for part in parts:
-        out.paste(part, (0, y))
-        y += part.size[1]
+        list(ex.map(one, range(0, h, step)))
     return out

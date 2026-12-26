@@ -2,6 +2,7 @@
 
 2026-12-21 从 classic.py 拆出来（纯搬家，函数体没改）。几个子模块互相调用，彼此的名字在文件末尾导入，
 见 __init__.py 的说明。"""
+import contextlib
 import io
 import json
 import math
@@ -28,6 +29,7 @@ class Pack:
             paths = [path] + [p for p in (patches or ()) if p]
         if not paths:
             raise ValueError('没有提供数据包路径')
+        self._memo = None               # 见 remember
         self.path = paths[0]
         self.paths = list(paths)
         self._layers = []
@@ -91,9 +93,39 @@ class Pack:
                 continue
         return False
 
+    @contextlib.contextmanager
+    def remember(self, pixels=32 << 20):
+        """这期间解开的大图先留着（一共最多这么多像素）：同一位主战者的一批图片都从同一张立绘裁，不用每张都重新解。只给单线程用。"""
+        self._memo, self._memo_max = {}, pixels
+        try:
+            yield
+        finally:
+            self._memo = None
+
+    def _decode(self, name, data):
+        """直接解码的结果（见 webpdec），做不了返回 None。"""
+        from .. import webpdec
+        got = webpdec.raw(data)
+        if got is None:
+            return None
+        memo = self._memo
+        if memo is None or got[0] * got[1] > self._memo_max:
+            return webpdec.image(*got)
+        while memo and sum(w * h for w, h, _ in memo.values()) + got[0] * got[1] > self._memo_max:
+            memo.pop(next(iter(memo)))
+        memo[name] = got
+        return webpdec.image(*got, shared=True)
+
     def image(self, name):
         from PIL import Image
-        im = Image.open(io.BytesIO(self.read(name)))
+        from .. import webpdec
+        if self._memo and name in self._memo:
+            return webpdec.image(*self._memo[name], shared=True)
+        raw = self.read(name)
+        im = self._decode(name, raw)
+        if im is not None:
+            return im
+        im = Image.open(io.BytesIO(raw))
         if im.format == 'WEBP' and getattr(im, 'rawmode', '') == 'RGBA':
             # 2026-12-20 省内存：Pillow 读 WebP 时解码器的两块画布、解出的数据、图片、转换后的拷贝同时都在，
             # 一张 8192×8192 的图要 1.2 GB；这里解完立刻放掉解码器，图片直接用解出的数据，不再拷贝（像素完全一样）
@@ -103,7 +135,7 @@ class Pack:
                 del dec
                 return Image.frombuffer('RGBA', im.size, data, 'raw', 'RGBA', 0, 1)
             except Exception:                        # 别的 Pillow 版本内部不一样：照原来的方式读
-                im = Image.open(io.BytesIO(self.read(name)))
+                im = Image.open(io.BytesIO(raw))
         im.load()
         return im.convert('RGBA')
 

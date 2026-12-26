@@ -8,8 +8,9 @@ from collections import namedtuple
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 
-from .core_base import (_check, _classic_gb, _classic_job, _classic_workers, _encode_workers, _heavy_workers, _texfit,
-    BrokenExecutor, classic, CLASSIC_PROCS, memuse, procwatch, short)
+from . import gpubc7
+from .core_base import (_check, _classic_batch, _classic_gb, _classic_job, _classic_workers, _encode_workers, _heavy_workers, _texfit,
+    BrokenExecutor, classic, CLASSIC_HEAVY_MAX, CLASSIC_PROCS, memuse, procwatch, short)
 
 # 一代主战者 ID、名字、目标皮肤、资源名、资源索引行、种类（class/vs/voice/image）、画图函数、借来的底子模型、
 # 头部框、缓存键、画法说明（传给子进程，见 _classic_mk）、位置调整、画好后放进哪个小头像包（加边框用，None = 写回 na 自己）
@@ -21,6 +22,7 @@ HEAVY = {'class': 0, 'vs': 1, 'voice': 2}        # 最重的先做
 class ClassicRunner:
     """sw：SkinSwapper。hits：{序号: 结果}，已经在缓存里的先填好，生成完的也放进来（内容暂存在 spool）。
     bg：取消标记 = 后台提前生成；None = 正在替换。"""
+    BATCH = 10
 
     def __init__(self, sw, rows, jobs, hits, spool, stats, evo_voice, grow, bg=None):
         self.sw, self.rows, self.jobs, self.hits, self.spool = sw, rows, jobs, hits, spool
@@ -108,6 +110,25 @@ class ClassicRunner:
                     self.sw.log('生成用的子进程没有反应（多半是内存不够），改成一项一项做，会慢一些；关掉占内存的程序会快很多')
                 return self.gen(job)
 
+    def gen_batch(self, jobs):
+        """几张图片一起交给一个子进程。整批没做成或其中哪项出错，那几项再单独做。"""
+        if len(jobs) == 1:
+            return [self.gen_child(jobs[0])]
+        try:
+            got = procwatch.result(self.proc, self.proc.submit(_classic_batch, [self.task(j, True, self.pack) for j in jobs]))
+        except Exception as ex:
+            self.sw._cancel_point()
+            got = [ex] * len(jobs)
+        out = []
+        for job, res in zip(jobs, got):
+            try:
+                if isinstance(res, Exception):
+                    raise res
+                out.append(self.finish(job, res, True))
+            except Exception:
+                out.append(self.gen_child(job))
+        return out
+
     # ---------------------------------------------------------------- 全部做完
     def set_pool(self, p):
         self.proc = p
@@ -168,37 +189,57 @@ class ClassicRunner:
         # 别的都做完了还要单独等它十几秒（2026-12-11 测时）
         order = sorted(todo, key=lambda i: (HEAVY.get(jobs[i].kind, 3), i))
         heavy = _heavy_workers(workers)
+        if self.proc is not None and gpubc7.available():
+            # 显卡编码时大模型不再各开一串编码进程，占的内存就是 _classic_gb 估的数，可以放心多排几个，由 gate 看当时的
+            # 空闲内存放行。以前按刚开始那一刻算（子进程都在启动，内存最紧）只有 2 个，后面腾出内存也不加（2026-12-26）
+            heavy = min(workers, CLASSIC_HEAVY_MAX)
         # 子进程里的 BC7 大图编码分到的核数（2026-12-13）：以前子进程里不开编码进程池，战斗模型/对战立绘的大贴图
         # 单进程编码，并行时反而比逐项跑慢 3 倍。按「核数 - 2」平分给同时在跑的子进程，最多 8
         if self.proc is not None:
             self.bc7_each[0] = _encode_workers(min(len(todo), heavy))
 
-        def timed(i):
+        def timed(ids):
             self.sw._cancel_point()
-            with memuse.gate.room(_classic_gb(jobs[i])):        # 内存不够时等前面的做完
-                self.running[i] = time.time()
+            with memuse.gate.room(max(_classic_gb(jobs[i]) for i in ids), check=self.sw._cancel_point):     # 内存不够时等前面的做完
+                self.running[ids[0]] = time.time()
                 try:
-                    return (self.gen_child if self.proc is not None else self.gen)(jobs[i])
+                    some = [jobs[i] for i in ids]
+                    res = self.gen_batch(some) if self.proc is not None else [self.gen(j) for j in some]
                 finally:
-                    self.running.pop(i, None)
+                    self.running.pop(ids[0], None)
+            for i, x in zip(ids, res):          # 存缓存、写暂存也在这个线程里做，几项同时写
+                self._keep(i, x)
 
         # 最费内存的和其它的分两队：大模型同时做的个数单独限制，小图照样占满剩下的子进程
         with ThreadPoolExecutor(max_workers=heavy) as ex_big, ThreadPoolExecutor(max_workers=workers) as ex:
-            futs = {(ex_big if jobs[i].kind in ('class', 'vs') else ex).submit(timed, i): i for i in order}
+            futs = {(ex_big if jobs[ids[0]].kind in ('class', 'vs') else ex).submit(timed, ids): len(ids) for ids in self._batches(order)}
             left = set(futs)
             while left:
                 ok, left = wait_futures(left, timeout=1, return_when=FIRST_COMPLETED)
                 self._stop_if_cancelled(left)
-                while ok:
-                    fut = ok.pop()
-                    self._keep(futs.pop(fut), fut.result())
-                    del fut                # 结果可能很大，别让它留到下一轮
+                for fut in ok:
+                    fut.result()
                 now = sorted(self.running.items(), key=lambda x: x[1])
                 if left and now:
                     # 显示还在做的里面最久的那项，不再停在「最后做完的那项」上（看着像卡死，2026-12-18）
                     i, t0 = now[0]
                     sec = int(time.time() - t0)
-                    tell(i, f'（还剩 {len(left)} 项' + (f'，这项已用 {sec} 秒' if sec >= 5 else '') + '）')
+                    tell(i, f'（还剩 {sum(futs[f] for f in left)} 项' + (f'，这项已用 {sec} 秒' if sec >= 5 else '') + '）')
+
+    def _batches(self, order):
+        """要做的项分批：同一位主战者的图片每 BATCH 张一批，其余的一项一批。"""
+        out, same = [], {}
+        for i in order:
+            job = self.jobs[i]
+            if self.proc is None or job.kind != 'image':
+                out.append([i])
+                continue
+            part = same.get(job.cid)
+            if part is None or len(part) >= self.BATCH:
+                part = same[job.cid] = []
+                out.append(part)
+            part.append(i)
+        return out
 
     def _stop_if_cancelled(self, left):
         """用户取消（2026-12-21）：排队的撤掉、子进程池关掉，正在做的很快会出错退出。"""

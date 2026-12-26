@@ -4,6 +4,7 @@
   * shrink_bundle：按比例缩小包里的纹理（Spine 图集用归一化坐标，缩小纹理不影响动画定位）
   * merge_cabs：把依赖包（进化时间轴、时间轴里生成的特效）的对象并进主包的主文件，随主包一起加载
 """
+import contextlib
 import copy
 import hashlib
 import lzma
@@ -98,7 +99,7 @@ def _chunk_compress_par(data, block_info_flag):
     with _CC_LOCK:
         if _CC_POOL is None:
             from concurrent.futures import ThreadPoolExecutor
-            _CC_POOL = ThreadPoolExecutor(max_workers=max(2, min(8, (os.cpu_count() or 2))))
+            _CC_POOL = ThreadPoolExecutor(max_workers=max(2, min(24, (os.cpu_count() or 2) * 3 // 4)))       # 几项同时压缩时共用
         pool = _CC_POOL
     out = bytearray()
     info = []
@@ -150,6 +151,7 @@ BC7 = 25
 _pool = None
 POOL_OK = True      # 一代生成的子进程里关掉（core._classic_job），不然子进程里再开进程池，进程套进程
 _pool_lock = threading.Lock()
+_pool_users, _pool_drop = 0, False      # 有几张图正在用进程池；用完后要不要关
 
 
 _POOL_MAX = None    # 编码进程池大小；None = 按核数（最多 8）。一代生成的子进程里按分到的核数设小（set_pool_workers）
@@ -176,32 +178,96 @@ def _get_pool():
         return _pool
 
 
-def shutdown_pool():
-    global _pool
+@contextlib.contextmanager
+def _using_pool():
+    """编码一张大图期间占住进程池。战场背景和普通换皮同时在做时，先做完的一边会调 shutdown_pool，不能把另一边正用的关掉。"""
+    global _pool_users
+    pool = _get_pool()
     with _pool_lock:
-        if _pool is not None:
+        _pool_users += 1
+    try:
+        yield pool
+    finally:
+        with _pool_lock:
+            _pool_users -= 1
+            drop = _pool_drop and not _pool_users
+        if drop:
+            shutdown_pool()
+
+
+def shutdown_pool():
+    """关掉编码进程池；还有图在编码时等它编码完再关。"""
+    global _pool, _pool_drop
+    with _pool_lock:
+        _pool_drop = _pool is not None and _pool_users > 0
+        if _pool is not None and not _pool_drop:
             _pool.shutdown(wait=False, cancel_futures=True)
             _pool = None
 
 
+def _bc7_strip(raw, w, h):
+    """把整块 RGBA 全零的 4×4 区域剔除，减少跨进程复制。其它块逐像素保留。"""
+    import numpy as np
+    pixels = np.frombuffer(raw, dtype=np.uint64).reshape(h // 4, 4, w // 2)
+    lines = pixels[:, 0] | pixels[:, 1] | pixels[:, 2] | pixels[:, 3]
+    mask = (lines[:, ::2] | lines[:, 1::2]) != 0
+    count = np.count_nonzero(mask)
+    if count * 8 >= mask.size * 7:
+        return raw, w, h, None
+    # 每行 64 个块，末行补零。一个块占 16 个编码字节。
+    if not count:
+        return b'', 0, 0, mask
+    blocks = pixels.view("V16").swapaxes(1, 2)[mask]
+    rows = (count + 63) // 64
+    packed = np.empty((rows * 64, 4), dtype="V16")
+    packed[:count] = blocks
+    packed[count:] = bytes(16)
+    return np.ascontiguousarray(packed.reshape(rows, 64, 4).swapaxes(1, 2)).tobytes(), 256, rows * 4, mask
+
+
+def _bc7_restore(encoded, mask):
+    if mask is None:
+        return encoded
+    import numpy as np
+    from . import _bc7worker
+    empty = _bc7worker.encode(bytes(64), 4, 4)
+    out = np.full(mask.shape, empty, dtype='V16')
+    count = np.count_nonzero(mask)
+    if count:
+        out[mask] = np.frombuffer(encoded, dtype='V16', count=count)
+    return out.tobytes()
+
+
 def _bc7_parallel(img: Image.Image) -> bytes:
+    with _using_pool() as pool:
+        return _bc7_strips(img, pool)
+
+
+def _bc7_strips(img, pool):
     from . import _bc7worker
     w, h = img.size
-    pool = _get_pool()
     parts = max(2, pool._max_workers * 2)
     step = max(4, (h // parts + 3) // 4 * 4)
     step = max(4, min(step, (8 << 20) // (w * 4) // 4 * 4))      # 每条最多 8 MB（条切多大不影响结果）
     # 2026-12-20 省内存：以前先把整图翻转、转成字节、切成条，全部排进队列（同时多出三四份整图）；
     # 现在切一条送一条，排队的只比进程数多一两条。结果逐字节一样
     out, jobs = [], deque()
+
+    def collect():
+        fut, mask = jobs.popleft()
+        encoded = procwatch.result(pool, fut, procwatch.IDLE_ENCODE) if fut is not None else b''
+        out.append(_bc7_restore(encoded, mask))
+
     for y in range(0, h, step):
         n = min(step, h - y)
-        strip = img.crop((0, h - y - n, w, h - y)).transpose(Image.Transpose.FLIP_TOP_BOTTOM)     # Unity 纹理自下而上
         while len(jobs) > pool._max_workers:
-            out.append(procwatch.result(pool, jobs.popleft(), procwatch.IDLE_ENCODE))
-        jobs.append(pool.submit(_bc7worker.encode, strip.tobytes('raw', 'RGBA'), w, n))
+            collect()
+        strip = img.crop((0, h - y - n, w, h - y))
+        raw, width, height, mask = _bc7_strip(strip.tobytes('raw', 'RGBA', 0, -1), w, n)
+        fut = pool.submit(_bc7worker.encode, raw, width, height) if raw else None
+        jobs.append((fut, mask))
     while jobs:
-        out.append(procwatch.result(pool, jobs.popleft(), procwatch.IDLE_ENCODE))
+        collect()
     return b''.join(out)
 
 
@@ -369,8 +435,12 @@ def cache_put(key, ext, data):
     if not d:
         return
     try:
-        os.makedirs(d, exist_ok=True)
-        _write_parts(os.path.join(d, key + ext), _seal(data))
+        parts = _seal(data)
+        try:
+            _write_parts(os.path.join(d, key + ext), parts)
+        except FileNotFoundError:                   # 第一次用。不必每写一项都查一遍文件夹在不在
+            os.makedirs(d, exist_ok=True)
+            _write_parts(os.path.join(d, key + ext), parts)
         with _ENC_LOCK:
             _ENC_CACHE['writes'] += 1
             due = _ENC_CACHE['writes'] % 50 == 0
@@ -383,6 +453,11 @@ def cache_put(key, ext, data):
 def encode_image(img: Image.Image, fmt) -> bytes:
     if not _ENC_CACHE['dir'] or img.width * img.height < ENC_CACHE_MIN_PIXELS:
         return _encode_image(img, fmt)
+    if int(fmt) == BC7:
+        from . import gpubc7
+        data = gpubc7.encode(img)            # 用显卡重新编码比算缓存键（整张图的 SHA-1）还快，不进缓存
+        if data is not None:
+            return data
     key = _enc_cache_key(img, fmt)
     data = cache_get(key, '.tex')
     if data is None:
@@ -393,6 +468,11 @@ def encode_image(img: Image.Image, fmt) -> bytes:
 
 def _encode_image(img: Image.Image, fmt) -> bytes:
     global POOL_OK
+    if int(fmt) == BC7:
+        from . import gpubc7
+        data = gpubc7.encode(img)
+        if data is not None:
+            return data
     if (POOL_OK and int(fmt) == BC7 and img.width % 4 == 0 and img.height % 4 == 0
             and img.width * img.height >= 2048 * 2048):
         try:
@@ -832,9 +912,9 @@ def _compact_resS(env, bufs, texs):
             node = _node_name(sd.path)
             buf = new_bufs[node]
             buf += b'\x00' * (-len(buf) % 16)
-            blob = bytes(bufs[node][sd.offset:sd.offset + sd.size])
+            at = sd.offset
             sd.offset = len(buf)
-            buf += blob
+            buf += memoryview(bufs[node])[at:at + sd.size]
             t.save()
     for o in env.objects:
         if o.type.name in ('AssetBundle', 'Texture2D', 'Sprite'):

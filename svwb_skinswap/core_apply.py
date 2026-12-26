@@ -26,6 +26,31 @@ class ApplyMixin:
         if sk is not None and g:
             sk.add(g)
 
+    def _inc_missing_file(self, group, name):
+        """只缺目标资源时记录具体依赖。普通失败仍由 _inc_skip 无条件重试。"""
+        waiting = getattr(self, '_inc_missing', None)
+        if waiting is not None:
+            waiting.setdefault(group, set()).add(name)
+        else:
+            self._inc_note_skip(group)
+
+    def retry_groups(self, rows=None):
+        """索引和文件都没补齐的缺失项不必反复生成。没有依赖记录的旧版按原规则重试。"""
+        state = self.state or {}
+        inc = state.get('inc') or {}
+        retry = set(inc.get('skip') or ())
+        waiting = inc.get('waiting')
+        if not waiting or not retry:
+            return retry
+        if rows is None:
+            rows = self._rows()
+        for group, names in waiting.items():
+            if group not in retry or group in (state.get('failed') or {}) or not names:
+                continue
+            if not any(name in rows and self._file_ok(rows[name]) for name in names):
+                retry.discard(group)
+        return retry
+
     def _note_failed(self, g, why):
         """这组有文件没换成（出错、图片不见了、放不下）：除了下次重做，还记下原因给界面显示。
         以前只在日志里写一行，界面照样显示「已生效」，用户进了游戏才发现没换。同一组只留第一条原因。"""
@@ -126,7 +151,8 @@ class ApplyMixin:
                 sorted(yld.get(a, ())), a in user_targets, *([hosts[a]] if a in hosts else []))
         for d in donors:
             put(f'skin:{d[0]}', 'donor', d[1], list(d[2]))
-        put('cards', sorted(int(c) for c in self.card_art), sorted(norm_styles(self.card_style).items()),
+        # 普通异画名单只改主数据。受它影响的联动、语音、自定义卡分别按实际生效项记录。
+        put('cards', sorted(norm_styles(self.card_style).items()),
             sorted(int(c) for c in self.card_quiet), sorted(int(c) for c in self.card_style_keepvoice),
             bool(self.card_style_voice), norm_faces(self.card_faces), norm_foil_scenes(self.foil_scenes),
             *([] if naive else [sorted(self.xstyles_effective()), self.keepvoice_effective(), self.facevoice_effective()]))
@@ -146,7 +172,7 @@ class ApplyMixin:
         """主数据、游戏代码补丁（所有组共用，每次按全部设置重算）的签名：全部组 + 不分组的全局设置。"""
         return _sig_of([sorted(sigs.items()), sorted((str(k), str(v)) for k, v in (self.names or {}).items()),
                         sorted(int(c) for c in self.frame_gold_cards), bool(self.frame_gold), bool(self.diag_battle), bool(self.tracker_wanted()),
-                        sorted(int(c) for c in self.card_setfx),
+                        sorted(int(c) for c in self.card_setfx), sorted(int(c) for c in self.card_art),
                         sorted(map(str, self.swap_evo1)), sorted(map(str, self.classic_evo1)),
                         self.title_sig(), self.pet_code()])
 
@@ -174,15 +200,29 @@ class ApplyMixin:
         only = set(only)
         if not _inc_guard():
             return only
-        files = self.state.get('files') or {}
-        grow = True
-        while grow:
-            grow = False
-            for rec in files.values():
-                gs = set(rec.get('groups') or ([rec['group']] if rec.get('group') else [])) - {'master'}
-                if gs & only and not gs <= only:
-                    only |= gs
-                    grow = True
+        if not only:
+            return only
+        # 用一个组串起同一文件的所有贡献者，不必每扩展一层就重新遍历全部文件。
+        links = {}
+        for rec in (self.state.get('files') or {}).values():
+            groups = rec.get('groups') or ()
+            if len(groups) < 2:
+                continue
+            head = None
+            for group in groups:
+                if group == 'master':
+                    continue
+                if head is None:
+                    head = group
+                elif group != head:
+                    links.setdefault(head, set()).add(group)
+                    links.setdefault(group, set()).add(head)
+        todo = list(only)
+        while todo:
+            for group in links.get(todo.pop(), ()):
+                if group not in only:
+                    only.add(group)
+                    todo.append(group)
         return only
 
     def plan_incremental(self, swaps, check_files=True):
@@ -213,9 +253,9 @@ class ApplyMixin:
         cur = self.group_sigs(swaps, rows)
         old = inc.get('sigs') or {}
         changed = {g for g in set(cur) | set(old) if cur.get(g) != old.get(g)}
-        # 上次有「没下载 / 失败 / 放不下」跳过的组：结果取决于游戏下了什么，每次都重做
+        # 失败项始终重试。只缺文件的组在补齐任何一项后重做。
         if _inc_guard():
-            changed |= {g for g in inc.get('skip') or [] if g in cur or g in old}
+            changed |= {g for g in self.retry_groups(rows) if g in cur or g in old}
         if check_files:
             for h, rec in files.items():
                 if not self._rec_intact(h, rec):
@@ -579,11 +619,27 @@ class ApplyMixin:
                 return gamefs.FS.getsize(self._path(h)) >= 0 and sha1(gamefs.FS.read(self._path(h))) == rec.get('new')
             except OSError:
                 return False
-        self._fetch_ahead([(h, rec) for h, rec in files.items() if not self._backup_ok(h, rec) and ours(h, rec)])
+        # 预取只针对缺失或不完整的备份。正常情况下不重复打开所有备份两遍。
+        verified = {}
+        for h, rec in files.items():
+            try:
+                st = os.stat(self._backup_path(h))
+            except OSError:
+                continue
+            if self._backup_ok(h, rec):
+                verified[h] = (st.st_size, st.st_mtime_ns, st.st_ino)
+        self._fetch_ahead([(h, rec) for h, rec in files.items() if h not in verified and ours(h, rec)])
         for h, rec in list(files.items()):
             p, bp = self._path(h), self._backup_path(h)
             ok = False
-            good, st = self._backup_ok(h, rec), rec.get('stat')
+            try:
+                bs = os.stat(bp)
+                good = verified.get(h) == (bs.st_size, bs.st_mtime_ns, bs.st_ino)
+            except OSError:
+                good = False
+            if not good:
+                good = self._backup_ok(h, rec)
+            st = rec.get('stat')
             if good and st and list(gamefs.FS.stat_key(p) or []) == list(st):
                 ok = True                   # 修改时间和大小都和写完时一样：不用读整个文件算校验值
             else:
@@ -801,6 +857,7 @@ class ApplyMixin:
             self._inc_target.update({g: s for g, s in cur_sigs.items() if g in only})
             # 没选中的组沿用上次记的签名（auto 时按理和当前一样；不一样说明漏选了，写完后的自校验会查出来）
         self._inc_skip = set()
+        self._inc_missing = {}
         self._failed = {}                       # {组: 没换成的原因}，见 _note_failed
         self._inc_contrib = {}
         self.state['inc_dirty'] = True          # 正常写完才清掉；中途出错下次整套重做
@@ -808,121 +865,113 @@ class ApplyMixin:
         self.state.pop('fp', None)              # 7. 界面的「设置没变就跳过」指纹作废（server._do_apply 写完才重新记）
         self._save_state()
         self._inc_only = set(only) if only is not None else None
-        if only is None:
-            # 2026-12-11 提速：不再整体还原（几百个文件从备份拷回、删备份，算完再备份、全部重写）。
-            # 只还原游戏代码补丁；上次写进去、现在还完好的文件留在游戏里（原版在备份里，_read_orig 读备份），
-            # 写入时内容没变的跳过，不再生成的才还原（见 _apply_inner 的写入段）。
-            self._revert_code_locked()
-            self._intact = self._settle_files()
-            eff = swaps
-            sel = swaps
-        else:
-            prev_applied = swap_list(prev.get('applied') or [])
-            prev_classic = [(str(a), str(c)) for a, c in prev.get('classic') or []]
-            if auto:
-                # 一键替换的增量模式：没选中的组设置没变，直接用当前设置；只把自定义卡面、战场背景限制到选中的
-                # （这两项按 self.custom_cards / self.stages 生成文件），全部的另存一份给联动风格让位、写状态用
-                eff = list(swaps)
-                sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
-                saved = {k: getattr(self, k) for k in ('custom_cards', 'stages')}
-                cc_all = norm_custom_cards(self.custom_cards)
-                self.custom_cards = {c: v for c, v in cc_all.items() if f'customcard:{c}' in only}
-                self._eff_custom_cards = cc_all
-                st_all = stagemod.norm_stages(self.stages)
-                self.stages = {k: v for k, v in st_all.items() if f'stage:{k}' in only}
-                self._eff_stages = st_all
-            else:
-                # 没选中的组保持现在游戏里的样子，选中的组按新方案
-                eff = [x for x in prev_applied if self.group_of(x[0], x[2]) not in only] + \
-                      [x for x in swaps if self.group_of(x[0], x[2]) in only]
-                home_targets = {x[0] for x in eff if x[2] == ('home',)}
-                eff_clean = []
-                for a, b, parts in eff:
-                    if parts not in (('home',), SLEEVE_PARTS) and a in home_targets and wants(parts, 'home'):
-                        keep_p = tuple(k for k in (parts or PART_KEYS) if k != 'home')
-                        if not keep_p:
-                            continue
-                        eff_clean.append((a, b, keep_p))
-                    else:
-                        eff_clean.append((a, b, parts))
-                eff = eff_clean
-                sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
-                saved = {k: getattr(self, k) for k in ('classic', 'classic_addframe', 'classic_noframe', 'card_art', 'card_style', 'card_quiet',
-                                                       'card_style_keepvoice', 'card_style_facevoice', 'card_style_voice', 'card_faces', 'card_setfx',
-                                                       'custom_cards', 'foil_scenes', 'avatar', 'stages',
-                                                       'stage_swaps')}
-                if 'avatar' not in only:        # 乐园小人没选中：保持游戏里现在的样子
-                    self.avatar = [tuple(x) for x in prev.get('avatar') or [] if len(x) == 3]
-                only, sel = self._pick_classic(eff, sel, only, prev, prev_classic)
-                prev_custom = norm_custom_cards(prev.get('custom_cards'))
-                eff_custom = {cid: v for cid, v in prev_custom.items() if f'customcard:{cid}' not in only}
-                eff_custom.update({cid: v for cid, v in norm_custom_cards(saved['custom_cards']).items()
-                                   if f'customcard:{cid}' in only})
-                self.custom_cards = {cid: v for cid, v in eff_custom.items() if f'customcard:{cid}' in only}
-                self._eff_custom_cards = eff_custom
-                prev_st = stagemod.norm_stages(prev.get('stages'))
-                eff_st = {k: v for k, v in prev_st.items() if f'stage:{k}' not in only}
-                eff_st.update({k: v for k, v in stagemod.norm_stages(saved['stages']).items() if f'stage:{k}' in only})
-                self.stages = {k: v for k, v in eff_st.items() if f'stage:{k}' in only}
-                self._eff_stages = eff_st
-                # 场景互换只改主数据（每次按完整方案重算）：没选中的场地保持游戏里现在的样子
-                prev_ss = stagemod.norm_stage_swaps(prev.get('stage_swaps'))
-                eff_ss = {k: v for k, v in prev_ss.items() if f'stageswap:{k}' not in only}
-                eff_ss.update({k: v for k, v in stagemod.norm_stage_swaps(saved['stage_swaps']).items()
-                               if f'stageswap:{k}' in only})
-                self.stage_swaps = eff_ss
-                if 'cards' not in only:
-                    self.card_art = [int(c) for c in prev.get('card_art') or []]
-                    self.card_style = norm_styles(prev.get('card_style'))
-                    self.card_quiet = [int(c) for c in prev.get('card_quiet') or []]
-                    self.card_style_keepvoice = [int(c) for c in prev.get('card_style_keepvoice') or []]
-                    self.card_style_facevoice, self.card_style_voice = [int(x[0]) for x in prev.get('card_style_facevoice') or []], True
-                    self.card_faces, self.card_setfx = norm_faces(prev.get('card_faces')), [int(c) for c in prev.get('card_setfx') or []]
-                    self.foil_scenes = norm_foil_scenes(prev.get('foil_scenes'))
-            # 4. 「只替换选中的」：没选中的组用的是游戏里现在的（旧）设置，选中组的结果可能受它们影响（跨组：比如没应用的
-            # 新换皮 X←A 让 A 不挂边框）。选中组的签名按这次实际用的设置算；和按当前全部设置算的不一样，下次一键替换必须重做
-            if not auto:
-                try:
-                    eff_sigs = self.group_sigs(eff)
-                except Exception:
-                    eff_sigs = None          # 算不出来（旧方案里有已删的 Mod 等）：选中组都记成下次必须重做，别在这里抛出去
-                for g in only:              # 抛出去的话前面换上的临时设置不会恢复（try/finally 在后面才开始）
-                    if eff_sigs is None:
-                        self._inc_skip.add(g)
-                        continue
-                    if g in eff_sigs:
-                        self._inc_target[g] = eff_sigs[g]
-                    if eff_sigs.get(g) != cur_sigs.get(g):
-                        self._inc_skip.add(g)
-            temp = {k: getattr(self, k) for k in saved}     # 这次临时设的对象（结束时只恢复还是它们的）
-            # 只还原选中组的文件 + 主数据（所有组共用，每次按完整方案重算）+ 游戏代码补丁
-            # 下面要直接改游戏里的文件了：之后不能再取消（2026-12-21）。在这之前取消，临时设置靠外层 finally 恢复
-            try:
-                self._cancel_close()
-            except Cancelled:
-                for k, v in saved.items():
-                    if getattr(self, k) is temp.get(k):
-                        setattr(self, k, v)
-                self._eff_custom_cards = self._eff_stages = None
-                self._inc_only = None
-                raise
-            files = self.state.get('files', {})
-            drop = []
-            for h, rec in files.items():
-                g = rec.get('group') or self._guess_group(rec['name'], prev_applied, prev_classic)
-                gs = set(rec.get('groups') or ([g] if g else []))
-                if rec['name'] == MASTER_NAME or g in only or gs & only:
-                    drop.append(h)
-                else:
-                    keep[h] = dict(rec, group=g) if g else dict(rec)
-            self._revert_files(drop)
-            self._undo_code()
-            try:
-                filememo.call('hotfix.repair', hotfix.repair, self.data_dir)
-            except Exception:
-                errlog.note()
-            self._save_state()
         try:
+            if only is None:
+                # 2026-12-11 提速：不再整体还原（几百个文件从备份拷回、删备份，算完再备份、全部重写）。
+                # 只还原游戏代码补丁；上次写进去、现在还完好的文件留在游戏里（原版在备份里，_read_orig 读备份），
+                # 写入时内容没变的跳过，不再生成的才还原（见 _apply_inner 的写入段）。
+                self._revert_code_locked()
+                self._intact = self._settle_files()
+                eff = swaps
+                sel = swaps
+            else:
+                prev_applied = swap_list(prev.get('applied') or [])
+                prev_classic = [(str(a), str(c)) for a, c in prev.get('classic') or []]
+                if auto:
+                    # 一键替换的增量模式：没选中的组设置没变，直接用当前设置；只把自定义卡面、战场背景限制到选中的
+                    # （这两项按 self.custom_cards / self.stages 生成文件），全部的另存一份给联动风格让位、写状态用
+                    eff = list(swaps)
+                    sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
+                    saved = {k: getattr(self, k) for k in ('custom_cards', 'stages')}
+                    cc_all = norm_custom_cards(self.custom_cards)
+                    self.custom_cards = {c: v for c, v in cc_all.items() if f'customcard:{c}' in only}
+                    self._eff_custom_cards = cc_all
+                    st_all = stagemod.norm_stages(self.stages)
+                    self.stages = {k: v for k, v in st_all.items() if f'stage:{k}' in only}
+                    self._eff_stages = st_all
+                else:
+                    # 没选中的组保持现在游戏里的样子，选中的组按新方案
+                    eff = [x for x in prev_applied if self.group_of(x[0], x[2]) not in only] + \
+                          [x for x in swaps if self.group_of(x[0], x[2]) in only]
+                    home_targets = {x[0] for x in eff if x[2] == ('home',)}
+                    eff_clean = []
+                    for a, b, parts in eff:
+                        if parts not in (('home',), SLEEVE_PARTS) and a in home_targets and wants(parts, 'home'):
+                            keep_p = tuple(k for k in (parts or PART_KEYS) if k != 'home')
+                            if not keep_p:
+                                continue
+                            eff_clean.append((a, b, keep_p))
+                        else:
+                            eff_clean.append((a, b, parts))
+                    eff = eff_clean
+                    sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
+                    saved = {k: getattr(self, k) for k in ('classic', 'classic_addframe', 'classic_noframe', 'card_art', 'card_style', 'card_quiet',
+                                                           'card_style_keepvoice', 'card_style_facevoice', 'card_style_voice', 'card_faces', 'card_setfx',
+                                                           'custom_cards', 'foil_scenes', 'avatar', 'stages',
+                                                           'stage_swaps')}
+                    if 'avatar' not in only:        # 乐园小人没选中：保持游戏里现在的样子
+                        self.avatar = [tuple(x) for x in prev.get('avatar') or [] if len(x) == 3]
+                    only, sel = self._pick_classic(eff, sel, only, prev, prev_classic)
+                    prev_custom = norm_custom_cards(prev.get('custom_cards'))
+                    eff_custom = {cid: v for cid, v in prev_custom.items() if f'customcard:{cid}' not in only}
+                    eff_custom.update({cid: v for cid, v in norm_custom_cards(saved['custom_cards']).items()
+                                       if f'customcard:{cid}' in only})
+                    self.custom_cards = {cid: v for cid, v in eff_custom.items() if f'customcard:{cid}' in only}
+                    self._eff_custom_cards = eff_custom
+                    prev_st = stagemod.norm_stages(prev.get('stages'))
+                    eff_st = {k: v for k, v in prev_st.items() if f'stage:{k}' not in only}
+                    eff_st.update({k: v for k, v in stagemod.norm_stages(saved['stages']).items() if f'stage:{k}' in only})
+                    self.stages = {k: v for k, v in eff_st.items() if f'stage:{k}' in only}
+                    self._eff_stages = eff_st
+                    # 场景互换只改主数据（每次按完整方案重算）：没选中的场地保持游戏里现在的样子
+                    prev_ss = stagemod.norm_stage_swaps(prev.get('stage_swaps'))
+                    eff_ss = {k: v for k, v in prev_ss.items() if f'stageswap:{k}' not in only}
+                    eff_ss.update({k: v for k, v in stagemod.norm_stage_swaps(saved['stage_swaps']).items()
+                                   if f'stageswap:{k}' in only})
+                    self.stage_swaps = eff_ss
+                    if 'cards' not in only:
+                        self.card_art = [int(c) for c in prev.get('card_art') or []]
+                        self.card_style = norm_styles(prev.get('card_style'))
+                        self.card_quiet = [int(c) for c in prev.get('card_quiet') or []]
+                        self.card_style_keepvoice = [int(c) for c in prev.get('card_style_keepvoice') or []]
+                        self.card_style_facevoice, self.card_style_voice = [int(x[0]) for x in prev.get('card_style_facevoice') or []], True
+                        self.card_faces, self.card_setfx = norm_faces(prev.get('card_faces')), [int(c) for c in prev.get('card_setfx') or []]
+                        self.foil_scenes = norm_foil_scenes(prev.get('foil_scenes'))
+                # 4. 「只替换选中的」：没选中的组用的是游戏里现在的（旧）设置，选中组的结果可能受它们影响（跨组：比如没应用的
+                # 新换皮 X←A 让 A 不挂边框）。选中组的签名按这次实际用的设置算；和按当前全部设置算的不一样，下次一键替换必须重做
+                if not auto:
+                    try:
+                        eff_sigs = self.group_sigs(eff)
+                    except Exception:
+                        eff_sigs = None          # 算不出来（旧方案里有已删的 Mod 等）：选中组都记成下次必须重做，别在这里抛出去
+                    for g in only:
+                        if eff_sigs is None:
+                            self._inc_skip.add(g)
+                            continue
+                        if g in eff_sigs:
+                            self._inc_target[g] = eff_sigs[g]
+                        if eff_sigs.get(g) != cur_sigs.get(g):
+                            self._inc_skip.add(g)
+                temp = {k: getattr(self, k) for k in saved}     # 这次临时设的对象（结束时只恢复还是它们的）
+                # 只还原选中组的文件 + 主数据（所有组共用，每次按完整方案重算）+ 游戏代码补丁
+                # 下面要直接改游戏里的文件了：之后不能再取消（2026-12-21）。在这之前取消，临时设置靠外层 finally 恢复
+                self._cancel_close()
+                files = self.state.get('files', {})
+                drop = []
+                for h, rec in files.items():
+                    g = rec.get('group') or self._guess_group(rec['name'], prev_applied, prev_classic)
+                    gs = set(rec.get('groups') or ([g] if g else []))
+                    if rec['name'] == MASTER_NAME or g in only or gs & only:
+                        drop.append(h)
+                    else:
+                        keep[h] = dict(rec, group=g) if g else dict(rec)
+                self._revert_files(drop)
+                self._undo_code()
+                try:
+                    filememo.call('hotfix.repair', hotfix.repair, self.data_dir)
+                except Exception:
+                    errlog.note()
+                self._save_state()
             memuse.wipe(self._spool_dir())
             res = self._apply_inner(swaps if only is None else eff, sel, progress, only, keep, prev)
         finally:
@@ -934,7 +983,7 @@ class ApplyMixin:
                 # 5. 2026-12-14 复核：替换期间界面改了自定义卡面/战场背景等（set_custom_cards、载入配置都不拦），
                 # 属性已经换成新对象：不能再恢复成开始时的旧值，不然新设置永远写不进去
                 for k, v in saved.items():
-                    if getattr(self, k) is temp.get(k):
+                    if not temp or getattr(self, k) is temp.get(k):
                         setattr(self, k, v)
             self._inc_only = None
             self._eff_custom_cards = None
@@ -975,12 +1024,18 @@ class ApplyMixin:
 
     def _inc_finish(self, only, old_inc, prev):
         """正常写完：记下这次之后游戏里各组是按什么设置生成的、哪些没换成，清掉「未收尾」标记。old_inc：可信的旧记录或 None。"""
-        skip = set(self._inc_skip)
+        waiting = {g: sorted(names) for g, names in (getattr(self, '_inc_missing', None) or {}).items()
+                   if g not in self._inc_skip}
+        skip = set(self._inc_skip) | set(waiting)
         if only is not None and old_inc is not None:
             skip |= set(old_inc.get('skip') or []) - set(only)
+            waiting.update({g: names for g, names in (old_inc.get('waiting') or {}).items()
+                            if g not in only and g not in self._inc_skip})
         elif only is not None:
+            waiting.clear()
             skip |= set(self._inc_target)       # 没有可信的旧记录：都当作要重做（下次整套）
-        self.state['inc'] = {'ver': INC_VER, 'env': self._inc_env, 'sigs': self._inc_target, 'skip': sorted(skip)}
+        self.state['inc'] = {'ver': INC_VER, 'env': self._inc_env, 'sigs': self._inc_target,
+                             'skip': sorted(skip), 'waiting': waiting}
         self.state['failed'] = self._failed_now(only, prev)
         # 有该换回原版的文件正被占用、没换成：不算做完，下次整套重做（不然会说「没有需要改的」，取消的项一直留在游戏里）
         self.state['inc_dirty'] = bool(self._busy_left)
@@ -1002,9 +1057,10 @@ class ApplyMixin:
     def _spool_dir(self):
         return os.path.join(self.state_dir, 'spool')
 
-    def _compute(self, swaps, rows, stats, progress=None, cancel=None, keep=True):
+    def _compute(self, swaps, rows, stats, progress=None, cancel=None, keep=True, late=None):
         """生成每一项要写入的内容（不碰游戏文件，结果进缓存）。返回 (plan, {k: (明文, 日志, 统计)}, total)。
-        明文可能暂存在硬盘上，用 memuse.data() 取。keep=False（后台预先计算）：只放进缓存，不留结果；给一组目标时只留它们的。"""
+        明文可能暂存在硬盘上，用 memuse.data() 取。keep=False（后台预先计算）：只放进缓存，不留结果；给一组目标时只留它们的。
+        late：给一个空列表时不等视频编码完就返回，把生成器放进去，由调用方 finish_videos、close。"""
         plan = SwapPlan(self, rows, stats)
         for a, b, parts in swaps:
             plan.add(a, b, parts)
@@ -1018,4 +1074,7 @@ class ApplyMixin:
             return (None,) + tuple(res[1:])
         build = SwapBuilder(self, plan, hold, progress, cancel)
         build.load()
-        return plan.items, build.run(), build.total
+        results = build.run(wait=late is None)
+        if late is not None:
+            late.append(build)
+        return plan.items, results, build.total

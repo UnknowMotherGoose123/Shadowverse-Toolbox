@@ -4,9 +4,9 @@
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
 from . import errlog
 from .core_base import (_check, _classic_bg_child, _classic_bg_workers, _classic_gb, _classic_warm, _classic_workers, _encode_workers,
-    _texfit, _UI_TPL_LOCK, ASSET_ANY, Cancelled, CATEGORIES, categorize, classic, CLASSIC_PROCS, FIRST_COMPLETED,
+    _texfit, _UI_TPL_LOCK, Cancelled, CATEGORIES, categorize, classic, CLASSIC_PROCS, FIRST_COMPLETED,
     FIT_CACHE_VER, FRAME_PARTS, functools, hashlib, hotfix, IMAGE_PREFIXES, is_skin_asset, is_special, json,
-    MASTER_NAME, memuse, os, procwatch, re, sha1, short, SLEEVE_PARTS, SPECIAL_FRAME_TYPES, ThreadPoolExecutor, tok,
+    MASTER_NAME, memuse, os, procwatch, re, sha1, short, SLEEVE_PARTS, SPECIAL_FRAME_TYPES, ThreadPoolExecutor,
     UnityPy, wait_futures, wants, xor_file)
 from .core_classic_gen import HEAVY, ClassicJob, ClassicRunner
 
@@ -36,18 +36,37 @@ class ClassicMixin:
         pairs = self._classic_pairs(skip_targets)
         if not pairs:
             return []
-        cat = {c['id']: c for c in self.catalogue()}
-        plain = [c for c in cat.values() if self.classic_plain(c) and c['downloaded']]
-        out = []
-        for a, _ in pairs:
-            c = cat.get(a)
-            if not c or self.classic_plain(c):
+        rows = self._rows()
+        lsm = self._lsm(rows)
+        assets, _ = self._asset_index(rows)
+
+        def plain(sid):
+            row = lsm[sid]
+            return (len(row) <= 6 or row[6] in (0, 3)) and not any(
+                categorize(n) == 'evolve' for n in assets.get(sid, ()))
+
+        def job(sid):
+            return lsm[sid][3] if isinstance(lsm[sid][3], int) else 0
+
+        targets = [a for a, _ in pairs if a in lsm and not plain(a)]
+        if not targets:
+            return []
+        # 只读候选模型，不为选底模把所有皮肤的语音、图片等逐个查一遍。
+        needed = {job(a) for a in targets}
+        chosen = {}
+        first = None
+        for sid in sorted(lsm, key=int):
+            cls = job(sid)
+            if first is not None and cls not in needed:
                 continue
-            same = [p for p in plain if p['cls'] == c['cls']] or plain
-            if same:
-                d = min(same, key=lambda p: int(p['id']))
-                out.append((a, d['id'], self.CLASSIC_DONOR_PARTS))
-        return out
+            model = rows.get(f'Prefabs/LeaderSkin/class_{sid}')
+            if model and plain(sid) and self._file_ok(model):
+                first = first or sid
+                chosen[cls] = sid
+                needed.discard(cls)
+                if not needed:
+                    break
+        return [(a, chosen.get(job(a), first), self.CLASSIC_DONOR_PARTS) for a in targets] if first else []
 
     def _classic_pairs(self, skip_targets=()):
         pk = self.classic_pack
@@ -380,7 +399,8 @@ class ClassicMixin:
         def add(job):
             hit = self._cache_get(job.key)
             if hit is not None:
-                hits[len(jobs)] = (spool.hold(hit[0]),) + tuple(hit[1:])
+                # 后台只需知道哪些项已通过缓存校验，避免把大文件再复制到暂存目录。
+                hits[len(jobs)] = None if bg is not None else (spool.hold(hit[0]),) + tuple(hit[1:])
             seq.append(('item', len(jobs), None))
             jobs.append(job)
         self._classic_list_jobs(rows, skip_targets, donor_models or {}, frame_slots or {}, grow, seq, add, bg, hosts or {})
@@ -401,14 +421,20 @@ class ClassicMixin:
         bg100k = self._classic_plain_bg(rows)
         tpl = self._frame_template(rows) if hosts else None
         yields = getattr(self, '_classic_yield', None) or {}
-        asset_names = [n for n in rows if ASSET_ANY.search(n)]      # 先筛一遍皮肤资源，每位只在这里面找（同 is_skin_asset）
-        for a, cid in self._classic_pairs(skip_targets):
+        pairs = self._classic_pairs(skip_targets)
+        if not pairs:
+            return
+        by_id, _ = self._asset_index(rows)
+        for a, cid in pairs:
             L = pk.leaders[cid]
             nm = classic.leader_name(L)
             fid = frame_slots.get(a)
             yielded = yields.get(a, ())
-            ta = tok(a)
-            names = sorted(n for n in asset_names if ta.search(n))
+            # 同一个路径里可能出现两次 ID。索引只收 3～10 位数字，其他格式沿用完整匹配。
+            if re.fullmatch(r'\d{3,10}', a):
+                names = sorted(set(by_id.get(a, ())))
+            else:
+                names = sorted(n for n in rows if is_skin_asset(n, a))
             if a in self.classic_addframe and not fid:
                 seq.append(('msg', f'一代 {nm}：{self._skin_label(a)} 这次没带上边框（「主战者换皮」里给它设了战斗界面或进化，'
                                    '或者加边框的主战者太多了）', None))
@@ -432,7 +458,8 @@ class ClassicMixin:
                 dst = rows[na]
                 if not self._file_ok(dst):
                     seq.append(('msg', f'一代 {nm}：{short(na)} 没下载，跳过', 'skipped'))
-                    self._inc_note_skip(f'skin:{a}')
+                    if bg is None:
+                        self._inc_missing_file(f'skin:{a}', na)
                     continue
                 donor, base = donor_models[a] if kind == 'class' and a in donor_models else ('', None)
                 if donor and base is None:
@@ -596,10 +623,11 @@ class ClassicMixin:
         set_pool(pool)
         failed = 0
         order = sorted(todo, key=lambda i: (self.CLASSIC_HEAVY.get(jobs[i][5], 3), i))
+        need = {i: _classic_gb(jobs[i]) for i in order}         # 先算好：第一次要试显卡，放到线程里会让小图抢在大模型前面
         ex = ThreadPoolExecutor(max_workers=w)
         try:
             def one(i):
-                with memuse.gate.room(_classic_gb(jobs[i]), functools.partial(_check, cancel)):
+                with memuse.gate.room(need[i], functools.partial(_check, cancel)):
                     return gen_child(jobs[i])
             futs = {ex.submit(one, i): i for i in order}
             left = set(futs)

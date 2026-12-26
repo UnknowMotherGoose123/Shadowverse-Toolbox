@@ -5,6 +5,7 @@ from . import memuse        # 要在 numpy / UnityPy 之前（见 memuse.py）
 import base64
 import contextlib
 import functools
+import gc
 import glob
 import hashlib
 import io
@@ -40,6 +41,7 @@ from . import hotfix  # noqa: E402
 from . import petpatch  # noqa: E402   伙伴显示的代码补丁（和 parkpatch 同一个文件）
 from . import parkpatch  # noqa: E402   乐园小人「无变身套装替换」的代码补丁（Presentation.bytes）
 from . import hotfix_intl  # noqa: E402  国际服没有 Hotfix 程序集，异画补丁要打在 GameAssembly.dll 的原生代码上
+from . import gpubc7, webpdec  # noqa: E402  显卡编码贴图、直接解码 WebP 大图
 from . import gamefs  # noqa: E402   游戏目录的读写都经过它（手机版换成走 Shizuku 的实现）
 from . import intl  # noqa: E402     国际服：meta 是加密的，先解出一份普通 SQLite 副本再读
 from . import classic  # noqa: E402  初代（怀旧服）主战者移植
@@ -868,12 +870,13 @@ from .usm import Cancelled, _check  # noqa: E402,F401  后台预计算的取消�
 
 
 FIT_CACHE_VER = 'fit-2026.12.04-1'      # 处理算法有变化时改这里，让旧缓存失效（12-04：战斗模型补齐缺少的动作）
-CLASSIC_WORKERS_MAX = 12                # 一代主战者同时生成几项（电脑版；手机版内存小，一项一项做）。12-11 改子进程后 6→12（用户：允许占满）
+CLASSIC_WORKERS_MAX = 8                 # 一代主战者同时生成几项（电脑版；手机版内存小，一项一项做）。12 → 8（2026-12-26）：每个子进程空着也占约 0.3 GB，少几个反而快
 CLASSIC_PROCS = os.name == 'nt'         # 一代生成的重活交给子进程（电脑版；手机版本来就一项一项做）
 CLASSIC_WORKER_GB = 2.0                 # 每项生成大约占的内存（超分大图、扩色、编码），可用内存不够就少开几个
-CLASSIC_HEAVY_MAX = 5                   # 其中最费内存的（战斗模型、对战立绘）最多同时做几个（2026-12-20：内存优先）
+CLASSIC_HEAVY_MAX = 8                   # 其中最费内存的（战斗模型、对战立绘）最多同时做几个，实际几个还要看空闲内存
 ENCODE_WORKERS_MAX = 4                  # 每个大模型最多开几个编码子进程
 CLASSIC_HEAVY_GB = 1.7                  # 一个大模型连同编码子进程大约占的内存
+CLASSIC_HEAVY_GPU_GB = 1.3              # 用显卡编码、直接解码 WebP 时（没有编码子进程）；实测比空闲时多占 0.4～1.1（2026-12-26）
 CLASSIC_UMA_GB = 2.6                    # 赛马娘（上千帧拼成 8192×12000 的大图）
 
 # ------------------------------------------------------------ 增量替换（2026-12-14）
@@ -1185,14 +1188,18 @@ def _classic_gb(job):
     """一代主战者的一项生成大约要多少内存（GB），排队（memuse.gate）用。job 见 _classic_files 的 jobs。"""
     if job[5] not in ('class', 'vs'):
         return 0.3
-    return CLASSIC_UMA_GB if str(job[0]) in classic.UMA_IDS else CLASSIC_HEAVY_GB
+    if str(job[0]) in classic.UMA_IDS:
+        return CLASSIC_UMA_GB
+    return CLASSIC_HEAVY_GPU_GB if gpubc7.available() and webpdec.available() else CLASSIC_HEAVY_GB
 
 
 def _heavy_workers(workers):
-    """最费内存的（战斗模型、对战立绘）同时做几个：最多用掉空闲内存的三分之一，别把用户电脑占满。"""
-    w = min(workers, CLASSIC_HEAVY_MAX)
+    """大模型按剩余空间排队，预留系统、小图和编码进程所需内存。实际启动时再由 gate 检查。"""
     free = _free_mem_gb()
-    return max(1, min(w, int(free / 3 / CLASSIC_HEAVY_GB))) if free else w
+    if not free:
+        return 1
+    available = free - memuse.gate.RESERVE - 1.2
+    return max(1, min(workers, CLASSIC_HEAVY_MAX, int(available / (CLASSIC_HEAVY_GB + 0.15))))
 
 
 def _encode_workers(outer):
@@ -1359,9 +1366,10 @@ def _classic_warm(paths, enc_dir):
     _texfit.POOL_OK = False
     if enc_dir:
         _texfit.set_encode_cache(enc_dir)
-    key = tuple(paths)
-    if key not in _CHILD_PACKS:
-        _CHILD_PACKS[key] = classic.Pack(list(paths))
+    _child_pack(paths)
+    UnityPy.load                                     # 用到才载入的（约 0.6 秒），趁还没轮到它先载好；显卡也先试好
+    gpubc7.available()
+    webpdec.available()
     return os.getpid()
 
 
@@ -1371,16 +1379,42 @@ def _classic_job(t):
     heavy = t['kind'] in ('class', 'vs')
     if t.get('child'):
         memuse.cap_process()
+        memuse.reuse_image_memory()
     if t.get('child') and not heavy:
         t['bc7'] = 1                                 # 小图不另开编码进程
+    # 骨骼是几百万个小对象，自动回收反复扫它们要占一成多时间。只在子进程里、做大模型时停掉，做完下面统一回收（2026-12-26）
+    pause = bool(t.get('child') and heavy and gc.isenabled())
+    if pause:
+        gc.disable()
     try:
         return _classic_job_run(t)
     finally:
+        if pause:
+            gc.enable()
         if heavy:
             classic._BLEED_MEMO.clear()
             if t.get('child'):
                 _texfit.shutdown_pool()              # 编码进程每个约 80 MB，别空着等下一个大模型
         memuse.done(memuse.STEP if heavy else 4 * len(t.get('data_a') or b''))
+
+
+def _child_pack(paths):
+    key = tuple(paths)
+    if key not in _CHILD_PACKS:
+        _CHILD_PACKS[key] = classic.Pack(list(paths))
+    return _CHILD_PACKS[key]
+
+
+def _classic_batch(ts):
+    """同一位主战者的几张图片一起做（子进程里），立绘只解一次。返回每项的结果，出错的那项是异常。"""
+    out = []
+    with _child_pack(ts[0]['paths']).remember():
+        for t in ts:
+            try:
+                out.append(_classic_job(t))
+            except Exception as ex:
+                out.append(ex)
+    return out
 
 
 def _classic_job_run(t):
@@ -1392,10 +1426,7 @@ def _classic_job_run(t):
         _texfit.set_pool_workers(t.get('bc7') or 1)
         if t.get('enc_dir'):
             _texfit.set_encode_cache(t['enc_dir'])
-        key = tuple(t['paths'])
-        pk = _CHILD_PACKS.get(key)
-        if pk is None:
-            pk = _CHILD_PACKS[key] = classic.Pack(list(t['paths']))
+        pk = _child_pack(t['paths'])
     else:
         pk = t['pk']
     L = pk.leaders[t['cid']]

@@ -75,6 +75,15 @@ def plan(sw, swaps=()):
 
 def main():
     classic._classic_frames_zip = lambda: True
+    special = make([('1201', '9001'), ('1203', '9002'), ('1002', '9003')], [])
+    special._asset_index = lambda rows: ({'1001': ['Battle/Timeline/ev_1001']}, {})
+    models = {f'Prefabs/LeaderSkin/class_{sid}': {'h': sid} for sid in ('1001', '1002', '1003')}
+    special._rows = lambda: models
+    parts = special.CLASSIC_DONOR_PARTS
+    check('底模排除自带进化演出的皮肤；同职业优先、没有时用最小编号',
+          special._classic_donor_swaps() == [('1201', '1002', parts), ('1203', '1003', parts)])
+    special._file_ok = lambda r: False
+    check('底模都没下载时不借用', not special._classic_donor_swaps())
     one = [('1001', '9001')]
     check('没选带边框：不加', plan(make(one, [])) == {})
     got = plan(make(one, ['1001']))

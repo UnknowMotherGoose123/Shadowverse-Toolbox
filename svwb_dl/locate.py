@@ -195,11 +195,13 @@ def is_admin():
         return False
 
 
-def relaunch_as_admin(game):
+def relaunch_as_admin(game, repair=False):
     """以管理员身份重新打开本程序；用户在系统提示里点了「否」就返回 False。"""
     args = [] if getattr(sys, 'frozen', False) else [os.path.abspath(sys.argv[0])]
     if getattr(sys, '_svwb_downloader', False):
         args.append('--resource-downloader')
+    if repair:
+        args.append('--repair')
     args.extend(['--elevated', '--game', game])
     import subprocess
     line = subprocess.list2cmdline(args)

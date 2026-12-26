@@ -658,6 +658,7 @@ class IncTester:
             try:
                 self.run(cfg, False)
                 note = '（没能在写到一半时出错）'
+                self.results.append((name, False, '这项改动写的文件太少，没有在写到一半时出错，用例要换一项改动'))
             except Exception as ex:
                 note = f'第一次增量写到一半出错：{ex}；状态记录 inc_dirty={self.sw.state.get("inc_dirty")}'
             self.vfs.fail_after = None
@@ -1072,7 +1073,7 @@ def inc_equivalence(game, data_dir, tmp, no_guard=False):
         T.results.append(('升级原因合并', False, f'只找到 {len(ups)} 条升级原因'))
     T.case('工具升级标记（旧版状态）', cfg0, prep=old_state, expect='full')
     # 8. 增量写到一半出错（游戏中途启动）：要标记未收尾，下次整套，结果一样
-    T.case('增量写到一半出错，再点一键替换', c1, mid_fail=1, expect='full')
+    T.case('增量写到一半出错，再点一键替换', c3, mid_fail=1, expect='full')      # 要用会写好几个文件的改动
 
     # ---- 2026-12-14 增量替换专项审查查出的问题（每项都先在没修的代码上确认能报出，修好后通过）----
     # 审查 1：游戏开着（hold_meta）时资源索引指纹的缓存被记到新 meta 名下 → 游戏更新后本该整套却走增量

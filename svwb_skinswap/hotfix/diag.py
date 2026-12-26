@@ -46,12 +46,8 @@ def _any_method_tok(a, tname, mname):
             continue
         hi = a.types[i + 1][2] if i + 1 < len(a.types) else a.n_methods + 1
         hits += [0x06000000 | row for row in range(ml, hi) if a.method(row)[0] == mname]
-    st, sz, n, csz = a.mr
-    rd = lambda pos, k: struct.unpack_from('<H' if k == 2 else '<I', a.raw, pos)[0]
-    for i in range(n):
-        q = st + i * sz
-        cls = rd(q, csz)
-        if cls & 7 == 1 and a.string(rd(q + csz, a.sidx)) == mname and a.typeref(cls >> 3)[1] == tname:
+    for i, row in a.member_rows(mname):
+        if a.typeref(row)[1] == tname:
             hits.append(0x0A000000 | (i + 1))
     return hits[0] if len(hits) == 1 else None
 

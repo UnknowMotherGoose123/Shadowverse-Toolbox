@@ -1,6 +1,7 @@
 """MasterMemory (Cysharp) container used for Master/mastermemory.bytes."""
-import copy
 import struct
+import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 import lz4.block
@@ -27,6 +28,31 @@ def _lz4block(raw, high=False) -> bytes:
     return b'\xc9' + struct.pack('>I', len(payload)) + b'\x63' + payload
 
 
+# 同一轮方案切换常常只改一张表，完全相同的表不必再做 LZ4 高压缩。
+# 键和值都是不可变字节。限制总字节数和条数，压缩期间不持锁。
+_BLOCK_LIMIT = 24 << 20
+_blocks = OrderedDict()
+_block_lock = threading.Lock()
+
+
+def _packed_block(raw, high):
+    if not high or len(raw) < 4096 or len(raw) >= _BLOCK_LIMIT:
+        return _lz4block(raw, high)
+    with _block_lock:
+        if raw in _blocks:
+            _blocks.move_to_end(raw)
+            return _blocks[raw]
+    data = _lz4block(raw, high)
+    if len(raw) + len(data) <= _BLOCK_LIMIT:
+        with _block_lock:
+            _blocks[raw] = data
+            used = sum(len(k) + len(v) for k, v in _blocks.items())
+            while used > _BLOCK_LIMIT or len(_blocks) > 32:
+                k, v = _blocks.popitem(last=False)
+                used -= len(k) + len(v)
+    return data
+
+
 def _lsm_is_short(rows):
     """国际服的 LeaderSkinMaster 少一列：国服 [ID, 排序号, 名字, 职业, 职业, 1, SkinType, 0, bool, BaseSkinId, 卡牌ID]，
     国际服 [ID, 名字, 职业, 职业, 1, SkinType, 0, bool, BaseSkinId, 卡牌ID]（没有排序号）。"""
@@ -47,7 +73,7 @@ class MasterMemory:
         self.header = up.unpack()          # {table: [offset, length]} (ordered)
         self.base = up.tell()
         self.replaced = {}                 # 改过的表：(打包好的内容, 要不要高压缩)，build 时压缩成字节
-        self.changed = {}                  # set_table 改过的表（已解码的行），后面再读这张表时读到的是改过的
+        self.changed = {}                  # set_table 改过的表（未压缩的快照），后续读取不受调用方原地修改影响
 
     def raw_table(self, name):
         off, ln = self.header[name]
@@ -57,7 +83,7 @@ class MasterMemory:
         """读表。被 set_table 改过的表返回改过的内容（深拷贝），这样几步改写可以接力改同一张表，
         不会后一步从原始数据重读、把前一步的改动覆盖掉（例如卡牌风格和卡面异画都改 CardMaster）。"""
         if name in self.changed:
-            return copy.deepcopy(self.changed[name])
+            return msgpack.unpackb(self.changed[name], raw=False, strict_map_key=False)
         return self.original_table(name)
 
     def original_table(self, name):
@@ -78,8 +104,9 @@ class MasterMemory:
             at = _SHORT_TABLES[name][1]
             out = [r[:at] + r[at + 1:] for r in rows]
         # 内容当场打包定下来；压缩留到 build：一张表常被几步接力改，每步都压一遍只有最后一遍有用
-        self.replaced[name] = (msgpack.packb(out, use_bin_type=True), high)
-        self.changed[name] = rows
+        packed = msgpack.packb(out, use_bin_type=True)
+        self.replaced[name] = (packed, high)
+        self.changed[name] = packed if out is rows else msgpack.packb(rows, use_bin_type=True)
 
     def build(self) -> bytes:
         names = list(self.header.keys())
@@ -87,9 +114,9 @@ class MasterMemory:
         todo = [n for n in order if isinstance(self.replaced.get(n), tuple)]
         if len(todo) > 1:                  # 压缩不占 Python 锁，几张表同时压
             with ThreadPoolExecutor(min(4, len(todo))) as ex:
-                self.replaced.update(zip(todo, ex.map(lambda n: _lz4block(*self.replaced[n]), todo)))
+                self.replaced.update(zip(todo, ex.map(lambda n: _packed_block(*self.replaced[n]), todo)))
         elif todo:
-            self.replaced[todo[0]] = _lz4block(*self.replaced[todo[0]])
+            self.replaced[todo[0]] = _packed_block(*self.replaced[todo[0]])
         blobs, pos, newhdr = [], 0, {}
         for n in order:
             b = self.replaced.get(n) or self.raw_table(n)

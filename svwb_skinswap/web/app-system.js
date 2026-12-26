@@ -42,7 +42,7 @@ function renderVersion(st) {
       openUpdate();
     }
     else if (manual && u.error) toast('err', '检查新版本失败', u.error, 6500);
-    else if (manual) toast('ok', '已是最新版本', `当前 ${cur}，${u.sourceName || 'GitHub'} 上是 v${u.latest}。`);
+    else if (manual && !u.newer) toast('ok', '已是最新版本', `当前 ${cur}，${u.sourceName || 'GitHub'} 上是 v${u.latest}。`);
   }
 }
 

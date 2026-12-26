@@ -193,6 +193,17 @@ def cap_process(gb=None):
         return None
 
 
+def reuse_image_memory(mb=64):
+    """生成一代主战者的子进程里用（2026-12-26）：大图是一条一条处理的，Pillow 每做一条都向系统要一块内存、用完就还，
+    一个大模型前后要还几 GB，几个进程一起要时互相拖慢。留 mb 这么多循环用。"""
+    try:
+        from PIL import Image
+        Image.core.set_block_size(1 << 20)
+        Image.core.set_blocks_max(mb)
+    except Exception:
+        errlog.note()
+
+
 class Gate:
     """费内存的活儿开始前排队：空闲内存不够就等前面的做完再开始。没有别的在做时一定放行（不会互相等死）。
     刚放行的几秒里内存还没真正占上，先按它报的数预留，免得几个同时挤进来。"""

@@ -2,6 +2,7 @@
 
 2026-12-21 从 hotfix.py 拆出来（纯搬家，函数体没改）。几个子模块互相调用，彼此的名字在文件末尾导入，
 见 __init__.py 的说明。"""
+import functools
 import re
 import struct
 
@@ -33,6 +34,18 @@ def _encode_like(orig_raw, plain_bytes):
         for i in range(min(NKEY, len(b))):
             b[i] ^= KEY
     return bytes(b)
+
+
+@functools.lru_cache(maxsize=3)
+def _type_names(fmt, table, strings):
+    """只复用不可变的名称和行号，文件中的方法地址始终重新读取。"""
+    names = {}
+
+    def read(i):
+        if i not in names:
+            names[i] = strings[i:strings.index(b'\0', i)].decode('utf-8', 'replace')
+        return names[i]
+    return tuple((read(ns), read(name), ml) for name, ns, ml in struct.iter_unpack(fmt, table))
 
 
 class _Asm:
@@ -83,7 +96,10 @@ class _Asm:
         for _ in range(n):
             o, size = struct.unpack_from('<II', r, p)
             e = r.index(b'\0', p + 8)
-            self.streams[r[p + 8:e].decode()] = o
+            name = r[p + 8:e].decode()
+            self.streams[name] = o
+            if name == '#Strings':
+                self._strings_size = size
             p = (e + 1 + 3) // 4 * 4
         if '#~' not in self.streams or '#Strings' not in self.streams:
             raise HotfixError('缺少元数据流')
@@ -150,9 +166,7 @@ class _Asm:
             p += rows[tb] * sizes[tb]
         col = lambda n: 'H' if n == 2 else 'I'
         one = struct.Struct(f'<4x{col(sidx)}{col(sidx)}{tdor + simple(0x04)}x{col(simple(0x06))}')
-        tds = r[start[0x02]:start[0x02] + rows[0x02] * sizes[0x02]]
-        string = self.string
-        self.types = [(string(ns), string(name), ml) for name, ns, ml in one.iter_unpack(tds)]
+        self._type_rows = (one.format, start[2], rows[2] * sizes[2])
         self.n_methods = rows[0x06]
         self.m_start, self.m_size, self.sidx = start[0x06], sizes[0x06], sidx
         self.f_start, self.f_size, self.bidx, self.n_fields = start[0x04], sizes[0x04], bidx, rows[0x04]
@@ -165,6 +179,32 @@ class _Asm:
         mrp = coded(3, (0x02, 0x01, 0x1A, 0x06, 0x1B))
         self.tr = (start[0x01], sizes[0x01], rows[0x01], coded(2, (0x00, 0x1A, 0x23, 0x01)))
         self.mr = (q, mrp + sidx + bidx, rows[0x0A], mrp)
+
+    @functools.cached_property
+    def types(self):
+        fmt, start, length = self._type_rows
+        base = self.md + self.streams['#Strings']
+        data = memoryview(self.raw)
+        try:
+            return _type_names(fmt, bytes(data[start:start + length]), bytes(data[base:base + self._strings_size]))
+        except (struct.error, IndexError, ValueError) as ex:
+            raise HotfixError(f'类型表不完整（{ex}）') from ex
+
+    @functools.cached_property
+    def _members_by_name(self):
+        start, size, count, parent = self.mr
+        fmt = '<' + ('H' if parent == 2 else 'I') + ('H' if self.sidx == 2 else 'I') + f'{self.bidx}x'
+        rows = memoryview(self.raw)[start:start + count * size]
+        if len(rows) != count * size:
+            raise HotfixError('成员引用表不完整')
+        index = {}
+        for i, (owner, name) in enumerate(struct.iter_unpack(fmt, rows)):
+            if owner & 7 == 1:
+                index.setdefault(self.string(name), []).append((i, owner >> 3))
+        return index
+
+    def member_rows(self, name):
+        return self._members_by_name.get(name, ())
 
     def blob(self, idx):
         """#Blob 堆里第 idx 处的数据。"""
@@ -199,14 +239,9 @@ class _Asm:
         st, sz, n, csz = self.mr
         rd = lambda pos, k: struct.unpack_from('<H' if k == 2 else '<I', self.raw, pos)[0]
         out = []
-        for i in range(n):
+        for i, row in self.member_rows(name):
             q = st + i * sz
-            cls = rd(q, csz)
-            if cls & 7 != 1:                    # 只看父项是 TypeRef 的
-                continue
-            if self.string(rd(q + csz, self.sidx)) != name:
-                continue
-            if self.typeref(cls >> 3) != (ns, tname):
+            if self.typeref(row) != (ns, tname):
                 continue
             if sig is not None and self.blob(rd(q + csz + self.sidx, self.bidx)) != sig:
                 continue

@@ -19,7 +19,7 @@ from . import errlog
 from . import gamefs
 from . import texfit as _texfit
 
-VER = 'fm-2'         # fm-2：读不了文件时的结果不再存（2026-12-25），以前存下的作废
+VER = 'fm-3'         # read 记录实际读到的内容，磁盘和还原缓冲之间可复用。
 _LOCK = threading.Lock()
 _MEM = {}               # 键 → [条目]（本次运行里的，省得每次读盘）
 _MEM_MAX = 6
@@ -79,9 +79,16 @@ class _Recorder:
             raise
 
     def read(self, p):
-        if self._mine(p):
-            self.q.append(('stat_key', str(p), _norm(self._base.stat_key(p))))
-        return self._try(self._base.read, p)
+        if not self._mine(p):
+            return self._base.read(p)
+        before = _norm(self._base.stat_key(p))
+        try:
+            data = self._try(self._base.read, p)
+        except OSError:
+            self.q.append(('stat_key', str(p), before))
+            raise
+        self.q.append(('content', str(p), [before, len(data), hashlib.sha256(data).digest()]))
+        return data
 
     def copy_out(self, src, dst):
         if self._mine(src):
@@ -133,7 +140,17 @@ def _query(m, p):
 
 def _valid(ent):
     try:
-        return all(_query(m, p) == v for m, p, v in ent['q'])
+        for m, p, v in ent['q']:
+            if m == 'content':
+                # 只有 read 的依赖能按内容复用；函数显式查过时间、目录、存在性时仍须逐项相同。
+                stamp, size, digest = v
+                if stamp is not None and _query('stat_key', p) == stamp:
+                    continue
+                if gamefs.FS.getsize(p) != size or hashlib.sha256(gamefs.FS.read(p)).digest() != digest:
+                    return False
+            elif _query(m, p) != v:
+                return False
+        return True
     except Exception:
         return False
 

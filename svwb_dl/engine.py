@@ -7,7 +7,10 @@
 import collections
 import errno
 import glob
+import hashlib
 import http.client
+import json
+import sys
 import os
 import re
 import shutil
@@ -128,11 +131,11 @@ def _pck_end(fp, size, key):
     return end
 
 
-def damaged(path, size, key=0):
+def damaged(path, size, key=0, deep=False):
     """已登记的文件是不是坏了：丢失、空文件、只写了一半。大小和索引不同但内容完整的（装了 Mod）不算坏，看不出来的也不算。"""
     try:
         now = os.path.getsize(path)
-        if now == size:
+        if now == size and not deep:
             return False
         if now == 0:
             return True
@@ -275,10 +278,69 @@ def compare(local, official, disk):
     return rows, reasons
 
 
+def toolbox_files(persist):
+    """跳过本机工具箱登记的替换，包括便携版。"""
+    key = hashlib.md5(persist.lower().encode()).hexdigest()[:12]
+    dirs = [os.path.join(os.path.dirname(sys.executable), 'data'),
+            os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'SVWBSkinSwap')]
+    protected = set()
+    for directory in dirs:
+        path = os.path.join(directory, f'state_{key}.json')
+        try:
+            with open(path, encoding='utf-8') as fp:
+                state = json.load(fp)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as ex:
+            raise Problem(f'无法读取工具箱替换记录，请先检查工具箱：{ex}') from ex
+        if state.get('inc_dirty'):
+            raise Problem('工具箱替换尚未完成，请先在工具箱完成替换或还原。')
+        protected.update(state.get('files') or {})
+    return protected
+
+
+def file_stamp(path):
+    try:
+        return stamp(path)
+    except FileNotFoundError:
+        return None
+
+
+def scan_installed(plan, local, official, keys, progress):
+    """仅修复已登记且与官方同版的资源。校验不符但可能是第三方 Mod 的单独列出。"""
+    protected = toolbox_files(plan.persist)
+    versions = {r[0]: r[1:4] for r in official}
+    entries = [r for r in local if r[5] and fetchable(*r[:3])]
+    plan.skipped = plan.checked = 0
+    plan.original, plan.uncertain = {}, set()
+    found = []
+    for i, r in enumerate(entries, 1):
+        name, h, size, checksum = r[:4]
+        progress(i, len(entries))
+        if versions.get(name) != r[1:4] or h in protected:
+            plan.skipped += 1
+            continue
+        path = stage_file(os.path.join(plan.persist, 'dat'), h)
+        before = file_stamp(path)
+        plan.checked += 1
+        if before and before[1] == size and file_sum(path) == checksum:
+            continue
+        if before and before[1] and not damaged(path, size, keys.get(name, 0), deep=True):
+            plan.uncertain.add(h)
+        plan.original[h] = before
+        plan.reasons[name] = '校验不符，可能是 Mod' if h in plan.uncertain else '损坏或缺失'
+        found.append(r)
+    if stamp(plan.meta) != plan.stamp or journal_busy(plan.meta):
+        raise Problem('检查期间游戏索引有变化，请退出游戏后重新检查。')
+    return found
+
+
 class Plan:
     """一次检查的结果：游戏在哪、还缺哪些资源。"""
 
-    def __init__(self, game, online=False):
+    def __init__(self, game, online=False, repair_progress=None):
+        self.repair = repair_progress is not None
+        online = online or self.repair
         self.game = game
         self.persist = locate.find_persistent(game)
         if not self.persist:
@@ -296,12 +358,18 @@ class Plan:
         if not any(r[2] > 0 for r in rows):
             raise Problem('游戏的资源索引是空的，看不出缺哪些文件。先启动游戏，等它开始检查或下载资源后退出，再重新检查')
         disk = Disk(self.persist, read_keys(self.meta))
-        if online:
+        if self.repair:
+            self.rows = scan_installed(self, rows, official, disk.keys, repair_progress)
+        elif online:
             rows, self.reasons = compare(rows, official, disk)
             self.rows = [r for r in rows if not r[0].startswith(SKIP_NAMES)]
         else:
             self.rows = wanted(rows, disk)
             self.reasons = {r[0]: '补缺' for r in self.rows}
+        self.code = sum(1 for r in rows if r[5] == 0 and r[0].startswith('Hotfix/'))
+        self.summarize()
+
+    def summarize(self):
         self.counts = collections.Counter(self.reasons[r[0]] for r in self.rows)
         self.cached = set()
         if os.path.isdir(self.stage):
@@ -313,8 +381,7 @@ class Plan:
                     pass
         self.rows.sort(key=lambda r: (not r[0].startswith('Master/'), r[2] < 20 * MB))
         self.total = sum(r[2] for r in self.rows)
-        self.code = sum(1 for r in rows if r[5] == 0 and r[0].startswith('Hotfix/'))
-        log(f'检查：{game}，索引 {len(rows)} 条，缺 {len(self.rows)} 个、{self.total / GB:.2f} GB，游戏代码 {self.code} 个')
+        log(f'检查：{self.game}，缺 {len(self.rows)} 个、{self.total / GB:.2f} GB，游戏代码 {self.code} 个')
 
 
 class ManifestError(Problem):
@@ -330,6 +397,7 @@ class Engine:
     def __init__(self, plan, threads, base=None):
         self.persist, self.stage, self.rows, self.total = plan.persist, plan.stage, plan.rows, plan.total
         self.limit_threads, self.base = threads, base or plan.base
+        self.repair = getattr(plan, "repair", False)
         check_writable(self.persist, self.stage)
         for t in glob.glob(os.path.join(glob.escape(self.stage), '??', '*.tmp')):
             if _HASH.fullmatch(os.path.basename(t)[:-4]):
@@ -357,7 +425,10 @@ class Engine:
 
     def _local(self, r):
         """本地已有、大小对得上的文件。"""
-        for p in (stage_file(self.stage, r[1]), stage_file(os.path.join(self.persist, 'dat'), r[1])):
+        paths = [stage_file(self.stage, r[1])]
+        if not self.repair:
+            paths.append(stage_file(os.path.join(self.persist, 'dat'), r[1]))
+        for p in paths:
             try:
                 if os.path.getsize(p) == r[2]:
                     return p
@@ -619,12 +690,43 @@ class Installer:
                 if os.path.exists(p):
                     os.remove(p)
 
+    def _repair(self, meta):
+        plan = self.plan
+        if not hasattr(self, 'repaired'):
+            self.repaired = set()
+            self.repair_backup = os.path.join(self.persist, '_svwb_repair', str(time.time_ns()))
+        protected = toolbox_files(self.persist)
+        self.stage, self.total = '正在修复文件', len(plan.rows)
+        for self.n, (_, h, size, want, *_) in enumerate(plan.rows, 1):
+            if h in self.repaired or h not in self.good:
+                continue
+            src = stage_file(self.stage_dir, h)
+            dst = stage_file(os.path.join(self.persist, 'dat'), h)
+            if not os.path.isfile(src) or os.path.getsize(src) != size or file_sum(src) != want:
+                continue
+            if self.stopping or self.running() or journal_busy(meta) or stamp(meta) != plan.stamp:
+                raise Problem('游戏已启动或索引已变化。请退出游戏后重新检查。')
+            if h in protected or file_stamp(dst) != plan.original[h]:
+                raise Problem('检查后资源被其他程序改动，已停止修复，请重新检查。')
+            if plan.original[h] and plan.original[h][1]:
+                os.makedirs(self.repair_backup, exist_ok=True)
+                shutil.copy2(dst, os.path.join(self.repair_backup, h))
+            if file_stamp(dst) != plan.original[h] or self.running() or stamp(meta) != plan.stamp or journal_busy(meta):
+                raise Problem('备份期间游戏或资源有变化，请退出游戏后重新检查。')
+            move(src, dst)
+            self.repaired.add(h)
+        self.installed = sum(r[1] in self.repaired for r in plan.rows)
+        self.left = self.total - self.installed
+        self.stage = ''
+
     def install(self):
         meta = os.path.join(self.persist, 'meta')
         self.stage = ''
         self.wait_game()
         if journal_busy(meta):
             raise Problem('游戏的资源索引没有写完。先启动一次游戏再退出，然后重试')
+        if getattr(self.plan, 'repair', False):
+            return self._repair(meta)
         before = os.stat(meta)
         current, disk = {r[0]: r for r in read_index(meta)}, Disk(self.persist, read_keys(meta))
         rows, pending = [], []

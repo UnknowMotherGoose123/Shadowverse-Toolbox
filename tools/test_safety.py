@@ -853,6 +853,65 @@ def test_cancel(new_dir):
         ok('取消：（嵌套）照常做完', run(nested) is None)
 
 
+def test_missing_retry(new_dir):
+    from svwb_skinswap.server import Backend
+    sw, _ = fake_sw(new_dir(), 1)
+    b = Backend.__new__(Backend)
+    b.sw = sw
+    sw.quick_intact = lambda: True
+    sw._inc_missing, sw._inc_skip, sw._inc_env, sw._inc_target = {}, set(), {}, {}
+    sw._file_ok = lambda r: False
+    sw._inc_missing_file('skin:1', 'res0')
+    sw._inc_missing_file('cards', 'not-in-index')
+    sw._inc_finish(None, None, {})
+    sw.state['fp'] = 'same'
+    ok('缺失资源没有变化时复用，输入变了仍替换', b._quick_skip_ok('same') and not b._quick_skip_ok('changed'))
+    sw._file_ok = lambda r: True
+    ok('补齐一个文件只重试相关组', not b._quick_skip_ok('same') and sw.retry_groups() == {'skin:1'})
+    sw._file_ok = lambda r: False
+    sw.quick_intact = lambda: False
+    ok('备份缺失时不能跳过', not b._quick_skip_ok('same'))
+    sw.quick_intact = lambda: True
+    sw._inc_note_skip('cards')
+    sw._inc_finish(None, None, {})
+    ok('同组有其他失败时不能跳过', sw.retry_groups() == {'cards'} and not b._quick_skip_ok('same'))
+    sw.state['inc'].pop('waiting')
+    ok('旧版没有缺失清单时全部重试', sw.retry_groups() == {'skin:1', 'cards'})
+
+
+def test_partial_cleanup(new_dir):
+    sw, _ = fake_sw(new_dir(), 0)
+    sw.group_sigs = lambda swaps: {}
+    sw.inc_env = lambda: {}
+    sw._cancel_close = lambda: None
+    orig = sw.custom_cards = {}
+    sw.stages = {}
+    edited = {}
+
+    def busy(_items):
+        sw.stages = edited  # 用户在准备期间改了方案
+        raise PermissionError('模拟文件占用')
+    sw._revert_files = busy
+    try:
+        sw._apply_locked([], None, {'cards'}, auto=True)
+    except PermissionError:
+        ok('增量还原失败：恢复未修改的设置，保留用户刚改的设置', sw.custom_cards is orig and sw.stages is edited)
+        ok('增量还原失败：清掉临时设置，保留中断记录', sw._inc_only is None and sw._eff_stages is None
+           and sw._eff_custom_cards is None and sw.state.get('inc_dirty'))
+    else:
+        ok('应当报告还原失败', False)
+
+
+def test_shared_groups(_new_dir):
+    from svwb_skinswap.core_apply import ApplyMixin
+    sw = ApplyMixin()
+    groups = [['master', 'd'], ['c', 'a'], ['b', 'c'], ['a', 'b', 'master'], ['e', 'f']]
+    sw.state = {'files': {str(i): {'groups': g} for i, g in enumerate(groups)}}
+    ok('共享资源：逆序链、环和独立项', sw.expand_shared({'a', 'x'}) == {'a', 'b', 'c', 'x'})
+    ok('共享资源：主数据不会把无关组串起来', sw.expand_shared({'master', 'd'}) == {'master', 'd'})
+    ok('共享资源：没有改动时不重做', sw.expand_shared(set()) == set())
+
+
 if __name__ == '__main__':
     top = tempfile.mkdtemp(prefix='svwb_safety_')
     made = []
@@ -863,7 +922,7 @@ if __name__ == '__main__':
         return made[-1]
     try:
         for t in (test_backup, test_unfinished, test_restore_caches, test_busy, test_cfg, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_start_queue, test_takeover, test_phone_key,
-                  test_cancel):
+                  test_cancel, test_shared_groups, test_partial_cleanup, test_missing_retry):
             t(new_dir)
     finally:
         shutil.rmtree(top, ignore_errors=True)

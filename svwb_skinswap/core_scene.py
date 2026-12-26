@@ -3,7 +3,7 @@
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
 from . import errlog, phonelog
-from .core_base import (FIT_CACHE_VER, fit_size, hashlib, HOME_BANK, HOME_PREFAB, hotfix, io, json, MASTER_NAME,
+from .core_base import (Cancelled, FIT_CACHE_VER, fit_size, hashlib, HOME_BANK, HOME_PREFAB, hotfix, io, json, MASTER_NAME,
     MasterMemory, memuse, os, parkpatch, petpatch, re, short, sleeve1, SLEEVE_PARTS, stagemod, swap_list, thirdmod,
     titlescreen, UnityPy, wants, xor_file)
 
@@ -883,6 +883,7 @@ class SceneMixin:
                 progress(max(0, total - 1), total, f'正在生成 {sid} 号场地的战场背景…')
             img, cam, face_cache, done, scenes = None, None, {}, 0, 0
             for n, kind in names:
+                self._cancel_point()
                 dst = rows[n]
                 key = hashlib.sha1('\0'.join([FIT_CACHE_VER, stagemod.VER, n, dst['h'], str(dst['l']), item['sha1'],
                                               json.dumps(recipe, sort_keys=True), 'grow' if self.allow_grow else ''])
@@ -914,7 +915,7 @@ class SceneMixin:
                             src = stagemod.crop(img, self.STAGE_ASPECT, recipe)
                             fitted = None
                             for size in ((None,) if self.allow_grow else (2048, 1024)):
-                                with memuse.gate.room(2.0):
+                                with memuse.gate.room(2.0, check=self._cancel_point):
                                     out = stagemod.rebuild_scene(data_a, src, cam[0], cam[1], shader_ref, size,
                                                                  face_cache=face_cache)
                                 memuse.done(memuse.STEP)         # 一个场景解开有几百 MB，做完马上还回去
@@ -937,6 +938,8 @@ class SceneMixin:
                                          f'（{len(fitted) >> 10} KB，原 {dst["l"] >> 10} KB），直接写入')
                         res = (fitted, notes, {} if fitted is not None else {'too_big': 1})
                         self._cache_put(key, res)
+                    except Cancelled:
+                        raise
                     except Exception as ex:
                         import traceback
                         print(f'[战场背景] {n} 失败：\n' + traceback.format_exc(), flush=True)

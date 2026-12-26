@@ -15,25 +15,29 @@ from ._base import (_PKG_DIR, _jcopy, _par_filter)
 
 
 # ------------------------------------------------------------------ 写进二代的资源包
-def _premultiply(img):
+def _premultiply(img, inplace=False):
+    """颜色乘上透明度。inplace：直接改 img（后面不再用原图时），不另占一份。"""
     from PIL import Image, ImageChops
     if img.mode != 'RGBA' or img.height <= 1024:
         r, g, b, a = img.split()
         return Image.merge('RGBA', (ImageChops.multiply(r, a), ImageChops.multiply(g, a), ImageChops.multiply(b, a), a))
-    out = Image.new('RGBA', img.size)                # 大图一条一条做：结果一样，不用同时多留三份整图
+    out = img if inplace and img.mode == 'RGBA' else Image.new('RGBA', img.size)       # 大图一条一条做：结果一样，不用同时多留三份整图
     for y in range(0, img.height, 512):
         out.paste(_premultiply(img.crop((0, y, img.width, min(img.height, y + 512)))), (0, y))
     return out
 
 
 def _set_textures(env, todo):
-    """todo: [(Texture2D 对象(已 read), PIL 图, pma[, 要改的属性])]。图的尺寸就是新纹理尺寸（可以和原来不同）。"""
+    """todo: [(Texture2D 对象(已 read), PIL 图, pma[, 要改的属性])]。图的尺寸就是新纹理尺寸（可以和原来不同）。
+    todo 边做边清空：一张大图几百 MB，用完就放。"""
     from .. import texfit
     bufs = texfit._resS_bufs(env)
     texs = [o.read() for o in env.objects if o.type.name == 'Texture2D']
     by_id = {t.object_reader.path_id: t for t in texs}
     resized = False
-    for item in todo:
+    todo.reverse()
+    while todo:                              # 用一张放一张
+        item = todo.pop()
         t0, img, pma = item[:3]
         t = by_id[t0.object_reader.path_id]
         # 第 4 项（可选）：顺带改的属性 {m_Name, m_TextureFormat, wrap: (U, V)}——要在这里改：先改好存一次再交进来，
@@ -51,6 +55,7 @@ def _set_textures(env, todo):
         if mips > 1:
             mips = min(mips, int(math.log2(max(w, h))) + 1)
         new = texfit._encode(img, t.m_TextureFormat, w, h, mips, pma)
+        img = item = None
         sd = t.m_StreamData
         if (w, h) != (t.m_Width, t.m_Height) or (sd and sd.path and sd.size and len(new) != sd.size):
             resized = True
@@ -127,8 +132,9 @@ def _upscale_nonstatic_img(img, target_wh):
     rgb = _par_filter(rgb, ImageFilter.UnsharpMask(radius=1.1, percent=65, threshold=2), 16)
     alpha = rgba.getchannel('A').resize(target_wh, Image.LANCZOS)
     alpha = _par_filter(alpha, ImageFilter.UnsharpMask(radius=0.8, percent=35, threshold=3), 16)
-    r, g, b = rgb.split()
-    return Image.merge('RGBA', (r, g, b, alpha))
+    bands = (*rgb.split(), alpha)
+    rgb = None
+    return Image.merge('RGBA', bands)
 
 
 def _nonstatic_target_wh(img, kind, has_bg, tex_fmt, budget, hq=False):
@@ -245,6 +251,16 @@ def refit_to_chain(d, kind, chain):
     return r, tx, ty
 
 
+def _reload_spine(data_a, sk_name, base):
+    """重做一遍时重新载入目标包，返回 (包, 主骨骼, 图集, 贴图)。"""
+    from ..unitypy import UnityPy
+    env = UnityPy.load(data_a)
+    texts = [o.read() for o in env.objects if o.type.name == 'TextAsset']
+    skel = max((d for d in texts if d.m_Name == sk_name), key=lambda d: len(_script_bytes(d)))
+    atlas = next(d for d in texts if d.m_Name == base + '.atlas')
+    return env, skel, atlas, next(o.read() for o in env.objects if o.type.name == 'Texture2D' and o.read().m_Name == base)
+
+
 def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=False, adjust=None, evo_voice=True):
     """二代 Spine 预制体包（class_* 战斗模型 / vs_* 对战立绘）：骨骼换成一代的（转 4.2 JSON），图集、贴图跟着换。
     包里的对象、名字、引用关系都不动，只改这三样的内容（骨骼文本资源的名字去掉 .skel，游戏就按 JSON 读）。
@@ -275,8 +291,10 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
     img_src = pack.image(leader['files']['tex'])
     wb_bytes = _script_bytes(d_sk)
 
+    is_static = bool(leader.get('static'))         # 这种可能要按更小的预算重做一遍，来源要留着；其它的用完就放
+
     def _prepare_skel_and_img(static_budget):
-        cur_sv1 = _jcopy(sv1_src)
+        cur_sv1 = _jcopy(sv1_src) if is_static else sv1_src
         cur_pt = page_text_src
         cur_im = img_src
         if leader.get('static'):
@@ -306,6 +324,8 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         return cur_sk, cur_im, cur_pt, bgd, cur_bgn, cur_place, cur_wide, cur_cc
 
     skel, img, page_text, bgd, bg_n, place, wide_bg, cutin_center = _prepare_skel_and_img(budget)
+    if not is_static:
+        sv1_src = img_src = None
     if kind == 'vs' and VS_TRIM and not leader.get('static'):
         # 入场立绘只播待机、还被立绘框裁掉下半身，却装着整张战斗模型贴图（进化部件、特效都在）：
         # 要放进二代原文件大小，只能整张缩小（2026-12-05 全量测试：83 位缩到 63%～95%，入场立绘明显变糊）。
@@ -321,6 +341,8 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         img_orig, kind, bool(bg_n), tex.m_TextureFormat, budget, hq=hq)
     if upscaled_wh:
         img = _upscale_nonstatic_img(img_orig, upscaled_wh)
+    elif not is_static:
+        img_orig = None
     skel_pre = _jcopy(skel) if upscaled_wh else None
 
     def _pack_variant(cur_env, cur_sk_obj, cur_at_obj, cur_tx_obj, cur_img, cur_skel, fmt_override=None):
@@ -383,10 +405,13 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         at_str = rename_atlas_page(cur_page, base + '.png')
         cur_at_obj.m_Script = at_str
         cur_at_obj.save()
-        pma = _premultiply(cur_img)
+        pma = _premultiply(cur_img, inplace=not is_static)
         cur_img = None
         extra = ({'m_TextureFormat': fmt_override},) if fmt_override else ()
-        _set_textures(cur_env, [(cur_tx_obj, pma, True, *extra)])
+        todo = [(cur_tx_obj, pma, True, *extra)]
+        if not is_static:
+            pma = None                       # 只有动态立绘还要用它改格式重试
+        _set_textures(cur_env, todo)
         return cur_env.file.save(packer=texfit_flags(cur_env)), sk_bytes, at_str, pma
 
     box, img = [img], None                  # 下面要再用时会重新赋值
@@ -402,26 +427,14 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
             if rw > img_orig.width or rh > img_orig.height:
                 retry_img = _upscale_nonstatic_img(img_orig, (rw, rh))
         print(f'[一代主战者] 超分后 {len(out)} > 预算 {budget}，改用 {retry_img.size} 重试', flush=True)
-        env2 = UnityPy.load(data_a)
-        tas2 = [o.read() for o in env2.objects if o.type.name == 'TextAsset']
-        sk2 = max((d for d in tas2 if d.m_Name == sk_name), key=lambda d: len(_script_bytes(d)))
-        at2 = next(d for d in tas2 if d.m_Name == base + '.atlas')
-        tx2 = next(o.read() for o in env2.objects if o.type.name == 'Texture2D' and o.read().m_Name == base)
+        env2, sk2, at2, tx2 = _reload_spine(data_a, sk_name, base)
         skel_retry = _jcopy(skel_pre) if retry_img is not img_orig else skel_pre
         out, skel_bytes, atlas_str, pma_img = _pack_variant(env2, sk2, at2, tx2, retry_img, skel_retry)
         if retry_img is not img_orig and len(out) > budget:
-            env3 = UnityPy.load(data_a)
-            tas3 = [o.read() for o in env3.objects if o.type.name == 'TextAsset']
-            sk3 = max((d for d in tas3 if d.m_Name == sk_name), key=lambda d: len(_script_bytes(d)))
-            at3 = next(d for d in tas3 if d.m_Name == base + '.atlas')
-            tx3 = next(o.read() for o in env3.objects if o.type.name == 'Texture2D' and o.read().m_Name == base)
+            env3, sk3, at3, tx3 = _reload_spine(data_a, sk_name, base)
             out, skel_bytes, atlas_str, pma_img = _pack_variant(env3, sk3, at3, tx3, img_orig, skel_pre)
     if leader.get('static') and tex.m_TextureFormat == 25 and budget and len(out) > budget and not hq:
-        env2 = UnityPy.load(data_a)
-        tas2 = [o.read() for o in env2.objects if o.type.name == 'TextAsset']
-        sk2 = max((d for d in tas2 if d.m_Name == sk_name), key=lambda d: len(_script_bytes(d)))
-        at2 = next(d for d in tas2 if d.m_Name == base + '.atlas')
-        tx2 = next(o.read() for o in env2.objects if o.type.name == 'Texture2D' and o.read().m_Name == base)
+        env2, sk2, at2, tx2 = _reload_spine(data_a, sk_name, base)
         sk2.m_Name = payload_name(skel_bytes, base)
         sk2.m_Script = skel_bytes
         sk2.save()
@@ -433,18 +446,10 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         tight_bgt = max(int(budget * 0.40), int(budget * (budget * 0.90) / len(out)))
         img = pma_img = out = None                   # 重做一遍，前一遍的先放掉
         skel, img, page_text, bgd, bg_n, place, wide_bg, cutin_center = _prepare_skel_and_img(tight_bgt)
-        env2 = UnityPy.load(data_a)
-        tas2 = [o.read() for o in env2.objects if o.type.name == 'TextAsset']
-        sk2 = max((d for d in tas2 if d.m_Name == sk_name), key=lambda d: len(_script_bytes(d)))
-        at2 = next(d for d in tas2 if d.m_Name == base + '.atlas')
-        tx2 = next(o.read() for o in env2.objects if o.type.name == 'Texture2D' and o.read().m_Name == base)
+        env2, sk2, at2, tx2 = _reload_spine(data_a, sk_name, base)
         out, skel_bytes, atlas_str, pma_img = _pack_variant(env2, sk2, at2, tx2, img, skel, fmt_override=None if hq else (12 if tex.m_TextureFormat == 25 else None))
         if hq and tex.m_TextureFormat == 25 and len(out) > budget:
-            env3 = UnityPy.load(data_a)
-            tas3 = [o.read() for o in env3.objects if o.type.name == 'TextAsset']
-            sk3 = max((d for d in tas3 if d.m_Name == sk_name), key=lambda d: len(_script_bytes(d)))
-            at3 = next(d for d in tas3 if d.m_Name == base + '.atlas')
-            tx3 = next(o.read() for o in env3.objects if o.type.name == 'Texture2D' and o.read().m_Name == base)
+            env3, sk3, at3, tx3 = _reload_spine(data_a, sk_name, base)
             sk3.m_Name = payload_name(skel_bytes, base)
             sk3.m_Script = skel_bytes
             sk3.save()

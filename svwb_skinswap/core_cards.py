@@ -698,13 +698,14 @@ class CardsMixin:
         inc_only = getattr(self, '_inc_only', None)
         for cid, st in (eff.items() if inc_only is None or 'cards' in inc_only else ()):
             cname = st.get('label') or str(cid)
-            done, skipped = 0, []
+            done, skipped, missing = 0, [], []
             for f in st['files']:
                 na = xstyle.platform_name(f['name'], rows)
                 if f['kind'] == 'pck' and '/d/' in na and cid in keep:
                     continue
                 dst = rows.get(na)
                 if not dst or not self._file_ok(dst):
+                    missing.append(na)
                     skipped.append(f'{short(na)}（游戏里没有或没下载）')
                     continue
                 try:
@@ -799,7 +800,11 @@ class CardsMixin:
                 groups[dst['h']] = 'cards'
                 done += 1
             if skipped:
-                self._inc_note_skip('cards')
+                if len(missing) == len(skipped):
+                    for name in missing:
+                        self._inc_missing_file('cards', name)
+                else:
+                    self._inc_note_skip('cards')
                 real = [x for x in skipped if '没下载' not in x]
                 stats['failed'] = stats.get('failed', 0) + len(real)
                 if real or not done:

@@ -59,11 +59,16 @@ const toasts = (p) => [...p.d.querySelectorAll('#toasts .toast')].map((t) => [t.
 
 async function pages(name, ui, w, h) {
   const p = await open(ui, w, h);
-  if (p.ev('S.state.whatsNew')) {
-    ok(shown(p.$('#newsOverlay')) && p.$('#newsList').textContent.includes('更新资源'), name + '：显示内置公告');
+  if (ui === 'new') {
+    const notice = p.ev('S.state.whatsNew');
+    ok(notice && shown(p.$('#newsOverlay')) && p.$('#newsList').textContent.includes('v' + notice.to), name + '：显示当前版本内置公告');
     p.$('#newsOk').click();
     await until(() => !p.ev('S.state.whatsNew') && !shown(p.$('#newsOverlay')), '确认公告');
   }
+  p.ev('S.verManual = true; renderVersion({...S.state, appUpdate: {latest: S.state.app.version, rebuilt: true, newer: true, time: 1}})');
+  const alerts = toasts(p).map(t => t[1]);
+  ok(alerts.some(t => t.includes('修正版')) && !alerts.some(t => t.includes('已是最新')), name + '：修正版提示不与已是最新同时出现');
+  p.ev('renderVersion(S.state)');
   const resource = p.$('#btnResources');
   const renderKind = (kind, phone) => p.ev(`renderServer({...S.state, app: {demo:false}, server: {kind:${JSON.stringify(kind)}},
     game: {resourceDownloader:true, phone:${phone}, intl:false}, intl:{encrypted:false}})`);
@@ -490,9 +495,8 @@ def main_test(tmp, browser):
     png = buf.getvalue()
     # 和 test_backend 一样：演示模式建后台（不联网、不扫硬盘），再当成普通模式用
     b = server.Backend(data, demo=True)
-    b.cfg['last_version'] = '2.7.4'
-    if server.VERSION == '2.7.4':
-        b._init_whats_new()
+    b.cfg['last_version'] = server.VERSION
+    b._init_whats_new()
     b.quit_event.set()
     time.sleep(0.2)
     b.demo, b.quit_event = False, threading.Event()

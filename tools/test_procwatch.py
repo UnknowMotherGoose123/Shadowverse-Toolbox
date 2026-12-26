@@ -4,8 +4,9 @@ import os
 import sys
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
+os.environ['SVWB_NO_GPU'] = '1'             # 这里测的是处理器编码用的进程池
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from svwb_skinswap import procwatch, texfit  # noqa: E402
 
@@ -69,6 +70,28 @@ def main():
         check('之后不再开进程池', texfit.POOL_OK is False)
     finally:
         _bc7worker.encode, procwatch.IDLE_ENCODE, texfit.POOL_OK = real, idle, True
+        texfit.shutdown_pool()
+    # 4. 编码到一半时别的线程要关进程池：编码完再关，不能改成单进程重做
+    started, go = threading.Event(), threading.Event()
+    real_crop = Image.Image.crop
+
+    def crop(self, *a, **k):
+        if not started.is_set():
+            started.set()
+            go.wait(20)
+        return real_crop(self, *a, **k)
+    Image.Image.crop = crop
+    try:
+        with ThreadPoolExecutor(1) as ex:
+            fut = ex.submit(texfit._bc7_parallel, img)
+            started.wait(20)
+            pool = texfit._pool
+            texfit.shutdown_pool()
+            kept = texfit._pool is pool is not None
+            go.set()
+            check('编码途中不关进程池，编码完才关', kept and fut.result() == want and texfit._pool is None)
+    finally:
+        Image.Image.crop = real_crop
         texfit.shutdown_pool()
     print('问题', bad, '个')
     return bad

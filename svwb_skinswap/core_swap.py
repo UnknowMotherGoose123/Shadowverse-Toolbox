@@ -7,6 +7,7 @@
 import functools
 import hashlib
 import os
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .core_base import (_check, _free_mem_gb, BASE_ID_ASSET, bundle_cabs, categorize, FRAME_ASSET, frame_native,
@@ -185,6 +186,28 @@ class SwapPlan:
                     self.count('no_target')
 
 
+def _ahead(fn, items, workers):
+    """按顺序给出 (每一项, fn(这一项))，用几个线程提前算后面几项（最多多留 workers 份结果，不会把来源全堆进内存）。"""
+    if workers <= 1 or os.name != 'nt':          # 手机内存小，不提前读
+        for x in items:
+            yield x, fn(x)
+        return
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        waiting = deque()
+        try:
+            for x in items:
+                waiting.append((x, pool.submit(fn, x)))
+                if len(waiting) > workers:
+                    x, fut = waiting.popleft()
+                    yield x, fut.result()
+            while waiting:
+                x, fut = waiting.popleft()
+                yield x, fut.result()
+        finally:
+            for _x, fut in waiting:
+                fut.cancel()
+
+
 class SwapBuilder:
     """按计划生成内容。hold(序号, 结果)：决定结果留在内存、暂存到硬盘还是只进缓存。"""
 
@@ -195,6 +218,7 @@ class SwapBuilder:
         self.srcs = {}              # 留在内存里的来源内容
         self.embeds = {}            # (A, 来源资源名) -> [(依赖包名, 内容[, 不改 CAB 名])]
         self.results = {}
+        self.videos, self._video_pool = {}, None      # 还在后台编码的视频：序号 → future
 
     def tell(self, done, text):
         if self.progress:
@@ -207,20 +231,34 @@ class SwapBuilder:
             return self.sw._read_orig(row) if row is not None else None
         return d() if callable(d) else d
 
-    def _add_cabs(self, a, data):
-        if data and data[:7] == b'UnityFS':
-            for cab in bundle_cabs(data):
-                self.cab_maps.setdefault(a, {})[cab] = 'CAB-' + hashlib.md5(f'{cab}>{a}'.encode()).hexdigest()
+    @staticmethod
+    def _workers(most=4):
+        """换皮同时处理几项：每项大约要几百 MB，内存少时少做几个。"""
+        n = min(most, max(1, (os.cpu_count() or 2) // 2))
+        free = _free_mem_gb()
+        return max(1, min(n, int(free))) if free else n
+
+    @staticmethod
+    def _cabs(data):
+        return bundle_cabs(data) if data and data[:7] == b'UnityFS' else ()
+
+    def _add_cabs(self, a, cabs):
+        for cab in cabs:
+            self.cab_maps.setdefault(a, {})[cab] = 'CAB-' + hashlib.md5(f'{cab}>{a}'.encode()).hexdigest()
 
     def load(self):
         """先全部过一遍（来源和目标都按原始内容）：改名表要先收齐。
         2026-12-20：以前把所有来源都留在内存里，换的皮肤越多占得越多；现在只留前 SRC_KEEP 这么多，其余的用到时再读。"""
         kept = 0
-        for a, _b, nb, _na in self.plan.items:
+
+        def read(item):
+            _check(self.cancel)
+            data = self.source(item[0], item[2])
+            return data, self._cabs(data)
+        for (a, _b, nb, _na), (data, cabs) in _ahead(read, self.plan.items, self._workers()):
             _check(self.cancel)
             self.tell(0, f'读取 {os.path.basename(nb)}')
-            data = self.source(a, nb)
-            self._add_cabs(a, data)
+            self._add_cabs(a, cabs)
             if data is None or kept + len(data) <= SRC_KEEP:
                 self.srcs[(a, nb)] = data
                 kept += len(data or b'')
@@ -234,7 +272,7 @@ class SwapBuilder:
                     self.plan.count('skipped')
                     self.sw._inc_note_skip(f'skin:{a}')
                     continue
-                self._add_cabs(a, data)
+                self._add_cabs(a, self._cabs(data))
                 got.append((nb, data))
         for (a, nb), names in self.plan.shares.items():
             for dn in names:
@@ -264,8 +302,10 @@ class SwapBuilder:
     def _look_up(self, k):
         """第 k 项：没法做的、缓存里有的直接记进 results，返回 None；要生成的返回 (缓存键, _fit 的参数, 是不是视频)。"""
         a, b, nb, na = self.plan.items[k]
-        late = (a, nb) not in self.srcs         # 没留在内存里的：算缓存键时读一次，真要生成时再读一次
-        data = self.source(a, nb) if late else self.srcs.pop((a, nb))
+        data = self.srcs.pop((a, nb), self)     # 几个线程同时查：一次取走，不能先看有没有再取
+        late = data is self                     # 没留在内存里的（或别的项取走了）：算缓存键时读一次，真要生成时再读一次
+        if late:
+            data = self.source(a, nb)
         dst = self.plan.rows[na]
         if data is None:
             self.results[k] = (None, [f'跳过（来源未下载）：{nb}'], {'skipped': 1})
@@ -285,56 +325,72 @@ class SwapBuilder:
                 self.cab_maps, emb, self.progress, self.cancel, keep_voice)
         return key, args, data[:4] == b'CRID'
 
-    def _keep(self, k, key, res):
+    def _make(self, k, key, args):
+        """生成一项并存进缓存（都在工作线程里做），返回要留下的结果。"""
+        res = self._fit(*args)
         self.sw._cache_put(key, res)
-        self.results[k] = self.hold(k, res)
+        return self.hold(k, res)
 
-    def run(self):
-        todo, videos = [], {}
-        video_pool = ThreadPoolExecutor(max_workers=2)    # 视频编码一开始就放到后台线程，和模型包处理全程并行
+    def run(self, wait=True):
+        """返回 {序号: 结果}。wait=False：视频还没编码完也先返回其余的，视频由调用方之后用 finish_videos 取，用完要 close。"""
+        todo = []
+        self._video_pool = ThreadPoolExecutor(max_workers=2)    # 视频编码一开始就放到后台线程，和模型包处理全程并行
+        done = False
         try:
-            for k in range(len(self.plan.items)):
-                job = self._look_up(k)
+            for k, job in _ahead(self._look_up, range(len(self.plan.items)), self._workers()):
                 if job is None:
                     continue
                 key, args, video = job
                 if video:
-                    videos[k] = (key, video_pool.submit(self._fit, *args))
+                    self.videos[k] = self._video_pool.submit(self._make, k, key, args)
                 else:
                     todo.append((k, key, args))
                 job = args = None
             self._run_items(todo)
-            for k, (key, fut) in videos.items():
-                self.tell(len(self.plan.items) - 1, '等待视频编码完成…')
-                self._keep(k, key, fut.result())
+            if wait:
+                self.finish_videos()
+            done = True
         finally:
-            video_pool.shutdown(wait=True)
+            if wait or not done:
+                self.close()
             shutdown_pool()
         self.srcs = self.embeds = None
         memuse.done(memuse.STEP)                     # 普通换皮算完：先还回去，再做后面的
         return self.results
 
+    def finish_videos(self):
+        """等视频编码完，返回它们的 {序号: 结果}。"""
+        out = {}
+        while self.videos:
+            k = next(iter(self.videos))
+            self.tell(len(self.plan.items) - 1, '等待视频编码完成…')
+            out[k] = self.results[k] = self.videos[k].result()
+            del self.videos[k]
+        return out
+
+    def close(self):
+        if self._video_pool is not None:
+            self._video_pool.shutdown(wait=True, cancel_futures=True)
+            self._video_pool = None
+
     def _run_items(self, todo):
-        """生成 todo（做完就清空，来源内容跟着放掉）。每项同时处理时大约要几百 MB，内存少时少做几个。"""
-        workers = min(4, max(1, (os.cpu_count() or 2) // 2))
-        free = _free_mem_gb()
-        if free:
-            workers = max(1, min(workers, int(free)))
+        """生成 todo（做完就清空，来源内容跟着放掉）。"""
+        workers = self._workers(8 if getattr(self.sw, '_classic_pool', None) is not None else 4)      # 有子进程分担
         items = self.plan.items
         if len(todo) <= 1 or workers <= 1:
             for k, key, args in todo:
                 _check(self.cancel)
                 self.tell(k, items[k][3])
-                self._keep(k, key, self._fit(*args))
+                self.results[k] = self._make(k, key, args)
             return
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            pending = {pool.submit(self._fit, *args): (k, key) for k, key, args in todo}
+            pending = {pool.submit(self._make, *job): job[0] for job in todo}
             todo.clear()
             try:
                 for n, fut in enumerate(as_completed(list(pending)), 1):
                     _check(self.cancel)
-                    k, key = pending.pop(fut)
-                    self._keep(k, key, fut.result())
+                    k = pending.pop(fut)
+                    self.results[k] = fut.result()
                     del fut
                     self.tell(min(n, max(0, self.total - 1)), items[k][3])
             except BaseException:

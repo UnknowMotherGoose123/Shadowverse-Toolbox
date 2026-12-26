@@ -234,6 +234,11 @@ def sound_tests():
 
 
 def master_tests():
+    from svwb_skinswap import master
+    a, b = b'A' * 8192, b'B' * 8192
+    first = master._packed_block(a, True)
+    check(master._packed_block(a, True) is first and master._packed_block(b, True) == master._lz4block(b, True)
+          and master._packed_block(a, False) == master._lz4block(a, False), '等长改动、切换压缩模式都不会读到旧表')
     print('[主数据]')
     for f in sorted(os.listdir(core.NATIVE_MASTER_DIR)):
         import lzma
@@ -248,6 +253,10 @@ def master_tests():
         check(all(len(r) == 11 and isinstance(r[2], str) for r in rows), f'{what}：主战者表按同样的列读出来')
         rows[0][2] = '改过的名字'
         mm.set_table('LeaderSkinMaster', rows)
+        copied = mm.table('LeaderSkinMaster')
+        rows[0][2] = '外部修改'
+        copied[0][2] = '读取后修改'
+        check(mm.table('LeaderSkinMaster')[0][2] == '改过的名字', f'{what}：写入快照不受外部修改影响')
         m2 = MasterMemory(mm.build())
         check(m2.table('LeaderSkinMaster')[0][2] == '改过的名字' and m2.table('LeaderSkinMaster')[1:] == rows[1:]
               and all(m2.raw_table(t) == mm.raw_table(t) for t in mm.header if t != 'LeaderSkinMaster'), f'{what}：改一张表，别的 {len(mm.header) - 1} 张表不变')
@@ -281,6 +290,17 @@ def _inner(d):
 
 def texture_tests():
     print('[贴图包]')
+    from svwb_skinswap import _bc7worker
+    for n in (0, 1, 63, 64, 65, 126, 128):
+        # 用带非零 RGB 的透明块和非连续的块，检查坐标、填充和透明像素。
+        data = bytearray(128 * 64)
+        for i in range(n):
+            k = i * 37 % 128
+            data[(k // 16 * 4 * 64 + k % 16 * 4) * 4] = i + 1
+        raw = bytes(data)
+        part, w, h, mask = texfit._bc7_strip(raw, 64, 32)
+        got = texfit._bc7_restore(_bc7worker.encode(part, w, h) if part else b'', mask)
+        check(got == _bc7worker.encode(raw, 64, 32), f'BC7 跳过空白块，{n} 个非空块逐字节一致')
     from PIL import Image
     data = xfile('Card/Header/log_108041100')
     wh = mini.picture(data).size
@@ -296,6 +316,117 @@ def texture_tests():
     other = xfile('Card/Header/log_109241200')
     check(mini.image_diff(texfit.repaint_bundle(data, other), other) < 6, '把另一个包的图画进来')
     check(texfit.is_texture_only(data) == (not (texfit.types_of(data) - {'Texture2D', 'Sprite', 'AssetBundle'})), '认得出是不是纯贴图包')
+
+
+def gpu_tests():
+    """显卡 BC7 编码。没有合适显卡的电脑（GitHub 的机器）只查会不会退回处理器。"""
+    print('[显卡贴图编码]')
+    import numpy as np
+    import texture2ddecoder
+    from PIL import Image
+    from svwb_skinswap import _bc7worker, gpubc7
+
+    def error(enc, a):
+        h, w = a.shape[:2]
+        got = np.frombuffer(texture2ddecoder.decode_bc7(enc, w, h), np.uint8).reshape(h, w, 4)[::-1, :, [2, 1, 0, 3]]
+        return float(((got.astype(float) - a) ** 2).mean())
+    rng = np.random.default_rng(5)
+    y, x = np.mgrid[0:256, 0:384]
+    smooth = np.stack([x * 255 // 383, y, (x + y) * 255 // 640, np.full_like(x, 255)], -1).astype(np.uint8)
+    edge = smooth.copy()
+    edge[(x // 7 + y // 5) % 2 == 0, :3] = (240, 30, 60)
+    alpha = edge.copy()
+    alpha[..., 3] = np.clip(400 - np.hypot(x - 190, y - 128) * 3, 0, 255)
+    alpha[alpha[..., 3] == 0] = 0
+    noise = rng.integers(0, 256, smooth.shape, np.uint8)
+    name = gpubc7.available()
+    if name:
+        for what, a in (('平滑渐变', smooth), ('一块里两种颜色', edge), ('透明边缘', alpha), ('杂色', noise)):
+            im = Image.fromarray(a, 'RGBA')
+            gpu, cpu = gpubc7.encode(im), _bc7worker.encode(im.tobytes('raw', 'RGBA', 0, -1), im.width, im.height)
+            a1, b1 = error(gpu, a), error(cpu, a)
+            check(len(gpu) == len(cpu) and a1 <= b1 * 1.1 + 0.05, f'{name}：{what}，误差不比处理器大（{a1:.2f} / {b1:.2f}）')
+        big = Image.fromarray(np.tile(edge, (6, 22, 1)), 'RGBA')           # 8448×1536：要分几次送
+        enc = gpubc7.encode(big)
+        check(len(enc) == big.width * big.height and error(enc, np.asarray(big)) < 40, '大图分几次编码，拼起来位置正确')
+        check(texfit.encode_image(big, 25) == enc, '贴图编码用上了显卡')
+        check(gpubc7.encode(big.crop((0, 0, 1022, 1024))) is None and gpubc7.encode(big.crop((0, 0, 64, 64))) is None, '边长不是 4 的倍数、太小的图：交给处理器')
+        gpubc7._gpu.run = lambda *a: (_ for _ in ()).throw(OSError('显卡被重置'))
+        im = Image.fromarray(edge, 'RGBA')
+        check(texfit._encode_image(im, 25) == _bc7worker.encode(im.tobytes('raw', 'RGBA', 0, -1), 384, 256) and not gpubc7.available(),
+              '显卡中途出错：整张改用处理器，之后不再用')
+    else:
+        print('  跳过  这台电脑没有能用的显卡')
+    gpubc7._gpu = None
+    old, os.environ['SVWB_NO_GPU'] = os.environ.get('SVWB_NO_GPU'), '1'
+    try:
+        im = Image.fromarray(alpha, 'RGBA')
+        check(gpubc7.available() == '' and texfit._encode_image(im, 25) == _bc7worker.encode(im.tobytes('raw', 'RGBA', 0, -1), 384, 256), '不用显卡时和以前逐字节一样')
+    finally:
+        os.environ.pop('SVWB_NO_GPU')
+        if old is not None:
+            os.environ['SVWB_NO_GPU'] = old
+        gpubc7._gpu = None
+
+
+def webp_tests():
+    """一代主战者的大图：直接解码要和 Pillow 逐像素一样；省内存的几种写法结果不变。"""
+    print('[WebP 大图和分条处理]')
+    import io
+    import json
+    import tempfile
+    import zipfile
+    import numpy as np
+    from PIL import Image, ImageFilter
+    from svwb_skinswap import classic, webpdec
+    from svwb_skinswap.classic import _base, paint
+    rng = np.random.default_rng(3)
+    y, x = np.mgrid[0:1100, 0:1201]
+    a = np.stack([x % 256, y % 256, (x + y) % 256, np.clip(900 - np.hypot(x - 600, y - 550) * 2, 0, 255)], -1).astype(np.uint8)
+    a[:200] = rng.integers(0, 256, a[:200].shape, np.uint8)
+    im = Image.fromarray(a, 'RGBA')
+
+    def webp(img, **k):
+        b = io.BytesIO()
+        img.save(b, 'WEBP', **k)
+        return b.getvalue()
+    lossy = webp(im, quality=80)
+    if webpdec.available():
+        for what, data in (('有损带透明', lossy), ('无损', webp(im, lossless=True, exact=True)), ('不透明', webp(im.convert('RGB'), quality=80))):
+            got = webpdec.raw(data)
+            with Image.open(io.BytesIO(data)) as want:
+                check(got and got[:2] == im.size and bytes(got[2]) == want.convert('RGBA').tobytes(), f'{what}：和 Pillow 逐像素一样')
+        moving = webp(im, save_all=True, append_images=[im.rotate(90)], duration=50)
+        check([webpdec.raw(d) for d in (moving, lossy[:len(lossy) // 2], b'', b'RIFF1234WEBP', webp(im.resize((64, 64))))] == [None] * 5,
+              '动画、残缺、空的、太小的：交给 Pillow')
+    else:
+        print('  跳过  这台电脑没有 libwebp')
+    with tempfile.TemporaryDirectory(prefix='svwb_webp_') as d:
+        p = os.path.join(d, 'a.svpack')
+        with zipfile.ZipFile(p, 'w') as z:
+            z.writestr('pack.json', json.dumps({'kind': classic.pack.PACK_KIND, 'leaders': []}))
+            for n in 'abc':
+                z.writestr(n, lossy)
+        pk, reads = classic.Pack(p), []
+        real, pk.read = pk.read, lambda n: reads.append(n) or real(n)
+        want = pk.image('a').tobytes()
+        with pk.remember(3_000_000):
+            first = pk.image('a')
+            first.paste((1, 2, 3, 4), (0, 0, 500, 500))
+            same = pk.image('a').tobytes() == want
+            for n in 'bcba':
+                pk.image(n)
+        check(same and first.getpixel((0, 0)) == (1, 2, 3, 4), '一批图片共用一张立绘：有人改了自己那份，别人拿到的不变')
+        check(not webpdec.available() or reads == ['a', 'a', 'b', 'c', 'a'], '只留最近两张，重复用的不再解码')
+        pk.image('a')
+        check(pk._memo is None and reads[-1] == 'a', '这批做完就放掉')
+        pk.close()
+    tall = Image.fromarray(np.tile(a, (4, 1, 1)), 'RGBA')
+    want = paint._premultiply(tall).tobytes()
+    keep = tall.copy()
+    check(paint._premultiply(keep, inplace=True) is keep and keep.tobytes() == want, '就地乘透明度：结果一样，不另占内存')
+    for flt, pad in ((ImageFilter.GaussianBlur(8), 48), (ImageFilter.UnsharpMask(radius=1.1, percent=65, threshold=2), 16)):
+        check(_base._par_filter(tall, flt, pad).tobytes() == tall.filter(flt).tobytes(), f'分条做滤镜和整张一样（{type(flt).__name__}）')
 
 
 def mod_tests():
@@ -342,6 +473,8 @@ if __name__ == '__main__':
     sound_tests()
     master_tests()
     texture_tests()
+    gpu_tests()
+    webp_tests()
     mod_tests()
     print()
     print('全部通过' if not FAILS else f'{len(FAILS)} 项没通过')

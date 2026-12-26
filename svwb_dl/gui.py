@@ -69,7 +69,7 @@ class App:
         self.phase, self.problem, self.need_admin = 'find', '', False
         self.closing = self.auto_retry = False
         self.next_check = self.next_stat = 0
-        self.local_only = False
+        self.local_only = self.repairing = False
         self.speed, self.awake = 0.0, False
         self.build()
         root.protocol('WM_DELETE_WINDOW', self.close)
@@ -77,7 +77,7 @@ class App:
             preferred = sys.argv[sys.argv.index('--game') + 1]
             if locate.kind(preferred) == 'cn':
                 self.game = locate.game_root(preferred)
-        self.check() if self.game else self.search()
+        self.check(repair=auto and '--repair' in sys.argv) if self.game else self.search()
         self.tick()
 
     # ------------------------------------------------------------ 界面
@@ -101,8 +101,10 @@ class App:
         place.pack(fill='x', pady=(0, px(14)))
         self.pick_btn = self.button(place, '更换', self.pick)
         self.pick_btn.pack(side='right')
+        self.repair_btn = self.button(place, '检查并修复', self.repair, GOLD, INK)
+        self.repair_btn.pack(side='right', padx=px(8))
         tk.Label(place, bg=PANEL, fg=DIM, font=(FONT, 9), text='游戏位置').pack(anchor='w')
-        self.where = tk.Label(place, bg=PANEL, fg=FG, font=(FONT, 10), anchor='w', justify='left', wraplength=px(480))
+        self.where = tk.Label(place, bg=PANEL, fg=FG, font=(FONT, 10), anchor='w', justify='left', wraplength=px(360))
         self.where.pack(anchor='w')
 
         top = tk.Frame(f, bg=BG)
@@ -235,9 +237,24 @@ class App:
                                     + ('（已缓存，待核对）' if r[1] in p.cached else '') for r in p.rows))
         box.configure(state='disabled')
 
-    def check(self, online=True):
+    def repair(self):
+        if not self.game or self.phase in ('find', 'check', 'prepare', 'run'):
+            return
+        try:
+            running = locate.running(self.game)
+        except OSError as ex:
+            messagebox.showwarning('检查并修复', str(ex), parent=self.root)
+            return
+        if running:
+            messagebox.showinfo('检查并修复', '请先退出游戏，再检查并修复。', parent=self.root)
+            return
+        self.check(repair=True)
+
+    def check(self, online=True, repair=False):
         self.phase, self.plan, self.e, self.ins, self.auto_retry = 'check', None, None, None, False
         self.local_only = not online
+        self.repairing = repair
+        self.scanned = (0, 0)
         game = self.game
 
         def then(plan, ex):
@@ -245,18 +262,33 @@ class App:
             if ex:
                 self.auto = False
                 self.fail(ex)
-                if isinstance(ex, engine.ManifestError):
+                if isinstance(ex, engine.ManifestError) and not repair:
                     self.phase = 'offline'
             else:
                 self.plan = plan
+                if repair and plan.uncertain:
+                    names = [r[0] for r in plan.rows if r[1] in plan.uncertain]
+                    names_text = '\n'.join(names[:5]) + ('\n…' if len(names) > 5 else '')
+                    if not messagebox.askyesno('是否同时恢复这些文件？',
+                            f'{len(names)} 个文件校验不符，可能是第三方 Mod。\n{names_text}\n\n'
+                            '选「是」会备份并恢复成官方文件。选「否」保留这些文件，只修复明确损坏或缺失的资源。',
+                            default='no', parent=self.root):
+                        plan.rows = [r for r in plan.rows if r[1] not in plan.uncertain]
+                        plan.skipped += len(names)
+                        plan.summarize()
                 self.phase = 'ready' if plan.rows else 'nothing'
                 resume, self.auto = self.auto, False
-                if plan.rows and resume:
+                if plan.rows and (resume or repair):
                     self.begin()
 
+        def progress(n, total):
+            if self.closing:
+                raise engine.Problem('已取消')
+            self.scanned = (n, total)
+
         def work():
-            plan = engine.Plan(game, online=online)
-            if online:
+            plan = engine.Plan(game, online=online, repair_progress=progress if repair else None)
+            if online and not repair:
                 engine.drop_stale(plan)
             return plan
         self.job(work, then)
@@ -287,19 +319,25 @@ class App:
             self.begin()
         elif self.phase == 'problem':
             if not self.need_admin:
-                self.recheck()
+                self.repair() if self.repairing else self.recheck()
             elif self.game:
                 release_single()
-                if locate.relaunch_as_admin(self.game):
+                if locate.relaunch_as_admin(self.game, self.repairing):
                     self.closing = True
                     self.root.destroy()
                 else:
                     take_single()
         elif self.phase == 'done':
-            self.recheck() if self.ins.preloaded or self.ins.left else self.close()
+            if self.ins.left and self.plan.repair:
+                self.repair()
+            else:
+                self.recheck() if self.ins.preloaded or self.ins.left else self.close()
         elif self.phase == 'run':
             if self.ins.error:
-                self.ins.start()
+                if self.plan.repair:
+                    self.check(repair=True)
+                else:
+                    self.ins.start()
             elif self.e.paused.is_set():
                 self.e.streak, self.e.note = 0, ''
                 self.e.paused.clear()
@@ -375,6 +413,10 @@ class App:
         if self.phase == 'none':
             more = '找到的是国际服，本工具只支持国服电脑版。\n' if self.intl else ''
             return '', '没有找到游戏', '', RED, more + '点「选择文件夹」，选影之诗的安装文件夹（里面有一个「…_Data」文件夹的那一层）。刚装好的游戏要先启动一次。', '选择文件夹'
+        if self.phase == 'check' and self.repairing:
+            n, total = self.scanned
+            return (f'{n / total:.1%}' if total else '', '正在校验游戏资源', f'{n} / {total}' if total else '正在查询官方清单',
+                    FG, '逐个检查已安装的同版资源，跳过工具箱换皮。发现损坏后自动下载并修复。请勿启动游戏或进行替换。', '')
         if self.phase in ('check', 'prepare'):
             return '', ('正在检查本地索引' if self.local_only else '正在查询国服官方清单') if self.phase == 'check' else '正在准备', '', FG, ' ', ''
         if self.phase == 'offline':
@@ -384,6 +426,9 @@ class App:
         code = f'另有 {p.code} 个游戏代码文件由游戏自行更新。' if p.code else ''
         source = '国服官方清单' if p.online else '仅本地索引，未查询官方'
         if self.phase == 'nothing':
+            if getattr(p, 'repair', False):
+                return ('100%', '检查完成', f'已检查 {p.checked} 个文件，跳过 {p.skipped} 个', GREEN,
+                        '没有需要自动修复的文件。换皮、保留的 Mod 和版本不一致的资源不会更改。', '')
             return '100%', '没有要下载的资源', source, GREEN, (code + '\n' if code else '') + HOWTO, ''
         if self.phase == 'ready':
             counts = ' · '.join(f'{k} {p.counts[k]}' for k in ('新增', '更新', '补缺'))
@@ -394,21 +439,35 @@ class App:
                 '核对并装入' if len(p.cached) == len(p.rows) else '开始下载')
         pct = f'{int(e.done_bytes / p.total * 1000) / 10:.1f}%'
         if self.phase == 'done':
-            left = f'，还差 {ins.left} 个' if ins.left else ''
-            if ins.preloaded:
-                return pct, f'已预下载 {ins.preloaded} 个文件' + left, '等待游戏同步索引', GOLD, (
-                    f'已装入 {ins.installed} 个。请启动游戏，等出现资源下载进度后退出。\n'
-                    '点「重新检查」，再点「核对并装入」，校验通过的文件不会重复下载。'), '重新检查'
             if ins.left:
                 why = f'最近一次出错：{e.last_error[:60]}\n' if e.last_error else ''
-                return (pct, f'已装入 {ins.installed} 个' + left if ins.installed else f'{ins.left} 个文件都没下成', '资源还不完整', RED,
+                if ins.preloaded:
+                    state = f'已预下载 {ins.preloaded} 个，已装入 {ins.installed} 个，还差 {ins.left} 个'
+                elif ins.installed:
+                    state = f'已装入 {ins.installed} 个，还差 {ins.left} 个'
+                else:
+                    state = f'{ins.left} 个文件都没下成'
+                return (pct, state, '资源还不完整', RED,
                         why + '检查网络或加速器后点「重新检查」再下，也可以交给游戏自己下载。\n' + code, '重新检查')
+            if getattr(p, 'repair', False):
+                backup = f'原文件备份在 {ins.repair_backup}' if os.path.isdir(ins.repair_backup) else ''
+                return pct, f'已修复 {ins.installed} 个文件', f'已检查 {p.checked} 个，跳过 {p.skipped} 个', GREEN, backup, '完成'
+            if ins.preloaded:
+                return pct, f'已预下载 {ins.preloaded} 个文件', '等待游戏同步索引', GOLD, (
+                    f'已装入 {ins.installed} 个。请启动游戏，等出现资源下载进度后退出。\n'
+                    '点「重新检查」，再点「核对并装入」，校验通过的文件不会重复下载。'), '重新检查'
             return pct, '已装进游戏' if ins.installed else '资源已经齐了', '可以启动游戏了', GREEN, (
                 f'装入了 {ins.installed} 个文件。' if ins.installed else '') + code, '完成'
+        if ins.error and getattr(p, 'repair', False):
+            return pct, '未完成修复', '请退出游戏后重新检查', RED, ins.error, '重新检查'
         if ins.error:
             return pct, '没能装进游戏', '下好的文件还在', RED, ins.error, '重试'
+        if ins.waiting and e.failed:
+            return pct, '等待游戏退出', '部分下载失败', RED, '退出游戏后会先装入已下载的文件，剩余文件可重新检查。', ''
         if ins.waiting:
             return pct, '等待游戏退出', '退出后自动装入', GOLD, '资源已经全部下好。请退出影之诗，退出后会自动装进游戏。', ''
+        if e.finished() and getattr(p, 'repair', False):
+            return pct, '正在修复文件', f'{ins.n} / {ins.total}', GOLD, '正在校验并替换损坏资源，请勿启动游戏或关闭窗口。', ''
         if e.finished():
             sub = f'{ins.n} / {ins.total}' if ins.stage == '正在移动文件' else ''
             return pct, ins.stage or '正在装入', sub, GREEN, '正在装进游戏，请先不要启动游戏。', ''
@@ -425,7 +484,7 @@ class App:
         if self.closing:
             return
         now = time.monotonic()
-        if self.phase in ('ready', 'nothing', 'offline', 'done') and now >= self.next_stat:
+        if self.phase in ('ready', 'nothing', 'offline', 'done') and not getattr(self.plan, 'repair', False) and now >= self.next_stat:
             self.next_stat = now + 3
             changed = False
             if self.plan:
@@ -446,6 +505,7 @@ class App:
         self.info.configure(text=info)
         self.where.configure(text=self.game or ('没有找到' if self.phase == 'none' else '正在查找…'))
         busy = self.phase in ('find', 'check', 'prepare', 'run')
+        self.repair_btn.configure(state='normal' if self.game and not busy else 'disabled')
         self.main.configure(text=main or '开始下载', state='normal' if main else 'disabled', bg=GOLD if main else LINE)
         for b in (self.pick_btn, self.again):
             b.configure(state='disabled' if busy else 'normal')

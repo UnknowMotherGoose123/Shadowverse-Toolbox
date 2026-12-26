@@ -34,7 +34,12 @@ def pack_av(a, build_dir):
     with lzma.open(out, 'wb', filters=filters) as fp, tarfile.open(fileobj=fp, mode='w') as tar:
         for n in names:
             tar.add(move[n], n.replace('\\', '/'), recursive=False)
-    a.binaries = [x for x in a.binaries if not is_av(x[0])]
+    # 解码一代主战者大图用的 libwebp 另放一份在外面：不到 1 MB，不用为它解开整套视频组件（svwb_skinswap/webpdec.py）
+    webp = [(os.path.join('webp', os.path.basename(n)), src, 'BINARY') for n, src in move.items()
+            if os.path.basename(n).startswith(('libwebp-', 'libsharpyuv-'))]
+    if len(webp) != 2:
+        raise SystemExit(f'av.libs 里的 libwebp 和以前不一样：{webp}')
+    a.binaries = [x for x in a.binaries if not is_av(x[0])] + webp
     a.datas = [x for x in a.datas if not is_av(x[0])] + [(AV_PACK, out, 'DATA')]
     print(f'视频组件：{len(names)} 个文件，{sum(os.path.getsize(p) for p in move.values()) / 1048576:.1f} MB '
           f'→ {os.path.getsize(out) / 1048576:.1f} MB')
