@@ -282,6 +282,30 @@ try:
         there = lambda: sum(gamefs.FS.isfile(f'{intl_dir}/dat/{i:02d}/f') for i in range(20))      # noqa: E731
         ok('查几千个文件时整个 dat 只列一次', there() == 20 and trees == [intl_dir + '/dat'] and not lists, (trees, lists))
 
+        # 平板上列一次就要十来秒：刚列完不能就算过期，不然每查一个文件都重新列一遍（2026-12-27 反馈：一直加载不出来）
+        slow, now, wait_s = gamefs._AndroidRecoverFS(svfs.ShizukuFS()), [100.0], [0]
+
+        def clock():
+            t = now[0]
+            now[0], wait_s[0] = now[0] + wait_s[0], 0       # 管道马上返回，时间花在后面的读取上
+            return t
+
+        def slow_tree(p):
+            wait_s[0] = 12
+            return trees.append(p) or real_tree(p)
+        GameFs.listTreeFd = staticmethod(slow_tree)
+        trees.clear()
+        keep_time = svfs.time, getattr(gamefs, 'time', None)
+        svfs.time = gamefs.time = types.SimpleNamespace(monotonic=clock)
+        try:
+            n = sum(slow.isfile(f'{intl_dir}/dat/{i:02d}/f') for i in range(20))
+            ok('列一次要 12 秒：也只列一次', n == 20 and len(trees) == 1, (n, len(trees)))
+            now[0] += 11
+            slow.isfile(f'{intl_dir}/dat/00/f')
+            ok('过了 10 秒照样重新列', len(trees) == 2, len(trees))
+        finally:
+            svfs.time, gamefs.time = keep_time
+
         pid = [1]
 
         def cut(p):

@@ -13,7 +13,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_minigame as mini  # noqa: E402
-from svwb_skinswap import checkup, core_base, phonedirs, server, server_config, server_content, server_tasks, server_tracker, updates  # noqa: E402
+from svwb_skinswap import checkup, core_base, gamefs, phonedirs, server, server_config, server_content, server_tasks, server_tracker, updates  # noqa: E402
 
 check = mini.check
 OTHER = str(mini.OTHER)
@@ -175,6 +175,88 @@ def test_switch(b, one, two):
     b._start_catalogue(False)
     wait(b)
     check(not b.game_error and b.skins, '重读成功后错误提示去掉')
+
+
+def test_scan(b):
+    print('[核对别的 Mod 改过的文件]')
+    fs, sw = gamefs.FS, b.sw
+    gate, asked = threading.Event(), []
+    sw.foreign_scan = lambda *a, **k: (asked.append(1), gate.wait(10), [])[2]
+    ver, b.foreign_checked = b.skins_ver, None
+    b._start_catalogue(False)
+    end = time.time() + 20
+    while time.time() < end and not (asked and b.skins_ver > ver):
+        time.sleep(0.02)
+    time.sleep(0.2)
+    d = b.skins_payload()
+    check(asked and not d['loading'] and d['skins'] and b.foreign_checked is None, '还在核对时，皮肤列表已经能显示')
+    gate.set()
+    while time.time() < end and b.foreign_checked is None:
+        time.sleep(0.02)
+    check(b.foreign_checked, '核对完照样记下结果')
+    del sw.foreign_scan
+
+    cache = os.path.join(sw.state_dir, f'verify_cache_{os.path.basename(sw.backup_dir)}.json')
+    fresh = lambda: server_config.SkinSwapper(b.cfg['game_dir'], b.data_dir, log=lambda *a, **k: None)      # noqa: E731
+    reads, real, hook = [], fs.read, {}
+
+    def read(p):
+        raw = real(p)
+        reads.append(os.path.basename(p))
+        if hook.get('fn'):
+            hook['fn'](p)
+        return raw
+    fs.read = read
+
+    def scan(again=True, **k):
+        if again and os.path.exists(cache):
+            os.remove(cache)
+        one = fresh()
+        one._rows()
+        del reads[:]
+        return one.foreign_scan(**k), list(reads)
+    try:
+        found, all_files = scan()
+        check(found == [] and len(all_files) >= 4 and len(set(all_files)) == len(all_files), f'每个文件读一次（{len(all_files)} 个）')
+        got, first = scan(stop=lambda: len(reads) >= 2)
+        rest_found, rest = scan(again=False)
+        check(got is None and len(first) == 2 and rest_found == [] and sorted(first + rest) == sorted(all_files), '中途关掉：下次接着没核对的做')
+
+        busy, idle_reads, target = threading.Event(), [], {}
+
+        def job(p):
+            """读第二个文件时开始了替换，把它和第一个都写成别的内容；过一会儿换回来。"""
+            if len(reads) != 2 or target:
+                return
+            target.update({x: real(x) for x in (p, sw._path(reads[0]))})
+            busy.set()
+            for x in target:
+                fs.write_atomic(x, b'changed')
+
+            def finish():
+                time.sleep(0.8)
+                idle_reads.append(len(reads))
+                for x, raw in target.items():
+                    fs.write_atomic(x, raw)
+                busy.clear()
+            threading.Thread(target=finish, daemon=True).start()
+        hook['fn'] = job
+        found, _ = scan(busy=busy.is_set)
+        hook.clear()
+        check(idle_reads == [2] and found == [], f'替换时停下来，做完接着核对，不误报 {idle_reads} {found}')
+
+        p = sw._path(all_files[1])
+        raw = real(p)
+        fs.write_atomic(p, raw[:-1] + bytes([raw[-1] ^ 1]))
+        found, _ = scan()
+        check([x[0] for x in found] == [all_files[1]], '真的被改过的照样认得出来')
+        hook['fn'] = lambda x: x == p and real(p) != raw and fs.write_atomic(p, raw)
+        found, _ = scan()
+        hook.clear()
+        check(found == [], '读的时候刚好换回了原版：再核对一次，不误报')
+        fs.write_atomic(p, raw)
+    finally:
+        del fs.read
 
 
 def test_profiles(b):
@@ -413,6 +495,7 @@ def main(tmp):
         test_partial(b, files, one)
         test_exit(b, files)
         test_switch(b, one, two)
+        test_scan(b)
         test_profiles(b)
         test_phone(b, one)
         test_images(b, tmp)

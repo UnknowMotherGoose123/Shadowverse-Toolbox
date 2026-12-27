@@ -1014,8 +1014,10 @@ class ConfigMixin:
         sw = self.sw
         with self.lock:
             self.loading = True
+            seq = self._scan_seq = getattr(self, '_scan_seq', 0) + 1
 
         def run():
+            skins = []
             try:
                 skins = sw.catalogue()
                 skins.sort(key=lambda s: (CLS_RANK.get(s['cls'], 10), s['order'], int(s['id'])))
@@ -1028,27 +1030,6 @@ class ConfigMixin:
                         self.game_error = None
                 n_ok = sum(1 for s in skins if s['downloaded'])
                 self.log(f'共 {len(skins)} 个主战者皮肤，其中 {n_ok} 个已下载到本地', 'info')
-                if not getattr(self, 'demo', False) and hasattr(sw, 'foreign_scan'):
-                    try:
-                        found = sw.foreign_scan()
-                    except Exception as ex:
-                        found = None
-                        self.log(f'检查游戏文件是否被别的 Mod 改过时出错：{ex}', 'debug')
-                    if found is not None and sw is self.sw:
-                        self._set_foreign(found, skins, sw)
-                try:
-                    kept, lost = sw.grown_status()
-                except Exception as ex:
-                    kept, lost = 0, []
-                    self.log(f'检查写大的文件时出错：{ex}', 'debug')
-                if kept or lost:
-                    msg = f'写入的更大文件： {kept + len(lost)} 个文件里 {kept} 个还在'
-                    if lost:
-                        who = '、'.join(lost[:8]) + ('…' if len(lost) > 8 else '')
-                        self.log(msg + f'，{len(lost)} 个已经被游戏换回原版或删掉（{who}）。说明游戏会核对文件大小，'
-                                 '请把日志导出发给作者', 'warn')
-                    else:
-                        self.log(msg + '，都没有被游戏换回', 'info')
             except Exception as ex:
                 if sw is not self.sw:              # 已经换到别的目录：这个目录的结果和界面无关了
                     return
@@ -1060,6 +1041,7 @@ class ConfigMixin:
                 with self.lock:
                     if sw is self.sw:
                         self.loading = False
+            self._check_grown(sw)
             self.refresh_meta()
             # 2026-12-16 挪到皮肤列表之后：手机上换旧版游戏代码要经 Shizuku 复制几十 MB，以前排在列表前面，
             # 这段时间主页一直是灰色占位块（现象：手机版主页不显示主战头像）
@@ -1093,10 +1075,44 @@ class ConfigMixin:
             else:
                 self._refresh_checkup_alert()      # 游戏开着没备份：按已有的备份看上次游戏有没有出错
             self._prewarm(sw)
+            self._check_foreign(sw, skins, seq)
             self._kick_classic_bg(sw)
             self._tidy_caches(sw)
 
         threading.Thread(target=run, daemon=True).start()
+
+    def _check_foreign(self, sw, skins, seq):
+        """后台核对游戏文件有没有被别的 Mod 改过。2026-12-27 从读皮肤列表那一步挪出来：
+        手机第一次要读约 3.9 GB，以前等它做完才算读好列表，页面一直是灰色占位块。正在替换时停下来等。"""
+        def stop():
+            return self.quit_event.is_set() or sw is not self.sw or seq != self._scan_seq
+        if self.demo or stop() or not skins:
+            return
+        try:
+            found = sw.foreign_scan(busy=lambda: bool(self.task), stop=stop)
+        except Exception as ex:
+            self.log(f'检查游戏文件是否被别的 Mod 改过时出错：{ex}', 'debug')
+            return
+        if found is not None and not stop():
+            self._set_foreign(found, skins, sw)
+
+    def _check_grown(self, sw):
+        """上次写进游戏的更大文件还在不在。要在自动重新替换之前看，不然被换回的又写好了，看不出来。"""
+        if self.demo or self.task:
+            return
+        try:
+            kept, lost = sw.grown_status()
+        except Exception as ex:
+            self.log(f'检查写大的文件时出错：{ex}', 'debug')
+            return
+        if (kept or lost) and not self.task and sw is self.sw:         # 查的时候开始替换了：结果不准，不说
+            msg = f'写入的更大文件： {kept + len(lost)} 个文件里 {kept} 个还在'
+            if lost:
+                who = '、'.join(lost[:8]) + ('…' if len(lost) > 8 else '')
+                self.log(msg + f'，{len(lost)} 个已经被游戏换回原版或删掉（{who}）。说明游戏会核对文件大小，'
+                         '请把日志导出发给作者', 'warn')
+            else:
+                self.log(msg + '，都没有被游戏换回', 'info')
 
     def _prewarm(self, sw):
         """后台预先导出缩略图，首屏不用等。"""

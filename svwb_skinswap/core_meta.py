@@ -13,6 +13,8 @@ from .core_base import (_META_LOCAL_LOCK, _META_SNAP_LOCK, APPLY_LOGIC, ASSET_AN
     MERGE_LOGIC, model_bound, NATIVE_MASTER_DIR, os, re, rep, sha1, shutil, sleeve1, SLEEVE_PARTS, sqlite3, STATE_SCHEMA, struct,
     swap_list, take_schema, threading, time, TOKEN_NUM_RE, UnityPy, wants, wwise, xor_file, xstyle)
 
+_VERIFY_LOCK = threading.Lock()
+
 
 class MetaMixin:
     # ------------------------------------------------------------ io（meta 只读）
@@ -398,51 +400,79 @@ class MetaMixin:
             self.__dict__.pop(k, None)
 
     # ---- 别的 Mod 改过的主战者：启动时检查，一键写回官方原版 ----
-    def foreign_scan(self, rows=None):
+    def foreign_scan(self, rows=None, busy=None, stop=None):
         """被别的 Mod（不是本工具）改过的主战者资源和主数据：[(h, 资源名, 皮肤 ID 或 '')]。
-        逐个按内容哈希 / 校验值核对，结果按 (文件修改时间, 大小) 缓存在 verify_cache.json，
-        以后启动只核对变过的文件（电脑上第一次全量约 3.7GB、十来秒；手机第一次会慢一些）。"""
+        逐个按内容哈希 / 校验值核对，结果按 (文件修改时间, 大小) 缓存在 verify_cache.json，以后启动只核对变过的文件
+        （电脑上第一次全量约 3.9GB、十来秒；手机要几分钟到几十分钟，所以边核对边存，中途关掉下次接着做）。
+        后台核对时传：busy() 为真（正在替换）就停下来等；stop() 为真（换了目录、退出）就不做了，返回 None。"""
         rows = rows or self._rows()
-        tracked = self.state.get('files', {})
         by_id, _ = self._asset_index(rows)
-        targets = [(n, sid) for sid, ns in by_id.items() for n in ns] + [(MASTER_NAME, '')]
-        cpath = os.path.join(self.state_dir, f'verify_cache_{os.path.basename(self.backup_dir)}.json')
-        try:
-            with open(cpath, encoding='utf-8') as fp:
-                cache = json.load(fp)
-        except Exception:
-            cache = {}
-        out, seen, changed = [], set(), False
-        for name, sid in targets:
+        todo, seen = [], set()
+        for name, sid in [(n, sid) for sid, ns in by_id.items() for n in ns] + [(MASTER_NAME, '')]:
             r = rows.get(name)
-            if not r or r['h'] in tracked or r['h'] in seen:
-                continue
-            seen.add(r['h'])
-            p = self._path(r['h'])
-            key = gamefs.FS.stat_key(p)
-            if not key:
-                continue
-            c = cache.get(r['h'])
-            if c and c[0] == key[0] and c[1] == key[1]:
-                ok = c[2]
-            else:
-                try:
-                    ok = self._verify(r, gamefs.FS.read(p))
-                except OSError:
-                    continue
-                cache[r['h']] = [key[0], key[1], ok]
-                changed = True
-            if not ok:
-                out.append((r['h'], name, sid))
-        if changed:
+            if r and r['h'] not in seen:
+                seen.add(r['h'])
+                todo.append((r, name, sid))
+        cpath = os.path.join(self.state_dir, f'verify_cache_{os.path.basename(self.backup_dir)}.json')
+        cache, bad, last, saved, changed = self._verify_cache(cpath), {}, False, time.monotonic(), False
+        try:
+            while todo:
+                while busy and busy() and not (stop and stop()):
+                    time.sleep(0.3)
+                # 修改时间一次取完再逐个读：手机上目录列表只缓存几秒，边读边取会把整个 dat 反复重新列
+                keys = {r['h']: gamefs.FS.stat_key(self._path(r['h'])) for r, _n, _s in todo}
+                todo, batch = [], todo
+                for i, (r, name, sid) in enumerate(batch):
+                    h, key = r['h'], keys[r['h']]
+                    if stop and stop():
+                        return None
+                    if not key or h in self.state.get('files', {}):
+                        continue
+                    c = cache.get(h)
+                    if not (c and c[0] == key[0] and c[1] == key[1]):
+                        try:
+                            raw = None if busy and busy() else gamefs.FS.read(self._path(h))
+                        except OSError:
+                            continue
+                        if busy and busy():               # 开始替换了：这一份不算，等替换完从这里接着做
+                            todo, last = batch[i:], False
+                            break
+                        c = cache[h] = [key[0], key[1], self._verify(r, raw)]
+                        changed = True
+                        if time.monotonic() - saved > 5:
+                            self._save_verify_cache(cpath, cache)
+                            saved, changed = time.monotonic(), False
+                    if not c[2]:
+                        bad[h] = (r, name, sid, key)
+                if not todo and not last:
+                    # 核对要好一会儿，对不上的最后再看一眼：期间文件又变了（替换、还原、游戏更新）的重新核对
+                    last = True
+                    for h, (r, name, sid, key) in list(bad.items()):
+                        if gamefs.FS.stat_key(self._path(h)) != key:
+                            del bad[h]
+                            todo.append((r, name, sid))
+        finally:
+            if changed:
+                self._save_verify_cache(cpath, cache)
+        return [(h, name, sid) for h, (_r, name, sid, _k) in bad.items() if h not in self.state.get('files', {})]
+
+    def _verify_cache(self, path):
+        """核对过的文件：{哈希: [修改时间, 大小, 是不是原版]}。同时有两处在核对时共用一份，免得互相盖掉。"""
+        with _VERIFY_LOCK:
+            if self.__dict__.get('_verified') is None:
+                got = self._load_json(path)
+                self._verified = got if isinstance(got, dict) else {}
+            return self._verified
+
+    @staticmethod
+    def _save_verify_cache(path, cache):
+        with _VERIFY_LOCK:
             try:
-                tmp = cpath + '.tmp'
-                with open(tmp, 'w', encoding='utf-8') as fp:
-                    json.dump(cache, fp)
-                os.replace(tmp, cpath)
+                with open(path + '.tmp', 'w', encoding='utf-8') as fp:
+                    json.dump(cache.copy(), fp)
+                os.replace(path + '.tmp', path)
             except OSError:
-                pass
-        return out
+                errlog.note()
 
     def restore_foreign(self, items=None, progress=None):
         """把别的 Mod 改过的文件换回官方原版（核对无误才写）。返回 (写回个数, [失败的资源名])。

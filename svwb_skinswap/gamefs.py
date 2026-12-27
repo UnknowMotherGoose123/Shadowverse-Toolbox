@@ -7,6 +7,7 @@ App 自己读写不了，要经 Shizuku 文件服务，启动时用 set_backend(
 import os
 import shutil
 import sys
+import time
 from . import errlog
 
 
@@ -250,6 +251,25 @@ class _AndroidRecoverFS:
 
     def __init__(self, base):
         self._base = base
+        if hasattr(base, 'prefetch') and hasattr(base, '_dirs'):
+            self._fresh_from_end(base)
+
+    @staticmethod
+    def _fresh_from_end(base):
+        """安装包里的 svfs 从开始列目录时起算缓存时间（TTL 10 秒）。平板上列一次整个 dat 就要十来秒，刚列完就过期，
+        每查一个文件都重新列一遍（2026-12-27 反馈：主战者列表一直加载不出来）。改成从列完起算；写在这里，更新包就能带上。"""
+        real = base.prefetch
+
+        def prefetch(root):
+            start = time.monotonic()
+            if not real(root):
+                return False
+            end, top = time.monotonic(), str(root).replace('\\', '/').rstrip('/')
+            for d, (t, ents) in list(base._dirs.items()):
+                if t >= start and (d == top or d.startswith(top + '/')):
+                    base._dirs[d] = (end, ents)
+            return True
+        base.prefetch = prefetch
 
     def __getattr__(self, name):
         attr = getattr(self._base, name)
