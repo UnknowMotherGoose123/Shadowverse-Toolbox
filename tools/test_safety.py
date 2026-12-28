@@ -197,6 +197,43 @@ def test_backup(new_dir):
        and read(sw._path(fs[0][0])) == other, sw.logs)
 
 
+def test_code_probe(new_dir):
+    """替换前看游戏代码有没有被占用：手机上不能直接打开游戏文件，有的手机看得到却不让打开（2026-12-28 反馈：一直报被占用，替换不了）。"""
+    from unittest.mock import patch
+    from svwb_skinswap import core_apply, gamefs
+
+    class Phone:
+        """安装包里的 svfs 那样的读写通道。"""
+        def __init__(self):
+            self.local = gamefs.LocalFS()
+
+        def __getattr__(self, name):
+            return getattr(self.local, name)
+    sw, fs = fake_sw(new_dir(), n=1)
+    p = sw._path(fs[0][0])
+    sw.code_files = lambda strict=False: [p]
+
+    def denied(q, *a, **k):
+        raise PermissionError(13, 'Permission denied', str(q))
+
+    def undo():
+        try:
+            with patch.object(core_apply, 'open', denied, create=True), patch.object(core_apply.time, 'sleep', lambda s: None):
+                return sw._undo_code()
+        except RuntimeError as ex:
+            return str(ex)
+    ok('电脑上游戏代码打不开：说明被占用，不替换', '占用' in str(undo()))
+    keep = gamefs.FS
+    for name, wrap in (('直接', lambda f: f), ('带重连', gamefs._AndroidRecoverFS)):
+        gamefs.FS = wrap(Phone())
+        try:
+            ok(f'手机上看得到、不让直接打开（{name}）：照常替换', undo() == 0, undo())
+            with gamefs.buffered():
+                ok('    攒着写的时候也一样', undo() == 0, undo())
+        finally:
+            gamefs.FS = keep
+
+
 def test_seal(new_dir):
     """以前版本的记录没有备份摘要：能证明是官方原版的补上，来源不明的不动。"""
     sw, fs = fake_sw(new_dir(), n=4, online=False)
@@ -1038,7 +1075,7 @@ if __name__ == '__main__':
         os.makedirs(made[-1])
         return made[-1]
     try:
-        for t in (test_backup, test_seal, test_unfinished, test_restore_caches, test_busy, test_cfg, test_schema, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_start_queue, test_takeover, test_phone_key,
+        for t in (test_backup, test_code_probe, test_seal, test_unfinished, test_restore_caches, test_busy, test_cfg, test_schema, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_start_queue, test_takeover, test_phone_key,
                   test_cancel, test_shared_groups, test_partial_cleanup, test_missing_retry, test_quick_integrity):
             t(new_dir)
     finally:

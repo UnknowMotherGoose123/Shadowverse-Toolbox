@@ -554,10 +554,11 @@ class ApplyMixin:
     def _undo_code(self):
         """替换前撤掉游戏代码补丁。这时只写在缓冲里，真正写进游戏是最后的事：旧记录另存在 hotfix_old，写成功了才去掉
         （2026-12-25：以前当场清空，中途断电、文件被占用时，游戏里还打着补丁却没有记录，再也还原不掉）。"""
-        for p in self.code_files():
+        # 手机上不查：有的手机看得到游戏文件、却不让直接打开，会一直误报被占用（2026-12-28）。写不进去的最后写的时候会报
+        for p in self.code_files() if gamefs.is_local() else ():
             for left in (3, 2, 1, 0):
                 try:
-                    if os.path.isfile(p):        # 手机上的游戏文件不能这样打开，会跳过
+                    if os.path.isfile(p):
                         with open(p, 'rb'):
                             pass
                     break

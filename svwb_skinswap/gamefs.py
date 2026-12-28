@@ -302,6 +302,14 @@ def _ensure_android_fs(force=False):
         errlog.note()
 
 
+def is_local():
+    """游戏文件能不能直接用 open 打开。手机上要经 Shizuku 文件服务，自己打开会被系统拒绝。"""
+    fs = FS
+    while '_base' in vars(fs):
+        fs = vars(fs)['_base']
+    return isinstance(fs, LocalFS)
+
+
 def set_backend(fs):
     global FS
     if hasattr(sys, 'getandroidapilevel') and not isinstance(fs, (LocalFS, _WriteBuffer, _AndroidRecoverFS)):
