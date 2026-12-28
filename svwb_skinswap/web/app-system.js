@@ -699,9 +699,30 @@ async function loadGuide() {
     const r = await api('/api/guide');
     $('#guideSub').textContent = r.ready ? '检查完成，可以开始使用。' : '有需要先处理的问题，处理后点「重新检查」。';
     $('#guideList').innerHTML = r.items.map(ckRow).join('');
+    r.items.forEach((it, i) => {
+      if (!it.use) return;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-violet btn-sm guide-use';
+      b.textContent = '使用这个目录';
+      b.addEventListener('click', () => guideUse(it.use, b));
+      $('#guideList').children[i].append(b);
+    });
   } catch (e) {
     $('#guideSub').textContent = `检查没有完成：${e.message || e}`;
   } finally { btn.disabled = false; }
+}
+async function guideUse(path, btn) {
+  btn.disabled = true;
+  try {
+    const st = await api('/api/dir', { path });
+    S.skinsVer = -1;
+    S.a = S.b = null;
+    renderSlots();
+    loadPreview();
+    onState(st);
+    await loadGuide();
+  } catch (e) { btn.disabled = false; fail(e); }
 }
 async function closeGuide() {
   S.guideDone = true;

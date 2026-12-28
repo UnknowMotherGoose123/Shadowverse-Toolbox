@@ -14,6 +14,8 @@ from .core_base import (_META_LOCAL_LOCK, _META_SNAP_LOCK, APPLY_LOGIC, ASSET_AN
     swap_list, take_schema, threading, time, TOKEN_NUM_RE, UnityPy, wants, wwise, xor_file, xstyle)
 
 _VERIFY_LOCK = threading.Lock()
+SKIN_LABEL_RE = re.compile(LABEL_PATTERN.replace('{id}', r'(?P<sid>\d+)'))
+VERIFY_VER = 2                      # 核对缓存的格式版本，见 _verify_cache
 
 
 class MetaMixin:
@@ -227,6 +229,33 @@ class MetaMixin:
         rec['backup_sha'] = sha1(raw)
         rec['backup_stat'] = self._backup_stamp(bp)
 
+    def seal_backups(self, stop=None):
+        """v2.7.7 及以前的替换记录没有备份的内容摘要，等长损坏的备份看不出来。能证明是官方原版的补记摘要；
+        证明不了的（底子是别的 Mod、索引里已经没有）不动。每份单独占锁，不挡住替换。返回 (补了几份, 证明不了的几份)。"""
+        n = unsure = 0
+        for h in [h for h, rec in list(self.state.get('files', {}).items()) if not rec.get('backup_sha')]:
+            if stop and stop():
+                break
+            with self._io_lock:
+                rec, bp = self.state.get('files', {}).get(h), self._backup_path(h)
+                if not rec or rec.get('backup_sha'):
+                    continue
+                try:
+                    with open(bp, 'rb') as fp:
+                        raw = fp.read()
+                    row = self._row_by_h(h, rec.get('name'))
+                    if row and self._verify(row, raw):
+                        self._remember_backup(bp, raw, rec)
+                        n += 1
+                        continue
+                except OSError:
+                    pass
+                unsure += 1
+        if n:
+            with self._io_lock:
+                self._save_state()
+        return n, unsure
+
     def _is_broken(self, h, rec, cur):
         """游戏里这个文件（和记录对不上）是坏的，不是游戏更新过或别的 Mod 改过的。"""
         return cur is not None and not self._content_ok(self._row_by_h(h, rec.get('name')), cur)
@@ -399,13 +428,8 @@ class MetaMixin:
                   '_foreign_files_seen', '_foreign_master_said', '_rows_cache', '_asset_idx_cache'):
             self.__dict__.pop(k, None)
 
-    # ---- 别的 Mod 改过的主战者：启动时检查，一键写回官方原版 ----
-    def foreign_scan(self, rows=None, busy=None, stop=None):
-        """被别的 Mod（不是本工具）改过的主战者资源和主数据：[(h, 资源名, 皮肤 ID 或 '')]。
-        逐个按内容哈希 / 校验值核对，结果按 (文件修改时间, 大小) 缓存在 verify_cache.json，以后启动只核对变过的文件
-        （电脑上第一次全量约 3.9GB、十来秒；手机要几分钟到几十分钟，所以边核对边存，中途关掉下次接着做）。
-        后台核对时传：busy() 为真（正在替换）就停下来等；stop() 为真（换了目录、退出）就不做了，返回 None。"""
-        rows = rows or self._rows()
+    def _foreign_rows(self, rows):
+        """foreign_scan 要核对的文件：[(索引行, 资源名, 皮肤 ID 或 '')]。"""
         by_id, _ = self._asset_index(rows)
         todo, seen = [], set()
         for name, sid in [(n, sid) for sid, ns in by_id.items() for n in ns] + [(MASTER_NAME, '')]:
@@ -413,6 +437,15 @@ class MetaMixin:
             if r and r['h'] not in seen:
                 seen.add(r['h'])
                 todo.append((r, name, sid))
+        return todo
+
+    # ---- 别的 Mod 改过的主战者：启动时检查，一键写回官方原版 ----
+    def foreign_scan(self, rows=None, busy=None, stop=None):
+        """被别的 Mod（不是本工具）改过的主战者资源和主数据：[(h, 资源名, 皮肤 ID 或 '')]。
+        逐个按内容哈希 / 校验值核对，结果按 (文件修改时间, 大小) 缓存在 verify_cache.json，以后启动只核对变过的文件
+        （电脑上第一次全量约 3.9GB、十来秒；手机要几分钟到几十分钟，所以边核对边存，中途关掉下次接着做）。
+        后台核对时传：busy() 为真（正在替换）就停下来等；stop() 为真（换了目录、退出）就不做了，返回 None。"""
+        todo = self._foreign_rows(rows or self._rows())
         cpath = os.path.join(self.state_dir, f'verify_cache_{os.path.basename(self.backup_dir)}.json')
         cache, bad, last, saved, changed = self._verify_cache(cpath), {}, False, time.monotonic(), False
         try:
@@ -420,7 +453,11 @@ class MetaMixin:
                 while busy and busy() and not (stop and stop()):
                     time.sleep(0.3)
                 # 修改时间一次取完再逐个读：手机上目录列表只缓存几秒，边读边取会把整个 dat 反复重新列
-                keys = {r['h']: gamefs.FS.stat_key(self._path(r['h'])) for r, _n, _s in todo}
+                keys = {}
+                for r, _n, _s in todo:
+                    if stop and stop():
+                        return None
+                    keys[r['h']] = gamefs.FS.stat_key(self._path(r['h']))
                 todo, batch = [], todo
                 for i, (r, name, sid) in enumerate(batch):
                     h, key = r['h'], keys[r['h']]
@@ -430,11 +467,16 @@ class MetaMixin:
                         continue
                     c = cache.get(h)
                     if not (c and c[0] == key[0] and c[1] == key[1]):
-                        try:
-                            raw = None if busy and busy() else gamefs.FS.read(self._path(h))
-                        except OSError:
-                            continue
-                        if busy and busy():               # 开始替换了：这一份不算，等替换完从这里接着做
+                        # 开始替换了：这一份不算，等替换完从这里接着做。没读到内容的不能拿去核对：
+                        # v2.7.9 读之前忙、读之后刚好忙完时，没读过的文件也被记成「被改过」
+                        paused = bool(busy and busy())
+                        if not paused:
+                            try:
+                                raw = gamefs.FS.read(self._path(h))
+                            except OSError:
+                                continue
+                            paused = bool(busy and busy())
+                        if paused:
                             todo, last = batch[i:], False
                             break
                         c = cache[h] = [key[0], key[1], self._verify(r, raw)]
@@ -457,11 +499,15 @@ class MetaMixin:
         return [(h, name, sid) for h, (_r, name, sid, _k) in bad.items() if h not in self.state.get('files', {})]
 
     def _verify_cache(self, path):
-        """核对过的文件：{哈希: [修改时间, 大小, 是不是原版]}。同时有两处在核对时共用一份，免得互相盖掉。"""
+        """核对过的文件：{哈希: [修改时间, 大小, 是不是原版]}。同时有两处在核对时共用一份，免得互相盖掉。
+        键 '' 存格式版本。没有版本的是 v2.7.9 及以前写的，「不是原版」的结论可能是误报，重新核对一次。"""
         with _VERIFY_LOCK:
             if self.__dict__.get('_verified') is None:
                 got = self._load_json(path)
-                self._verified = got if isinstance(got, dict) else {}
+                got = got if isinstance(got, dict) else {}
+                trust = got.get('') == VERIFY_VER
+                self._verified = {h: c for h, c in got.items() if isinstance(c, list) and len(c) == 3 and (trust or c[2] is True)}
+                self._verified[''] = VERIFY_VER
             return self._verified
 
     @staticmethod
@@ -471,8 +517,12 @@ class MetaMixin:
                 with open(path + '.tmp', 'w', encoding='utf-8') as fp:
                     json.dump(cache.copy(), fp)
                 os.replace(path + '.tmp', path)
-            except OSError:
+            except OSError:                             # 磁盘满等：原来那份还在，只去掉写了一半的
                 errlog.note()
+                try:
+                    os.remove(path + '.tmp')
+                except OSError:
+                    pass
 
     def restore_foreign(self, items=None, progress=None):
         """把别的 Mod 改过的文件换回官方原版（核对无误才写）。返回 (写回个数, [失败的资源名])。
@@ -518,8 +568,9 @@ class MetaMixin:
         except Exception:
             return None
 
-    def _game_matches(self, h, rec, memo):
-        """游戏里这个文件还是记录里写进去的那份吗。先比（修改时间, 大小），对不上再读文件算 sha1；按哈希记住结果。"""
+    def _game_matches(self, h, rec, memo, quick=False):
+        """游戏里这个文件还是记录里写进去的那份吗。先比（修改时间, 大小），对不上再读文件算 sha1；按哈希记住结果。
+        quick：除了主数据，只比修改时间和大小，不读文件。"""
         want = rec.get('new')
         if not want:
             return False
@@ -528,13 +579,25 @@ class MetaMixin:
         try:
             if st and list(gamefs.FS.stat_key(p) or []) == list(st):
                 return True
+            if quick and rec.get('name') != MASTER_NAME:
+                return False
             if h not in memo:
                 memo[h] = sha1(gamefs.FS.read(p)) if gamefs.FS.getsize(p) >= 0 else None
             return memo[h] == want
         except OSError:
             return False
 
-    def elsewhere_scan(self, dirs, found):
+    def elsewhere_unrecorded(self, dirs):
+        """替换前快速查一遍：当前没有记录、却是本工具在别的数据目录里换过的文件，格式和 foreign_scan 一样。
+        不拦住的话会把改过的存成「原版备份」，全部还原也回不去（2026-12-27 反馈：皮肤原名变成替换后的名字）。"""
+        if not dirs:
+            return []
+        mine = self.state.get('files', {})
+        found = [(r['h'], n, s) for r, n, s in self._foreign_rows(self._rows()) if r['h'] not in mine]
+        hs = set((self.elsewhere_scan(dirs, found, quick=True) or {}).get('hs') or ())
+        return [x for x in found if x[0] in hs]
+
+    def elsewhere_scan(self, dirs, found, quick=False):
         """found（foreign_scan 的结果）里哪些是本工具在别的数据目录 dirs 里做的替换。
         返回对上最多的那一份：{'dir', 'state', 'key', 'hs': [对上的哈希]}；一个都对不上返回 None。
         只读：不写任何目录。"""
@@ -558,7 +621,7 @@ class MetaMixin:
                 bdir = os.path.join(d, BACKUP_DIRNAME, key)
                 hs = [h for h in want if isinstance(files.get(h), dict)
                       and os.path.isfile(os.path.join(bdir, h))
-                      and self._game_matches(h, files[h], memo)]
+                      and self._game_matches(h, files[h], memo, quick)]
                 if hs and (best is None or len(hs) > len(best['hs'])):
                     best = {'dir': d, 'state': os.path.join(d, n), 'key': key, 'hs': sorted(hs)}
         return best
@@ -698,7 +761,101 @@ class MetaMixin:
             self.state['hotfix'] = dict(cur, **add)
         return len(add)
 
+    @staticmethod
+    def _own_master(data, official=None):
+        """这份主数据是不是本工具改过的。看换皮留下的两种痕迹：换成一代主战者的，声优写成「——」；
+        二代互换的，名字和台词整套照抄来源皮肤。官方主数据里都没有。official：有官方原版时，和原版一样的不算。"""
+        def skins(raw):
+            out = {}
+            for key, text, *_ in MasterMemory(raw).table('MasterTextLabel'):
+                m = None if key.startswith(HOME_LABEL) else SKIN_LABEL_RE.match(key)
+                if m:
+                    out.setdefault(m['sid'], {})[key[:m.start('sid')] + '#' + key[m.end('sid'):]] = text
+            return out
+        cur, ref, same = skins(data), skins(official) if official else {}, {}
+        for sid, labs in cur.items():
+            if labs.get('LSPT_C#') == '——' and (ref.get(sid) or {}).get('LSPT_C#') != '——':
+                return True
+            if labs.get('LSPT_N#'):
+                same.setdefault(labs['LSPT_N#'], []).append(sid)
+        for ids in same.values():
+            for i, a in enumerate(ids):
+                for b in ids[i + 1:]:
+                    keys = cur[a].keys() & cur[b].keys()
+                    if len(keys) >= 6 and all(cur[a][k] == cur[b][k] for k in keys) and (cur[a], cur[b]) != (ref.get(a), ref.get(b)):
+                        return True
+        return False
+
+    def _true_master(self, row, data):
+        """当成原版读出来的主数据其实是本工具改过的（记录丢过）：能取到官方原版就换成官方的。"""
+        try:
+            if self._verify(row, xor_file(data, row['e'])) or not self._own_master(data):
+                return data
+            raw = self._fetch_original(row)
+            good = xor_file(raw, row['e']) if raw is not None else None
+            return good if good and self._own_master(data, good) else data
+        except Exception:
+            errlog.note()
+            return data
+
+    def heal_master(self):
+        """替换、还原之前：主数据的「原版备份」存成了本工具改过的，或者游戏里是本工具改过的却没有记录时，用官方原版补好备份和记录。
+        返回 '' 没有这个问题 / 'healed' 补好了 / 'lost' 取不到官方原版（国际服、没联网）。"""
+        with self._io_lock:
+            try:
+                row = self._rows().get(MASTER_NAME)
+            except Exception:                               # 资源索引读不了：不耽误还原
+                row = None
+            if not row:
+                return ''
+            h = row['h']
+            files = self.state.setdefault('files', {})
+            rec, bp = files.get(h), self._backup_path(h)
+            try:
+                if rec:
+                    with open(bp, 'rb') as fp:
+                        raw = fp.read()
+                else:
+                    raw = gamefs.FS.read(self._path(h))
+            except OSError:
+                return ''
+            try:
+                data = None if self._verify(row, raw) else self._foreign_check(row, raw)
+                if data is None or not self._own_master(data):
+                    return ''
+                good = self._fetch_original(row)
+                if good is None:
+                    return 'lost'
+                if not self._own_master(data, xor_file(good, row['e'])):
+                    return ''
+            except Exception as ex:                         # 认不出来就照以前的做，不拦住替换和还原
+                self.log(f'核对主数据的原版备份时出错：{ex}', 'debug')
+                return ''
+            try:
+                os.makedirs(self.backup_dir, exist_ok=True)
+                self._write_backup(bp, good)
+            except OSError as ex:                           # 磁盘满等：原来的备份没动
+                self.log(f'官方原版的主数据存不下来：{ex}', 'warn')
+                return 'lost'
+            if not rec:
+                rec = files[h] = {'name': MASTER_NAME, 'new': sha1(raw), 'group': 'master'}
+            rec.pop('foreign', None)
+            self._remember_backup(bp, good, rec)
+            self._mirror_put(h, good)
+            self.state.pop('fp', None)
+            self.state['inc_dirty'] = True                  # 以前按错的原版做的，整套重做
+            self._save_state()
+            with self._meta_cache_lock:
+                for k in ('_master_cache', '_labels_cache', '_lsm_cache', '_him_cache'):
+                    self.__dict__.pop(k, None)
+        self.log('主数据的替换记录丢过，工具改过的那份被当成了原版（皮肤原名会显示成替换后的名字）。已换回官方原版作备份', 'ok')
+        return 'healed'
+
     def _read_orig(self, row):
+        data = self._read_kept(row)
+        return self._true_master(row, data) if data and row['n'] == MASTER_NAME else data
+
+    def _read_kept(self, row):
         """读取资源「替换前」的内容（解密后）：本工具没改过的按游戏里现有的那份，改过的按备份。
         别的 Mod 改过的文件就按 Mod 的版本用（2026-12-07 扫描到 Mod 主战就显示 Mod 主战，
         想要原版点顶部「一键还原原版」，见 restore_foreign）；大小和索引对不上的只要内容完整也照用。

@@ -218,6 +218,30 @@ def test_scan(b):
     try:
         found, all_files = scan()
         check(found == [] and len(all_files) >= 4 and len(set(all_files)) == len(all_files), f'每个文件读一次（{len(all_files)} 个）')
+        turns = iter([False, True, False])
+        found, got = scan(busy=lambda: next(turns, False))
+        check(found == [] and sorted(got) == sorted(all_files), '读之前忙、转眼又空闲：没读过的不算数，回头再读')
+        with open(cache, encoding='utf-8') as fp:
+            saved = json.load(fp)
+        old = {h: [c[0], c[1], h != all_files[1]] for h, c in saved.items() if h}         # v2.7.9 的格式，有一条误报
+        old[all_files[2]] = 'x'
+        with open(cache, 'w', encoding='utf-8') as fp:
+            json.dump(old, fp)
+        found, got = scan(again=False)
+        check(found == [] and sorted(got) == sorted(all_files[1:3]), f'旧版留下的误报和坏条目重新核对，别的不用重读 {got}')
+        check(scan(again=False) == ([], []), '    第二次直接用新结果')
+        one = fresh()
+        one._rows()
+        asked, key = [], fs.stat_key
+        fs.stat_key = lambda p: (os.path.basename(p) in all_files and asked.append(p), key(p))[1]
+        try:
+            got = one.foreign_scan(stop=lambda: True)
+            early = len(asked)
+            one.foreign_scan(stop=lambda: len(asked) >= 2)
+        finally:
+            del fs.stat_key
+        check(got is None and early == 0 and len(asked) == 2, f'一开始就要停：一个文件都不查；查到一半要停：不再往下查 {early} {len(asked)}')
+
         got, first = scan(stop=lambda: len(reads) >= 2)
         rest_found, rest = scan(again=False)
         check(got is None and len(first) == 2 and rest_found == [] and sorted(first + rest) == sorted(all_files), '中途关掉：下次接着没核对的做')
@@ -257,6 +281,147 @@ def test_scan(b):
         fs.write_atomic(p, raw)
     finally:
         del fs.read
+
+
+def test_reload(b):
+    print('[同一个目录连着读两次列表]')
+    sw, good = b.sw, b.sw.catalogue()
+    autos, keep = [], b.auto_check
+    b.auto_check = lambda allow_apply=False: autos.append(allow_apply)
+    b._written = lambda: True
+    try:
+        for late in ('读到旧列表', '出错'):
+            gate, calls = threading.Event(), []
+
+            def catalogue():
+                calls.append(1)
+                if len(calls) > 1:                                   # noqa: B023
+                    return list(good)
+                gate.wait(10)                                        # noqa: B023
+                if late == '出错':                                   # noqa: B023
+                    raise RuntimeError('旧的一次出错')
+                return good[:1]
+            sw.catalogue = catalogue
+            del autos[:]
+            b._start_catalogue(True)
+            while not calls:
+                time.sleep(0.01)
+            b._start_catalogue(False)
+            wait(b)
+            gate.set()
+            end = time.time() + 20
+            while time.time() < end and not autos:
+                time.sleep(0.02)
+            time.sleep(0.5)
+            check(len(b.skins) == len(good) and not b.game_error and not b.loading, f'前一次后读完、{late}：不盖掉后一次的结果')
+            check(autos == [True], f'    前一次要做的自动检查由后一次做，只做一遍 {autos}')
+    finally:
+        b.auto_check = keep
+        del sw.catalogue, b._written
+
+
+def test_lost_record(tmp):
+    """替换记录丢了又替换一次：改过的主数据不能当成原版（2026-12-27 反馈：皮肤原名变成替换后的名字，全部还原也回不去）。"""
+    print('[替换记录丢了]')
+    from svwb_skinswap import core
+    game, made = os.path.join(tmp, 'lost'), []
+    mini.make_game(game)
+    clean = mini.tree(game)
+    want = {}
+
+    def new(name):
+        b = make(os.path.join(tmp, name))
+        made.append(b)
+        b.set_game_dir(game, auto_check=False)
+        wait(b)
+        b.cfg['swaps'] = [[mini.SKIN_A, mini.SKIN_B]]
+        return b
+
+    def names(b):
+        b._start_catalogue(False)
+        wait(b)
+        return {s['id']: s['name'] for s in b.skins if s['id'] in (str(mini.SKIN_A), str(mini.SKIN_B))}
+
+    def run(b, what):
+        try:
+            what()
+        except server.ApiError as ex:
+            return str(ex)
+        wait(b)
+        time.sleep(0.1)
+        return ''.join(x['text'] for x in b.logs if x['level'] == 'error')
+    try:
+        a = new('lost_a')
+        want.update(names(a))
+        check(not run(a, a.apply) and names(a) == want and len(set(want.values())) == 2, '（前提）正常替换，列表仍显示原名')
+        b = new('lost_b')
+        dirty = mini.tree(game)
+        why = run(b, b.apply)
+        check('导入之前的替换记录' in why and mini.tree(game) == dirty and (b.foreign_info or {}).get('elsewhere'), f'另一个数据目录有记录：先不替换，给出导入按钮 {why}')
+        check('导入之前的替换记录' in run(b, lambda: b.apply_only([f'skin:{mini.SKIN_A}'])), '    只替换选中的也一样')
+        b.foreign_info = None
+        b._start_task('apply', '自动更新', lambda: b._do_apply(b._engine_swaps()))
+        wait(b)
+        check(mini.tree(game) == dirty, '    自动替换也一样')
+        run(b, b.import_elsewhere)
+        check(names(b) == want, '    导入后显示原名')
+        b.logs.clear()
+        check(not run(b, b.apply), '    导入后可以替换')
+        run(b, lambda: b.revert(False))
+        check(mini.tree(game) == clean, '    全部还原后和最初一样')
+
+        run(a, a.apply)
+        for d in ('lost_a', 'lost_b'):                                      # 旧记录彻底没了
+            for f in os.listdir(os.path.join(tmp, d)):
+                if f.startswith('state_'):
+                    os.remove(os.path.join(tmp, d, f))
+        shutil.rmtree(a.sw.backup_dir)
+        c = new('lost_c')
+        h = c.sw._rows()[core.MASTER_NAME]['h']
+        check(names(c) == want, '旧记录彻底没了：能取到官方原版，照样显示原名')
+        keep, c.sw._fetch_original = c.sw._fetch_original, lambda row: None
+        c.sw._drop_caches()
+        dirty = mini.tree(game)
+        why = run(c, c.apply)
+        check('记录丢了' in why and mini.tree(game) == dirty and h not in c.sw.state.get('files', {}), f'    取不到原版：不替换，说明原因 {why[-60:]}')
+        c.sw._fetch_original = keep
+        c.logs.clear()
+        check(not run(c, c.apply) and names(c) == want, '    取得到：照常替换')
+        row = c.sw._rows()[core.MASTER_NAME]
+
+        def backup():
+            with open(c.sw._backup_path(h), 'rb') as fp:
+                return fp.read()
+        check(c.sw._verify(row, backup()), '    存下的备份是官方原版')
+
+        # v2.7.9 及以前已经把改过的存成了备份
+        with open(c.sw._path(h), 'rb') as fp:
+            raw = fp.read()
+        with open(c.sw._backup_path(h), 'wb') as fp:
+            fp.write(raw)
+        rec = c.sw.state['files'][h]
+        for k in ('backup_sha', 'backup_stat'):
+            rec.pop(k, None)
+        c.sw._save_state()
+        d = new('lost_c')
+        check(names(d) == want, '备份早就存错了：列表显示原名')
+        with open(d.sw._backup_path(h), 'rb') as fp:
+            bad = fp.read()
+
+        def full(*_a):
+            raise OSError(28, 'No space left on device')
+        d.sw._write_backup = full
+        got = d.sw.heal_master()
+        d.sw._rows = full
+        got = got, d.sw.heal_master()
+        del d.sw._write_backup, d.sw._rows
+        check(got == ('lost', '') and backup() == bad, f'    磁盘满、索引读不了：不报错，原来的备份不动 {got}')
+        run(d, lambda: d.revert(False))
+        with open(d.sw._path(h), 'rb') as fp:
+            check(d.sw._verify(row, fp.read()) and names(d) == want, '    全部还原换回官方原版')
+    finally:
+        for b in made:
+            b.quit_event.set()
 
 
 def test_profiles(b):
@@ -496,6 +661,8 @@ def main(tmp):
         test_exit(b, files)
         test_switch(b, one, two)
         test_scan(b)
+        test_reload(b)
+        test_lost_record(tmp)
         test_profiles(b)
         test_phone(b, one)
         test_images(b, tmp)

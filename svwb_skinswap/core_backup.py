@@ -260,6 +260,9 @@ class BackupMixin:
     def _revert_locked(self):
         self._code_busy = {}
         self._claim_unfinished()
+        if self.heal_master() == 'lost':
+            self.log('主数据的原版备份是工具改过的，也没取到官方原版：还原后皮肤名字可能还是替换后的。'
+                     + ('国际服请用游戏启动器（或 Steam、Epic）的修复功能换回原版' if self.is_intl() else '请连上网络后再点一次「全部还原」'), 'warn')
         reverted, skipped, left, busy = 0, 0, {}, 0
         files = dict(self.state.get('files', {}))
         for (h, rec), got in zip(files.items(), self._put_back(files.items())):

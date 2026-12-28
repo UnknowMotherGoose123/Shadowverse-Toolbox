@@ -4,7 +4,7 @@
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
 from . import errlog
 from .server_base import (_procs_under, ApiError, ApplyCancelled, classic, custom_cards_sig, exe_replaced,
-    EXE_REPLACED_MSG, FOIL_SCENE_LABELS, gamefs, hotpatch, is_game_proc_name, json, memuse, NeedFull, os, re,
+    EXE_REPLACED_MSG, FOIL_SCENE_LABELS, gamefs, hotpatch, is_game_proc_name, json, MASTER_NAME, memuse, NeedFull, os, re,
     reason_kind, same_dir, SLEEVE_PARTS, stagemod, subprocess, swap_list, sys, thirdmod, threading, time, traceback,
     upgrade_info, VERSION, xstyle)
 from .server_hooks import (game_running)
@@ -363,9 +363,14 @@ class TasksMixin:
     def _do_apply(self, swaps, only=None, full=False):
         if self.demo:
             return self._demo_apply(swaps)
-        why = self._broken_packs()
+        why = self._broken_packs() or self._records_elsewhere()
         if why:
             raise RuntimeError(why)
+        if self.sw.heal_master() == 'lost':
+            if not any(r.get('name') == MASTER_NAME for r in (self.sw.state.get('files') or {}).values()):
+                raise RuntimeError('游戏主数据是本工具以前改过的，但替换记录丢了，也没取到官方原版。现在替换会把它当成原版，这次没有替换。'
+                                   + ('请先用游戏启动器（或 Steam、Epic）的修复功能换回原版' if self.sw.is_intl() else '请连上网络后再试'))
+            self.log('主数据的原版备份是工具以前改过的，也没取到官方原版：皮肤原名可能显示成替换后的名字', 'warn')
         if self._fix_phone_stale_code(self.sw, force=True) and only is not None:
             # 先于「没变就跳过」：旧代码换掉后游戏代码变了，快速检查自然不通过。
             # 只替换选中的几项时，别的项打在旧代码上的补丁也没了：改走一键替换，整套代码补丁一起重打
@@ -632,6 +637,9 @@ class TasksMixin:
         why = '' if self.demo else self._broken_packs()
         if why:                               # 要在下面判断「没有方案就全部还原」之前：坏包里的一代主战者不算在方案里
             raise ApiError(why)
+        why = '' if self.demo else self._records_elsewhere()
+        if why:
+            raise ApiError(why)
         swaps = self._engine_swaps()
         # 2026-12-14 复核：以配置为准把全部设置同步给替换引擎（上次替换期间界面改的自定义卡面、战场背景等都带上）
         self._sync_sw(self.sw)
@@ -668,6 +676,9 @@ class TasksMixin:
         only = [str(k) for k in groups if str(k) in valid]
         if not only:
             raise ApiError('选中的项已经不在方案里了，请刷新后重试')
+        why = '' if self.demo else self._records_elsewhere()
+        if why:
+            raise ApiError(why)
         # 防漏改：和选中项共用游戏文件的项要一起重做（同一个包被几项一起改过）
         more = sorted(self.sw.expand_shared(only) - set(only)) if self.sw and not self.demo else []
         if more:

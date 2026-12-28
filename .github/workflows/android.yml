@@ -1,4 +1,4 @@
-# 手机版能不能编译（2026-12-26）：改了 android/ 或编译要用到的清单时，编译一次测试版 APK，不签名发布、不上传。
+# 手机版能不能编译（2026-12-26）：改了 android/ 或打进 APK 的 svwb_skinswap/ 时，编译一次测试版 APK，不签名发布、不上传。
 #   - 正式版 APK 仍在作者电脑上编译和签名：签名密钥只放在仓库外，不交给自动检查
 #   - 用到的版本和 android/app/build.gradle.kts 里写的一致，改了那边要一起改这里
 name: Android build
@@ -6,9 +6,9 @@ name: Android build
 on:
   push:
     branches: [main]
-    paths: ['android/**', '.github/workflows/android.yml']
+    paths: ['android/**', 'svwb_skinswap/**', '.github/workflows/android.yml']
   pull_request:
-    paths: ['android/**', '.github/workflows/android.yml']
+    paths: ['android/**', 'svwb_skinswap/**', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:

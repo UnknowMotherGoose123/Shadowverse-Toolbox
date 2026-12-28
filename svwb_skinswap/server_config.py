@@ -389,6 +389,21 @@ class ConfigMixin:
             self.log(f'到别的数据目录找替换记录时出错：{ex}', 'debug')
             return None
 
+    def _records_elsewhere(self):
+        """替换之前：游戏里有本工具在别的数据目录里换过、这里没有记录的文件时，返回说明（这次先不替换），并让横幅给出「导入」按钮。"""
+        sw = self.sw
+        try:
+            found = sw.elsewhere_unrecorded(other_data_dirs(self._known_file(), self.data_dir, self.is_phone()))
+        except Exception as ex:
+            self.log(f'到别的数据目录找替换记录时出错：{ex}', 'debug')
+            return ''
+        if not found:
+            return ''
+        if not (self.foreign_info or {}).get('elsewhere'):
+            self._set_foreign(found, sw=sw)
+        return (f'有 {len(found)} 个游戏文件是本工具以前替换的，但现在的数据目录里没有记录，直接替换会把改过的当成原版。'
+                '请先点顶部的「导入之前的替换记录」，再替换')
+
     def _set_foreign(self, found, skins=None, sw=None):
         sw = sw or self.sw
         if sw is not self.sw:
@@ -1013,8 +1028,15 @@ class ConfigMixin:
     def _start_catalogue(self, auto_check):
         sw = self.sw
         with self.lock:
+            # 上一次还没读完又要读一次：以最后一次为准，上一次该做的自动检查由这一次接着做
+            last = getattr(self, '_load_want', None)
+            auto_check = bool(auto_check or (self.loading and last and last[0] is sw and last[1]))
+            self._load_want = (sw, auto_check)
             self.loading = True
             seq = self._scan_seq = getattr(self, '_scan_seq', 0) + 1
+
+        def latest():
+            return sw is self.sw and seq == self._scan_seq
 
         def run():
             skins = []
@@ -1022,7 +1044,7 @@ class ConfigMixin:
                 skins = sw.catalogue()
                 skins.sort(key=lambda s: (CLS_RANK.get(s['cls'], 10), s['order'], int(s['id'])))
                 with self.lock:
-                    if sw is not self.sw:
+                    if not latest():
                         return
                     self.skins = skins
                     self.skins_ver += 1
@@ -1031,16 +1053,19 @@ class ConfigMixin:
                 n_ok = sum(1 for s in skins if s['downloaded'])
                 self.log(f'共 {len(skins)} 个主战者皮肤，其中 {n_ok} 个已下载到本地', 'info')
             except Exception as ex:
-                if sw is not self.sw:              # 已经换到别的目录：这个目录的结果和界面无关了
-                    return
+                with self.lock:
+                    if not latest():               # 已经换到别的目录或重新读了：这次的结果和界面无关了
+                        return
+                    self.game_error = f'读取皮肤列表失败：{ex}'
                 self.log(f'读取皮肤列表失败：{ex}', 'error')
                 self.log(traceback.format_exc(), 'debug')
-                with self.lock:
-                    self.game_error = f'读取皮肤列表失败：{ex}'
             finally:
                 with self.lock:
-                    if sw is self.sw:
+                    current = latest()
+                    if current:
                         self.loading = False
+            if not current:
+                return
             self._check_grown(sw)
             self.refresh_meta()
             # 2026-12-16 挪到皮肤列表之后：手机上换旧版游戏代码要经 Shizuku 复制几十 MB，以前排在列表前面，
@@ -1076,6 +1101,7 @@ class ConfigMixin:
                 self._refresh_checkup_alert()      # 游戏开着没备份：按已有的备份看上次游戏有没有出错
             self._prewarm(sw)
             self._check_foreign(sw, skins, seq)
+            self._seal_backups(sw, latest)
             self._kick_classic_bg(sw)
             self._tidy_caches(sw)
 
@@ -1095,6 +1121,18 @@ class ConfigMixin:
             return
         if found is not None and not stop():
             self._set_foreign(found, skins, sw)
+
+    def _seal_backups(self, sw, latest):
+        """给以前版本留下的原版备份补记内容摘要，以后坏了能认出来。"""
+        if self.demo or self.task or not latest():
+            return
+        try:
+            n, unsure = sw.seal_backups(stop=lambda: self.quit_event.is_set() or bool(self.task) or not latest())
+        except Exception as ex:
+            self.log(f'核对原版备份时出错：{ex}', 'debug')
+            return
+        if n:
+            self.log(f'核对了 {n} 份以前的原版备份，已记下内容摘要' + (f'；{unsure} 份不能确定是官方原版，保持不动' if unsure else ''), 'debug')
 
     def _check_grown(self, sw):
         """上次写进游戏的更大文件还在不在。要在自动重新替换之前看，不然被换回的又写好了，看不出来。"""

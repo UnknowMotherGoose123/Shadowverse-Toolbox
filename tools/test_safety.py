@@ -53,6 +53,7 @@ def fake_sw(tmp, n=3, intl=False, online=True):
     from svwb_skinswap import core
     sw = object.__new__(core.SkinSwapper)
     sw.state_dir = sw.data_dir = tmp
+    sw._io_lock = threading.RLock()
     sw.backup_dir, sw.mirror_dir = os.path.join(tmp, 'backup'), None
     os.makedirs(sw.backup_dir)
     sw.state, sw._stuck, sw._busy_left, sw.logs = {'files': {}, 'applied': []}, {}, set(), []
@@ -196,6 +197,28 @@ def test_backup(new_dir):
        and read(sw._path(fs[0][0])) == other, sw.logs)
 
 
+def test_seal(new_dir):
+    """以前版本的记录没有备份摘要：能证明是官方原版的补上，来源不明的不动。"""
+    sw, fs = fake_sw(new_dir(), n=4, online=False)
+    other = b'OTHER-MOD' * 100
+    write(sw._path(fs[1][0]), other)
+    for i in range(4):
+        put_mod(sw, i, fs[i][0])
+    files = sw.state['files']
+    for rec in files.values():
+        rec.pop('backup_sha', None)
+        rec.pop('backup_stat', None)
+    write(sw._backup_path(fs[2][0]), b'!' * len(fs[2][1]))             # 等长、已经坏了
+    os.remove(sw._backup_path(fs[3][0]))
+    ok('要停就不做', sw.seal_backups(stop=lambda: True) == (0, 0))
+    ok('旧备份补摘要：只补能证明是官方原版的', sw.seal_backups() == (1, 3) and [bool(files[h].get('backup_sha')) for h, _r in fs] == [True, False, False, False]
+       and read(sw._backup_path(fs[1][0])) == other, files)
+    bp, raw = sw._backup_path(fs[0][0]), fs[0][1]
+    write(bp, raw[:-1] + bytes([raw[-1] ^ 1]))
+    os.utime(bp, ns=(1, 1))
+    ok('    之后等长损坏能认出来，不写回游戏', sw._good_backup(fs[0][0], files[fs[0][0]]) is None)
+
+
 def test_unfinished(new_dir):
     """写到一半被强行关掉（2026-12-24）：没来得及记账的、记录还是再上一次内容的，还原和下次替换都不能漏。"""
     def half():
@@ -233,10 +256,12 @@ def test_unfinished(new_dir):
 
     sw._read_game = locked
     try:
-        sw._revert_locked()
-        ok('未记账的文件被占用时不能报告成功', False)
-    except OSError:
-        ok('未记账的文件被占用时保留恢复标记和备份', sw.state.get('inc_dirty') and os.path.isfile(sw._backup_path(h)))
+        for again in ('', '（连着第二次）'):
+            try:
+                sw._revert_locked()
+                ok('未记账的文件被占用时不能报告成功' + again, False)
+            except OSError:
+                ok('未记账的文件被占用时保留恢复标记和备份' + again, sw.state.get('inc_dirty') and os.path.isfile(sw._backup_path(h)))
     finally:
         sw._read_game = original
     sw._revert_locked()
@@ -1013,7 +1038,7 @@ if __name__ == '__main__':
         os.makedirs(made[-1])
         return made[-1]
     try:
-        for t in (test_backup, test_unfinished, test_restore_caches, test_busy, test_cfg, test_schema, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_start_queue, test_takeover, test_phone_key,
+        for t in (test_backup, test_seal, test_unfinished, test_restore_caches, test_busy, test_cfg, test_schema, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_start_queue, test_takeover, test_phone_key,
                   test_cancel, test_shared_groups, test_partial_cleanup, test_missing_retry, test_quick_integrity):
             t(new_dir)
     finally:

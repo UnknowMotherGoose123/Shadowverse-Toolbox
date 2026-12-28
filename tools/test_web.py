@@ -375,6 +375,20 @@ async function audit() {
   ok(shown(p.$('#guideOverlay')) && !shown(p.$('#newsOverlay')), '第一次使用先出向导，公告等它走完');
   await until(() => p.d.querySelectorAll('#guideList .ck-row').length >= 4, '向导检查结果');
   ok(/可以开始使用|需要先处理/.test(p.$('#guideSub').textContent) && p.$('#guideList').textContent.includes('可用空间'), '向导显示游戏、资源和空间的检查结果');
+  const asked = [];
+  const reply = (x) => Promise.resolve(new p.win.Response(JSON.stringify(x), { headers: { 'Content-Type': 'application/json' } }));
+  const pass = p.win.fetch;
+  p.win.fetch = (u, o) => {
+    if (String(u).includes('/api/dir')) { asked.push(JSON.parse(o.body).path); return reply(p.ev('S.state')); }
+    if (String(u).includes('/api/guide')) return reply({ ready: !!asked.length, items: [asked.length ? { label: '目录', status: 'ok' } : { label: '目录', status: 'bad', use: 'D:/other' }] });
+    return pass(u, o);
+  };
+  p.ev('loadGuide()');
+  await until(() => p.$('#guideList .guide-use'), '向导里的直接操作按钮');
+  p.$('#guideList .guide-use').click();
+  await until(() => p.$('#guideSub').textContent.includes('可以开始使用'), '换目录后重新检查');
+  ok(asked.join() === 'D:/other' && !p.$('#guideList .guide-use'), '目录不一致时能直接改用游戏实际运行的目录');
+  p.win.fetch = pass;
   p.$('#guideDir').click();
   ok(shown(p.$('#dirOverlay')) && !shown(p.$('#guideOverlay')), '向导里能更换目录');
   p.ev('S.state.guide = true; closeDir()');

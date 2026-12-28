@@ -310,6 +310,7 @@ class SystemMixin:
                     items.append(ck('游戏实际运行的目录', 'bad', pd,
                                     '和工具选的不是同一份：替换写在没在用的那一份上，游戏里看不到效果。'
                                     '在顶部点「更换」选这个目录，再「一键替换」'))
+                    items[-1]['use'] = pd              # 首次使用向导里直接给按钮
                 elif not phone:
                     items.append(ck('游戏实际运行的目录', 'ok', '和工具选的一致'))
             items.append(ck('游戏进程', 'warn' if name else 'ok', f'正在运行（{name}）' if name else '没在运行',
