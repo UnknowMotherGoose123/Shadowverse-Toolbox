@@ -5,6 +5,7 @@ import os
 import shutil
 import sqlite3
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -280,6 +281,100 @@ def test_probe_interval(root):
     check('提交索引前重新查进程', '正在更新索引' in calls and ins.installed == 3)
 
 
+def test_overwrite_probe(root):
+    """盖掉已有文件之前每次都重新查游戏进程，不受间隔限制。"""
+    game, per, files, _ = build(os.path.join(root, 'overwrite'))
+    plan = engine.Plan(game)
+    plan.rows = plan.rows[:2]
+    dat, old = os.path.join(per, 'dat'), []
+    for _, h, *_ in plan.rows:
+        put(plan.stage, h, files[h])
+        old.append(put(dat, h, b'before'))
+    moved, move = [], engine.move
+    ins = engine.Installer(plan, {r[1] for r in plan.rows})
+    ins.probe_every = 3600
+    with patch.object(engine.locate, 'running', lambda g: bool(moved)), \
+            patch.object(engine, 'move', lambda s, d: (move(s, d), moved.append(d))):
+        try:
+            ins.install()
+        except engine.Problem as ex:
+            check('盖第二个文件之前发现游戏已启动', len(moved) == 1 and '游戏已启动' in str(ex))
+        else:
+            check('盖第二个文件之前发现游戏已启动', False)
+    check('没盖的那个保持原样', open(old[1], 'rb').read() == b'before')
+
+
+KILL = ('第一次移动前', '第一次移动后', '换索引前', '换索引后')
+
+
+def die(where, root):
+    """子进程：装到指定的地方强行退出，不经过任何异常处理。"""
+    engine.APP_DIR = os.path.join(root, 'app')
+    game, per, files, _ = build(root)
+    plan = engine.Plan(game)
+    plan.rows = plan.rows[:3]
+    for (_, h, *_), old in zip(plan.rows, (b'before', b'', None)):
+        put(plan.stage, h, files[h])
+        if old is not None:
+            put(os.path.join(per, 'dat'), h, old)
+    move, replace = engine.move, os.replace
+
+    def quit_at(name):
+        if KILL[int(where)] == name:
+            os._exit(9)
+
+    def moving(src, dst):
+        quit_at('第一次移动前')
+        move(src, dst)
+        quit_at('第一次移动后')
+
+    def replacing(src, dst):
+        if dst == plan.meta:
+            quit_at('换索引前')
+        replace(src, dst)
+        if dst == plan.meta:
+            quit_at('换索引后')
+    engine.move, os.replace = moving, replacing
+    engine.Installer(plan, {r[1] for r in plan.rows}, running=lambda: False).install()
+
+
+def test_killed(root):
+    """装入途中进程被强行结束：索引完好，重开后接着装完，原来的文件有备份。"""
+    for i, where in enumerate(KILL):
+        top = os.path.join(root, f'killed{i}')
+        r = subprocess.run([sys.executable, '-X', 'utf8', os.path.abspath(__file__), '--die', str(i), top], capture_output=True)
+        game = os.path.join(top, '游戏 100%#1', 'Shadowverse')
+        per = os.path.join(game, 'MuMu模拟器x影之诗高清版_Data', 'Persistent')
+        meta, dat = os.path.join(per, 'meta'), os.path.join(per, 'dat')
+
+        def marked():
+            con = sqlite3.connect(meta)                                     # noqa: B023
+            try:
+                good = con.execute('pragma quick_check').fetchone()[0] == 'ok'
+                return good and {h for h, in con.execute("select h from a where s=1 and n<>'Card/have'")}
+            finally:
+                con.close()
+        first = marked()
+        check(f'{where}被结束：索引完好，没提交就不算装好', r.returncode == 9 and first is not False
+              and len(first) == (3 if where == '换索引后' else 0), (r.returncode, first, r.stderr[-300:]))
+        saved = [open(os.path.join(d, f), 'rb').read() for d, _, fs in os.walk(os.path.join(per, '_svwb_repair')) for f in fs]
+        check('    被盖掉的旧文件有备份', b'before' in saved)
+        plan = engine.Plan(game)
+        ins = engine.Installer(plan, {r[1] for r in plan.rows}, running=lambda: False)
+        ins.install()
+        done = marked()
+        check('    重开后三个文件都装好，内容正确', len(done) == 3 and all(
+            engine.file_sum(engine.stage_file(dat, h)) == c for h, c in {r[4]: r[3] for r in all_rows(meta)}.items() if h in done), done)
+
+
+def all_rows(meta):
+    con = sqlite3.connect(meta)
+    try:
+        return con.execute('select n,g,l,c,h from a').fetchall()
+    finally:
+        con.close()
+
+
 def test_rollback(root):
     for changed in (False, True):
         game, per, files, _ = build(os.path.join(root, 'rollback' + str(changed)))
@@ -530,6 +625,8 @@ def main():
         test_guard(game, per)
         test_interrupted_install(root)
         test_probe_interval(root)
+        test_overwrite_probe(root)
+        test_killed(root)
         test_rollback(root)
         test_manifest(root)
         test_damaged(root)
@@ -542,4 +639,7 @@ def main():
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--die']:
+        die(*sys.argv[2:])
+        sys.exit(0)
     sys.exit(main())

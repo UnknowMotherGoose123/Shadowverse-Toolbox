@@ -705,7 +705,7 @@ class Installer:
                         continue
                     saved = os.path.join(backup, h)
                     old_sum = self._backup_resource(dst, saved)
-                    self._guard_install(meta, before, moving=True)
+                    self._guard_install(meta, before)          # 要盖掉已有的文件：每个都重新查一次游戏进程
                     if file_stamp(dst) != originals[h]:
                         raise RecheckNeeded('备份期间目标资源发生变化，请重新检查。')
                     self.repair_backup = backup
