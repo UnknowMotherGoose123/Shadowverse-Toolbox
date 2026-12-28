@@ -37,6 +37,7 @@ TRACKER_HOOK = b"""if(parent.__sv)window.SvWin=parent.__sv;
 PAGE = b'<!doctype html><meta charset="utf-8"><body style="margin:0"><script src="/__test.js"></script>'
 PAGE_JS = r"""
 const SKIN_A = '%A%', SKIN_B = '%B%';
+const TABS = ['skin', 'classic', 'avatar', 'mods', 'art', 'face', 'card1', 'customcard', 'style', 'name', 'sleeve', 'home', 'stage', 'title', 'pet', 'plan', 'checkup', 'settings'];
 const out = [];
 const ok = (v, what) => out.push([!!v, what]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -104,7 +105,7 @@ async function pages(name, ui, w, h) {
   ok(shown(resource) === (w > 720), name + '：切回电脑版国服恢复更新资源');
   p.ev('renderServer(S.state)');
   const bad = [];
-  for (const t of ['skin', 'classic', 'avatar', 'mods', 'art', 'face', 'card1', 'customcard', 'style', 'name', 'sleeve', 'home', 'stage', 'title', 'pet', 'plan', 'checkup', 'settings']) {
+  for (const t of TABS) {
     p.ev(`setTab(${JSON.stringify(t)})`);
     await sleep(120);
     if (!shown(t === 'skin' ? p.$('#grid') : p.$('#pane-' + t))) bad.push(t);
@@ -113,6 +114,40 @@ async function pages(name, ui, w, h) {
   await sleep(300);
   ok(!errs(p).length, `${name}：没有脚本报错${errs(p).length ? '：' + errs(p).slice(0, 3).join(' | ') : ''}`);
   if (w < 720) ok(p.d.documentElement.scrollWidth <= w + 1, `${name}：没有左右滚动条`);
+}
+
+async function reach() {
+  const p = await open('old', 390, 844);
+  p.$('#helpOverlay').hidden = true;
+  // 每一页都把列表塞满、把平时收起来的面板打开，看有没有东西被外层裁掉、怎么滑都够不到
+  const cut = [];
+  for (const t of TABS.filter((x) => x !== 'skin')) {
+    p.ev(`setTab('${t}')`);
+    await sleep(150);
+    const root = p.$('#pane-' + t), opened = [...root.querySelectorAll('[hidden]')].filter((e) => !e.matches('input, img, option')), tiles = [];
+    opened.forEach((e) => { e.hidden = false; });
+    for (const g of root.querySelectorAll('.home-grid, .card-list, .style-list, .face-grid, .mod-lib, .avatar-thumbs, .emote-grid, .classic-grid')) {
+      for (let i = 0; i < 40; i++) {
+        const b = p.d.createElement('button');
+        b.className = 'home-tile';
+        b.style.minHeight = '100px';
+        g.append(b);
+        tiles.push(b);
+      }
+    }
+    for (const e of root.querySelectorAll('button, input, select, canvas')) {
+      let box = e.getBoundingClientRect();
+      if (!shown(e) || box.height < 4) continue;
+      for (let up = e.parentElement; up && up !== p.d.body; up = up.parentElement) {
+        const how = p.win.getComputedStyle(up).overflowY, r = up.getBoundingClientRect();
+        if (how === 'auto' || how === 'scroll') box = r;
+        else if (how !== 'visible' && box.bottom > r.bottom + 4) { cut.push(`${t}:${e.id || (e.parentElement.id || e.className)}`); break; }
+      }
+    }
+    tiles.forEach((b) => b.remove());
+    opened.forEach((e) => { e.hidden = true; });
+  }
+  ok(!cut.length, `手机上每一页的内容都滑得到${cut.length ? '，够不到的：' + [...new Set(cut)].slice(0, 8) : ''}`);
 }
 
 async function flow() {
@@ -468,7 +503,7 @@ async function tracker() {
 }
 
 (async () => {
-  for (const job of [() => pages('新界面', 'new', 1280, 860), () => pages('经典界面', 'old', 1280, 860), () => pages('手机宽度', 'old', 390, 844), tracker, switchGame, audit, flow]) {
+  for (const job of [() => pages('新界面', 'new', 1280, 860), () => pages('经典界面', 'old', 1280, 860), () => pages('手机宽度', 'old', 390, 844), reach, tracker, switchGame, audit, flow]) {
     try { await job(); } catch (e) {
       const d = document.querySelector('iframe').contentDocument;
       const tip = [...d.querySelectorAll('#toasts .toast')].map((t) => t.textContent).join(' | ');

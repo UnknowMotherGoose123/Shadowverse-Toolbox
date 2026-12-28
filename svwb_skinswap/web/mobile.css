@@ -404,6 +404,9 @@
   }
   .app .side .tab.on .ico { color: var(--m-acc); }
   .pane .card-list, .pane .style-list, .pane .home-grid, .pane .face-grid { max-height: none; overflow: visible; }
+  /* 卡背、一代卡面：列表外面还有一层按 260px 定高的分栏，列表不自己滚的话多出来的会被裁掉，滑不下去 */
+  .pane .c1-split, .pane .sfx-split:has(.sfx:not([hidden])), .pane .c1-split > .home-grid, .pane .c1-all { flex: none; }
+  .pane .c1-split .home-grid { max-height: 62vh; overflow-y: auto; }
   .pane .home-grid.stage-grid { overflow-y: auto; }   /* 场地列表限高 32vh，自己滚；不滚的话会溢出盖住下面的编辑区 */
   .art-tile .quiet-btn { min-height: 36px; font-size: 12px; }
   .card-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
