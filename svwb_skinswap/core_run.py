@@ -47,6 +47,7 @@ class _Run:
         self.classic_done = []
         self.kept = []                  # 部分替换时没重做的一代主战者
         self.mrow = None                # 主数据在资源索引里的那一行
+        self.foil_left = False          # 当成原版的主数据里留着以前的卡面异画（取不到官方原版），见 _run_master
         # 游戏代码补丁
         self.foil_scenes = ()
         self.evo_ids = []
@@ -255,12 +256,19 @@ class RunMixin:
         if not mdata:
             return
         out, n_labels, n_evo = self._rewrite_master(mdata, r.swaps + r.donors, r.classic_done, r.donors, r.frame_slots)
-        fitted = fit_size('master', out, r.mrow['l']) if n_labels or n_evo else None
+        # 当成原版的这份早就是改过的（记录丢过，又取不到官方原版）：要改的里面都有了，算出来没有变化。
+        # 照样写一遍、记下来，不然靠主数据生效的代码补丁会一起跳过，卡面只剩卡框（2026-12-30）
+        changed = not self._verify(r.mrow, xor_file(mdata, r.mrow['e']))
+        r.foil_left = changed and self._foil_left(mdata)
+        again = changed and not (n_labels or n_evo) and (r.foil_left or self._master_wanted(r))
+        fitted = fit_size('master', out, r.mrow['l']) if n_labels or n_evo or again else None
         if fitted is not None:
             r.files[r.mrow['h']] = (MASTER_NAME, xor_file(fitted, r.mrow['e']))
             r.stats['labels'] = n_labels
             r.stats['evolve'] = n_evo
             self._report_master(r.report, bool(n_evo and r.swaps))
+            if r.foil_left:
+                r.report.append('卡面：以前替换过的动态异画还留在主数据里，没取到官方原版，这些卡会继续显示成异画')
         else:
             self._vsown_ids = []
             if n_labels or n_evo:
@@ -268,6 +276,11 @@ class RunMixin:
         for t, why in getattr(self, '_stage_swap_skipped', None) or []:
             r.report.append(f'场景互换：{t} 号场地没换（{why}）')
             self._note_failed(f'stageswap:{t}', why)
+
+    def _master_wanted(self, r):
+        """这次的设置里有没有靠主数据生效的（主战者的名字、字幕不算：不影响代码补丁）。"""
+        return bool(self.card_art or self.card_faces or self.card_style or self.names or self.card_setfx or self.frame_gold
+                    or self.stage_swaps or self.avatar or self.home_voice_map(r.swaps, r.rows))
 
     def _report_master(self, report, evolve):
         """主数据写成功后，报告里各写一行这次换了什么。"""
@@ -331,7 +344,7 @@ class RunMixin:
     def _run_code(self, r):
         """游戏代码补丁：这次的设置要不要改代码、要不要把上次的补丁摘掉，然后打补丁。"""
         report = r.report
-        card_code = self.uses_foil_code()
+        card_code = self.uses_foil_code() or r.foil_left
         home_voice = self.home_voice_map(r.swaps, r.rows)
         gold_code = bool(self.frame_gold and self._can_gold() and getattr(self, '_gold_rows', 0))
         foil_scenes = norm_foil_scenes(self.foil_scenes)
@@ -418,7 +431,7 @@ class RunMixin:
             (truthy('frames'), '没有专属边框的皮肤也显示一代边框'),
             (vsown and truthy('vsown'), f'{len(vsown)} 个主战者的对战开场立绘改成替换后的'),
             (diag and wrote('evo'), '诊断：开局被踢回标题时把原因写进游戏日志'),
-            (tracker and truthy('tracker'), '记牌器：自己的卡组和牌写进游戏日志'),
+            (tracker and truthy('tracker'), '记牌器：自己的卡组和牌、对手公开的衍生牌写进游戏日志'),
         )
         return [text for ok, text in rows if ok]
 

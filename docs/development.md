@@ -89,7 +89,7 @@ svwb_skinswap/
   wwvorbis.py / hca.py   Wwise Vorbis、CRI HCA 音频解码
   master.py              主数据（MessagePack + LZ4）读写
   gamefs.py              游戏目录的读写（电脑版直接读写；手机版换成经 Shizuku 的实现）
-  remote.py              从官方资源服务器取回资源原版（国服）
+  remote.py              从官方资源服务器取回资源原版（国服、国际服）
   classic/               一代（怀旧服）主战者移植到二代：convert 骨骼转换、pack 数据包、paint 贴图和边框、uma 赛马娘、fx 特效、voice 语音
   sleeve1.py             一代卡背数据包的读取
   cards1.py              一代卡面数据包的读取
@@ -100,12 +100,12 @@ svwb_skinswap/
   stage.py               战场背景
   titlescreen.py         登录界面
   xstyle.py              国际服独有的卡牌风格
-  hotfix/                国服游戏代码补丁（HybridCLR 程序集）：points 补丁点、foil 普卡闪卡、evo 一代进化、tracker 记牌器、diag 诊断、ops 总入口
+  hotfix/                国服游戏代码补丁（HybridCLR 程序集）：points 补丁点、foil 普卡闪卡、evo 一代进化、tracker 记牌器、oppo 记牌器里对手公开的内容、diag 诊断、ops 总入口
   hotfix_intl.py         国际服的游戏代码补丁（GameAssembly.dll 的原生机器码，按特征自动定位）
   parkpatch.py           乐园小人、登录界面用的代码补丁（Presentation.bytes）
   darkframe.py           暗金卡框（主数据补卡框行）
   fps.py / fps_intl.py   120 帧补丁（国服 / 国际服）
-  cardtracker.py         国服记牌器：读游戏日志算牌库剩余
+  cardtracker.py         国服记牌器：读游戏日志算牌库剩余、对手手里的衍生牌
   phonelog.py            手机记牌器：跟着系统日志读，去掉前缀交给 cardtracker
   memtracker.py          国际服记牌器：只读游戏内存
   trackerwin.py          记牌器小窗（置顶、透明度）

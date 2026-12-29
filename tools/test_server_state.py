@@ -4,6 +4,7 @@
 用法：python tools/test_server_state.py        （全部通过退出码 0）
 """
 import json
+import lzma
 import os
 import shutil
 import sys
@@ -424,6 +425,87 @@ def test_lost_record(tmp):
             b.quit_event.set()
 
 
+def test_foil_left(tmp):
+    """主数据里留着以前的卡面异画、游戏代码却没打补丁：卡面只剩卡框（2026-12-30 国际服反馈，天噬三恶·莱特欧芙）。"""
+    print('[主数据里留着以前的卡面异画]')
+    from svwb_skinswap import core, core_run
+    card, plain, foil = 11044110, 110441100, 710441110
+    game, made, patched = os.path.join(tmp, 'foil'), [], []
+    files = mini.make_game(game)
+    clean = mini.tree(game)
+    real_call = core_run.filememo.call
+
+    def call(name, fn, *a, **k):
+        if 'card' in k:
+            patched.append(k['card'])
+            return {}, [], []
+        return real_call(name, fn, *a, **k)
+
+    def new(name, art, official=True):
+        b = make(os.path.join(tmp, name))
+        made.append(b)
+        b.set_game_dir(game, auto_check=False)
+        wait(b)
+        b.cfg['card_art'] = art
+        if not official:
+            b.sw._fetch_original = lambda row: None
+            b.sw._drop_caches()
+        return b
+
+    def run(b, what):
+        del patched[:]
+        what()
+        wait(b)
+        time.sleep(0.1)
+        return ''.join(x['text'] for x in b.logs if x['level'] == 'error')
+
+    def shown(b):
+        mm = core.MasterMemory(mini.read(b.sw, files, core.MASTER_NAME))
+        return {r[0]: r[2] for r in mm.table('CardMaster')}[card]
+
+    def lose():
+        """替换记录和备份都没了，游戏里的主数据还是改过的。"""
+        for d in os.listdir(tmp):
+            if d.startswith('foil_'):
+                shutil.rmtree(os.path.join(tmp, d), ignore_errors=True)
+    core_run.filememo.call = call
+    try:
+        own = lambda raw: core.SkinSwapper._own_skins(raw) or core.SkinSwapper._foil_left(raw)      # noqa: E731
+        for f in sorted(os.listdir(core.NATIVE_MASTER_DIR)):
+            with open(os.path.join(core.NATIVE_MASTER_DIR, f), 'rb') as fp:
+                check(not own(lzma.decompress(fp.read())), f'官方主数据 {f[:8]} 不会被当成改过的')
+        a = new('foil_a', [card])
+        check(not run(a, a.apply) and shown(a) == foil and patched == [True], '（前提）选了异画：主数据和代码补丁都写了')
+        with open(a.sw._path(files[core.MASTER_NAME][0]), 'rb') as fp:
+            check(own(fp.read()), '只改过卡面的主数据认得出来')
+        a.quit_event.set()
+        lose()
+
+        for name, art, names in (('foil_b', [card], {}), ('foil_c', [], {OTHER: '新名'})):
+            b = new(name, art, official=False)
+            b.cfg['names'] = names
+            err = run(b, b.apply)
+            what = '已经取消了异画、改了别的' if names else '还选着异画'
+            check(not err and shown(b) == foil and patched == [True], f'取不到官方原版、{what}：照常替换，代码补丁也要打上 {patched} {err}')
+            check(not b.check()['need'], '    替换完不再提示设置有变化')
+            b.quit_event.set()
+            lose()
+        d = new('foil_d', [], official=False)
+        run(d, lambda: d.revert(False))
+        check(any('只剩卡框' in x['text'] for x in d.logs), '    取不到官方原版时全部还原：提醒卡面可能只剩卡框')
+        d.quit_event.set()
+        lose()
+
+        e = new('foil_e', [])
+        check(not run(e, e.apply) and shown(e) == plain, '取得到官方原版：取消异画后变回原来的卡面')
+        run(e, lambda: e.revert(False))
+        check(mini.tree(game) == clean, '    全部还原后和最初一样')
+    finally:
+        core_run.filememo.call = real_call
+        for b in made:
+            b.quit_event.set()
+
+
 def test_profiles(b):
     print('[坏的配置方案]')
     load = lambda name: b.profile_action({'action': 'load', 'name': name})      # noqa: E731
@@ -663,6 +745,7 @@ def main(tmp):
         test_scan(b)
         test_reload(b)
         test_lost_record(tmp)
+        test_foil_left(tmp)
         test_profiles(b)
         test_phone(b, one)
         test_images(b, tmp)

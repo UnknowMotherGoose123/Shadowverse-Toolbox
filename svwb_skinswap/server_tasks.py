@@ -369,7 +369,7 @@ class TasksMixin:
         if self.sw.heal_master() == 'lost':
             if not any(r.get('name') == MASTER_NAME for r in (self.sw.state.get('files') or {}).values()):
                 raise RuntimeError('游戏主数据是本工具以前改过的，但替换记录丢了，也没取到官方原版。现在替换会把它当成原版，这次没有替换。'
-                                   + ('请先用游戏启动器（或 Steam、Epic）的修复功能换回原版' if self.sw.is_intl() else '请连上网络后再试'))
+                                   '请连上网络后再试')
             self.log('主数据的原版备份是工具以前改过的，也没取到官方原版：皮肤原名可能显示成替换后的名字', 'warn')
         if self._fix_phone_stale_code(self.sw, force=True) and only is not None:
             # 先于「没变就跳过」：旧代码换掉后游戏代码变了，快速检查自然不通过。
@@ -502,8 +502,7 @@ class TasksMixin:
                 summary += (f'：{lost} 份游戏代码里的补丁缺了当时的记录，撤不掉，请用游戏启动器'
                             f'{"（或 Steam、Epic）" if self.sw.is_intl() else ""}的修复功能换回原版')
             if left > busy + lost:
-                summary += (f'：{left - busy - lost} 个的原版备份丢了或不完整，' + ('国际服取不回原版，要让游戏重新下载资源才能恢复' if self.sw.is_intl()
-                                                                  else '也没能从官方取回。请连上网络后再点一次「全部还原」'))
+                summary += f'：{left - busy - lost} 个的原版备份丢了或不完整，也没能从官方取回。请连上网络后再点一次「全部还原」'
         if clear_plan:
             try:
                 self._clear_plan()

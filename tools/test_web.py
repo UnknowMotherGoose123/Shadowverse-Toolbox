@@ -484,6 +484,18 @@ async function tracker() {
   ok(p.$('main').textContent.includes('Shizuku 停了'), '读不到日志时写明原因');
   p = await load({ ...ready, phone: undefined }, 372, 760, false);
   ok(shown(p.$('#pin')) && shown(p.$('#copy')) && shown(p.$('#site')) && !shown(p.$('#mSmall')) && !shown(p.$('#dot')) && p.$('#line1').textContent === '第 12 回合' && !p.d.documentElement.classList.contains('mini'), '电脑上的小窗和以前一样');
+  const foe = { cards: [{ id: 90031110, name: '名字比较长的衍生法术', cost: 1, type: 4, rarity: 1, n: 2, sure: true }, { id: 90032110, name: '另一种', cost: 2, type: 4, rarity: 2, n: 1, sure: false }], hidden: 0, late: false };
+  ok(!shown(p.$('#oppo')), '对手手里没有衍生法术时不占地方');
+  for (const [w, h, phone] of [[372, 760, false], [150, 210, true], [210, 330, true]]) {
+    p = await load({ ...ready, oppo: foe }, w, h, phone);
+    const rows = [...p.d.querySelectorAll('#oppo .row')];
+    const fit = rows.every((r) => { const n = r.querySelector('.n').getBoundingClientRect(); return n.right <= w && n.width >= 17; });
+    ok(shown(p.$('#oppo')) && rows.length === 2 && rows[0].querySelector('.nm').textContent === '名字比较长的衍生法术' && rows[0].querySelector('.n').textContent === '2' && rows[1].querySelector('.n').textContent === '1?' && fit && whole(p) >= 2 && !errs(p).length, `对手手里的衍生法术 ${w}×${h}：卡名、张数，不确定的带问号，牌库还看得到 ${whole(p)} 行`);
+  }
+  p = await load({ ...ready, oppo: { cards: [], hidden: 2, late: true } }, 372, 760, false);
+  ok(p.$('#oppo').textContent.includes('最多 2 张没公开') && p.$('#oppo').textContent.includes('中途'), '没公开种类的只说张数');
+  p = await load({ ...ready, partial: true }, 372, 760, false);
+  ok(p.$('#note').textContent.includes('重新替换') && !shown(p.$('#oppo')), '还是旧补丁时提示重新替换');
   window.__trk = null;
 
   // 主界面里的入口：旧安装包、没有权限、打开

@@ -22,7 +22,7 @@ function foot() {
     else if (!st.total) t = (st.choices || []).length ? '' : '没读到卡组，只记打出的牌';
     else if (st.unseen) t = `有 ${st.unseen} 张离开牌库但看不到是哪张`;
     else if (!st.exact) t = '和游戏里的剩余张数对不上，仅供参考';
-    if (st.battle && st.partial && (!st.total || t)) t = '记牌器有改进：关掉游戏，在主窗口重新替换一次就会更准';
+    if (st.battle && st.partial) t = '记牌器有改进：关掉游戏，在主窗口重新替换一次会更准，还能看到对手的衍生法术';
     if (sv) t = t.replace('主窗口', '工具箱');
   }
   $('#note').textContent = t || '';
@@ -30,6 +30,15 @@ function foot() {
 }
 const art = (id) => `<div class="art" style="background-image:url(/img/card/${id})"></div>`;
 function empty(h, p, btn) { return `<div class="empty"><b>${h}</b>${p}${btn ? `<br><button class="go" id="go" type="button">${btn}</button>` : ''}</div>`; }
+
+/* 对手手里的衍生法术：只有游戏公开过的；张数推不准的标「?」 */
+let oppoShown = '';
+function oppo(o) {
+  const h = !o ? '' : o.cards.map((c) => `<div class="row r${c.rarity} t${c.type}" title="${esc(c.name)}：对手手里${c.sure ? `还有 ${c.n} 张` : `大约 ${c.n} 张，有牌离开手牌时没公开是哪张，或他可能还有别的同名牌`}">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span><span class="n">${c.n}${c.sure ? '' : '<i>?</i>'}</span></div>`).join('')
+    + (o.hidden ? `<p>另有最多 ${o.hidden} 张没公开是什么牌</p>` : '') + (o.late ? '<p>中途才开始记，之前加进去的不算</p>' : '');
+  $('#oppo').hidden = !h;
+  if (h !== oppoShown) { $('#oppoList').innerHTML = h; oppoShown = h; }
+}
 
 function draw() {
   const s = st, ready = s.stage === 'ready', has = ready && (s.battle || s.deck);
@@ -57,8 +66,8 @@ function draw() {
   else if (s.stage === 'unsupported') h = empty('用不了记牌器', esc(s.why || '记牌器只支持电脑版。'));
   else if (s.stage === 'install') {
     h = s.waiting ? empty('等游戏关闭', '关掉游戏后会自动装好，<br>再打开游戏就能用。')
-      : sv ? empty('先装进游戏', '装一次就行。会改游戏代码，让游戏把你自己的卡组和牌写进手机的系统日志；不读对手的牌。会和替换方案一起写入。', '装上记牌器')
-      : empty('先装进游戏', '装一次就行。会改游戏代码，让游戏把你自己的<br>卡组和牌写进日志；不读对手的牌。<br>会和主窗口里的替换方案一起写入。', '装上记牌器');
+      : sv ? empty('先装进游戏', '装一次就行。会改游戏代码，让游戏把你自己的卡组和牌写进手机的系统日志；对手那边只记公开过的衍生牌。会和替换方案一起写入。', '装上记牌器')
+      : empty('先装进游戏', '装一次就行。会改游戏代码，让游戏把你自己的<br>卡组和牌写进日志；对手那边只记公开过的衍生牌。<br>会和主窗口里的替换方案一起写入。', '装上记牌器');
   } else if (s.intl && !has) h = s.memError ? empty('暂时读不到对局', esc(s.memError)) : s.mem === 'nogame' || !s.running && s.mem !== 'wait'
       ? empty('游戏没开', '打开国际服进对局就会自动记。<br>只读取你自己的牌，不改游戏文件。<br>国际服是测试功能，可能不准。')
       : empty('等对局开始', '在选卡组的界面停几秒，工具会记住你的卡组，<br>开打后自动认出是哪副。<br>只读取你自己的牌，不改游戏文件。<br>国际服是测试功能，可能不准。');
@@ -76,6 +85,7 @@ function draw() {
     h = s.plays.length ? s.plays.map((c, i) => `<div class="row r${c.rarity} t${c.type}">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span>${c.token ? '<span class="tag">衍生</span>' : ''}<span class="n">${i + 1}</span></div>`).reverse().join('')
       : empty('还没打出牌', '打出的牌会按顺序记在这里。');
   }
+  oppo(ready && s.battle && !s.task ? s.oppo : null);
   const key = tab + h.replace(/ hit"/g, '"');
   if (key !== shown) {
     const m = $('#list'), top = m.scrollTop;

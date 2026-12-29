@@ -658,8 +658,8 @@ class ApplyMixin:
                 if ok and not good:
                     good = self._recover_backup(h, rec)
                     if not good and self.is_intl():
-                        # 国际服下载不到原版：等多久都一样，别拦住其它替换；这个文件保持现在的样子，记录留着
-                        self.log(f'{rec.get("name") or h} 的原版备份丢了或不完整，国际服取不回原版，这个文件保持现在的样子', 'warn')
+                        # 国际服的服务器有的人连不上：别拦住其它替换；这个文件保持现在的样子，记录留着，下次再取
+                        self.log(f'{rec.get("name") or h} 的原版备份丢了或不完整，从官方资源服务器也没取回原版，这个文件保持现在的样子', 'warn')
                         self._stuck[h] = rec
                         continue
                     if not good:

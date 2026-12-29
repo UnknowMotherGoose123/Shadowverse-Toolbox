@@ -1,4 +1,4 @@
-"""从游戏官方资源服务器取回资源的原版（国服）。
+"""从游戏官方资源服务器取回资源的原版（国服、国际服）。
 
 别的 Mod 工具会直接改游戏缓存里的文件（主战者立绘、模型、语音、主数据……），游戏不核对，
 本工具读到的「原版」就成了 Mod 的内容。资源索引（meta）里每个文件都记着大小和 xxh64 校验值，
@@ -7,7 +7,8 @@
 下载规则（Hotfix/Application.bytes：ResourceManager.SetResourceVersionCore + Cute 的 PathResolver）：
     {resourceServerEndpointUrl}assetbundles/{Windows|Android}/{h 前两位}/{h}
 resourceServerEndpointUrl 来自官方服务器列表 serverlist_wizard2（正式服那一项），取不到时用已知的默认值。
-国际服是 Cygames 的服务器，地址没有公开，暂不支持（只用工具自带的原版主数据）。
+国际服是 Cygames 的服务器，路径规则一样，地址固定（2026-12-29 拿本机的资源索引核对过：主数据、模型、卡面、卡背、
+语音、视频下载回来校验值都对得上；没有的文件返回 302）。手机国际服按同样的规则取 Android 目录，没有实测。
 """
 import json
 import os
@@ -17,8 +18,10 @@ import time
 
 SERVERLIST_URL = 'https://ma68.update.netease.com/serverlist_wizard2'
 DEFAULT_ENDPOINT = 'https://ma68.gsf.netease.com/wizard2/obt/'
+INTL_ENDPOINT = 'https://shadowverse-wb.akamaized.net/dl/'
 USER_AGENT = 'SVToolbox'
 LIST_TTL = 24 * 3600
+DOWN_WAIT = 20                      # 国际服连着两次连不上：这么多秒内不再试，免得一个个文件干等超时
 
 _lock = threading.Lock()
 _mem = {}
@@ -91,15 +94,23 @@ def pick_endpoint(text):
     return None
 
 
-def download(cache_dir, platform, h, size):
-    """下载哈希为 h 的资源（原样的加密文件）。失败返回 None（不抛异常）。"""
+def download(cache_dir, platform, h, size, intl=False):
+    """下载哈希为 h 的资源（原样的加密文件）。失败返回 None（不抛异常）。intl：从国际服的服务器取。"""
     if not re.fullmatch(r'[A-Z2-7]{26}', h or ''):
         return None
-    url = f'{endpoint(cache_dir)}assetbundles/{platform}/{h[:2]}/{h}'
+    if intl:
+        fails, last = _mem.get('down', (0, 0))
+        if fails >= 2 and time.time() - last < DOWN_WAIT:
+            return None
+    url = f'{INTL_ENDPOINT if intl else endpoint(cache_dir)}assetbundles/{platform}/{h[:2]}/{h}'
     try:
         status, body = _get(url, size + 1, timeout=60)
     except Exception:
+        if intl:
+            _mem['down'] = (fails + 1, time.time())
         return None
+    if intl:
+        _mem.pop('down', None)
     if status != 200 or len(body) != size:
         return None
     return body

@@ -93,6 +93,7 @@ class TrackerMixin:
             out = {'battle': {'turn': b.turn, 'first': b.first, 'mulligan': not b.ended}, 'left': left,
                    'count': b.count if b.count is not None else sum(left.values()), 'exact': b.exact(), 'unseen': b.unseen,
                    'plays': [dict(card(c), token=bool(total) and c not in total) for c in b.plays]}
+        out['oppo'] = self._tracker_oppo(b, info, card) if out['battle'] else None
         left = out.pop('left')
         # 效果塞进牌库的牌不在卡组里，也列出来（n=0）
         out['cards'] = sorted((dict(card(c), n=total.get(c, 0), left=left.get(c, 0)) for c in set(total) | {c for c, n in left.items() if n > 0}),
@@ -101,6 +102,15 @@ class TrackerMixin:
         out['deck'] = {'code': d['code'], 'url': d['url'], 'cls': cardtracker.CLASS_NAMES.get(d['cls'], ''),
                        'unknown': d['unknown']} if d else None
         return out
+
+    @staticmethod
+    def _tracker_oppo(b, info, card):
+        """对手手里的衍生法术（只有国服的补丁会写，国际服一直是空的）；没有可显示的返回 None。
+        法术以外的衍生牌也一起数着，用来判断张数对不对得上，但不列出来。"""
+        cards, hidden = b.oppo.view()
+        rows = sorted((dict(card(c), n=n, sure=sure) for c, n, sure in cards if (info.get(c) or {}).get('type') == 4),
+                      key=lambda x: (x['cost'], x['id']))
+        return {'cards': rows, 'hidden': hidden, 'late': b.late} if rows or hidden else None
 
     def _tracker_phone(self, res):
         """手机版（只有国服）：补丁和电脑版同一个，内容从系统日志里读（phonelog，2026-12-21）。"""

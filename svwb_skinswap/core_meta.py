@@ -397,12 +397,13 @@ class MetaMixin:
                     raw = None
                 if not self._verify(row, raw):
                     raw = None
-        if raw is None and not self.is_intl():
+        if raw is None:
             fails = self.__dict__.setdefault('_fetch_fails', {})
             if time.time() - fails.get(h, 0) < 600:       # 刚下载失败过（没网等）：十分钟内不再试
                 return None
             from . import remote
-            raw = remote.download(os.path.join(self.state_dir, 'remote'), self._platform(), h, row['l'])
+            raw = remote.download(os.path.join(self.state_dir, 'remote'), self._platform(), h, row['l'],
+                                  **({'intl': True} if self.is_intl() else {}))
             if not self._verify(row, raw):
                 fails[h] = time.time()
                 if not self.__dict__.get('_fetch_fail_said'):
@@ -527,8 +528,6 @@ class MetaMixin:
     def restore_foreign(self, items=None, progress=None):
         """把别的 Mod 改过的文件换回官方原版（核对无误才写）。返回 (写回个数, [失败的资源名])。
         本工具自己改过的文件不在这里处理（那些由「全部还原」负责）。"""
-        if self.is_intl():
-            return 0, []                       # 国际服下载不到原版
         self.stop_classic_bg()
         with self._io_lock:
             rows = self._rows()
@@ -762,8 +761,22 @@ class MetaMixin:
         return len(add)
 
     @staticmethod
-    def _own_master(data, official=None):
-        """这份主数据是不是本工具改过的。看换皮留下的两种痕迹：换成一代主战者的，声优写成「——」；
+    def _foil_left(data):
+        """主数据里有没有本工具做的「卡面异画」：普通卡、闪卡被映射到高级异画卡（见 _rewrite_cards）。
+        官方的映射只给初始卡组用，从不把普通卡、闪卡指到异画。这种主数据要配上游戏代码补丁，不然卡面只剩卡框。"""
+        mm = MasterMemory(data)
+        if 'StarterCardIdMapper' not in mm.header:
+            return False
+        foil = {r[0]: r[5] for r in mm.table('CardMaster')}         # [5] FoilType：0 普通、1 闪卡、2 高级异画
+        return any(foil.get(a) in (0, 1) and foil.get(b) == 2 for a, b, *_ in mm.table('StarterCardIdMapper'))
+
+    def _own_master(self, data, official=None):
+        """这份主数据是不是本工具改过的：换过主战者（_own_skins），或者留着卡面异画（_foil_left）。"""
+        return self._own_skins(data, official) or self._foil_left(data)
+
+    @staticmethod
+    def _own_skins(data, official=None):
+        """主数据里的主战者是不是本工具换过的。看换皮留下的两种痕迹：换成一代主战者的，声优写成「——」；
         二代互换的，名字和台词整套照抄来源皮肤。官方主数据里都没有。official：有官方原版时，和原版一样的不算。"""
         def skins(raw):
             out = {}
@@ -800,7 +813,8 @@ class MetaMixin:
 
     def heal_master(self):
         """替换、还原之前：主数据的「原版备份」存成了本工具改过的，或者游戏里是本工具改过的却没有记录时，用官方原版补好备份和记录。
-        返回 '' 没有这个问题 / 'healed' 补好了 / 'lost' 取不到官方原版（国际服、没联网）。"""
+        返回 '' 没有这个问题 / 'healed' 补好了 / 'lost' 取不到官方原版（没联网）/
+        'foil' 也取不到，但只留着卡面异画：不影响名字，照常替换，代码补丁由 _run_code 补上。"""
         with self._io_lock:
             try:
                 row = self._rows().get(MASTER_NAME)
@@ -825,7 +839,7 @@ class MetaMixin:
                     return ''
                 good = self._fetch_original(row)
                 if good is None:
-                    return 'lost'
+                    return 'lost' if self._own_skins(data) else 'foil'
                 if not self._own_master(data, xor_file(good, row['e'])):
                     return ''
             except Exception as ex:                         # 认不出来就照以前的做，不拦住替换和还原

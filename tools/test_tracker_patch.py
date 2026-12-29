@@ -41,7 +41,7 @@ def run(a, rva, args, fields, boom=False):
                 st.append(loc[op - 6])
             elif 10 <= op <= 13:
                 loc[op - 10] = st.pop()
-            elif op in (0x16, 0x17, 0x18):
+            elif op in range(0x16, 0x1F):
                 st.append(op - 0x16)
             elif op in (0x2C, 0x39):
                 v = st.pop()
@@ -62,7 +62,12 @@ def run(a, rva, args, fields, boom=False):
             elif op == 0x58:
                 st.append(st.pop() + st.pop())
             elif op == 0x8E:
-                st.append(len(st.pop()['arr']))
+                x = st.pop()
+                st.append(len(x['arr'] if isinstance(x, dict) else x))
+            elif op == 0x75:                                        # isinst：编的对象用 _t 写明类型
+                x, tok = st.pop(), struct.unpack_from('<I', b, 1)[0]
+                nm = a.typeref(tok & 0xFFFFFF)[1] if tok >> 24 == 1 else a.types[(tok & 0xFFFFFF) - 1][1]
+                st.append(x if isinstance(x, dict) and x.get('_t') == nm else None)
             elif op == 0x69 or op == 0x8C:
                 pass
             elif op == 0xA3:
@@ -97,7 +102,10 @@ def run(a, rva, args, fields, boom=False):
                     i, lst = st.pop(), st.pop()
                     st.append(lst[i])
                 elif nm == 'get_Count':
-                    st.append(len(st.pop()))
+                    x = st.pop()
+                    if x is None:
+                        raise RuntimeError('空引用')
+                    st.append(len(x))
                 elif nm.startswith('get_'):
                     if boom:
                         raise RuntimeError('读状态出错')
@@ -122,6 +130,46 @@ def run(a, rva, args, fields, boom=False):
         pc = nx
     assert pc == ho + hl and peak <= m['maxs'], (pc, ho + hl, peak)
     return log, m['code'][pc:]
+
+
+def oppo(a, orig):
+    """对手这边的（hotfix/oppo.py）：编几条服务器明细，看写出的日志。返回 (明细 → 日志, 类型 → 编的对象)。"""
+    at = {a.method(r)[0]: (r, a.method(r)[1]) for r, _v, _b, _m in h._oppo_bodies(a, build=False)}
+    ck(set(at) == {'AddBattleLog', 'AddFrame'}, '对手这边的两处认出来了')
+    if len(at) != 2:
+        return None
+
+    def go(what, ui='BattleUIFacade', **k):
+        out = []
+        for nm in ('AddBattleLog', 'AddFrame'):                  # 游戏里前一个最后会调用后一个
+            r, rva = at[nm]
+            lg, rest = run(a, rva, ({'_t': ui if nm == 'AddBattleLog' else 'UIDialogBattleLog'}, what), {}, **k)
+            assert rest == orig[r], nm + ' 原代码变了'
+            out += lg
+        return out
+    cd = lambda u, c: {'UniqueId': f'UniqueId({u})', 'CardId': f'CardId({c})'}     # noqa: E731
+    mk = lambda t, **k: dict({'_t': 'BattleResponse' + t, 'IsAlly': 0}, **k)        # noqa: E731
+    three = [cd(83, 90031110), cd(84, 90031110), cd(85, 90032110)]
+    pairs = ' '.join(f"{x['UniqueId']}/{x['CardId']}" for x in three)
+    tok = lambda **k: mk('HandToken', **{'Cards': three, 'AddNum': 2, 'IsOpen': 1, **k})       # noqa: E731
+    ck([x.split() for x in go(tok())] == [f'PlayCardOppo Card 1 2 {pairs}'.split()], '加入手牌：种类、张数、没加进去的都写')
+    ck(go(tok(IsOpen=0))[0].split() == ['PlayCardOppo', 'Card', '0', '2'], '没公开种类的只写张数，不写卡号')
+    ck(not go(tok(IsAlly=1)) and not go(mk('SkillDamage')) and not go(None), '自己的、别的明细、空引用不写')
+    ck(not go(tok(), ui='BattleReplayUIFacade') and not go(tok(), ui='BattleHistoryWatchUIFacade') and go(tok(), ui='BattleTutorialUIFacade'), '看回放时不写')
+    ck(not go(tok(), boom=True), '出错吞掉')
+    ck(go(mk('PlayHide', Card=three[0]))[0].split() == ['PlayCardOppo', 'PlayCard', 'UniqueId(83)/CardId(90031110)'], '对手打出')
+    ck(go(mk('PlayOpen', PlayCardId=90031110))[0].split() == ['PlayCardOppo', 'PlayCard', '/90031110'] and not go(mk('PlayOpen', PlayCardId=1, IsAlly=1)), '双方公开的对战里打出，只写对手的')
+    got = [x.split() for x in go(mk('Fusion', FusionCard=cd(50, 10244110), MaterialCards=three[:2]))]
+    ck(got == [['PlayCardOppo', 'DestroyCard', *pairs.split()[:2]], ['PlayCardOppo', 'CardDetail', 'UniqueId(50)/CardId(10244110)']] and not go(mk('Fusion', FusionCard=three[0], MaterialCards=[], IsAlly=1)), '融合：素材和主体')
+    ck([go(mk(t, AfterCard=three[2]))[0].split()[1:] for t in ('FusionTransform', 'TransformHand')] == [['EvolveHandCard', n, 'UniqueId(85)/CardId(90032110)'] for n in '10'], '手上的牌变成别的')
+    back = dict(mk('X', Targets=three[:1]), _t='BattleResponceReturnDeck')
+    ck(go(back)[0].split() == ['PlayCardOppo', 'CardBack', pairs.split()[0]] and not go(dict(back, IsAlly=1)), '回牌库')
+    gone = lambda c, **k: dict({'CardId': c, 'IsAlly': 0, 'IsFlood': 0, 'RemoveType': 4}, **k)       # noqa: E731
+    rm = lambda *t, where=0: mk('RemoveCard', LocateType=where, Targets=list(t))      # noqa: E731
+    ck([x.split() for x in go(rm(gone(90031110), gone(7, IsAlly=1), gone(8, IsFlood=1), gone(9, RemoveType=5), gone(90032110, RemoveType=2)))]
+       == [['PlayCardOppo', 'DestroyCard', '/90031110'], ['PlayCardOppo', 'DestroyCard', '/90032110']], '弃掉、消失：自己的、爆掉的、为了打出拿走的不写')
+    ck(not go(rm(gone(90031110), where=1)) and not go(rm(gone(90031110), where=2)) and not go(rm()), '场上、牌库里的牌消失不写')
+    return go
 
 
 def mr_name(a, tok):
@@ -152,7 +200,8 @@ def main(path):
         ck(l1 == ['URL:2.5.cdjE'] and not l2 and not l3 and rest == orig[r], f'{nm}：有卡组写链接、没卡组不写、出错吞掉、原代码原样')
     # 2026-12-20 加的几处：广场赛的卡组、抽牌、回牌库、塞进牌库、从牌库上场
     more = {a.method(r)[0]: (r, a.method(r)[1]) for r, _v, _b, _m in h._tracker_extra(a, build=False)}
-    ck(set(more) == {'<UpdateDecks>b__0', 'UpdateDeckSlot', '.ctor', 'DrawCardOpen', 'DrawShakdow', 'PutCardFromDeck', 'ReturnDeck', 'PushDeckQueue'}, f'新加的 8 处都认出来了（{len(more)}）')
+    ck(set(more) == {'<UpdateDecks>b__0', 'UpdateDeckSlot', '.ctor', 'DrawCardOpen', 'DrawShakdow', 'PutCardFromDeck', 'ReturnDeck', 'PushDeckQueue', 'AddBattleLog', 'AddFrame'}, f'新加的 8 处和对手的 2 处都认出来了（{len(more)}）')
+    oppo(a, orig)
     cd = lambda u, c: {'UniqueId': f'UniqueId({u})', 'CardId': f'CardId({c})'}     # noqa: E731
     two, dk = [cd(5, 10244110), cd(9, 10931311)], lambda i: {'deck': f'd{i}', 'DeckId': i}                  # noqa: E731
 
@@ -190,16 +239,17 @@ def main(path):
     card = lambda u, c: {'UniqueId': f'UniqueId({u})', 'CardId': f'CardId({c})'}   # noqa: E731
     me = {'DeckCount': 36, 'Turn': 1, 'IsFirstSide': 1, 'IsEndMulligan': 0, 'HandCards': [card(3, 10931311), card(7, 10244110)],
           'FieldCards': [card(81, 90021110)]}
-    oppo = dict(me, DeckCount=99, HandCards=[card(50, 1)])
-    root = lambda **k: {'Players': [dict(me, **k), oppo]}                      # noqa: E731
+    oppo_ = dict(me, DeckCount=99, HandCards=[card(50, 1)])
+    root = lambda **k: {'Players': [dict(me, **k), oppo_]}                      # noqa: E731
     lg, rest = run(a, rva, (None, root()), {})
-    ck(lg == ['Hand 36 1 1 0 UniqueId(3)/CardId(10931311) UniqueId(7)/CardId(10244110) Field UniqueId(81)/CardId(90021110)'], '状态行：只写自己的')
+    ck(run(a, rva, (None, {'Players': [me, dict(oppo_, HandCards=None)]}), {})[0] == lg[:1], '对手的手牌读不出来：自己的照写')
+    ck(lg == ['Hand 36 1 1 0 UniqueId(3)/CardId(10931311) UniqueId(7)/CardId(10244110) Field UniqueId(81)/CardId(90021110)', 'PlayCardOppo Hand 1 '], '状态行：自己的写全，对手的只写手牌张数')
     ck(rest == orig[r], '状态行后面的原代码原样')
     same = root()
     ck(not run(a, rva, (None, same), {'_players': same['Players']})[0], '同一份状态连着刷新：只写一次')
-    ck(len(run(a, rva, (None, root()), {'_players': same['Players']})[0]) == 1, '换了一份新状态：照常写')
-    ck(run(a, rva, (None, root(HandCards=[], FieldCards=[])), {})[0] == ['Hand 36 1 1 0 Field'], '空手牌、空场')
-    ck(run(a, rva, (None, root(HandCards=None, FieldCards=None)), {})[0] == ['Hand 36 1 1 0 Field'] and not run(a, rva, (None, None), {})[0]
+    ck(len(run(a, rva, (None, root()), {'_players': same['Players']})[0]) == 2, '换了一份新状态：照常写')
+    ck(run(a, rva, (None, root(HandCards=[], FieldCards=[])), {})[0][0] == 'Hand 36 1 1 0 Field', '空手牌、空场')
+    ck(run(a, rva, (None, root(HandCards=None, FieldCards=None)), {})[0][0] == 'Hand 36 1 1 0 Field' and not run(a, rva, (None, None), {})[0]
        and not run(a, rva, (None, {'Players': None}), {})[0] and not run(a, rva, (None, root()), {}, boom=True)[0], '空引用、出错都不影响')
     ck(len(run(a, rva, (None, root(HandCards=[card(i, 10244110) for i in range(9)], FieldCards=[card(i, 1) for i in range(5)])), {})[0][0].split()) == 20, '满手满场')
     m0, m1 = h._parse_method_blob(a0, dict((x[0], x[1]) for x in bodies)[r]), h._parse_method_blob(a, rva)
@@ -230,6 +280,16 @@ def main(path):
     up, ch = h._evo_apply_raw(v267, (), tracker=True)
     ck(sp['tracker'] and sp['tracker_part'] and not sp['tracker_old'] and ch and up == new and h._evo_unpatch_raw(v267)[0] == plain
        and not h._evo_state(a)['tracker_part'], '2.6.7 的补丁还能用、认得出要更新，能直接换新、能还原')
+    keep = [(m, vars(m)['_oppo_bodies']) for m in fam if '_oppo_bodies' in vars(m)]
+    for m, _v in keep:
+        m._oppo_bodies = lambda a, build=True: []
+    try:
+        v282, _c = h._evo_apply_raw(plain, (), tracker=True)
+    finally:
+        for m, v in keep:
+            m._oppo_bodies = v
+    sp = h._evo_state(h._Asm(bytearray(v282)))
+    ck(sp['tracker'] and sp['tracker_part'] and h._evo_apply_raw(v282, (), tracker=True)[0] == new, '2.8.2 的补丁（没有对手的）认得出要更新，能直接换新')
     both, _c = h._evo_apply_raw(plain, (1406,), tracker=True)
     h._Asm.memberref_toks = lambda self, ns, t, n, sig=None: real(self, ns, t, 'LogError' if (t, n) == ('Debug', 'Log') else n, sig)
     try:

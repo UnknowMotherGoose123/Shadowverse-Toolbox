@@ -21,7 +21,7 @@ OPEN = None
 STOP = None
 
 _PRE = re.compile(r'^\s*(\d+\.\d+)\s+(\d+)\s+(\d+) [VDIWEF] Unity\s*: ?(.*)$')
-KINDS = {'选卡组', 'Hand', 'PlayCard', 'Card', 'CardBack', 'DeckList', 'DeckSelect'}        # 见 cardtracker.py 开头
+KINDS = {'选卡组', 'Hand', 'PlayCard', 'Card', 'CardBack', 'DeckList', 'DeckSelect', 'PlayCardOppo'}        # 见 cardtracker.py 开头
 _DECK = '/deck/detail/?hash='
 _PLAYS = re.compile(r'^PlayCard(?:, CardId = \d{8,}(?!\d))*')
 _LAST = re.compile(r', CardId = \d+$')

@@ -461,9 +461,7 @@ class SystemMixin:
                 items.append(ck('别的 Mod', 'ok', '没有发现', f'{checkupmod.fmt_time(self.foreign_checked)} 核对的'))
             if fo.get('n'):
                 who = list(fo.get('skins') or []) + (['游戏主数据'] if fo.get('master') else [])
-                hint = ('涉及下面这些主战者。可以「导出成 Mod」保存，或如果以前用本工具换过，先「导入之前的替换记录」；'
-                        '国际服暂不支持无备份时自动下载原版' if sw.is_intl()
-                        else '涉及下面这些主战者。想换回原版点顶部的「一键还原原版」；想留着可以先「导出成 Mod」')
+                hint = '涉及下面这些主战者。想换回原版点顶部的「一键还原原版」；想留着可以先「导出成 Mod」'
                 items.append(ck('别的 Mod', 'warn', f'{fo["n"]} 个文件被改过、工具里没有记录（可能是别的 Mod）', hint, who))
             if ew:
                 who = list(ew.get('skins') or []) + (['游戏主数据'] if ew.get('master') else [])

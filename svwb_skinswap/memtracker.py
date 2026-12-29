@@ -6,7 +6,8 @@
   BattleViewServerData._players[0]（自己，BattleStatePlayerMpo）→ HandCards / FieldCards / DeckCount / Turn / PlayedCardIds …
   DeckInfoList.DeckInfoDataList → DeckInfo.CardList：自己的卡组（按赛制分的清单）
 游戏是 Unity 2022.3 的 il2cpp：每个类在内存里有一个 Il2CppClass，带名字和字段表（名字 → 偏移）。按名字现找、偏移现读，
-不写死地址，游戏更新后只要类和字段没改名就还能用。对手那一份（_players[1]）不读。
+不写死地址，游戏更新后只要类和字段没改名就还能用。对手那一份（_players[1]）不读：游戏自己也只用到里面的张数，
+加入手牌的衍生牌是哪张只在服务器推来的明细里，用完就丢，隔一会儿读一次内存接不住，所以没有对手的衍生法术。
 只收挂在 DeckInfoList 里的 DeckInfo：扫码、好友分享、一起玩来的别人的卡组是单独的 DeckInfo，不挂在清单里，不读也不存
 （2026-12-19 按游戏的类型表核对：用到 DeckInfoList 的都是「我的卡组」界面，外加练习里电脑对手的，赛制 127）。
 

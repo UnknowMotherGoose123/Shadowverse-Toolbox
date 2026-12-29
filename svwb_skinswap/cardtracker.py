@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """记牌器（2026-12-18）：从游戏日志 Player.log 里读自己的卡组、出牌和当前状态，算牌库还剩哪些牌。
 
-日志是 hotfix._tracker_bodies 那个补丁让游戏写的，只有自己这边的：
+日志是 hotfix._tracker_bodies 那个补丁让游戏写的，自己这边的：
   …/deck/detail/?hash=<赛制>.<职业>.<HashId>.<HashId>…      选好卡组（匹配、练习、乐园、广场赛、结算页再匹配、2Pick…）
   Hand <牌库张数> <回合> <先手> <换牌结束> <编号>/<卡号> … Field <编号>/<卡号> …     每次更新时的状态
   PlayCard, CardId = 10124110, CardId = 10244110           本局到现在打出的牌（整份，按打出顺序）
@@ -9,6 +9,8 @@
   CardBack <编号>/<卡号> …                                  从手上回牌库的牌
   DeckList <编号>/<卡号> …                                  效果塞进牌库的牌
   DeckSelect <编号>/<卡号> …                                从牌库直接上场的牌
+对手那边只有服务器公开给自己的（2026-12-29，格式见 hotfix/oppo.py），用来数他手里还有几张衍生牌（OppoHand）：
+  PlayCardOppo Hand / Card / PlayCard / DestroyCard / CardBack / CardDetail / EvolveHandCard …
 HashId 是主数据 CardMaster 第 12 列，闪卡和普通卡相同，同一张卡有几张就写几次。
 
 牌库剩余怎么算：有后四种记录（2026-12-20 加的）就按记录一张张加减。老补丁、国际服没有这些，只能推断：每张牌有自己的编号，
@@ -29,6 +31,7 @@ _STATE = re.compile(r'^Hand (\d+) (-?\d+) (\d) (\d)((?: [^ /]+/[^ /]+)*) Field((
 _PAIR = re.compile(r'(\d+)\D*/\D*(\d+)')
 
 
+_OPPO = re.compile(r'^PlayCardOppo (Hand|Card|PlayCard|DestroyCard|CardBack|CardDetail|EvolveHandCard)((?: \d+)*)((?: [^ /]*/[^ /]+)*)\s*$')
 _EVENT = re.compile(r'^(Card|CardBack|DeckList|DeckSelect)(?: (\d+))?((?: [^ /]+/[^ /]+)+)\s*$')
 
 
@@ -40,6 +43,89 @@ def deck_start(order, uids):
         if len(got) >= 3 and all(got):
             return s
     return None
+
+
+def _number(text):
+    """BattleCardUniqueId(83) → 83；没公开的（0、负数）返回 0。"""
+    m = re.search(r'-?\d+', text)
+    return max(0, int(m.group())) if m else 0
+
+
+class OppoHand:
+    """对手手里公开加进去的牌（衍生牌）。只记游戏公开过的：加进去时写明了是什么，打出、弃掉时也看得到。
+    他抽上来的牌、没公开种类的牌不猜，张数变得不确定的（loose、twin）界面上标「?」。"""
+
+    def __init__(self):
+        self.cards = []                  # [(编号或 0, 底牌)]，按加进去的先后
+        self.loose = set()               # 可能比记的少的底牌：有没公开的牌离开了手牌。减到 0 就没有疑问了
+        self.twin = set()                # 可能比记的多的底牌：打出的也许是他手里另一张同名牌。减到 0 也还不确定，空手时才清
+        self.hidden = 0                  # 加进去了、但没公开是什么的张数
+        self.hand = None                 # 手牌一共几张
+        self.fused = (0, 0)              # 刚才融合的主体
+        self.same_ids = False            # 加进去和离开时的编号对得上过：编号可信
+
+    def _counts(self):
+        return Counter(c for _u, c in self.cards)
+
+    def _drop(self, i):
+        card = self.cards.pop(i)[1]
+        if not any(c == card for _u, c in self.cards):
+            self.loose.discard(card)
+
+    def _find(self, uid):
+        return next((i for i, (u, _c) in enumerate(self.cards) if uid and u == uid), None)
+
+    def lose(self, uid, card):
+        """一张牌离开手牌。"""
+        i = self._find(uid)
+        if i is not None:
+            self.same_ids = True
+            self._drop(i)
+            return
+        if not card:                     # 没公开是哪张：每一种都可能少了
+            self.loose.update(self._counts())
+            return
+        same = [i for i, (_u, c) in enumerate(self.cards) if c == card]
+        made = str(card)[0] == '9'       # 衍生牌的卡号是 9 开头，不能放进卡组，只可能是效果生成的
+        other = uid and self.same_ids and all(self.cards[i][0] for i in same)      # 编号可信又对不上：是另一张同名牌
+        if not same or other:
+            if made and self.hidden and (other or card not in self.twin):
+                self.hidden -= 1         # 就是没公开的那几张里的
+            return
+        self._drop(same[0])
+        if not made or self.hidden:
+            self.twin.add(card)          # 也可能是抽上来的、没公开的同名牌
+
+    def feed(self, kind, nums, cards):
+        if kind == 'Hand':
+            self.hand = nums[0]
+            if not self.hand:            # 空手：之前漏掉的也一起清掉。状态不会比明细旧，后到的明细里没有的牌不会再减
+                self.cards, self.loose, self.twin, self.hidden = [], set(), set(), 0
+        elif kind == 'Card':
+            opened, n = nums
+            if opened:
+                self.cards += [x for x in cards[:n] if x[1]]             # 后面的是手牌满了没加进去的
+                self.hidden += sum(not c for _u, c in cards[:n])
+            else:
+                self.hidden += n
+        elif kind in ('PlayCard', 'DestroyCard', 'CardBack'):
+            for x in cards:
+                self.lose(*x)
+            if kind == 'CardBack':       # 回了牌库，以后可能再抽上来，那时看不到
+                self.twin.update(c for _u, c in cards if c)
+        elif kind == 'CardDetail':
+            self.fused = cards[0]
+        else:                            # EvolveHandCard：手上的一张变成了另一张
+            self.lose(*(self.fused if nums[0] else (0, 0)))         # 不是融合变的：不知道原来是哪张
+            self.feed('Card', [1, 1], cards)
+
+    def view(self):
+        """([(底牌, 张数, 确不确定)], 没公开的还可能有几张)。"""
+        n = self._counts()
+        total = sum(n.values())
+        over = self.hand is not None and total > self.hand       # 比手牌还多：有离开的没看到
+        left = self.hidden if self.hand is None else min(self.hidden, max(0, self.hand - total))
+        return [(c, min(k, self.hand) if over else k, not over and c not in self.loose | self.twin) for c, k in n.items()], left
 
 
 class Battle:
@@ -55,6 +141,8 @@ class Battle:
         self.turn, self.first, self.ended = 0, None, False
         self.joined_late = False         # 打到一半才开始记（重连、中途打开）
         self.start = None                # 卡组编号从几号开始（None = 还没认出来）
+        self.oppo = OppoHand()
+        self.late = False                # 中途才开始记的，一直记着（joined_late 补完就清掉）
         self.early = True                # 明细写在状态行前面（实际先后没在真游戏里量过，看内容认）
         self._clear()
 
@@ -173,7 +261,7 @@ class Battle:
             self._take(now, max(0, total - count) if total else 0)
             self._keep()
         elif fresh:
-            self.joined_late = True
+            self.joined_late = self.late = True
             self._take(now, max(0, total - count) if total else 0)
             self._keep()
         else:
@@ -213,6 +301,9 @@ class Battle:
         self._keep()
         if not self.early:
             self._infer()
+
+    def other(self, kind, nums, cards):
+        self.oppo.feed(kind, nums, cards)
 
     def play(self, plays):
         add = plays[len(self.plays):]
@@ -291,6 +382,10 @@ class Live:
                 m = _EVENT.match(line)
                 if m and (m.group(1) == 'Card') == bool(m.group(2)):
                     self._event(m.group(1), int(m.group(2) or 0), [(int(u), int(c) and self.base_of(int(c))) for u, c in _PAIR.findall(m.group(3))])
+            elif line.startswith('PlayCardOppo '):
+                m = _OPPO.match(line)
+                if m:
+                    self._other(m.group(1), [int(x) for x in m.group(2).split()], m.group(3).split())
             elif line.startswith('PlayCard'):
                 m = _PLAY.match(line)
                 if m:
@@ -375,6 +470,17 @@ class Live:
         self._do('event', kind, n, cards)
         if kind == 'Card':
             self._check_deck(False)
+        self.rev += 1
+
+    def _other(self, kind, nums, words):
+        """对手那边的一条。张数、牌数和这种记录对不上的（日志被截断）不要。"""
+        if self.battle is None or self.new_deck:
+            return
+        need = {'Hand': (1, 0), 'Card': (2, None), 'PlayCard': (0, 1), 'DestroyCard': (0, None), 'CardBack': (0, None), 'CardDetail': (0, 1), 'EvolveHandCard': (1, 1)}[kind]
+        if len(nums) != need[0] or need[1] not in (None, len(words)):
+            return
+        ids = [[_number(x) for x in w.split('/', 1)] for w in words]
+        self._do('other', kind, nums, [(u, c and self.base_of(c)) for u, c in ids])
         self.rev += 1
 
     def _play(self, plays):

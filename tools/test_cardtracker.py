@@ -6,6 +6,7 @@ import tempfile
 from collections import Counter
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from svwb_skinswap.cardtracker import Live  # noqa: E402
+from svwb_skinswap.server_tracker import TrackerMixin  # noqa: E402
 
 bad = 0
 
@@ -227,6 +228,108 @@ L = new()
 L.feed(url(d1, 3) + url(d3, 6) + st(36, 0, 0, nine[:4]) + play() + st(36, 0, 1, nine[:4]))
 L.feed(ev('Card', [(42, d1[-1])], 1) + st(35, 1, 1, nine[:4] + [(42, d1[-1])]))
 ck(L.deck['cls'] == 3 and L.battle.exact(), '两副只差一张：抽到那张时改过来')
+
+# ---------------------------------------------------------------- 2026-12-29 对手手里的衍生牌（格式见 hotfix/oppo.py）
+def op(kind, *nums, cards=()):
+    return f'PlayCardOppo {kind} ' + ''.join(f'{n} ' for n in nums) + ''.join(f'BattleCardUnique({u})/Card({c}) ' for u, c in cards) + '\n\nUnityEngine.Debug:Log(Object)\n'
+
+
+S1, S2, F1 = 90031110, 90032110, 90011110                  # 两种衍生法术、一种衍生随从
+start = url(big) + st(36, 0, 0, nine[:4]) + play() + st(36, 0, 1, nine[:4]) + op('Hand', 4)
+seen = lambda L: {c: (n, sure) for c, n, sure in L.battle.oppo.view()[0]}      # noqa: E731
+
+
+def oppo(*lines):
+    L = new()
+    L.feed(start + ''.join(lines))
+    return L
+
+
+for ids, u in (('编号公开', lambda x: x), ('编号没公开', lambda x: 0)):
+    add = lambda n, *cs, u=u: op('Card', 1, n, cards=[(u(83 + i), c) for i, c in enumerate(cs)])      # noqa: E731
+    L = oppo(add(3, S1, S1, S2), op('Hand', 6))
+    ck(seen(L) == {S1: (2, True), S2: (1, True)}, f'对手（{ids}）：一次加入三张，两种分开数')
+    L.feed(op('PlayCard', cards=[(u(84), S1 + 1)]) + op('Hand', 5))
+    ck(seen(L) == {S1: (1, True), S2: (1, True)}, f'对手（{ids}）：打出一张减一张，闪卡算同一种')
+    L.feed(op('DestroyCard', cards=[(u(85), S2)]) + op('Hand', 4))
+    ck(seen(L) == {S1: (1, True)}, f'对手（{ids}）：弃掉的也减，归零后不再列出')
+    L.feed(op('PlayCard', cards=[(u(83), S1)]) + op('Hand', 3))
+    ck(not seen(L) and L.battle.oppo.view()[1] == 0, f'对手（{ids}）：用完了什么都不显示')
+    L = oppo(op('Hand', 8), add(1, S1, S1, S2), op('Hand', 9))
+    ck(seen(L) == {S1: (1, True)}, f'对手（{ids}）：手牌满了没加进去的不算')
+    L = oppo(op('Hand', 9), add(0, S1), op('Hand', 9))
+    ck(not seen(L), f'对手（{ids}）：手牌已经满了，一张都没加进去')
+    L = oppo(add(3, S1, S1, S2), op('Hand', 0))
+    ck(not seen(L), f'对手（{ids}）：空手时全部清掉')
+    L = oppo(add(2, S1, S1), op('Hand', 6), play() + st(36, 0, 0, nine[:4]))
+    ck(not seen(L) and L.battle.oppo.hand is None, f'对手（{ids}）：新的一局清零')
+    L = oppo(add(2, S1, S1), op('Hand', 6), url(big))
+    L.feed(st(36, 0, 0, nine[:4]) + op('Hand', 4))
+    ck(not seen(L), f'对手（{ids}）：重新选了卡组再开一局也清零')
+L = oppo(op('Card', 1, 2, cards=[(83, S1), (84, S1)]), op('Hand', 6), op('DestroyCard', cards=[(0, 0)]), op('Hand', 5))
+ck(seen(L) == {S1: (2, False)}, '对手弃了一张没公开的：张数不变，标成不确定')
+L.feed(op('PlayCard', cards=[(83, S1)]) + op('PlayCard', cards=[(84, S1)]))
+ck(not seen(L), '不确定的打完了也不再显示')
+L = oppo(op('Card', 0, 2), op('Hand', 6))
+ck(not seen(L) and L.battle.oppo.view()[1] == 2, '没公开种类的：只记张数，不猜是什么')
+L.feed(op('PlayCard', cards=[(0, S1)]) + op('Hand', 5))
+ck(L.battle.oppo.view()[1] == 1, '打出来才知道是没公开的那张：没公开的减一张')
+L = oppo(op('Card', 1, 2, cards=[(0, S1), (0, S1)]), op('Card', 0, 1), op('Hand', 7), op('PlayCard', cards=[(0, S1)]), op('Hand', 6))
+ck(seen(L) == {S1: (1, False)}, '分不清打的是哪一张同名牌：标成不确定')
+L = oppo(op('Card', 1, 2, cards=[(83, A), (84, A)]), op('Hand', 6), op('PlayCard', cards=[(83, A)]), op('PlayCard', cards=[(50, A)]), op('Hand', 4))
+ck(seen(L) == {A: (1, True)}, '编号可信时，打出自己抽上来的同名牌不减')
+L = oppo(op('Card', 1, 3, cards=[(0, S1), (0, S2), (0, S2)]), op('Hand', 2))
+ck(seen(L) == {S1: (1, False), S2: (2, False)}, '比手牌还多：漏看了，标成不确定')
+L = oppo(op('Card', 1, 2, cards=[(83, S1), (84, F1)]), op('DestroyCard', cards=[(83, S1)]), op('CardDetail', cards=[(60, B)]), op('EvolveHandCard', 1, cards=[(60, S2)]), op('Hand', 5))
+ck(seen(L) == {F1: (1, True), S2: (1, True)}, '当融合素材用掉的减掉，融合出来的加上，别的不受影响')
+L.feed(op('EvolveHandCard', 0, cards=[(84, S1)]))
+ck(seen(L)[S1] == (1, True) and not seen(L)[F1][1], '手上的牌变成别的、不知道原来是哪张：原来那几种标成不确定')
+L = oppo(op('Card', 1, 2, cards=[(0, S1), (0, S1)]), op('CardBack', cards=[(0, S1)]), op('Hand', 5))
+ck(seen(L) == {S1: (1, False)}, '回牌库的减掉；以后可能再抽上来，标成不确定')
+L = oppo('PlayCardOppo Card 1\nPlayCardOppo PlayCard\nPlayCardOppo Hand\nPlayCardOppo What 1 a/b\n', op('Card', 1, 1, cards=[(83, S1)]))
+ck(seen(L) == {S1: (1, True)} and not L.battle.plays, '残缺的行不要，也不会当成自己的出牌')
+L = new()
+L.feed(st(30, 5, 1, nine[:4]) + play() + op('Card', 1, 1, cards=[(83, S1)]))
+ck(L.battle.late and seen(L) == {S1: (1, True)}, '中途才开始记：标出来，之后加进去的照数')
+L = new()
+L.feed(url(d1, 3) + url(d2, 5) + st(36, 0, 0, nine[:4]) + play() + op('Card', 1, 2, cards=[(83, S1), (84, S1)]) + st(36, 0, 1, nine[:4]))
+ck(L.deck['cls'] == 3 and seen(L) == {S1: (2, True)}, '认出是另一副卡组、整局重算：对手的也不丢')
+names = {S1: {'name': '法术', 'cost': 1, 'type': 4, 'rarity': 1}, F1: {'name': '随从', 'cost': 1, 'type': 1, 'rarity': 1}}
+card = lambda c: {'id': c, **names[c]}                                      # noqa: E731
+L = oppo(op('Card', 1, 2, cards=[(83, S1), (84, F1)]))
+got = TrackerMixin._tracker_oppo(L.battle, names, card)
+ck([(x['name'], x['n'], x['sure']) for x in got['cards']] == [('法术', 1, True)] and not got['hidden'], '小窗里只列法术')
+L.feed(op('PlayCard', cards=[(83, S1)]))
+ck(TrackerMixin._tracker_oppo(L.battle, names, card) is None, '没有衍生法术时整块不显示')
+
+# 随机对局：和对手真正的手牌对。标成确定的张数必须一张不差
+for masked in (False, True):
+    rnd, wrong, sure, shown = random.Random(5), 0, 0, 0
+    for _g in range(200):
+        L, hand, nid = oppo(), [(43 + i, c, False) for i, c in enumerate(rnd.sample(big, 4))], 83
+        hide = lambda u, m=masked: 0 if m else u                            # noqa: E731
+        for _step in range(40):
+            kind, tx = rnd.choice(('draw', 'add', 'add', 'play', 'play', 'drop', 'secret', 'lost')), ''
+            if kind == 'draw' and len(hand) < 9:
+                hand.append((200 + _step, rnd.choice(big), False))
+            if kind in ('add', 'secret') and (kind == 'add' or rnd.random() < .1):
+                cs = [(nid + i, rnd.choice((S1, S1, S2, F1, big[0])), kind == 'add') for i in range(rnd.randint(1, 3))]
+                n = min(len(cs), 9 - len(hand))
+                nid += len(cs)
+                hand += cs[:n]
+                tx = op('Card', 1, n, cards=[(hide(u), c) for u, c, _p in cs]) if kind == 'add' else op('Card', 0, n)
+            if kind in ('play', 'drop', 'lost') and hand and (kind != 'lost' or rnd.random() < .1):
+                u, c, _p = hand.pop(rnd.randrange(len(hand)))
+                tx = op('PlayCard' if kind == 'play' else 'DestroyCard', cards=[(0, 0) if kind == 'lost' else (hide(u), c)])
+            now = op('Hand', len(hand))
+            L.feed(tx + now if rnd.random() < .5 else now + tx)               # 两种先后都可能
+            true = Counter(c for _u, c, p in hand if p)
+            for c, (n, ok) in seen(L).items():
+                shown += 1
+                sure += ok
+                wrong += ok and n != true[c]
+    print(f'    编号{"没" if masked else ""}公开：列出 {shown} 次，标成确定的 {sure / shown:.0%}，其中错 {wrong} 次')
+    ck(not wrong and sure > shown * .5, '随机 200 局：标成确定的张数和真实手牌一张不差')
 
 d = tempfile.mkdtemp(prefix='svwb_trk_')
 try:

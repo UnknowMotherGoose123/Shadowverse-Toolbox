@@ -5,6 +5,7 @@
 import ast
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -242,6 +243,29 @@ def svapp_stop(backend):
     env['stop_tracker']()
 
 
+def test_oppo(tmp):
+    print('[对手的衍生牌]')
+    rnd = random.Random(9)
+    msgs = battle(rnd, [c for c in list(H.values())[:14] for _ in range(3)][:40])
+    msgs += ['PlayCardOppo Card 1 2 BattleCardUnique(83)/Card(90031110) BattleCardUnique(84)/Card(90031110) ', 'PlayCardOppo Hand 5 ',
+             'PlayCardOppo PlayCard BattleCardUnique(83)/Card(90031110) ', 'PlayCardOppo Hand 4 ']
+    java = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'io', 'github', 'svtoolbox', 'FileService.java')
+    with open(java, encoding='utf-8') as fp:
+        rule = fp.read().split('boolean trackerLine(', 1)[1].split('}', 1)[0]
+    heads = re.findall(r'startsWith\("([^"]+)"\)', rule)
+    check(all(m.startswith(tuple(heads)) for m in msgs if '/deck/detail/' not in m), f'安装包按行首挑日志，这些行都放得过去（{len(heads)} 种开头）')
+    phone, live = Phone(logcat(msgs, 700, 1734860498.0, rnd)[0], rnd), new()
+    phonelog.OPEN, phonelog.STOP = phone.open, phone.stop
+    tail = phonelog.Tail(os.path.join(tmp, 'oppo.json'))
+    tail.touch()
+
+    def done():
+        tail.pump(live)
+        return live.battle and live.battle.oppo.hand == 4
+    check(wait(done) and live.battle.oppo.view() == ([(90031110, 1, True)], 0) and len(live.battle.plays) == 11, '断断续续地读也数得对，不影响自己的出牌')
+    tail.stop()
+
+
 def test_backend(tmp):
     print('[后台接口]')
     os.makedirs(os.path.join(tmp, 'data'))
@@ -318,6 +342,7 @@ if __name__ == '__main__':
         test_trouble(tmp)
         test_clock(tmp)
         test_cut()
+        test_oppo(tmp)
         test_backend(tmp)
     finally:
         phonelog.OPEN = phonelog.STOP = None

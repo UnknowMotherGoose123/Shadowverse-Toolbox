@@ -149,7 +149,7 @@ class ConfigMixin:
             sw, c = self.sw, self.cfg.get('tracker') or {}
             u = ctypes.windll.user32
             out = [f'记牌器: 开关 {"开" if self.cfg.get("card_tracker") else "关"} / 游戏里 '
-                   + ('还有会卡顿的旧补丁，要重新替换一次' if sw.tracker_outdated() else '2.6.7 以前的补丁' if sw.tracker_partial() else {True: '新补丁', False: '没装'}.get(sw.tracker_applied(), '看不出来'))
+                   + ('还有会卡顿的旧补丁，要重新替换一次' if sw.tracker_outdated() else '以前版本的补丁，少几项记录' if sw.tracker_partial() else {True: '新补丁', False: '没装'}.get(sw.tracker_applied(), '看不出来'))
                    + f' / 小窗 {"开着" if trackerwin.find() else "没开"}，置顶 {c.get("top", True)}，不透明度 {c.get("alpha", 100)}，位置 {c.get("rect")}',
                    f'电脑: {os.cpu_count()} 线程，屏幕 {u.GetSystemMetrics(0)}×{u.GetSystemMetrics(1)}，120 帧 {bool(self.cfg.get("fps120"))}']
             p = sw.game_log_path()
@@ -158,7 +158,7 @@ class ConfigMixin:
                 with open(p, 'rb') as fp:
                     t = fp.read(64 * 1024 * 1024)
                 n = {k: len(_re.findall(v, t, _re.M)) for k, v in (
-                    ('状态', rb'^Hand \d+ '), ('出牌', rb'^PlayCard'), ('抽牌明细', rb'^Card \d+ '), ('回牌库明细', rb'^(?:CardBack|DeckList) '), ('选卡组', rb'/deck/detail/\?hash='), ('普通日志', rb'^UnityEngine\.Debug:Log\('),
+                    ('状态', rb'^Hand \d+ '), ('出牌', rb'^PlayCard(?!Oppo)'), ('对手', rb'^PlayCardOppo (?!Hand)'), ('抽牌明细', rb'^Card \d+ '), ('回牌库明细', rb'^(?:CardBack|DeckList) '), ('选卡组', rb'/deck/detail/\?hash='), ('普通日志', rb'^UnityEngine\.Debug:Log\('),
                     ('报错日志', rb'^UnityEngine\.Debug:LogError\('))}
                 gpu = _re.search(rb'Renderer:\s*([^\r\n(]+)', t)
                 out.append(f'游戏日志: {st.st_size >> 10} KB，最后写入 {time.strftime("%m-%d %H:%M:%S", time.localtime(st.st_mtime))}，'
@@ -471,8 +471,7 @@ class ConfigMixin:
                      + '。点顶部的「导入之前的替换记录」后就能照常还原和替换。', 'warn')
         if info and other:
             who = '、'.join(info['skins'][:12]) + ('…' if len(info['skins']) > 12 else '')
-            tail = ('可以「导出成 Mod」保存；国际服暂不支持无备份时自动下载官方原版。' if sw.is_intl()
-                    else '想换回原版可以点顶部的「一键还原原版」，从官方资源服务器下载原版覆盖这些文件。')
+            tail = '想换回原版可以点顶部的「一键还原原版」，从官方资源服务器下载原版覆盖这些文件。'
             self.log(f'有 {len(other)} 个游戏文件被改过、但工具里没有替换记录（可能是别的 Mod）'
                      + (f'，涉及主战者：{who}' if who else '')
                      + ('，游戏主数据也被改过' if master else '') + '。列表和替换按改过的版本来（卡片上标了「Mod」）；'
@@ -519,8 +518,6 @@ class ConfigMixin:
         self._require_game()
         self._require_idle()
         sw = self.sw
-        if sw.is_intl():
-            raise ApiError('国际服暂时不支持一键还原原版（下载不到国际服的原版文件）')
         fi = self.foreign_info or {}
         if fi.get('dir') and fi['dir'] != sw.persist:
             raise ApiError('提示是上一个游戏目录的，请等这个目录检查完再点')

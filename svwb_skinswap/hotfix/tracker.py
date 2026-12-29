@@ -7,7 +7,7 @@ import struct
 
 # ------------------------------------------------------------------ 记牌器（测试，2026-12-18）
 # 记牌器：开局读出自己的完整卡组，实时记下打出的牌，能导出卡组。
-# 只记自己这边的，不碰对手的信息。游戏日志里原本没有这些，所以在 View.bytes 里写两种日志（工具读 Player.log，见 cardtracker.py）：
+# 这里只记自己这边的；对手那边公开的内容在 oppo.py（2026-12-29）。游戏日志里原本没有这些，所以在 View.bytes 里写两种日志（工具读 Player.log，见 cardtracker.py）：
 # ① 卡组：进对战以后服务器只给牌库剩余张数，卡组内容要在选好卡组的界面上读。这些界面的方法第一个参数就是完整的 DeckInfo，
 #    方法开头加 try { if (deck != null) Debug.LogError(PortalDeckUrlUtility.GetUrlFromDeck(deck)); } catch {}，
 #    日志里就是一行官网卡组链接（…/deck/detail/?hash=赛制.职业.每张卡的 HashId）。出错吞掉，不影响匹配。
@@ -230,6 +230,10 @@ def _tracker_state_body(a, exc, i4, log, concat, tostr):
         code += b'\x06' + me + b'\x6f' + T(lst) + b'\x6f' + T(cnt); br(0x3F, f'loop{k}')
         lab[f'done{k}'] = len(code)
     code += b'\x07\x28' + T(log)
+    try:                                                                      # 对手的手牌张数（oppo.py）；认不出就只写自己的
+        code += _oppo_hand(a, _Refs(a), b'\x03\x7b' + T(tok['Players']), tok['get_HandCards'])
+    except HotfixError:
+        pass
     lab['end'] = len(code)
     for at, label in fix:
         struct.pack_into('<i', code, at - 4, lab[label] - at)
@@ -418,7 +422,7 @@ def _tracker_extra(a, build=True):
                 + cond + b'\x3a' + struct.pack('<i', -(len(loop) + len(cond) + 5)))
         return (b'\x04\x39' + struct.pack('<i', 6 + len(code)) + b'\x03\x39' + struct.pack('<i', len(code)) + code), 0x11000000 | hit[0]
     add(find('Wizard2.View', 'BattleView', 'PushDeckQueue', b'\x20\x04\x01\x15'), push, must=False)
-    return out
+    return out + _oppo_bodies(a, build)
 
 
 def _members_of(a, spec=None, ref=None):
@@ -516,7 +520,8 @@ def _tracker_in(a, info):
 
 
 def _tracker_state(a, info):
-    """尾部记录里的记牌器：'' 没有 / 'new' / 'part' = v2.6.5～2.6.7 的（能用，没有抽牌、回牌库的明细，不认广场赛的卡组）/
+    """尾部记录里的记牌器：'' 没有 / 'new' / 'part' = 以前的版本装的，能用但缺几项记录（v2.6.5～2.6.7 没有抽牌、回牌库的明细，
+    不认广场赛的卡组；v2.8.2 及以前没有对手的衍生牌）/
     'old' = 用 LogError 写日志的旧补丁（v2.6.4），会让游戏卡顿、触发错误上报，要换掉。"""
     ap, sr = _tracker_apply_row(a), _tracker_state_row(a)
     if not (info and ap and sr):
@@ -539,3 +544,4 @@ from .points import (HotfixError)  # noqa: E402
 from .foil import (_decode_il, _pack_method_blob, _parse_method_blob)  # noqa: E402
 from .evo import (_us_tokens)  # noqa: E402
 from .diag import (DIAG_LOGERROR_SIG, _any_method_tok)  # noqa: E402
+from .oppo import (_oppo_bodies, _oppo_hand, _Refs)  # noqa: E402

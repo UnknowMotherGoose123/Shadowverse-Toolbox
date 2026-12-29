@@ -86,6 +86,41 @@ def put_mod(sw, i, h):
     return new
 
 
+def test_intl_original(new_dir):
+    """国际服也能从官方服务器取回原版（2026-12-29）。"""
+    from unittest.mock import patch
+    from svwb_skinswap import core, remote
+    print('\n[国际服：从官方服务器取原版]')
+    sw, fs = fake_sw(new_dir(), intl=True)
+    sw._fetch_original = lambda row: core.SkinSwapper._fetch_original(sw, row)
+    sw.persist, urls, raws = 'C:/Game/X_Data/Persistent', [], dict(fs)
+    sw.stop_classic_bg = sw._drop_caches = lambda *a, **k: None
+
+    def get(url, limit, timeout=20):
+        urls.append(url)
+        return (200, raws[url.rsplit('/', 1)[-1]]) if url.rsplit('/', 1)[-1] in raws else (302, b'')
+    h, raw = fs[0]
+    with patch.dict(remote._mem, clear=True), patch.object(remote, '_get', get):
+        put_mod(sw, 0, h)
+        os.remove(sw._backup_path(h))
+        ok('备份丢了：取回来，照常还原', sw._revert_locked() == (1, 0) and read(sw._path(h)) == raw and not sw.state['files'])
+        ok('    地址是国际服的', urls == [f'{remote.INTL_ENDPOINT}assetbundles/Windows/{h[:2]}/{h}'], urls)
+        write(sw._path(fs[1][0]), b'other mod')
+        ok('一键还原原版：别的 Mod 改过的也能换回来', sw.restore_foreign([(fs[1][0], 'res1', '')]) == (1, []) and read(sw._path(fs[1][0])) == fs[1][1])
+        raws[fs[2][0]] = fs[2][1][:-1] + b'?'
+        ok('    下载到的内容不对：不用', sw._fetch_original(sw._rows()['res2']) is None)
+
+        def broken(*_a, **_k):
+            urls.append('x')
+            raise OSError('连不上')
+        del urls[:]
+        with patch.object(remote, '_get', broken):
+            got = [remote.download('', 'Windows', h, 1, intl=True) for _ in range(10)]
+        ok('连不上时试两次就先停一会儿，不一个个等超时', got == [None] * 10 and len(urls) == 2, urls)
+        remote._mem['down'] = (2, time.time() - remote.DOWN_WAIT - 1)
+        ok('    过一会儿再试，连上了就恢复', remote.download('', 'Windows', h, len(raw), intl=True) == raw and 'down' not in remote._mem)
+
+
 def test_quick_integrity(new_dir):
     from svwb_skinswap import gamefs, texfit
     from unittest.mock import patch
@@ -1076,7 +1111,7 @@ if __name__ == '__main__':
         return made[-1]
     try:
         for t in (test_backup, test_code_probe, test_seal, test_unfinished, test_restore_caches, test_busy, test_cfg, test_schema, test_state, test_need, test_parallel, test_revert_plan, test_title_only, test_double_click, test_start_queue, test_takeover, test_phone_key,
-                  test_cancel, test_shared_groups, test_partial_cleanup, test_missing_retry, test_quick_integrity):
+                  test_cancel, test_shared_groups, test_partial_cleanup, test_missing_retry, test_quick_integrity, test_intl_original):
             t(new_dir)
     finally:
         shutil.rmtree(top, ignore_errors=True)

@@ -378,7 +378,6 @@ function renderBanners(st) {
   // 只有本工具自己的替换、没有别人的 Mod 时（fo.n 为 0），不再显示「一键还原原版」：那时它唯一的作用是把自己的替换覆盖掉
   const fo = st.foreign;
   const ew = fo && fo.elsewhere;
-  const isIntl = !!(st.game && st.game.intl) || !!(st.intl && st.intl.encrypted);
   let fText = '';
   let fTip = '';
   const nameOnly = (x) => String(x).replace(/\(#\d+\)$/, '');
@@ -396,15 +395,13 @@ function renderBanners(st) {
     if (fo.n) {
       fText += `另有 ${fo.n} 个文件改过但没有记录（可能是别的 Mod）。`;
       fTip += `\n没有记录的：${whoFull(fo.skins, fo.master) || '—'}`
-        + (isIntl ? '\n国际服暂不支持无备份时自动下载原版，可以先「导出成 Mod」保存。'
-          : '\n「一键还原原版」只把没有记录的这些换回官方原版，之前替换的不动。');
+        + '\n「一键还原原版」只把没有记录的这些换回官方原版，之前替换的不动。';
     }
   } else if (fo) {
     fText = `有 ${fo.n} 个游戏文件改过、工具里没有替换记录${whoShort(fo.skins, fo.master)}，可能是别的 Mod。`
-      + (isIntl ? '列表按改过的样子显示（标了「Mod」），可以点「导出成 Mod」保存（国际服暂不支持无备份时自动下载原版）。'
-        : '列表按改过的样子显示（标了「Mod」），「一键还原原版」会下载官方原版覆盖它们。');
+      + '列表按改过的样子显示（标了「Mod」），「一键还原原版」会下载官方原版覆盖它们。';
     fTip = `涉及：${whoFull(fo.skins, fo.master) || '—'}`
-      + (isIntl ? '' : '\n如果其实是本工具之前替换的（记录在别的文件夹、这里没找到），一键还原原版也会把它覆盖。');
+      + '\n如果其实是本工具之前替换的（记录在别的文件夹、这里没找到），一键还原原版也会把它覆盖。';
   }
   S.banMuted.foreign = !!fo && banIsOff('foreign', fText);
   const showF = !!fo && !S.banMuted.foreign;
@@ -413,7 +410,7 @@ function renderBanners(st) {
     $('#foreignText').textContent = fText;
     $('#foreignText').title = fTip;
     $('#btnRestoreForeign').disabled = !!run || !!st.task;
-    $('#btnRestoreForeign').hidden = isIntl || (!!ew && !fo.n);
+    $('#btnRestoreForeign').hidden = !!ew && !fo.n;
     $('#btnImportElsewhere').hidden = !ew;
     $('#btnExportForeign').hidden = !fo.n;
     $('#btnImportElsewhere').disabled = !!st.task;
