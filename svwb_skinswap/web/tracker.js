@@ -80,6 +80,7 @@ function draw() {
   $('#line2').textContent = !has ? '' : !s.battle ? pick && s.total < 30 ? `选牌中 ${s.total} / 30` : '等待开始' : [s.battle.first ? '先手' : '后手', sv ? '' : cls].filter(Boolean).join(' · ') + (s.memError ? sv ? ' 出错' : '（读取出错）' : s.running ? '' : sv ? ' 上次' : '（上次的记录）');
   $('#line2').title = $('#line2').textContent;
   $('#pn').textContent = has && s.plays.length ? s.plays.length : '';
+  $('#fn').textContent = has && s.battle && s.foe && s.foe.n ? s.foe.n : '';
   let h = '';
   if (s.task) {
     h = empty('正在写入游戏…', esc(s.task.text || s.task.label) + (s.task.total ? `<br>${s.task.done} / ${s.task.total}` : ''));
@@ -90,8 +91,8 @@ function draw() {
       : sv ? empty('先装进游戏', '装一次就行。会改游戏代码，让游戏把你自己的卡组和牌写进手机的系统日志；对手那边只记公开过的衍生牌。会和替换方案一起写入。', '装上记牌器')
       : empty('先装进游戏', '装一次就行。会改游戏代码，让游戏把你自己的<br>卡组和牌写进日志；对手那边只记公开过的衍生牌。<br>会和主窗口里的替换方案一起写入。', '装上记牌器');
   } else if (s.intl && !has) h = s.memError ? empty('暂时读不到对局', esc(s.memError)) : s.mem === 'nogame' || !s.running && s.mem !== 'wait'
-      ? empty('游戏没开', '打开国际服进对局就会自动记。<br>只读取你自己的牌，不改游戏文件。<br>国际服是测试功能，可能不准。')
-      : empty('等对局开始', '在选卡组的界面停几秒，工具会记住你的卡组，<br>开打后自动认出是哪副。<br>只读取你自己的牌，不改游戏文件。<br>国际服是测试功能，可能不准。');
+      ? empty('游戏没开', '打开国际服进对局就会自动记。<br>只读你自己的牌和对手打出过的牌，不改游戏文件。<br>国际服是测试功能，可能不准。')
+      : empty('等对局开始', '在选卡组的界面停几秒，工具会记住你的卡组，<br>开打后自动认出是哪副。<br>只读你自己的牌和对手打出过的牌，不改游戏文件。<br>国际服是测试功能，可能不准。');
   else if (!has && s.memError) h = empty('暂时读不到对局', esc(s.memError));
   else if (!has) h = empty(s.running ? '等你选卡组' : '游戏没开', s.running ? '在匹配或练习界面选好卡组，<br>这里就会显示整副牌。' : '打开游戏，选好卡组就会显示。');
   else if (tab === 'deck') {
@@ -102,6 +103,12 @@ function draw() {
     }).join('') : (s.choices || []).length ? empty('用的是哪副卡组？', '这几副都对得上，点一下你用的那副。<br>抽到更多牌后也会自己认出来。')
       + `<div class="pick">${s.choices.map((c) => `<button type="button" data-k="${esc(c.key)}">${esc(c.name)}<small>${esc(c.cls)}</small></button>`).join('')}</div>`
       : s.intl ? empty('还没认出卡组', '这副卡组工具还没见过。<br>下局开打前在选卡组的界面停几秒，<br>记住一次以后就不用了。') : empty('没读到卡组', '重新打开一次选卡组的界面就能读到<br>（匹配、练习、乐园对战、广场赛都行）。');
+  } else if (tab === 'foe') {
+    const f = s.battle ? s.foe : null;
+    h = f && f.cards.length ? `<p class="foehint">对手打出过 ${f.n} 张，按费用排${f.late ? '。中途才开始记，可能不全' : ''}</p>` + f.cards.map((c) => `<div class="row r${c.rarity} t${c.type}" title="${esc(c.name)}：对手打出过 ${c.n} 张">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span>${c.token ? '<span class="tag">衍生</span>' : ''}<span class="n">${c.n}</span></div>`).join('')
+      : !f ? empty('还没开打', '开打后，对手打出的牌会记在这里。')
+      : f.known ? empty('对手还没打出牌', f.late ? '中途才开始记，之前打出的看不到。' : '打出的牌会按费用列在这里。')
+      : empty('还没有对手的记录', !s.intl && s.partial ? `装的记牌器比较旧，记不到对手的牌。<br>关掉游戏，在${sv ? '工具箱' : '主窗口'}重新替换一次就有了。` : '等对局有动静后再看看。');
   } else {
     h = s.plays.length ? s.plays.map((c, i) => `<div class="row r${c.rarity} t${c.type}">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span>${c.token ? '<span class="tag">衍生</span>' : ''}<span class="n">${i + 1}</span></div>`).reverse().join('')
       : empty('还没打出牌', '打出的牌会按顺序记在这里。');

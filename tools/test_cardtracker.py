@@ -419,6 +419,28 @@ for tells in (True, False):
         print(f'    没有目标时{"也" if tells else "不"}发技能编号，明细{"后" if late_log else "先"}到：{steps} 步，多算 {over} 步，正好 {same / steps:.0%}')
         ck(not over and (same == steps if tells else same > 0), '随机 150 局：' + ('一次不差' if tells else '只会少，不会多'))
 
+# ---------------------------------------------------------------- 2026-12-30 对手打出过的牌
+names = {A: {'name': '甲', 'cost': 5, 'type': 1, 'rarity': 1}, B: {'name': '乙', 'cost': 2, 'type': 4, 'rarity': 1}, S1: {'name': '衍生', 'cost': 1, 'type': 4, 'rarity': 1}}
+card = lambda c: {'id': c, **names[c]}                                      # noqa: E731
+foe = lambda L: TrackerMixin._tracker_foe(L.battle, card)                    # noqa: E731
+L = oppo()
+ck(foe(L) == {'cards': [], 'n': 0, 'known': True, 'late': False}, '对手还没出牌')
+L.feed(op('PlayCard', cards=[(50, A)]) + op('PlayCard', cards=[(51, B)]) + op('Hand', 2) + op('PlayCard', cards=[(52, A + 1)]) + 'PlayCardOppo PlayCard /90031110\n')
+got = foe(L)
+ck([(x['name'], x['n'], x['token']) for x in got['cards']] == [('衍生', 1, True), ('乙', 1, False), ('甲', 2, False)] and got['n'] == 4, '按费用排，同名（含闪卡）合并，衍生牌标出来；手牌公开的对战只有卡号也算')
+L.feed(op('DestroyCard', cards=[(53, B)]) + op('CardBack', cards=[(54, B)]) + op('Card', 1, 1, cards=[(83, S1)]) + op('PlayCard', cards=[(0, 0)]))
+ck(foe(L)['n'] == 4 and not L.battle.plays, '弃掉、回牌库、加入手牌的不算打出，也不会混进自己的')
+L.feed(play() + st(36, 0, 0, nine[:4]) + op('Hand', 4))
+ck(foe(L) == {'cards': [], 'n': 0, 'known': True, 'late': False}, '新的一局清零')
+L = new()
+L.feed(url(big) + st(36, 0, 0, nine[:4]) + play(A))
+ck(not foe(L)['known'], '旧补丁没有对手的记录：分得出来，不说成对手没出牌')
+L = new()
+L.feed(st(30, 5, 1, nine[:4]) + play() + op('Hand', 5) + op('PlayCard', cards=[(50, A)]))
+ck(foe(L)['late'] and foe(L)['n'] == 1, '中途才开始记：标明可能不全')
+L.battle.foe = [B, B, A]
+ck(foe(L)['n'] == 3 and not foe(L)['late'], '国际服有整份清单：中途打开也是全的')
+
 # 随机对局：和对手真正的手牌对。标成确定的张数必须一张不差
 for masked in (False, True):
     rnd, wrong, sure, shown = random.Random(5), 0, 0, 0

@@ -517,6 +517,18 @@ async function tracker() {
   ok(!shown(p.$('#site')) && shown(p.$('#copy')) && p.$('#line2').textContent.includes('巫师双选'), '双选：不给打不开的「官网查看」');
   p = await load({ ...two, battle: null, total: 12, count: 12 }, 372, 760, false);
   ok(p.$('#line1').textContent === '巫师双选' && p.$('#line2').textContent === '选牌中 12 / 30', '双选选牌时写选了几张');
+  const their = { n: 14, known: true, late: true, cards: [{ id: 90031110, name: '名字比较长的衍生法术', cost: 1, type: 4, rarity: 1, n: 12, token: true }, { id: 10000010, name: '随从', cost: 3, type: 1, rarity: 2, n: 2, token: false }] };
+  for (const [w, h, phone] of [[372, 760, false], [150, 210, true]]) {
+    p = await load({ ...ready, foe: their }, w, h, phone);
+    const before = p.$('main').textContent, tabs = [...p.d.querySelectorAll('#tabs button')];
+    p.$('[data-t="foe"]').click();
+    const rows = [...p.d.querySelectorAll('main .row')];
+    ok(!before.includes('衍生法术') && rows.map((r) => r.querySelector('.n').textContent).join() === '12,2' && rows[0].querySelector('.tag').textContent === '衍生' && !rows[1].querySelector('.tag')
+      && p.$('.foehint').textContent.includes('可能不全') && p.$('#fn').textContent === '14' && tabs.every((b) => b.scrollWidth <= b.clientWidth + 1 && b.getBoundingClientRect().right <= w && b.getBoundingClientRect().height < 34), `对手打出过的牌 ${w}×${h}：点「对手」才显示，三个标签放得下`);
+  }
+  p = await load({ ...ready, partial: true, foe: { n: 0, known: false, late: false, cards: [] } }, 372, 760, false);
+  p.$('[data-t="foe"]').click();
+  ok(p.$('main').textContent.includes('重新替换'), '旧补丁记不到对手的牌：说明要重新替换，不说成对手没出牌');
   p = await load({ ...ready, partial: true }, 372, 760, false);
   ok(p.$('#note').textContent.includes('重新替换') && !shown(p.$('#oppo')), '还是旧补丁时提示重新替换');
   window.__trk = null;

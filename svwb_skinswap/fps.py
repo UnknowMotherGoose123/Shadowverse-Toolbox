@@ -465,8 +465,8 @@ ANDROID_VER = 'version_android.txt'
 
 
 def _android_pkg(game_dir):
-    m = re.search(r'/Android/data/([^/\\]+)', str(game_dir).replace('\\', '/'))
-    return m.group(1) if m else None
+    from . import phonedirs
+    return phonedirs.pkg_of(game_dir)
 
 
 APK_HOTFIX = 'assets/Hotfix/Release/'
@@ -728,7 +728,7 @@ BUMP_MIRROR_NAME = 'fps120_version_android.json'
 
 
 def _bump_mirror(ver_path):
-    m = re.match(r'^(.*/Android/data/[^/]+)/', str(ver_path).replace('\\', '/'))
+    m = re.match(r'^(.*/Android/data/[^/]+|/data/(?:user/\d+|data)/[^/]+)/', str(ver_path).replace('\\', '/'))
     return f'{m.group(1)}/svtoolbox_backup/{BUMP_MIRROR_NAME}' if m else None
 
 

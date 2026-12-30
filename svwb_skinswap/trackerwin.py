@@ -30,6 +30,9 @@ def _u32():
     u.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
     u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
     u.GetWindowLongW.argtypes, u.SetWindowLongW.argtypes = [w.HWND, ctypes.c_int], [w.HWND, ctypes.c_int, ctypes.c_long]
+    u.GetWindow.argtypes, u.GetWindow.restype = [w.HWND, w.UINT], w.HWND
+    u.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
+    u.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
     u.SetLayeredWindowAttributes.argtypes = [w.HWND, w.COLORREF, ctypes.c_ubyte, w.DWORD]
     return ctypes, w, u
 
@@ -67,6 +70,50 @@ def apply(hwnd, top, alpha):
         u.SetLayeredWindowAttributes(hwnd, 0, 255, 2)
 
 
+def _exe_name(pid):
+    """进程的程序文件名（小写）；读不到返回 ''。"""
+    import ctypes
+    from ctypes import wintypes as w
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.OpenProcess.restype, k.OpenProcess.argtypes = w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]
+    k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]
+    k.CloseHandle.argtypes = [w.HANDLE]
+    h = k.OpenProcess(0x1000, False, pid)                                              # 只查信息
+    if not h:
+        return ''
+    try:
+        buf, n = ctypes.create_unicode_buffer(1024), w.DWORD(1024)
+        return os.path.basename(buf.value).lower() if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) else ''
+    finally:
+        k.CloseHandle(h)
+
+
+def keep_top(hwnd, is_game):
+    """置顶开着时隔一会儿核对一次（2026-12-30 默认置顶有时不生效，要取消再点一次）：置顶属性没了，或者游戏自己也置顶、
+    后来盖到了上面，就重新放到最上面。不抢焦点，不改位置和大小；最小化时不动。
+    只和游戏的窗口比：截图工具、输入法这些临时盖在上面的不去抢。is_game(程序文件名) → 是不是游戏。
+    返回做了什么：'' 不用动 / 'lost' 属性没了 / 'cover' 被游戏盖住。"""
+    ctypes, w, u = _u32()
+    if u.IsIconic(hwnd) or not u.IsWindowVisible(hwnd):
+        return ''
+    why = '' if u.GetWindowLongW(hwnd, -20) & 0x8 else 'lost'                           # WS_EX_TOPMOST
+    if not why:
+        me, r, pid = w.RECT(), w.RECT(), w.DWORD()
+        u.GetWindowRect(hwnd, ctypes.byref(me))
+        h = u.GetWindow(hwnd, 3)                                                       # 叠在它上面的一个个往上看
+        for _ in range(300):
+            if not h or why:
+                break
+            if (u.IsWindowVisible(h) and not u.IsIconic(h) and u.GetWindowRect(h, ctypes.byref(r))
+                    and r.left < me.right and r.right > me.left and r.top < me.bottom and r.bottom > me.top):
+                u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+                why = 'cover' if is_game(_exe_name(pid.value)) else ''
+            h = u.GetWindow(h, 3)
+    if why:
+        u.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x4000)            # 不等它处理完：小窗卡住时后台不能跟着卡
+    return why
+
+
 def show(hwnd):
     _c, _w, u = _u32()
     if u.IsIconic(hwnd):
@@ -87,7 +134,6 @@ def rect(hwnd):
     if u.IsIconic(hwnd):
         return None
     r = w.RECT()
-    u.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
     u.GetWindowRect(hwnd, ctypes.byref(r))
     return [r.left, r.top, r.right - r.left, r.bottom - r.top]
 

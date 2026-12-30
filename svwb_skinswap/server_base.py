@@ -311,9 +311,10 @@ def game_kind(path):
     """游戏目录是国服（网易 MuMu模拟器x影之诗高清版）还是国际服（Steam/Epic/手机版 ShadowverseWB）；认不出返回 None。"""
     import glob as _glob
     try:
-        m = re.search(r'/Android/data/([^/\\]+)', str(path).replace('\\', '/'))
-        if m:
-            return 'intl' if 'yzs' not in m.group(1).lower() else 'cn'
+        from . import phonedirs
+        pkg = phonedirs.pkg_of(path)
+        if pkg:
+            return 'intl' if 'yzs' not in pkg.lower() else 'cn'
         base = os.path.abspath(path)
         datas = [os.path.basename(x).lower() for x in _glob.glob(os.path.join(base, '*_Data'))]
         if base.lower().endswith('_data'):

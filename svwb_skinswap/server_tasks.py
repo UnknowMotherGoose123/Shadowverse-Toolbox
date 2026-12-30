@@ -892,14 +892,13 @@ class TasksMixin:
         """手机版「现在关闭游戏」：文件服务以 shell 身份执行 am force-stop（和系统设置里的「强行停止」一样）。
         包名和用户（应用双开是 999 等）从游戏目录 /storage/emulated/<用户>/Android/data/<包名>/ 里取；
         文件服务那边只认影之诗的包名，别的应用一律不结束。"""
+        from . import phonedirs
         gd = str(self.cfg.get('game_dir') or '')
-        m = re.search(r'/Android/data/([A-Za-z0-9._]+)', gd)
-        if not m:
+        pkg = phonedirs.pkg_of(gd)
+        if not pkg:
             self._mark_close_failed()
             raise ApiError('认不出游戏的包名，请从最近任务里划掉游戏，关掉后会自动开始')
-        pkg = m.group(1)
-        u = re.search(r'/storage/emulated/(\d+)/', gd)
-        user = int(u.group(1)) if u else 0
+        user = phonedirs.user_of(gd)
         self.log(f'正在关闭游戏（强行停止 {pkg}），关闭后自动开始{self.pending["label"] if self.pending else "替换"}', 'warn')
         try:
             from java import jclass

@@ -73,8 +73,12 @@ public class FileService extends IFileService.Stub {
     /** 以前以 root 身份写坏归属的文件改回游戏自己的。返回 "改好的个数 没改成的个数"；不是 root、或不是影之诗的目录返回空字符串。 */
     @Override
     public String fixOwners(String root) {
-        if (Process.myUid() != 0 || root == null || root.contains("..")
-                || !root.toLowerCase(java.util.Locale.ROOT).matches(".*/android/data/[a-z0-9._]*(yzs|shadowverse)[a-z0-9._]*(/.*)?")) return "";
+        if (Process.myUid() != 0 || root == null || root.contains("..")) return "";
+        String norm = root.replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
+        if (!norm.matches(".*/android/data/[a-z0-9._]*(yzs|shadowverse)[a-z0-9._]*(/.*)?")
+                && !norm.matches("/data/(?:user/\\d+|data)/[a-z0-9._]*(yzs|shadowverse)[a-z0-9._]*(/.*)?")) {
+            return "";
+        }
         String r = OwnerFix.fixTree(root);
         return r == null ? "" : r;
     }

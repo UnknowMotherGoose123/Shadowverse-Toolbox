@@ -6,8 +6,8 @@
   BattleViewServerData._players[0]（自己，BattleStatePlayerMpo）→ HandCards / FieldCards / DeckCount / Turn / PlayedCardIds …
   DeckInfoList.DeckInfoDataList → DeckInfo.CardList：自己的卡组（按赛制分的清单）
 游戏是 Unity 2022.3 的 il2cpp：每个类在内存里有一个 Il2CppClass，带名字和字段表（名字 → 偏移）。按名字现找、偏移现读，
-不写死地址，游戏更新后只要类和字段没改名就还能用。对手那一份（_players[1]）不读：游戏自己也只用到里面的张数，
-加入手牌的衍生牌是哪张只在服务器推来的明细里，用完就丢，隔一会儿读一次内存接不住，所以没有对手的衍生法术。
+不写死地址，游戏更新后只要类和字段没改名就还能用。对手那一份（_players[1]）只读一项：打出过的牌（PlayedCardIds，
+游戏的「已打出的牌」页面就有），手牌、场上都不读。加入手牌的衍生牌是哪张只在服务器推来的明细里，用完就丢，隔一会儿读一次内存接不住，所以没有对手的衍生法术。
 只收挂在 DeckInfoList 里的 DeckInfo：扫码、好友分享、一起玩来的别人的卡组是单独的 DeckInfo，不挂在清单里，不读也不存
 （2026-12-19 按游戏的类型表核对：用到 DeckInfoList 的都是「我的卡组」界面，外加练习里电脑对手的，赛制 127）。
 例外是双选：它的卡组不在清单里，按赛制号认（别人分享来的卡组码解析出来不带双选的赛制号）；选到一半的不要，满 30 张才收。
@@ -365,6 +365,29 @@ class Reader:
             raise MemError('还没开始对局')
         return arr, self.p.ptr(arr + ARR_DATA)
 
+    def _plays(self, pl):
+        """出牌清单 ValueTuple<int, int>[]（卡号、风格号）→ [卡号]。"""
+        n = self._len(pl) if pl else 0
+        if not 0 <= n <= 1000:
+            raise MemError(f'出牌清单长度不对：{n}')
+        b = self.p.read(pl + ARR_DATA, n * 8) if n else b''
+        if b is None:
+            raise MemError('出牌清单读不全')
+        return list(struct.unpack(f'<{n * 2}i', b))[::2]
+
+    def foe(self, arr):
+        """对手打出过的牌 [卡号]；读不出来返回 None，不影响自己这边。只读这一个字段，不读整个对象。
+        两个人的对局才读：人更多时第二个不一定是对手。"""
+        try:
+            if self._len(arr) != 2:
+                return None
+            p = self.p.ptr(arr + ARR_DATA + 8)
+            k, name = self.class_of(p)
+            off = self.fields(k).get('playedcardids') if name == 'BattleStatePlayerMpo' else None
+            return None if off is None else self._plays(self.p.ptr(p + off))
+        except MemError:
+            return None
+
     def state(self, me):
         """自己这边现在的样子。"""
         _n, g = self.obj(me, 'BattleStatePlayerMpo', PLAYER)
@@ -382,15 +405,7 @@ class Reader:
                     boost[gc('uniqueid')] = (gc('cardid'), gc('spellboostcount'))
             return out
         boost = {}                                # 能被增幅的手牌：编号 → (卡号, 次数)
-        plays, pl = [], g('playedcardids', '<Q')
-        if pl:
-            n = self._len(pl)                     # ValueTuple<int, int>[]：卡号、风格号
-            if not 0 <= n <= 1000:
-                raise MemError(f'出牌清单长度不对：{n}')
-            b = self.p.read(pl + ARR_DATA, n * 8) if n else b''
-            if b is None:
-                raise MemError('出牌清单读不全')
-            plays = list(struct.unpack(f'<{n * 2}i', b))[::2]
+        plays = self._plays(g('playedcardids', '<Q'))
         s = {'count': g('deckcount'), 'turn': g('turn'), 'first': bool(g('isfirstside', '<B')), 'ended': bool(g('isendmulligan', '<B')),
              'hand': cards(g('handcards', '<Q'), 'BattleHandCardMpo'),
              'field': cards(g('fieldcards', '<Q'), 'BattleFieldCardMpo'), 'plays': plays}
@@ -650,7 +665,7 @@ class Live:
             try:
                 a, me = rd.players(self.view)
                 if a != arr:                                  # 服务器推来新状态时整份换新的
-                    s = rd.state(me)
+                    s = dict(rd.state(me), foe=rd.foe(a))
                     if rd.players(self.view)[0] == a:
                         arr, changed = a, time.monotonic()
                         known[self.view] = a
@@ -797,6 +812,11 @@ class Live:
             if last and (last['ended'] and (not s['ended'] or s['first'] != last['first']) or s['turn'] < last['turn'] or s['plays'][:len(last['plays'])] != last['plays']):
                 self._clear()                                 # 同一个界面对象接着打下一局
                 last = None
+            foe = s.get('foe')
+            s['foe'] = [self.base_of(c) for c in foe] if foe is not None else last and last['foe']      # 这次没读到：沿用上次的
+            if last and s != last and {**s, 'foe': 0} == {**last, 'foe': 0}:      # 只有对手出了牌：自己这边不用重算
+                last['foe'] = self.battle.foe = s['foe']
+                return
             if s == last:
                 return
             if not s['ended']:
@@ -842,6 +862,7 @@ class Live:
 
     def _feed(self, s):
         self.battle.state(s['count'], s['turn'], s['first'], s['ended'], s['hand'], s['field'], s['plays'])
+        self.battle.foe = s['foe']
         if s['boost']:
             self.battle.boosted(0, s['boost'])
         if s['plays'] != self.battle.plays:

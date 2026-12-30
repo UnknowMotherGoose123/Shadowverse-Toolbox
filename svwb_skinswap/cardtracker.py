@@ -132,6 +132,7 @@ class OppoHand:
         self.hidden = 0                  # 加进去了、但没公开是什么的张数
         self.hand = None                 # 手牌一共几张
         self.fused = (0, 0)              # 刚才融合的主体
+        self.played = []                 # 打出过的底牌，按顺序
         self.same_ids = False            # 加进去和离开时的编号对得上过：编号可信
 
     def _counts(self):
@@ -181,6 +182,8 @@ class OppoHand:
         elif kind in ('PlayCard', 'DestroyCard', 'CardBack'):
             for x in cards:
                 self.lose(*x)
+            if kind == 'PlayCard':
+                self.played += [c for _u, c in cards if c]
             if kind == 'CardBack':       # 回了牌库，以后可能再抽上来，那时看不到
                 self.twin.update(c for _u, c in cards if c)
         elif kind == 'CardDetail':
@@ -212,6 +215,7 @@ class Battle:
         self.joined_late = False         # 打到一半才开始记（重连、中途打开）
         self.start = None                # 卡组编号从几号开始（None = 还没认出来）
         self.oppo = OppoHand()
+        self.foe = None                  # 对手打出过的整份清单（国际服读得到；国服靠 oppo.played 一张张记）
         self.boost = Boost(rules)
         self.late = False                # 中途才开始记的，一直记着（joined_late 补完就清掉）
         self.early = True                # 明细写在状态行前面（实际先后没在真游戏里量过，看内容认）
@@ -373,6 +377,12 @@ class Battle:
         self._keep()
         if not self.early:
             self._infer()
+
+    def foe_plays(self):
+        """(对手打出过的底牌, 有没有对手的记录)。"""
+        if self.foe is not None:
+            return self.foe, True
+        return self.oppo.played, self.oppo.hand is not None or bool(self.oppo.played)
 
     def boosted(self, n, cards=None, skills=()):
         """发动了 n 次增幅；或手上能增幅的牌 {编号: (底牌, 次数)}；或自己发动的技能编号。"""

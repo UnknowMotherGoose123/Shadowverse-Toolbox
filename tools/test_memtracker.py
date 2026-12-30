@@ -61,7 +61,8 @@ class Game:
                      self.array('Object[]', infos), 1)
         for _ in range(20):                                                    # 真的托管堆里到处是字符串
             self.string('x')
-        self.oppo = self.raw(256)                                              # 对手：工具不该来读这里
+        self.oppo = self.new('BattleStatePlayerMpo', 80)                       # 对手：工具只该读打出过的牌
+        self.foe([])
         self.view = None
 
     def raw(self, n):
@@ -128,6 +129,12 @@ class Game:
             self.put(x + 24, '<Q', self.list_('DeckInfo[]', [d]))
         for _ in range(12):
             self.string('x')
+
+    def foe(self, plays):
+        """对手打出过的牌：每次服务器推来新状态都是整份新清单，数组也换新的。"""
+        a = self.new('ValueTuple`2[]', 0x20 + 8 * len(plays))
+        self.put(a + 0x18, f'<q{2 * len(plays)}i', len(plays), *[x for c in plays for x in (c, 777)])
+        self.put(self.oppo + 48, '<Q', a)
 
     def state(self, s, new_view=False):
         def cards(cn, d):
@@ -308,7 +315,14 @@ def main():
         ok(f'逐步对照牌库剩余（{steps} 步）', steps > 60 and not wrong and not late, (steps, wrong, late))
         ok('卡组名、职业、卡组码', lv.deck and lv.deck['name'] == '我的卡组' and lv.deck['cls'] == 3 and lv.deck['code'].startswith('1.3.h')
            and lv.deck['code'].count('.') == 41, lv.deck)
-        ok('没有去读对手那一份', not any(g.oppo <= a < g.oppo + 256 for a in small))
+        ok('对手那一份只读类和打出过的牌，手牌、场上不读', {a - g.oppo for a in small if g.oppo <= a < g.oppo + 80} == {0, 48}, {a - g.oppo for a in small if g.oppo <= a < g.oppo + 80})
+        ok('对手还没出牌', lv.battle.foe_plays() == ([], True))
+        n, left = len(lv.history), lv.battle.remaining()
+        for foe in ([other[0][0]], [other[0][0], other[1][0] + 1, 90000010]):
+            g('foe', foe)
+            g('state', st)
+            ok(f'对手打出 {len(foe)} 张：读得到', wait_for(lambda: lv.touch() or lv.battle.foe_plays()[0] == [c // 10 * 10 for c in foe], 8), lv.battle.foe)     # noqa: B023
+        ok('只有对手出牌时，自己这边不重算', len(lv.history) == n and lv.battle.remaining() == left)
         print('    扫描：', lv.info)
 
         # 又一局：游戏新建了对局对象，旧的还没回收
@@ -320,6 +334,7 @@ def main():
                                                                  and lv.deck['key'] == key(other)), 25), (lv.stage, lv.deck, lv.info))
         print(f'    {time.monotonic() - t:.1f} 秒后认出')
         ok('下一局：打出的牌清空', lv.battle and not lv.battle.plays)
+        g('foe', [])
         # 刚好在这局中途打开小窗：上一局的对象还在内存里，对手想很久也不能跳回去
         lv.close()
         ok('关掉后线程退出', wait_for(lambda: not lv.thread.is_alive(), 8))

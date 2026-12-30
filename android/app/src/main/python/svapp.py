@@ -22,7 +22,7 @@ _current = {'pkg': PKG}
 
 
 def _pkg_of(path):
-    m = re.search(r'/Android/data/([^/]+)', str(path))
+    m = re.search(r'/(?:Android/data|data/user/\d+|data/data)/([^/]+)', str(path).replace('\\', '/'))
     return m.group(1) if m else PKG
 
 
@@ -32,14 +32,15 @@ def _running(*_a, **_k):
 
 def _fps_running(game_dir=None):
     """120 帧开关用：路径里看得出包名就查那个，看不出就查当前在用的。"""
-    m = re.search(r'/Android/data/([^/]+)', str(game_dir or ''))
+    m = re.search(r'/(?:Android/data|data/user/\d+|data/data)/([^/]+)', str(game_dir or '').replace('\\', '/'))
     return bool(GameFs.isRunning(m.group(1) if m else _current['pkg']))
 
 
 def scan_game_dirs():
     """手机上找影之诗：各用户（主用户 0、应用双开 999 等）的 Android/data 下，包名带 yzs / shadowverse、
-    files（或 files/Persistent）里有 meta 和 dat 的。国服 com.netease.yzs、主用户排前面。"""
-    from svwb_skinswap import core
+    files（或 files/Persistent）里有 meta 和 dat 的。国服 com.netease.yzs、主用户排前面。
+    文件服务以 Root（uid=0）运行时，也会检查 /data/user/<用户>/ 和 /data/data/ 下的影之诗私有目录。"""
+    from svwb_skinswap import core, phonedirs
     users = ['0']
     try:
         users += sorted({n for d, _, _, n in (glist('/storage/emulated') or []) if d and n.isdigit() and n != '0'})
@@ -59,6 +60,24 @@ def scan_game_dirs():
                     found.append(p)
             except Exception:
                 pass  # 这个目录读不了就看下一个
+    if phonedirs.is_root():
+        seen_priv = set()
+        for u in users:
+            for pbase in ([f'/data/user/{u}'] + (['/data/data'] if u == '0' else [])):
+                try:
+                    names = [n for d, _, _, n in (glist(pbase) or []) if d and PKG_WORDS.search(n)]
+                except Exception:
+                    names = []
+                for n in sorted(names, key=lambda n: (n != PKG, n)):
+                    if (u, n) in seen_priv:
+                        continue
+                    p = f'{pbase}/{n}/files'
+                    try:
+                        if core.find_persistent(p):
+                            seen_priv.add((u, n))
+                            found.append(p)
+                    except Exception:
+                        pass  # 这个目录读不了就看下一个
     if not found:
         try:
             if core.find_persistent(GAME_DIR):
@@ -82,15 +101,20 @@ def _last_played(game_dir):
 
 
 def game_label(game_dir):
-    """游戏目录 → 给人看的名字：官服 / B 站服 / 其它包名，双开的加「（双开）」。"""
-    m = re.search(r'/storage/emulated/(\d+)/Android/data/([^/]+)', str(game_dir or ''))
+    """游戏目录 → 给人看的名字：官服 / B 站服 / 国际服 / 其它包名，双开的加「（双开）」，私有目录的加「（私有目录）」。"""
+    s = str(game_dir or '').replace('\\', '/')
+    m = re.search(r'(?:/storage/emulated/(\d+)/Android/data/|/data/(?:user/(\d+)|data)/)([^/]+)', s)
     if not m:
         return str(game_dir or '')
-    pkg = m.group(2)
+    user, pkg = (m.group(1) or m.group(2) or '0'), m.group(3)
     low = pkg.lower()
     name = ('官服' if pkg == PKG else 'B 站服' if 'bili' in low
             else '国际服' if 'yzs' not in low and 'shadowverse' in low else pkg)
-    return name + ('' if m.group(1) == '0' else '（双开）')
+    if user != '0':
+        name += '（双开）'
+    if re.search(r'/data/(?:user/\d+|data)/', s):
+        name += '（私有目录）'
+    return name
 
 
 def pick_game_dir(dirs, saved=''):

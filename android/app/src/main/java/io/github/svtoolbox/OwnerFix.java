@@ -14,10 +14,10 @@ import java.util.regex.Pattern;
 /**
  * 文件服务以 root 身份运行时（Shizuku 用 root 启动，模拟器上常见），新建的文件归 root 所有，游戏自己读不了，
  * 会卡在标题画面「正在加载」；还原也是重新写文件，所以还原也没用（2026-12-24）。
- * 这里把写进 Android/data/包名 下的文件改成和游戏自己的文件一样的归属。shell 身份运行时改不了归属，也不需要改。
+ * 这里把写进 Android/data/包名 或（Root 模式下）私有目录 /data/user/<用户>/包名、/data/data/包名 下的文件改成和游戏自己的文件一样的归属。shell 身份运行时改不了归属，也不需要改。
  */
 final class OwnerFix {
-    private static final Pattern PKG = Pattern.compile("^(.*/Android/(?:data|obb)/[^/]+)(?:/.*)?$");
+    private static final Pattern PKG = Pattern.compile("^(.*/Android/(?:data|obb)/[^/]+|/data/(?:user/\\d+|data)/[^/]+)(?:/.*)?$");
     private static final int FIRST_APP_UID = 10000;
     private static final int PERM = 07777;
 
@@ -32,7 +32,7 @@ final class OwnerFix {
         }
     }
 
-    /** path 属于哪个应用：那个应用的数据目录的归属；不在 Android/data 下、或目录本身就不归应用所有时返回 null。 */
+    /** path 属于哪个应用：那个应用的数据目录的归属；不在支持的数据目录下、或目录本身就不归应用所有时返回 null。 */
     private static StructStat app(String path) {
         Matcher m = PKG.matcher(path.replace('\\', '/'));
         StructStat s = m.matches() ? stat(m.group(1)) : null;

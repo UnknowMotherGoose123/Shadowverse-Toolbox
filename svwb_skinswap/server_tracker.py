@@ -10,9 +10,14 @@ from .server_base import (_SEED_LOCK, ApiError, cardtracker, clean_env, find_bro
     threading, time, traceback, trackerwin, VERSION, webwin)
 from .server_hooks import (game_running)
 from . import errlog, gamefs, phonelog
+from .core_base import is_game_proc_name
 
 
 class TrackerMixin:
+    _trk_guard = None                           # 看着小窗置顶的线程
+    _trk_pin = threading.Lock()                 # 改置顶和核对置顶不能交错：刚取消又被放回去
+    GUARD = 1.5, 15                             # 隔几秒核对一次；连着几次都被游戏盖回来时放慢到几秒
+
     # ------------------------------------------------------------ 记牌器小窗（2026-12-18）
     def _tracker_cfg(self):
         c = self.cfg.get('tracker') or {}
@@ -96,6 +101,7 @@ class TrackerMixin:
                    'count': b.count if b.count is not None else sum(left.values()), 'exact': b.exact(), 'unseen': b.unseen,
                    'plays': [dict(card(c), token=bool(total) and c not in total) for c in b.plays]}
         out['oppo'] = self._tracker_oppo(b, info, card) if out['battle'] else None
+        out['foe'] = self._tracker_foe(b, card) if out['battle'] else None
         out['boost'] = self._tracker_boost(b, card, live.rules) if out['battle'] else None
         left = out.pop('left')
         # 效果塞进牌库的牌不在卡组里，也列出来（n=0）
@@ -105,6 +111,13 @@ class TrackerMixin:
         out['deck'] = {'code': d['code'], 'url': d['url'], 'cls': cardtracker.CLASS_NAMES.get(d['cls'], ''),
                        'unknown': d['unknown'], 'pick': bool(d.get('pick'))} if d else None
         return out
+
+    @staticmethod
+    def _tracker_foe(b, card):
+        """对手这局打出过的牌：同名的合成一行，按费用排。known：有没有对手的记录（v2.8.2 以前装的补丁没有）。"""
+        plays, known = b.foe_plays()
+        rows = sorted((dict(card(c), n=n, token=str(c)[0] == '9') for c, n in Counter(plays).items()), key=lambda x: (x['cost'], x['id']))
+        return {'cards': rows, 'n': len(plays), 'known': known, 'late': b.late and b.foe is None}
 
     @staticmethod
     def _tracker_boost(b, card, rules=None):
@@ -200,6 +213,10 @@ class TrackerMixin:
         h = trackerwin.find()
         if h:
             trackerwin.show(h)
+            c = self._tracker_cfg()
+            with self._trk_pin:
+                trackerwin.apply(h, c['top'], c['alpha'])
+            self._tracker_guard()
             return {'ok': True}
         url = f'http://127.0.0.1:{self.port}/tracker.html'
         c = self._tracker_cfg()
@@ -207,6 +224,7 @@ class TrackerMixin:
                                tracker={'rect': (self.cfg.get('tracker') or {}).get('rect'), 'top': c['top'], 'alpha': c['alpha']})
         if w:
             self._trk_window = w                # 留着引用，窗口进程结束时好收尾
+            self._tracker_guard()
             return {'ok': True}
         exe = find_browser()
         if not exe:
@@ -224,11 +242,40 @@ class TrackerMixin:
                     # 刚开出来浏览器还在自己摆窗口，会把置顶冲掉：过一会儿再设两次（2026-12-18 实测）
                     for wait in (0, 0.6, 1.4):
                         time.sleep(wait)
-                        c = self._tracker_cfg()
-                        trackerwin.apply(w, c['top'], c['alpha'])
+                        with self._trk_pin:
+                            c = self._tracker_cfg()
+                            trackerwin.apply(w, c['top'], c['alpha'])
+                    self._tracker_guard()
                     return
         threading.Thread(target=settle, daemon=True).start()
         return {'ok': True}
+
+    def _tracker_guard(self):
+        """小窗开着时在后台看着它的置顶。不能靠小窗自己来要数据时顺便看：被盖住的网页会被放慢，可能一分钟才动一次。"""
+        if self._trk_guard and self._trk_guard.is_alive():
+            return
+
+        def run():
+            own = os.path.basename(sys.executable).lower()
+            last, gone, again, wait = None, 0, 0, self.GUARD[0] / 3
+            while not self.quit_event.wait(wait) and gone < 6:
+                try:
+                    h = trackerwin.find()
+                    gone = 0 if h else gone + 1                    # 刚关掉又打开：等一会儿再收工
+                    if not h:
+                        continue
+                    with self._trk_pin:
+                        c = self._tracker_cfg()
+                        if h != last:                              # 窗口刚显示出来：再设一次
+                            trackerwin.apply(h, c['top'], c['alpha'])
+                        why = trackerwin.keep_top(h, lambda n: is_game_proc_name(n, own)) if c['top'] else ''
+                    last, again = h, again + 1 if why == 'cover' else 0
+                    wait = self.GUARD[again >= 4]                  # 游戏一直往上顶：别互相抢着闪
+                except Exception:
+                    errlog.note()
+                    gone += 1
+        self._trk_guard = threading.Thread(target=run, daemon=True, name='tracker-top')
+        self._trk_guard.start()
 
     def tracker_win(self, body):
         """小窗自己的设置：置顶、透明度。"""
@@ -245,7 +292,8 @@ class TrackerMixin:
             self._save_cfg()
         h = trackerwin.find() if os.name == 'nt' else None
         if h:
-            trackerwin.apply(h, c['top'], c['alpha'])
+            with self._trk_pin:
+                trackerwin.apply(h, c['top'], c['alpha'])
         return c
 
     def tracker_install(self, on):

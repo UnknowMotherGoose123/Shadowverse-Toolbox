@@ -372,7 +372,8 @@ class MetaMixin:
         return os.path.join(self.state_dir, 'orig_cache', h)
 
     def _platform(self):
-        return 'Android' if '/android/data/' in self.persist.replace('\\', '/').lower() else 'Windows'
+        from . import phonedirs
+        return 'Android' if phonedirs.is_android_path(self.persist) else 'Windows'
 
     def _fetch_original(self, row):
         """本地没有可信原版时：缓存 → 自带主数据 → 官方服务器。返回加密的原样文件或 None。"""
@@ -1522,9 +1523,10 @@ class MetaMixin:
         """国际服的 meta 是加密的（国服是明文 SQLite）。
         手机版游戏目录只能经 Shizuku 读，直接打开 meta 会失败（以前就被当成国服）：按包名判断，
         国服官服 com.netease.yzs、B 站服 com.netease.yzs.bili 都带 yzs，国际服 jp.co.cygames.ShadowverseWorldsBeyond 不带。"""
-        m = re.search(r'/Android/data/([^/\\]+)', str(self.meta).replace('\\', '/'))
-        if m:
-            return 'yzs' not in m.group(1).lower()
+        from . import phonedirs
+        pkg = phonedirs.pkg_of(self.meta)
+        if pkg:
+            return 'yzs' not in pkg.lower()
         try:
             return intl.is_encrypted(self.meta)
         except OSError:

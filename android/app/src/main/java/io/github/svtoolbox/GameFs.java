@@ -73,7 +73,7 @@ public final class GameFs {
         }
     };
 
-    static final int SERVICE_REV = 7;     // 6：以 root 运行时修复文件归属；7：归属修复失败时保留原文件
+    static final int SERVICE_REV = 8;     // 6：以 root 运行时修复文件归属；7：归属修复失败时保留原文件；8：Root 模式下允许私有目录 /data/user/<u|>/ 与 /data/data/
 
     static Shizuku.UserServiceArgs args() {
         return new Shizuku.UserServiceArgs(new ComponentName(BuildConfig.APPLICATION_ID, FileService.class.getName()))

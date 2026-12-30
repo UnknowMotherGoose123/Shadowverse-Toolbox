@@ -152,9 +152,9 @@ try:
     from svwb_skinswap import phonedirs
     ok('调试模式只统计实际资源目录', phonedirs.compatibility([{'persist': None}, {'persist': intl_dir}])['found'] == 1)
     with patch.object(GameFs, 'whoami', return_value='uid=0 pid=9'):
-        ok('Root 未找到资源时提示兼容限制', '未验证' in phonedirs.compatibility([])['hint'])
+        ok('Root 未找到资源时提示兼容限制', '尚未在真机上验证' in phonedirs.compatibility([])['hint'])
         e, _ = err(b.browse_dir)
-        ok('Root 不等于私有目录已兼容', '已使用 Root' in e and '未验证' in e and '调试权限' not in e, e)
+        ok('Root 不等于私有目录已兼容', '已使用 Root' in e and '尚未在真机上验证' in e and '调试权限' not in e, e)
     with patch.object(GameFs, 'whoami', side_effect=OSError()):
         status = phonedirs.compatibility([{'persist': intl_dir}])
         ok('服务不可用时已发现目录也不误报授权', status['mode'] == 'unknown' and '授权' in status['hint']
@@ -398,6 +398,88 @@ try:
         ok('导出成功：名字正常', r['phase'] == 'done' and [x[-4:] for x in outs()] == ['.zip', '.txt'], (r, outs()))
     finally:
         GameFs.mkdirs, GameFs.rename = staticmethod(lambda path: False), staticmethod(lambda src, dst: False)
+
+    # 5. Root 模式私有目录 /data/user/<u|>/ 与 /data/data/ 支持（2026-12-30）
+    real_fn = real
+    priv_root = f'/data/user/0/{INTL}/files'
+    data_root = f'/data/data/{INTL}/files'
+
+    def real_with_priv(p):
+        p = re.sub(r'^[A-Za-z]:', '', str(p)).replace('\\', '/')
+        if p.startswith('/data/'):
+            return os.path.join(PHONE, p.lstrip('/'))
+        return real_fn(p)
+
+    def put_abs(p, data):
+        f = real_with_priv(p)
+        os.makedirs(f if data is None else os.path.dirname(f), exist_ok=True)
+        if data is not None:
+            with open(f, 'wb') as fp:
+                fp.write(data)
+
+    reset()
+    put(INTL, {'files/il2cpp/a.dat': b'x' * 10})
+    put_abs(f'{priv_root}/meta', b'm')
+    put_abs(f'{priv_root}/dat/AA/f', b'd' * 16)
+    globals()['real'] = real_with_priv
+    try:
+        with patch.object(GameFs, 'whoami', return_value='uid=2000 pid=9'):
+            ok('非 Root 不扫描私有目录', svapp.scan_game_dirs() == [] and phonedirs.usable(phonedirs.scan()) == [])
+        with patch.object(GameFs, 'whoami', return_value='uid=0 pid=9'):
+            found_sv = svapp.scan_game_dirs()
+            found_pd = phonedirs.scan()
+            usable_pd = phonedirs.usable(found_pd)
+            ok('Root 扫到 /data/user/0 国际服私有目录', found_sv == [priv_root] and usable_pd == [priv_root], (found_sv, usable_pd))
+            ok('Root 私有目录识别为国际服', [x['kind'] for x in b.detect()] == ['intl'], b.detect())
+            comp = phonedirs.compatibility([{'persist': priv_root}])
+            ok('Root 兼容提示说明私有目录和归属修正', comp['mode'] == 'root' and '私有目录' in comp['hint'] and '归属' in comp['hint'], comp)
+            rep = phonedirs.report(found_pd)
+            ok('Root 诊断只汇总一次私有目录并列出 meta/dat', rep.count(f'-- {priv_root}') == 1 and 'meta' in rep and 'dat' in rep, rep)
+            # 当 /data/user/0 不存在时回退 /data/data
+            shutil.rmtree(os.path.join(PHONE, 'data', 'user'), ignore_errors=True)
+            put_abs(f'{data_root}/meta', b'm')
+            put_abs(f'{data_root}/dat/AA/f', b'd' * 16)
+            ok('Root 回退 /data/data 私有目录', svapp.scan_game_dirs() == [data_root] and phonedirs.usable(phonedirs.scan()) == [data_root])
+    finally:
+        globals()['real'] = real_fn
+
+    from svwb_skinswap import fps_intl, server_base
+    ok('辅助函数识别 /data/user/0 和 /data/data',
+       phonedirs.is_android_path(priv_root) and phonedirs.is_android_path(data_root)
+       and phonedirs.pkg_of(priv_root) == INTL and phonedirs.pkg_of(data_root) == INTL
+       and phonedirs.user_of(f'/data/user/999/{INTL}/files') == 999 and phonedirs.user_of(data_root) == 0
+       and phonedirs.is_private(priv_root) and phonedirs.is_private(data_root)
+       and not phonedirs.is_private(intl_dir))
+    ok('svapp 识别私有目录包名与标签',
+       svapp._pkg_of(priv_root) == INTL and svapp._pkg_of(data_root) == INTL
+       and '国际服' in svapp.game_label(priv_root) and '私有目录' in svapp.game_label(priv_root)
+       and '双开' in svapp.game_label(f'/data/user/999/{INTL}/files'))
+    ok('fps/fps_intl/game_kind 识别私有目录',
+       fps._android_pkg(priv_root) == INTL
+       and fps._bump_mirror(f'{priv_root}/Hotfix/Android/Release/version_android.txt') == f'/data/user/0/{INTL}/svtoolbox_backup/{fps.BUMP_MIRROR_NAME}'
+       and fps_intl._is_android_path(priv_root)
+       and server_base.game_kind(priv_root) == 'intl'
+       and server_base.game_kind(f'/data/user/0/{CN}/files') == 'cn')
+    # 校验 Java 侧 OwnerFix/FileService 正则：放行影之诗私有目录，拒绝 .. 和其它包名
+    owner_java = open(os.path.join(ROOT, 'android/app/src/main/java/io/github/svtoolbox/OwnerFix.java'), encoding='utf-8').read()
+    fs_java = open(os.path.join(ROOT, 'android/app/src/main/java/io/github/svtoolbox/FileService.java'), encoding='utf-8').read()
+    m_pkg = re.search(r'Pattern\.compile\("([^"]+)"\)', owner_java)
+    pkg_pat = re.compile(m_pkg.group(1).replace('\\\\', '\\'))
+    ok('OwnerFix 正则匹配私有目录和共享目录',
+       pkg_pat.fullmatch(priv_root) and pkg_pat.fullmatch(priv_root).group(1) == f'/data/user/0/{INTL}'
+       and pkg_pat.fullmatch(data_root) and pkg_pat.fullmatch(data_root).group(1) == f'/data/data/{INTL}'
+       and pkg_pat.fullmatch(intl_dir) and not pkg_pat.fullmatch('/system/bin/sh'))
+    fs_pats = [re.compile(x.replace('\\\\', '\\')) for x in re.findall(r'norm\.matches\("([^"]+)"\)', fs_java)]
+    def fs_allow(p):
+        if '..' in p:
+            return False
+        norm = p.replace('\\', '/').lower()
+        return any(r.fullmatch(norm) for r in fs_pats)
+    ok('FileService.fixOwners 正则安全边界正确',
+       len(fs_pats) == 2 and fs_allow(priv_root) and fs_allow(data_root) and fs_allow(intl_dir)
+       and not fs_allow(f'/data/user/0/{INTL}/../com.other/files')
+       and not fs_allow('/data/user/0/jp.co.cygames.umamusume/files')
+       and not fs_allow('/data/user/0/com.android.settings/files'))
 
     # 4. 文件夹打不开 / 什么都没装
     reset()

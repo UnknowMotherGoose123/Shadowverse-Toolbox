@@ -12,7 +12,34 @@ import posixpath
 import re
 
 PKG_RE = re.compile(r'(?i)yzs|shadowverse')       # 不用 svapp 那条带 cygames 的：赛马娘等别的 Cygames 游戏也会算进来
+ANDROID_PKG_RE = re.compile(r'/(?:Android/data|data/user/\d+|data/data)/([^/\\]+)')
+ANDROID_USER_PKG_RE = re.compile(r'(?:/storage/emulated/(\d+)/Android/data/|/data/(?:user/(\d+)|data)/)([^/\\]+)')
+PRIVATE_RE = re.compile(r'/data/(?:user/\d+|data)/')
 MAX_NAMES = 8
+
+
+def is_android_path(path):
+    return bool(ANDROID_PKG_RE.search(str(path or '').replace('\\', '/')))
+
+
+def pkg_of(path):
+    m = ANDROID_PKG_RE.search(str(path or '').replace('\\', '/'))
+    return m.group(1) if m else None
+
+
+def user_of(path):
+    m = ANDROID_USER_PKG_RE.search(str(path or '').replace('\\', '/'))
+    if not m:
+        return 0
+    return int(m.group(1) or m.group(2) or 0)
+
+
+def is_private(path):
+    return bool(PRIVATE_RE.search(str(path or '').replace('\\', '/')))
+
+
+def is_root():
+    return bool(re.search(r'\buid=0\b', _identity()))
 
 
 def _tree(root):
@@ -55,11 +82,17 @@ def _resource_dirs(root, tree):
     return [posixpath.join(root, r) if r else root for r in sorted(metas & dats)]
 
 
+def _private_roots(user):
+    return ['/data/user/' + user] + (['/data/data'] if user == '0' else [])
+
+
 def scan():
-    """→ [{'pkg', 'user', 'root', 'tree', 'dirs'}]：每个影之诗包一项；dirs = 里面同时有 meta 文件和 dat 文件夹的目录。"""
+    """→ [{'pkg', 'user', 'root', 'tree', 'dirs'}]：每个影之诗包一项；dirs = 里面同时有 meta 文件和 dat 文件夹的目录。
+    当文件服务以 Root（uid=0）运行时，也会额外扫描 /data/user/<u|>/（及 /data/data/）下的影之诗私有目录 files/。"""
     from svmobile import glist
     out = []
-    for u in _users():
+    users = _users()
+    for u in users:
         base = f'/storage/emulated/{u}/Android/data'
         for d, _, _, n in (glist(base) or []):
             if not d or not PKG_RE.search(n):
@@ -67,7 +100,30 @@ def scan():
             root = f'{base}/{n}'
             tree = _tree(root)
             dirs = _resource_dirs(root, tree)
-            out.append({'pkg': n, 'user': u, 'root': root, 'tree': tree, 'dirs': dirs})
+            out.append({'pkg': n, 'user': u, 'root': root, 'tree': tree, 'dirs': dirs, 'private': False})
+    if is_root():
+        seen_priv = set()
+        for u in users:
+            for pbase in _private_roots(u):
+                try:
+                    ents = glist(pbase) or []
+                except Exception:
+                    # 这个私有根目录打不开就试下一个（比如 /data/user/0 不存在时回退 /data/data）
+                    ents = []
+                for d, _, _, n in ents:
+                    if not d or not PKG_RE.search(n) or (u, n) in seen_priv:
+                        continue
+                    files_root = f'{pbase}/{n}/files'
+                    try:
+                        if glist(files_root) is None:
+                            continue
+                    except Exception:
+                        continue  # 这个私有 files 目录打不开就跳过
+                    tree = _tree(files_root)
+                    dirs = _resource_dirs(files_root, tree)
+                    if dirs:
+                        seen_priv.add((u, n))
+                        out.append({'pkg': n, 'user': u, 'root': files_root, 'tree': tree, 'dirs': dirs, 'private': True})
     return out
 
 
@@ -97,7 +153,7 @@ def _identity():
 
 def _permission_hint(who):
     if re.search(r'\buid=0\b', who):
-        return '文件服务已使用 Root。工具箱目前只支持在共享存储中替换，未验证私有目录的文件归属和游戏读取权限。'
+        return '文件服务已使用 Root，支持扫描游戏私有目录（/data/user/…/files）并自动修正写入归属，但尚未在真机上验证写入与游戏加载。'
     if re.search(r'\buid=2000\b', who):
         return '当前为调试权限，无法读写游戏私有目录。'
     return '无法确认文件服务权限，请检查 Shizuku 服务和授权。'
@@ -108,11 +164,17 @@ def compatibility(dirs):
     who = _identity()
     mode = ('root' if re.search(r'\buid=0\b', who) else
             'shell' if re.search(r'\buid=2000\b', who) else 'unknown')
-    found = sum(bool(d.get('persist')) for d in dirs)
+    real_dirs = [d.get('persist') for d in dirs if d.get('persist')]
+    found = len(real_dirs)
+    has_priv = any(is_private(p) for p in real_dirs)
     if mode == 'unknown':
         hint = '无法确认文件服务权限。打开 Shizuku 检查服务是否运行、工具箱是否获授权，再返回点「重新扫描」。'
     elif not found:
         hint = '先登录游戏并下载资源，退出后重新扫描。仍未找到请点「诊断」。' + _permission_hint(who)
+    elif has_priv:
+        hint = ('发现多个资源目录，包含 Root 私有目录。写入后会自动修正归属，实际加载尚未在真机验证，请确认区服并退出游戏后再替换。'
+                if found > 1 else
+                '已通过 Root 找到私有目录资源，写入后会自动修正归属；实际加载尚未在真机验证，请确认区服并退出游戏后再替换。')
     elif found > 1:
         hint = '发现多个资源目录，请按区服和实际使用的账号空间选择。退出游戏后再替换。'
     else:
@@ -176,6 +238,17 @@ def _extra_locations(infos):
                 yield f'{base} 扫描未完成'
 
 
+def _summarize_tree(L, tree, limit=60):
+    agg = {}
+    for r, d, s in tree:
+        k = '/'.join(r.split('/')[:2])
+        n, t, isd = agg.get(k, (0, 0, False))
+        agg[k] = (n + (not d), t + (0 if d else s), isd or d or r != k)
+    for k in sorted(agg)[:limit]:
+        n, t, isd = agg[k]
+        L.append(f'   {k}{"/" if isd else ""}  {n} 个文件  {t} 字节')
+
+
 def report(infos):
     """诊断报告里追加的一节：每个影之诗包的目录里实际有什么。"""
     from svmobile import glist
@@ -184,27 +257,39 @@ def report(infos):
     L.append(f'文件服务身份：{who}。' + _permission_hint(who))
     if not infos:
         L.append('Android/data 下没有影之诗的文件夹')
+    elif not any(not i.get('private') for i in infos):
+        L.append('Android/data 下没有影之诗的文件夹')
+    seen_priv = {(i['user'], i['pkg']) for i in infos if i.get('private')}
     for i in infos:
-        L.append(f'-- {i["root"]}（{label(i["pkg"])}）')
+        tag = '，私有目录' if i.get('private') else ''
+        L.append(f'-- {i["root"]}（{label(i["pkg"])}{tag}）')
         if i['tree'] is None:
             L.append('   打不开')
         else:
-            agg = {}
-            for r, d, s in i['tree']:
-                k = '/'.join(r.split('/')[:2])
-                n, t, isd = agg.get(k, (0, 0, False))
-                agg[k] = (n + (not d), t + (0 if d else s), isd or d or r != k)
             L.append(f'   共 {len(i["tree"])} 项，{_mb(sum(s for _, d, s in i["tree"] if not d))}；'
                      f'有 meta 和 dat 的位置：{"、".join(i["dirs"]) or "没有"}')
-            for k in sorted(agg)[:60]:
-                n, t, isd = agg[k]
-                L.append(f'   {k}{"/" if isd else ""}  {n} 个文件  {t} 字节')
+            _summarize_tree(L, i['tree'])
+        if i.get('private'):
+            seen_priv.add((i['user'], i['pkg']))
+            continue
         priv = f'/data/user/{i["user"]}/{i["pkg"]}/files'
+        if (i['user'], i['pkg']) in seen_priv:
+            continue
         try:
             names = glist(priv)
         except Exception:
             names = None
-        L.append(f'   私有目录 {priv}：' + ('不存在或没有权限读' if names is None else '可列目录，未测试写入和游戏加载'))
+        if names is None:
+            L.append(f'   私有目录 {priv}：不存在或没有权限读')
+        else:
+            ptree = _tree(priv)
+            if ptree is None:
+                L.append(f'   私有目录 {priv}：可列目录（{len(names)} 项），整树读取失败')
+            else:
+                pdirs = _resource_dirs(priv, ptree)
+                L.append(f'   私有目录 {priv}：可列目录，共 {len(ptree)} 项，{_mb(sum(s for _, d, s in ptree if not d))}；'
+                         f'有 meta 和 dat 的位置：{"、".join(pdirs) or "没有"}（尚未在真机验证写入和游戏加载）')
+                _summarize_tree(L, ptree, limit=30)
     L.append('其他存储位置（仅供排查，不能确定游戏正在使用这些文件）')
     L.extend(_extra_locations(infos))
     return '\n'.join(L)

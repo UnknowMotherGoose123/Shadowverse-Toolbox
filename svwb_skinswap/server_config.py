@@ -1172,8 +1172,8 @@ class ConfigMixin:
 
     def _phone_only_ours(self, path):
         """2.7.4 及更早的安装包把赛马娘等别的 Cygames 游戏也当成影之诗，还会自动选中：改去打开真正的影之诗。"""
-        m = re.search(r'/Android/data/([^/]+)', path.replace('\\', '/'))
-        if not m or phonedirs.PKG_RE.search(m.group(1)):
+        pkg = phonedirs.pkg_of(path)
+        if not pkg or phonedirs.PKG_RE.search(pkg):
             return
         infos = phonedirs.scan()
         dirs = phonedirs.usable(infos)

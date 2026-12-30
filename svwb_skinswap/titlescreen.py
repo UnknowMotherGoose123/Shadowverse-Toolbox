@@ -120,7 +120,8 @@ def custom_supported(data_dir):
     """能换成自己的图吗：(能, 原因)。"""
     if gamefs.FS.isfile(carrier_path(data_dir)):
         return True, ''
-    if gamefs.FS.isdir(os.path.join(data_dir, 'files')) or '/Android/data/' in str(data_dir).replace('\\', '/'):
+    from . import phonedirs
+    if gamefs.FS.isdir(os.path.join(data_dir, 'files')) or phonedirs.is_android_path(data_dir):
         return False, '手机版暂不支持：标题画面在游戏安装包里，改不了'
     return False, f'游戏目录里没有标题画面 {CARRIER}'
 

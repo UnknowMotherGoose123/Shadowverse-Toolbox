@@ -86,8 +86,9 @@ def android_libnative(src_meta, cache_dir):
 
     国际服 meta 的加密是游戏改过的 SQLite3MC（3 号方案，和公开的 ChaCha20 实现对不上，2026-12-16 用电脑版的库
     加密对照试过），所以不自己实现解密，直接借游戏的库：结果和游戏自己读到的一致。"""
-    m = re.search(r'/Android/data/([^/\\]+)', str(src_meta).replace('\\', '/'))
-    info = _android_app_info(m.group(1)) if m else None
+    from . import phonedirs
+    pkg = phonedirs.pkg_of(src_meta)
+    info = _android_app_info(pkg) if pkg else None
     if info is None:
         return None
     os.makedirs(cache_dir, exist_ok=True)
@@ -374,7 +375,8 @@ def plain_meta(meta_path, state_dir, cache_dir, src=None):
     src：游戏里 meta 的原始路径（电脑版优先用自带 libnative.dll；手机版直接纯 Python+NumPy 解密，不复制/dlopen 外部 .so）。"""
     if not is_encrypted(meta_path):
         return meta_path
-    is_android = bool(src and '/Android/data/' in str(src).replace('\\', '/'))
+    from . import phonedirs
+    is_android = bool(src and phonedirs.is_android_path(src))
     dll = None if is_android else libnative_path(meta_path)
     key = read_key(state_dir)
     os.makedirs(cache_dir, exist_ok=True)

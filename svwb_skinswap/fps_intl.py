@@ -136,7 +136,8 @@ def _sha1_head(path, limit=8 * 1024 * 1024):
 
 
 def _is_android_path(game_dir):
-    return '/Android/data/' in str(game_dir or '').replace('\\', '/')
+    from . import phonedirs
+    return phonedirs.is_android_path(game_dir)
 
 
 def status(game_dir):
