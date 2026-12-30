@@ -111,6 +111,18 @@ def tool_config():
         return {}
 
 
+def check_runtime_files():
+    """构建也会从工作区收集文件，不能只检查已跟踪文件的差异。"""
+    patterns = private_patterns()
+    candidates = git('ls-files', '--others', '--exclude-standard', '-z', '--',
+                     'svwb_skinswap/*.py', 'svwb_skinswap/web/*.js', 'svwb_skinswap/web/*.html',
+                     'svwb_skinswap/web/*.css', 'svwb_dl/*.py', 'android/app/src/main/*.py',
+                     'android/app/src/main/*.kt', 'android/app/src/main/*.aidl')
+    missing = [f for f in candidates.split('\0') if f and not any(
+        fnmatch.fnmatch(f, pat) or f.startswith(pat.rstrip('/') + '/') for pat in patterns)]
+    return ok('运行时源码没有漏加', not missing, '请核对未跟踪的文件：' + '、'.join(missing[:10]))
+
+
 def check_files():
     files = git('ls-files', '-z').split('\0')
     pats = private_patterns() + ['*.jks', '*.keystore', '*signing.properties']
@@ -133,7 +145,8 @@ def check_export():
         pkg = os.path.join(src, 'svwb_skinswap')
         # 2026-12-21 拆出 classic/、hotfix/ 子包后：递归查，按导入的层级（. 或 ..）找目标文件，子包和子包里的模块也导入
         miss = set()
-        mods = []
+        mods = ['svwb_dl.' + os.path.basename(f)[:-3]
+                for f in glob.glob(os.path.join(src, 'svwb_dl', '*.py')) if not os.path.basename(f).startswith('__')]
         for f in sorted(glob.glob(os.path.join(pkg, '**', '*.py'), recursive=True)):
             rel = os.path.relpath(f, pkg).replace(os.sep, '/')
             parts = rel[:-3].split('/')
@@ -236,6 +249,8 @@ def check_performance(game, baseline):
 
 
 def cmd_check(opt):
+    check_runtime_files()
+    stop_if_bad()
     sys.path.insert(0, ROOT)
     from svwb_skinswap import core
     t0 = time.time()
@@ -293,6 +308,8 @@ def cmd_check(opt):
 
 # ==================================================================== build
 def cmd_build(opt):
+    check_runtime_files()
+    stop_if_bad()
     v = version()
     ok('工作区没有没提交的改动', not git('diff', 'HEAD', '--name-only'), git('diff', 'HEAD', '--name-only').replace('\n', '、'))
     tree = git('rev-parse', 'HEAD^{tree}')

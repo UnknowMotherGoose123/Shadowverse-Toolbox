@@ -436,6 +436,8 @@ class App:
             counts = ' · '.join(f'{k} {p.counts[k]}' for k in ('新增', '更新', '补缺'))
             if p.cached:
                 counts += f' · 已缓存 {len(p.cached)}'
+            if getattr(p, 'resuming', None):
+                counts += f'（其中 {len(p.resuming)} 个已校验，待登记）'
             return '0.0%', f'发现 {len(p.rows)} 个文件', source + ' · ' + fmt_size(p.total), GOLD, (
                 counts + '\n已下载的会先核对，未同步到游戏索引的文件会保留为预下载。\n' + code), (
                 '核对并装入' if len(p.cached) == len(p.rows) else '开始下载')

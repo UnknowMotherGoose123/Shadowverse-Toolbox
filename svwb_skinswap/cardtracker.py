@@ -11,6 +11,8 @@
   DeckSelect <编号>/<卡号> …                                从牌库直接上场的牌
 对手那边只有服务器公开给自己的（2026-12-29，格式见 hotfix/oppo.py），用来数他手里还有几张衍生牌（OppoHand）：
   PlayCardOppo Hand / Card / PlayCard / DestroyCard / CardBack / CardDetail / EvolveHandCard …
+自己的魔力增幅（2026-12-30，格式见 hotfix/boost.py），用来数次数（Boost）：
+  PlayCardAlly Card / Hand / CardDetail …
 HashId 是主数据 CardMaster 第 12 列，闪卡和普通卡相同，同一张卡有几张就写几次。
 
 牌库剩余怎么算：有后四种记录（2026-12-20 加的）就按记录一张张加减。老补丁、国际服没有这些，只能推断：每张牌有自己的编号，
@@ -31,14 +33,31 @@ _STATE = re.compile(r'^Hand (\d+) (-?\d+) (\d) (\d)((?: [^ /]+/[^ /]+)*) Field((
 _PAIR = re.compile(r'(\d+)\D*/\D*(\d+)')
 
 
+_ALLY = re.compile(r'^PlayCardAlly (?:Card (\d+)|Hand((?: [^ /]+/[^ /]+/\d+)+)|CardDetail((?: \d+)+))\s*$')
 _OPPO = re.compile(r'^PlayCardOppo (Hand|Card|PlayCard|DestroyCard|CardBack|CardDetail|EvolveHandCard)((?: \d+)*)((?: [^ /]*/[^ /]+)*)\s*$')
 _EVENT = re.compile(r'^(Card|CardBack|DeckList|DeckSelect)(?: (\d+))?((?: [^ /]+/[^ /]+)+)\s*$')
 
 
+# 双选（2Pick）的赛制号：竞技场、乐园的全明星、大奖赛的双选和全明星双选。乐园的卡组由服务器写赛制，不一定写，所以也看张数：
+# 双选 30 张，构筑都是 40 张
+PICK_MODES, PICK_SIZE = (60, 61, 73, 74), 30
+
+
+def is_pick(mode, count):
+    return mode in PICK_MODES or count == PICK_SIZE
+
+
+def pick_grew(old, new):
+    """卡组码 old 是不是 new 这副双选选到一半的样子（选牌时每选一组写一次），或者就是同一副。"""
+    (m1, c1, *a), (m2, c2, *b) = old.split('.'), new.split('.')
+    return c1 == c2 and is_pick(int(m1), len(a)) and is_pick(int(m2), len(b)) and not Counter(a) - Counter(b)
+
+
 def deck_start(order, uids):
     """卡组排列（order：展开的底牌）从几号开始编号；几张牌（uids：{编号: 底牌}）对不上返回 None。
-    2026-12-19 国际服真对局三局核对：自己这副从 3 号排到 42 号，效果生成的从 83 号起；后手可能从 43 号起（没验证）。"""
-    for s in (3, 43):
+    2026-12-19 国际服真对局三局核对：自己这副从 3 号排到 42 号，效果生成的从 83 号起；后手可能接在对手的后面、从 43 号起
+    （没验证）。双选一副 30 张，后手按同样的规律是 33 号（没验证）。"""
+    for s in (3, 3 + len(order)):
         got = [order[u - s] == c for u, c in uids.items() if s <= u < s + len(order)]
         if len(got) >= 3 and all(got):
             return s
@@ -49,6 +68,57 @@ def _number(text):
     """BattleCardUniqueId(83) → 83；没公开的（0、负数）返回 0。"""
     m = re.search(r'-?\d+', text)
     return max(0, int(m.group())) if m else 0
+
+
+class Boost:
+    """自己这局的魔力增幅。几本账各数各的，每一本都只会漏、不会多，取最大的：
+      said   服务器明细里的次数加起来；手上没有能增幅的牌时没有明细
+      grown  按手牌上的次数推算（同一张牌两次状态之间多了几次）；同样要手上有牌
+      blind  手上没有能增幅的牌时打出的法术，一张 1 次（规则：使用法术时所有手牌发动 1 次），补在上面两本里
+      rule   打出过的法术 + 自己发动的技能里写明的次数（「所有手牌发动 N 次」）；写成 X 次的技能不知道是几，不算
+    rules：{'spells': 使用时会发动增幅的法术, 'skills': {技能编号: 次数}}，都从主数据和卡牌文字来（core_scene.tracker_boost）。"""
+
+    def __init__(self, rules=None):
+        rules = rules or {}
+        self.spells, self.skills = rules.get('spells', ()), rules.get('skills', {})
+        self.said = self.grown = self.blind = self.rule = 0
+        self.since = 0                   # 上次打出牌以后有几条明细
+        self.seen = False                # 见过能增幅的牌
+        self.last = set()                # 上一份状态里手上能增幅的牌
+        self.cards = {}                  # 编号 → (底牌, 次数)：手上能被增幅的牌
+        self.fresh = False               # cards 是不是当前这份状态的
+
+    def state(self):
+        """来了一份新状态；手上有能增幅的牌时，后面紧跟着 hand，再后面才是出牌清单。"""
+        self.last = set(self.cards) if self.fresh else set()
+        if not self.fresh:
+            self.cards = {}
+        self.fresh = False
+
+    def hand(self, cards):
+        self.grown += max([0, *(n - self.cards[u][1] for u, (_c, n) in cards.items() if u in self.cards)])
+        self.cards, self.fresh, self.seen = cards, True, True
+
+    def add(self, n):
+        self.said += n
+        self.since += 1
+
+    def skill(self, ids):
+        self.rule += sum(self.skills.get(i, 0) for i in ids)
+
+    def play(self, cards, late=False):
+        """新打出的牌。late：中途才开始记，这些是以前打的，不知道当时手上有没有能增幅的牌。"""
+        n = sum(c in self.spells for c in cards)
+        self.rule += n
+        now = set(self.cards) if self.fresh else set()
+        if n and not late and not self.since and not now & self.last and len(self.last - now) <= len(cards):
+            self.blind += n if not now and not self.last else 1
+        if cards:
+            self.since = 0
+
+    def view(self):
+        """(次数, 明细有没有漏（国际服、旧补丁没有明细）, 手上的 [(底牌, 次数)])。"""
+        return max(max(self.said, self.grown) + self.blind, self.rule), self.grown > self.said, list(self.cards.values()) if self.fresh else []
 
 
 class OppoHand:
@@ -131,7 +201,7 @@ class OppoHand:
 class Battle:
     """一局：deck 是 {底牌: 张数}（底牌 = 普通卡号），空的表示没读到卡组；order 是按卡组排列展开的底牌（可以没有）。"""
 
-    def __init__(self, deck, order=None):
+    def __init__(self, deck, order=None, rules=None):
         self.deck, self.order = Counter(deck or {}), list(order or [])
         self.seen = set()                # 见过的编号（手牌、场上）
         self.known = {}                  # 编号 → 底牌
@@ -142,6 +212,7 @@ class Battle:
         self.joined_late = False         # 打到一半才开始记（重连、中途打开）
         self.start = None                # 卡组编号从几号开始（None = 还没认出来）
         self.oppo = OppoHand()
+        self.boost = Boost(rules)
         self.late = False                # 中途才开始记的，一直记着（joined_late 补完就清掉）
         self.early = True                # 明细写在状态行前面（实际先后没在真游戏里量过，看内容认）
         self._clear()
@@ -246,6 +317,7 @@ class Battle:
 
     # ---------------------------------------------------------------- 日志里的三种内容
     def state(self, count, turn, first, ended, hand, field, plays=None):
+        self.boost.state()
         now = {**field, **hand}
         total = sum(self.deck.values())
         gone = [u for u in self.now if u not in now]
@@ -302,12 +374,22 @@ class Battle:
         if not self.early:
             self._infer()
 
+    def boosted(self, n, cards=None, skills=()):
+        """发动了 n 次增幅；或手上能增幅的牌 {编号: (底牌, 次数)}；或自己发动的技能编号。"""
+        if skills:
+            self.boost.skill(skills)
+        elif cards is None:
+            self.boost.add(n)
+        else:
+            self.boost.hand(cards)
+
     def other(self, kind, nums, cards):
         self.oppo.feed(kind, nums, cards)
 
     def play(self, plays):
         add = plays[len(self.plays):]
         self.plays = plays
+        self.boost.play(add, self.joined_late)
         if not self.deck or self.count is None:
             return
         if self.joined_late:
@@ -332,6 +414,7 @@ class Live:
 
     def __init__(self, card_of_hash, base_of):
         self.card_of_hash, self.base_of = card_of_hash, base_of
+        self.rules = None                # 哪些牌、哪些技能会发动增幅（Boost）
         self.reset()
 
     def reset(self):
@@ -382,6 +465,10 @@ class Live:
                 m = _EVENT.match(line)
                 if m and (m.group(1) == 'Card') == bool(m.group(2)):
                     self._event(m.group(1), int(m.group(2) or 0), [(int(u), int(c) and self.base_of(int(c))) for u, c in _PAIR.findall(m.group(3))])
+            elif line.startswith('PlayCardAlly '):
+                m = _ALLY.match(line)
+                if m:
+                    self._boosted(*m.groups())
             elif line.startswith('PlayCardOppo '):
                 m = _OPPO.match(line)
                 if m:
@@ -399,8 +486,10 @@ class Live:
         ids = [self.card_of_hash(x) for x in cards.split('.')[1:]]
         code = f'{mode}.{cls}{cards}'
         self.deck = {'code': code, 'url': PORTAL + code, 'mode': int(mode), 'cls': int(cls),
-                     'cards': Counter(x for x in ids if x), 'order': ids, 'unknown': ids.count(None)}
-        self.decks.pop(code, None)
+                     'cards': Counter(x for x in ids if x), 'order': ids, 'unknown': ids.count(None),
+                     'pick': is_pick(int(mode), len(ids))}
+        for old in [x for x in self.decks if x == code or pick_grew(x, code)]:
+            del self.decks[old]              # 选牌选到一半的样子不留，不然会挤掉别的卡组
         self.decks[code] = self.deck
         while len(self.decks) > 40:
             del self.decks[next(iter(self.decks))]
@@ -432,7 +521,7 @@ class Live:
         if pick is self.deck and (self.battle.deck or not pick):
             return
         self.deck = pick
-        self.battle = Battle(pick['cards'], pick['order']) if pick else Battle(None)
+        self.battle = Battle(pick['cards'], pick['order'], self.rules) if pick else Battle(None, None, self.rules)
         for fn, args in self.log:
             getattr(self.battle, fn)(*args)
 
@@ -442,7 +531,7 @@ class Live:
 
     def _start(self):
         d = self.deck
-        self.battle = Battle(d['cards'], d['order']) if d else Battle(None)
+        self.battle = Battle(d['cards'], d['order'], self.rules) if d else Battle(None, None, self.rules)
         self.log, self.hands, self.lib = [], [], {}
         self.new_deck = False
         return self.battle
@@ -470,6 +559,18 @@ class Live:
         self._do('event', kind, n, cards)
         if kind == 'Card':
             self._check_deck(False)
+        self.rev += 1
+
+    def _boosted(self, n, words, skills):
+        if self.battle is None or self.new_deck:
+            return
+        if n:
+            self._do('boosted', int(n))
+        elif skills:
+            self._do('boosted', 0, None, [int(x) for x in skills.split()])
+        else:
+            got = [w.split('/') for w in words.split()]
+            self._do('boosted', 0, {_number(u): (self.base_of(_number(c)), int(k)) for u, c, k in got})
         self.rev += 1
 
     def _other(self, kind, nums, words):

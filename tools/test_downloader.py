@@ -360,6 +360,8 @@ def test_killed(root):
         saved = [open(os.path.join(d, f), 'rb').read() for d, _, fs in os.walk(os.path.join(per, '_svwb_repair')) for f in fs]
         check('    被盖掉的旧文件有备份', b'before' in saved)
         plan = engine.Plan(game)
+        expect = {'第一次移动前': 0, '第一次移动后': 1, '换索引前': 3, '换索引后': 0}
+        check('    只续装内容正确且未登记的资源', len(plan.resuming) == expect[where], plan.resuming)
         ins = engine.Installer(plan, {r[1] for r in plan.rows}, running=lambda: False)
         ins.install()
         done = marked()

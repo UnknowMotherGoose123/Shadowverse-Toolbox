@@ -588,7 +588,46 @@ class CardSettings:
         self.log(f'已设置自定义卡面（{self._card_name(cid)} · {"进化后" if slot == "evo" else "主卡面"}）', 'ok')
         return self.state()
 
-    def _save_custom_card_image(self, cid_s, slot, im, src=''):
+    def receive_card_mod(self, stream, size, name):
+        import tempfile
+        import zipfile
+        from . import cardmod
+
+        self._require_game()
+        with self.lock:
+            sw = self.sw
+            if self.task or self.demo or not sw:
+                raise ApiError('请先选择游戏并等待当前任务完成')
+        if not 0 < size <= cardmod.MAX_UPLOAD:
+            raise ApiError('卡图压缩包大小应在 256 MB 以内')
+        os.makedirs(self.data_dir, exist_ok=True)
+        try:
+            with tempfile.TemporaryDirectory(prefix='svwb_cardmod_', dir=self.data_dir) as stage:
+                def save(cid, slot, im):
+                    return self._save_custom_card_image(cid, slot, im, directory=stage)
+
+                with tempfile.TemporaryFile(dir=stage) as fp:
+                    while size:
+                        chunk = stream.read(min(size, 1 << 20))
+                        if not chunk:
+                            raise ApiError('卡图包没有上传完整，请重试')
+                        fp.write(chunk)
+                        size -= len(chunk)
+                    fp.seek(0)
+                    found, unknown, failed = cardmod.collect(fp, sw, save)
+                with self.lock:
+                    if sw is not self.sw or self.task:
+                        raise ApiError('游戏目录或任务发生变化，请重新导入')
+                    added, existing, missing = cardmod.commit(self, found, stage)
+        except zipfile.BadZipFile:
+            raise ApiError('请使用完整的 ZIP 或存储型 RAR5 卡图包')
+        except (ValueError, OSError, NotImplementedError) as ex:
+            raise ApiError(f'卡图导入失败：{ex}')
+        msg = f'新增 {added} 张，保留已有 {existing} 张，缺少主图 {missing} 张。未匹配 {unknown} 个文件，解析失败 {failed} 个。'
+        self.log(msg, 'info')
+        return {'state': self.state(), 'added': added, 'message': msg}
+
+    def _save_custom_card_image(self, cid_s, slot, im, src='', directory=None):
         """存成 custom_cards 里的 PNG，返回设置里记的那一项。"""
         import hashlib
         import io
@@ -597,7 +636,7 @@ class CardSettings:
         png_bytes = buf.getvalue()
         digest = hashlib.sha1(png_bytes).hexdigest()
         fname = f'{cid_s}_{slot[0]}_{digest[:12]}.png'
-        out_dir = self._custom_cards_dir()
+        out_dir = directory or self._custom_cards_dir()
         os.makedirs(out_dir, exist_ok=True)
         dst = os.path.join(out_dir, fname)
         if not os.path.isfile(dst):

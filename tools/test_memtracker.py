@@ -38,7 +38,7 @@ class Game:
             self.klass(n, [])
         b = lambda n: f'<{n}>k__BackingField'                                  # noqa: E731
         self.klass('BattleViewServerData', [('_players', 16), ('_canPlayCards', 24)])
-        self.klass('BattleHandCardMpo', [(b('UniqueId'), 16), (b('CardId'), 20), (b('Cost'), 24)])
+        self.klass('BattleHandCardMpo', [(b('UniqueId'), 16), (b('CardId'), 20), (b('Cost'), 24), (b('HasSpellBoost'), 28), (b('SpellBoostCount'), 32)])
         self.klass('BattleFieldCardMpo', [(b('UniqueId'), 16), (b('CardId'), 20), (b('Cost'), 24)])
         self.klass('BattleStatePlayerMpo', [(b('HandCards'), 16), (b('FieldCards'), 24), (b('DeckCount'), 32), (b('Life'), 36),
                                             (b('Turn'), 32 + 2 * I), (b('IsEndMulligan'), 44), (b('PlayedCardIds'), 48), (b('IsFirstSide'), 56)])
@@ -133,8 +133,8 @@ class Game:
         def cards(cn, d):
             out = []
             for u, cid in d:
-                c = self.new(cn, 64)
-                self.put(c + 16, '<iii', u, cid, 1)
+                c, n = self.new(cn, 64), s.get('boost', {}).get(str(u))
+                self.put(c + 16, '<iii?xxxi', u, cid, 1, n is not None, n or 0)
                 out.append(c)
             return out
         me = self.new('BattleStatePlayerMpo', 80)
@@ -366,9 +366,40 @@ def main():
         g('state', m2.state())
         ok('小窗再打开：接着记这局', follow(2) and len(lv.history) > n and lv.deck['key'] == key(other), (n, len(lv.history)))
         lv.close()
+        # 双选：卡组不在清单里，按赛制号认；选到一半的、没有双选赛制号的（别人分享的）不要。手牌上的增幅次数一起读
+        lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.pid)
+        pick = [(c, n) for c, n in zip(rng.sample(pool, 13), (5, 4, 3, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1))]
+        g('deck', '巫师', 3, 60, pick[:4], 0, False)
+        g('deck', '巫师', 3, 60, pick, 0, False)
+        g('deck', '分享的', 3, 0, [(c, 3) for c in rng.sample(pool, 10)], 0, False)
+        m3 = Match(rng, pick)
+        m3.mulligan()
+        boost = {str(u): 2 for u, _c in m3.hand[:2]}
+        g('state', dict(m3.state(), boost=boost), True)
+        ok('双选：认出 30 张的卡组', wait_for(lambda: lv.touch() or lv.deck and lv.deck['pick'] and lv.deck['cards'] == Counter(dict(pick)), 20), (lv.deck, lv.info))
+        ok('双选：选到一半的、没有双选赛制号的不要', all(sum(d['cards'].values()) == (30 if d['mode'] == 60 else 40) for d in lv.decks.values())
+           and sum(d['mode'] == 60 for d in lv.decks.values()) == 1, [(d['name'], d['mode']) for d in lv.decks.values()])
+        ok('双选：牌库剩余', lv.battle.remaining() == Counter(c for _u, c in m3.lib) and lv.battle.exact())
+        ok('手牌上的增幅次数', sorted(lv.battle.boost.view()[2]) == sorted((c // 10 * 10, 2) for _u, c in m3.hand[:2]), lv.battle.boost.view())
+        g('state', dict(m3.state(), boost={u: 5 for u in boost}))
+        ok('增幅总次数按手牌推算：2 → 5 是 3 次', wait_for(lambda: lv.touch() or lv.battle.boost.view()[:2] == (3, True), 8), lv.battle.boost.view())
+        g('state', m3.state())
+        ok('手上没有能增幅的牌了：只剩总次数', wait_for(lambda: lv.touch() or lv.battle.boost.view() == (3, True, []), 8), lv.battle.boost.view())
+        lv.close()
     finally:
         lv.close()
         mt.Process.read = orig
+        g.close()
+
+    # 增幅的字段没有了：别的照常
+    g = Child({'<SpellBoostCount>k__BackingField': '<BoostNum>k__BackingField'})
+    lv = mt.Live(hashes, lambda c: c // 10 * 10, pid=g.pid)
+    try:
+        g('deck', 'a', 3, 1, mine)
+        g('state', dict(Match(rng, mine).state(), boost={'3': 1}))
+        ok('增幅的字段改名：不显示次数，别的照常', wait_for(lambda: lv.touch() or lv.deck) and lv.battle.boost.view() == (0, False, []), (lv.stage, lv.error))
+    finally:
+        lv.close()
         g.close()
 
     # 游戏更新改了字段名：说清楚缺什么，不乱显示

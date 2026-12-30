@@ -3,6 +3,7 @@
 2026-12-21 从 server.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 server_base 取；
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
 import sys
+from collections import Counter
 
 from .server_base import (_SEED_LOCK, ApiError, cardtracker, clean_env, find_browser, find_launcher, fps, fps_intl,
     game_kind, hotfix, launcher_token, LAUNCHER_VER, MASTER_NAME, memtracker, os, start_browser, subprocess,
@@ -25,6 +26,7 @@ class TrackerMixin:
         if not self._trk or self._trk[0] != key:
             by_hash, base, info = sw.tracker_cards()
             self._trk = (key, cardtracker.Live(by_hash.get, base), info)
+            self._trk[1].rules = sw.tracker_boost()
         return self._trk[1], self._trk[2]
 
     def _tracker_installed(self):
@@ -94,14 +96,25 @@ class TrackerMixin:
                    'count': b.count if b.count is not None else sum(left.values()), 'exact': b.exact(), 'unseen': b.unseen,
                    'plays': [dict(card(c), token=bool(total) and c not in total) for c in b.plays]}
         out['oppo'] = self._tracker_oppo(b, info, card) if out['battle'] else None
+        out['boost'] = self._tracker_boost(b, card, live.rules) if out['battle'] else None
         left = out.pop('left')
         # 效果塞进牌库的牌不在卡组里，也列出来（n=0）
         out['cards'] = sorted((dict(card(c), n=total.get(c, 0), left=left.get(c, 0)) for c in set(total) | {c for c, n in left.items() if n > 0}),
                               key=lambda x: (x['cost'], x['id']))
         out['total'] = sum(total.values())
         out['deck'] = {'code': d['code'], 'url': d['url'], 'cls': cardtracker.CLASS_NAMES.get(d['cls'], ''),
-                       'unknown': d['unknown']} if d else None
+                       'unknown': d['unknown'], 'pick': bool(d.get('pick'))} if d else None
         return out
+
+    @staticmethod
+    def _tracker_boost(b, card, rules=None):
+        """魔力增幅：这局几次、手上每张牌几次（同一种牌次数也一样的合成一行）。
+        次数里有按「使用法术」数的，哪个职业都会涨：见过能增幅的牌、有过明细，或卡组里有和增幅有关的牌，才返回。"""
+        n, missed, hand = b.boost.view()
+        if not (hand or n and (b.boost.seen or b.boost.said or set(b.deck) & (rules or {}).get('cards', set()))):
+            return None
+        rows = [dict(card(c), n=k, copies=m) for (c, k), m in Counter(hand).items()]
+        return {'n': n, 'least': missed or b.late, 'cards': sorted(rows, key=lambda x: (x['cost'], x['id'], x['n']))}
 
     @staticmethod
     def _tracker_oppo(b, info, card):
@@ -156,6 +169,7 @@ class TrackerMixin:
                 by_hash, base, info = sw.tracker_cards()
                 self._trk_mem = (key, memtracker.Live({c: h for h, c in by_hash.items()}, base,
                                                       store=os.path.join(self.data_dir, 'tracker_decks.json')), info)
+                self._trk_mem[1].rules = sw.tracker_boost()
             _key, live, info = self._trk_mem
         live.touch()
         with live.lock:

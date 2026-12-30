@@ -45,7 +45,9 @@ header { display: flex; align-items: center; gap: 10px; padding: 10px 10px 8px 1
 .menu .lnk { justify-self: start; color: var(--dim); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
 .menu .lnk:hover { color: #ff9d8a; }
 
-.oppo { margin: 9px 10px 0; padding: 7px 8px 5px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--line); flex: none; max-height: 34%; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 236, 196, .2) transparent; }
+.oppo { margin: 9px 10px 0; padding: 7px 8px 5px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--line); }
+.sides { flex: none; max-height: 42%; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 236, 196, .2) transparent; }
+.oppo h2 b { color: var(--gold2); font: 600 14px/1 var(--num); }
 .oppo h2 { margin: 0 2px 5px; font-size: 12px; font-weight: 400; color: var(--dim); }
 .oppo p { margin: 3px 2px; font-size: 11.5px; color: var(--dim); }
 .oppo .row { height: 30px; }
@@ -105,7 +107,9 @@ footer button:hover { background: rgba(255, 255, 255, .07); }
 .mini .ib { width: 28px; height: 30px; flex: none; }
 .mini .ib svg { width: 15px; height: 15px; }
 .mini .bar { margin: 0; height: 2px; flex: none; }
-.mini .oppo { margin: 3px 4px 0; padding: 3px 4px 2px; border-radius: 5px; scrollbar-width: none; }
+.mini .oppo { margin: 3px 4px 0; padding: 3px 4px 2px; border-radius: 5px; }
+.mini .sides { scrollbar-width: none; }
+.mini .oppo h2 b { font-size: 11px; }
 .mini .oppo h2 { font-size: 9.5px; margin: 0 1px 2px; }
 .mini .oppo p { font-size: 9.5px; margin: 1px; }
 .mini .oppo .row { height: 19px; }
@@ -155,7 +159,10 @@ footer button:hover { background: rgba(255, 255, 255, .07); }
   <div class="mini-only"><button class="mbtn" id="mCopy" type="button">复制卡组码</button><button class="mbtn" id="mClose" type="button">关闭小窗</button></div>
   <button class="lnk" id="uninstall" type="button">从游戏里卸下记牌器</button>
 </div>
+<div class="sides" id="sides" hidden>
+<section class="oppo" id="boost" hidden title="手上没有能增幅的牌时：打出法术照样算，写成「X 次」的效果可能漏记"><h2>魔力增幅 <b id="boostN"></b></h2><div id="boostList"></div></section>
 <section class="oppo" id="oppo" hidden><h2>对手手里的衍生法术</h2><div id="oppoList"></div></section>
+</div>
 <nav class="tabs" id="tabs"><button data-t="deck" class="on">牌库</button><button data-t="plays">已打出<i id="pn"></i></button></nav>
 <main id="list"></main>
 <footer id="foot"><span id="note"></span><button id="copy" type="button" title="复制后在游戏里「输入卡组码」直接粘贴">复制卡组码</button><button id="site" type="button">官网查看</button></footer>

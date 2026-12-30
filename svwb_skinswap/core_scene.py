@@ -190,6 +190,20 @@ class SceneMixin:
                            'rarity': b[8] if b else 0}
         return by_hash, base, info
 
+    def tracker_boost(self):
+        """记牌器数魔力增幅要的：{'spells': 使用时会发动增幅的法术, 'cards': 和增幅有关的牌, 'skills': {技能编号: 次数}}。
+        使用法术就发动 1 次，卡牌文字里写明「不会发动」的除外；技能的次数写在它自己的文字里（SSL_技能编号），写成 X 次的不知道是几。"""
+        lab, _ = self._labels()
+        info = self.tracker_cards()[2]
+        text = lambda c: str(lab.get(f'SD_{c}_01') or '')                    # noqa: E731
+        skills = {}
+        for k, v in lab.items():
+            m = k.startswith('SSL_') and k[4:].isdigit() and re.search(r'使自己的所有手牌发动(\d+)次魔力增幅', str(v))
+            if m:
+                skills[int(k[4:])] = int(m.group(1))
+        return {'spells': {c for c, x in info.items() if x['type'] == 4 and '不会发动魔力增幅' not in text(c)}, 'skills': skills,
+                'cards': {c for c in info if '魔力增幅' in text(c) and '不会发动魔力增幅' not in text(c)}}
+
     def diag_applied(self):
         """游戏当前加载的那份代码里有没有诊断补丁：True/False；读不到返回 None。"""
         try:

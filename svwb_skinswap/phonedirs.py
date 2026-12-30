@@ -109,8 +109,15 @@ def compatibility(dirs):
     mode = ('root' if re.search(r'\buid=0\b', who) else
             'shell' if re.search(r'\buid=2000\b', who) else 'unknown')
     found = sum(bool(d.get('persist')) for d in dirs)
-    return {'mode': mode, 'found': found,
-            'hint': _permission_hint(who) if not found or mode == 'unknown' else '已找到资源，请确认区服并退出游戏后再替换。'}
+    if mode == 'unknown':
+        hint = '无法确认文件服务权限。打开 Shizuku 检查服务是否运行、工具箱是否获授权，再返回点「重新扫描」。'
+    elif not found:
+        hint = '先登录游戏并下载资源，退出后重新扫描。仍未找到请点「诊断」。' + _permission_hint(who)
+    elif found > 1:
+        hint = '发现多个资源目录，请按区服和实际使用的账号空间选择。退出游戏后再替换。'
+    else:
+        hint = '已找到资源，请确认区服并退出游戏后再替换。'
+    return {'mode': mode, 'found': found, 'hint': hint}
 
 
 def explain(infos):

@@ -152,11 +152,13 @@ def _tracker_apply_row(a):
     return hit[0] if len(hit) == 1 else None
 
 
-def _guarded(a, rva, body, exc, extra_lsig=0, stack=4):
+def _guarded(a, rva, body, exc, extra_lsig=0, stack=4, code=None):
     """在方法最前面加一段 try { body } catch (Exception) { }，原方法体整段跟在后面（分支都是相对的，不用改）。
-    body 里跳到自己末尾就是结束。"""
+    body 里跳到自己末尾就是结束。code：原方法体的等价写法，不用局部变量，所以局部变量表可以随便换。"""
     m = _parse_method_blob(a, rva)
-    if extra_lsig and m['lsig']:
+    if code is not None:
+        m['code'] = code
+    elif extra_lsig and m['lsig']:
         # 只能换成前面几项和原来完全一样、后面多出几个的表（原代码用的序号不变）
         old, new = _sig_blob(a, 0x11, m['lsig'] & 0xFFFFFF), _sig_blob(a, 0x11, extra_lsig & 0xFFFFFF)
         if not (len(old) > 2 and old[0] == new[0] == 7 and new[2:].startswith(old[2:])):
@@ -230,10 +232,11 @@ def _tracker_state_body(a, exc, i4, log, concat, tostr):
         code += b'\x06' + me + b'\x6f' + T(lst) + b'\x6f' + T(cnt); br(0x3F, f'loop{k}')
         lab[f'done{k}'] = len(code)
     code += b'\x07\x28' + T(log)
-    try:                                                                      # 对手的手牌张数（oppo.py）；认不出就只写自己的
-        code += _oppo_hand(a, _Refs(a), b'\x03\x7b' + T(tok['Players']), tok['get_HandCards'])
-    except HotfixError:
-        pass
+    for more in (_boost_hand, _oppo_hand):                                    # 手牌的增幅次数、对手的手牌张数；认不出就不写
+        try:
+            code += more(a, _Refs(a), b'\x03\x7b' + T(tok['Players']), tok['get_HandCards'])
+        except HotfixError:
+            pass
     lab['end'] = len(code)
     for at, label in fix:
         struct.pack_into('<i', code, at - 4, lab[label] - at)
@@ -422,7 +425,34 @@ def _tracker_extra(a, build=True):
                 + cond + b'\x3a' + struct.pack('<i', -(len(loop) + len(cond) + 5)))
         return (b'\x04\x39' + struct.pack('<i', 6 + len(code)) + b'\x03\x39' + struct.pack('<i', len(code)) + code), 0x11000000 | hit[0]
     add(find('Wizard2.View', 'BattleView', 'PushDeckQueue', b'\x20\x04\x01\x15'), push, must=False)
-    return out + _oppo_bodies(a, build)
+    return out + _tracker_all_star(a, build) + _boost_bodies(a, build) + _oppo_bodies(a, build)
+
+
+# 2026-12-30 乐园里的全明星双选：匹配页、活动页、私人广场赛的报名页，参数里带着自己的双选卡组（data.Deck）。
+# 竞技场、大奖赛的双选大厅在 TRK_DECKS 里。没有统一挂在显示卡组的按钮（UIDeckButton.SetLookDeck）上：排行榜显示别人的卡组也用它。
+_BS = 'Wizard2.View.Metaverse.BattleSummary'
+TRK_ALL_STAR = ((_BS + '.QuickPlay', 'AllStarTwoPickLobbyMatchView', 'SetViewData', 'AllStarTwoPickLobbyMatchViewData'),
+                (_BS + '.Campaign', 'AllStarTwoPickCampaignLobbyMatchView', 'SetViewData', 'AllStarTwoPickLobbyMatchViewData'),
+                ('Wizard2.View.Metaverse', 'PrivateLobbyAllStarTwoPickTournamentEntryPage', 'UpdateDeck', 'PrivateLobbyTwoPickDeckData'))
+
+
+def _tracker_all_star(a, build=True):
+    """[(MethodDef 行, 原 RVA, 新方法体或 None, 必须有)]：if (data != null && data.Deck != null) Debug.Log(GetUrlFromDeck(data.Deck))。"""
+    T = lambda t: struct.pack('<I', t)                                       # noqa: E731
+    exc = a.typeref_tok('System', 'Exception')
+    log = a.memberref_toks('UnityEngine', 'Debug', 'Log', DIAG_LOGERROR_SIG)
+    url = [r for r, (nm, rva) in a.methods_of('Wizard2.View', TRK_URL[0]).items() if nm == TRK_URL[1] and rva]
+    out = []
+    for ns, tn, mn, data in TRK_ALL_STAR:
+        hit = [(r, rva) for r, (nm, rva) in a.methods_of(ns, tn).items() if nm == mn and rva and _method_sig(a, r)[:4] == b'\x20\x01\x01\x12']
+        deck = _any_method_tok(a, data, 'get_Deck')
+        if not (exc and log and len(url) == 1 and len(hit) == 1 and deck):
+            continue
+        get = b'\x03\x6f' + T(deck)
+        say = get + b'\x28' + T(0x06000000 | url[0]) + b'\x28' + T(log[0])
+        code = b'\x03\x2c' + bytes([len(get) + 2 + len(say)]) + get + b'\x2c' + bytes([len(say)]) + say
+        out.append((*hit[0], _guarded(a, hit[0][1], code, exc) if build else None, True))
+    return out
 
 
 def _members_of(a, spec=None, ref=None):
@@ -521,7 +551,7 @@ def _tracker_in(a, info):
 
 def _tracker_state(a, info):
     """尾部记录里的记牌器：'' 没有 / 'new' / 'part' = 以前的版本装的，能用但缺几项记录（v2.6.5～2.6.7 没有抽牌、回牌库的明细，
-    不认广场赛的卡组；v2.8.2 及以前没有对手的衍生牌）/
+    不认广场赛的卡组；v2.8.2 及以前没有对手的衍生牌；v2.8.3 及以前没有增幅次数、全明星双选的卡组）/
     'old' = 用 LogError 写日志的旧补丁（v2.6.4），会让游戏卡顿、触发错误上报，要换掉。"""
     ap, sr = _tracker_apply_row(a), _tracker_state_row(a)
     if not (info and ap and sr):
@@ -545,3 +575,4 @@ from .foil import (_decode_il, _pack_method_blob, _parse_method_blob)  # noqa: E
 from .evo import (_us_tokens)  # noqa: E402
 from .diag import (DIAG_LOGERROR_SIG, _any_method_tok)  # noqa: E402
 from .oppo import (_oppo_bodies, _oppo_hand, _Refs)  # noqa: E402
+from .boost import (_boost_bodies, _boost_hand)  # noqa: E402

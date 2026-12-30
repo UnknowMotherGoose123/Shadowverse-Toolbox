@@ -794,11 +794,9 @@ class ApplyMixin:
         rows = [r for r in (self._row_by_h(h, rec.get('name')) for h, rec in items) if r]
         self.log(f'有 {len(rows)} 个文件的原版备份丢了，正在从官方资源服务器取回…', 'info')
         t0, okd, bad = time.time(), [], []
-        fails = self.__dict__.setdefault('_fetch_fails', {})
 
         def one(row):
             if len(bad) >= 4 and not okd and time.time() - t0 > 20:
-                fails.setdefault(row['h'], time.time())
                 return
             try:
                 (okd if self._fetch_original(row) is not None else bad).append(1)

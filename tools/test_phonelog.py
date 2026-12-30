@@ -247,7 +247,7 @@ def test_oppo(tmp):
     print('[对手的衍生牌]')
     rnd = random.Random(9)
     msgs = battle(rnd, [c for c in list(H.values())[:14] for _ in range(3)][:40])
-    msgs += ['PlayCardOppo Card 1 2 BattleCardUnique(83)/Card(90031110) BattleCardUnique(84)/Card(90031110) ', 'PlayCardOppo Hand 5 ',
+    msgs += ['PlayCardAlly Card 2 ', 'PlayCardAlly Hand BattleCardUnique(3)/Card(10000010)/2 ', 'PlayCardOppo Card 1 2 BattleCardUnique(83)/Card(90031110) BattleCardUnique(84)/Card(90031110) ', 'PlayCardOppo Hand 5 ',
              'PlayCardOppo PlayCard BattleCardUnique(83)/Card(90031110) ', 'PlayCardOppo Hand 4 ']
     java = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'java', 'io', 'github', 'svtoolbox', 'FileService.java')
     with open(java, encoding='utf-8') as fp:
@@ -262,7 +262,13 @@ def test_oppo(tmp):
     def done():
         tail.pump(live)
         return live.battle and live.battle.oppo.hand == 4
-    check(wait(done) and live.battle.oppo.view() == ([(90031110, 1, True)], 0) and len(live.battle.plays) == 11, '断断续续地读也数得对，不影响自己的出牌')
+    pick = [c for c in list(H.values())[20:30] for _ in range(3)]
+    code = lambda n: 'https://x/index.phpchs/deck/detail/?hash=60.3' + ''.join('.' + HASH[c] for c in pick[:n])      # noqa: E731
+    keep = phonelog.Tail(os.path.join(tmp, 'pick.json'))
+    for x in [url([c] * 40) for c in list(H.values())[:9]] + [code(n) for n in range(0, 31, 2)]:
+        keep._remember(x)
+    check(len(keep.decks) == 10 and keep.decks[-1].endswith(code(30)[-40:]) and phonelog.Tail(keep.store).decks == keep.decks, '双选选牌时写的半成品不会把存着的卡组挤掉')
+    check(wait(done) and live.battle.oppo.view() == ([(90031110, 1, True)], 0) and len(live.battle.plays) == 11 and live.battle.boost.view() == (2, False, [(10000010, 2)]), '断断续续地读也数得对，不影响自己的出牌')
     tail.stop()
 
 

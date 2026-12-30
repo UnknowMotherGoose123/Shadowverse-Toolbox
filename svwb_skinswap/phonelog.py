@@ -15,13 +15,14 @@ import threading
 import time
 
 from . import errlog
+from .cardtracker import pick_grew
 
 # 安装包（svapp.py）启动时换成真的：OPEN(从哪一刻开始, 空 = 全部) → 可逐行读的文件；STOP() 结束读取。旧安装包没有，保持 None
 OPEN = None
 STOP = None
 
 _PRE = re.compile(r'^\s*(\d+\.\d+)\s+(\d+)\s+(\d+) [VDIWEF] Unity\s*: ?(.*)$')
-KINDS = {'选卡组', 'Hand', 'PlayCard', 'Card', 'CardBack', 'DeckList', 'DeckSelect', 'PlayCardOppo'}        # 见 cardtracker.py 开头
+KINDS = {'选卡组', 'Hand', 'PlayCard', 'Card', 'CardBack', 'DeckList', 'DeckSelect', 'PlayCardOppo', 'PlayCardAlly'}        # 见 cardtracker.py 开头
 _DECK = '/deck/detail/?hash='
 _PLAYS = re.compile(r'^PlayCard(?:, CardId = \d{8,}(?!\d))*')
 _LAST = re.compile(r', CardId = \d+$')
@@ -73,7 +74,12 @@ class Tail:
         line = 'x' + line[line.index(_DECK):]
         if self.decks and self.decks[-1] == line:
             return
-        self.decks = [x for x in self.decks if x != line][1 - self.DECKS:] + [line]
+        code = lambda x: x[x.index(_DECK) + len(_DECK):].strip()                 # noqa: E731
+        try:
+            keep = [x for x in self.decks if x != line and not pick_grew(code(x), code(line))]     # 双选选到一半的不占位置
+        except ValueError:                        # 不是正常的卡组码
+            keep = [x for x in self.decks if x != line]
+        self.decks = keep[1 - self.DECKS:] + [line]
         try:
             tmp = self.store + '.tmp'
             with open(tmp, 'w', encoding='utf-8') as fp:

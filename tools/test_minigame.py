@@ -21,7 +21,7 @@ import zipfile
 warnings.filterwarnings('ignore', module='UnityPy')
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-TMP_ROOT = 'C:\\Temp' if os.name == 'nt' else tempfile.gettempdir()
+TMP_ROOT = os.environ.get('SVWB_TEST_ROOT') or ('C:\\Temp' if os.name == 'nt' else tempfile.gettempdir())
 
 from PIL import Image  # noqa: E402
 

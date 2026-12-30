@@ -30,6 +30,7 @@ class ClassicRunner:
         self.pack = sw.classic_pack     # 下面有的函数在别的线程里跑：用开始时的数据包，期间换了包也不混用
         self.bc7_each = [1]             # 每个子进程的 BC7 编码进程数（开子进程时按核数分）
         self.proc = None                # 子进程池
+        self.early = {}                 # 本轮提前提交的独立立绘，按完整缓存键领取
         self.stuck_lock = threading.Lock()      # 子进程卡死后改在本进程里做：一次一项，别又把内存占满
         self.running = {}               # 正在生成的项：序号 → 开始时间（界面上显示在做哪一项、做了多久）
 
@@ -84,6 +85,18 @@ class ClassicRunner:
                     except Exception:
                         break
         return hit
+
+    def prefetch_vs(self, job, proc):
+        """只计算，不写缓存或游戏。正式计划仍需按完整缓存键核对。"""
+        try:
+            with memuse.gate.room(_classic_gb(job), check=self.sw._cancel_point):
+                self.sw._cancel_point()
+                task = self.task(job, True, self.pack)
+                result = procwatch.result(proc, proc.submit(_classic_job, task))
+                return self.finish(job, result, True)
+        except Exception:
+            self.sw._cancel_point()
+            return None  # 预计算失败时由正式队列重试，沿用原有进程故障处理
 
     def gen_child(self, job):
         """交给子进程生成（真正多核同时算）；子进程出任何问题都退回本进程线程里按原来的方式做。"""
@@ -141,6 +154,21 @@ class ClassicRunner:
         self.sw._cache_put(self.jobs[i].key, res)
         self.hits[i] = (self.spool.hold(res[0]),) + tuple(res[1:])
 
+    def _take_early(self, i):
+        job = self.jobs[i]
+        if job.kind != 'vs':
+            return False
+        future = self.early.get(job.key)
+        if future is None:
+            return False
+        # 预计算已申请内存，必须先等结果，再决定是否为重试申请内存。
+        hit = future.result()
+        self.sw._cancel_point()
+        if hit is None:
+            return False
+        self._keep(i, hit)
+        return True
+
     def run(self, todo, progress=None, total=1):
         """没命中缓存的全部生成。原来一项一项串行做，三位一代主战者首次生成要两三分钟；手机版内存小，仍然一项一项做。"""
         workers = _classic_workers(len(todo))
@@ -154,11 +182,14 @@ class ClassicRunner:
         if todo:
             tell(todo[0])
         if not parallel:
-            if pre is not None:
-                pre.shutdown(wait=False, cancel_futures=True)       # 预开了但这次用不上
-            for i in todo:
-                tell(i)
-                self._keep(i, self.gen(self.jobs[i]))
+            try:
+                for i in todo:
+                    tell(i)
+                    if not self._take_early(i):
+                        self._keep(i, self.gen(self.jobs[i]))
+            finally:
+                if pre is not None:
+                    pre.shutdown(wait=False, cancel_futures=True)
             return
         self._open_pool(pre, workers, len(todo))
         try:
@@ -200,6 +231,8 @@ class ClassicRunner:
 
         def timed(ids):
             self.sw._cancel_point()
+            if len(ids) == 1 and self._take_early(ids[0]):
+                return
             with memuse.gate.room(max(_classic_gb(jobs[i]) for i in ids), check=self.sw._cancel_point):     # 内存不够时等前面的做完
                 self.running[ids[0]] = time.time()
                 try:

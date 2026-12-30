@@ -94,6 +94,14 @@ def pick_endpoint(text):
     return None
 
 
+def retry_originals(sw):
+    """用户主动重试时重新探测，后台自动任务仍遵守退避。"""
+    sw.__dict__.pop('_fetch_fails', None)
+    sw.__dict__.pop('_fetch_fail_said', None)
+    if sw.is_intl():
+        _mem.pop('down', None)
+
+
 def download(cache_dir, platform, h, size, intl=False):
     """下载哈希为 h 的资源（原样的加密文件）。失败返回 None（不抛异常）。intl：从国际服的服务器取。"""
     if not re.fullmatch(r'[A-Z2-7]{26}', h or ''):

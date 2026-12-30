@@ -14,7 +14,10 @@ try { if (localStorage.getItem('hide0') === '1') $('#hide0').checked = true; } c
 function tell(t) { say = t; clearTimeout(sayT); sayT = setTimeout(() => { say = ''; foot(); }, 3500); foot(); }
 function foot() {
   const d = st && st.stage === 'ready' ? st.deck : null;
-  $('#copy').hidden = $('#site').hidden = !d;
+  $('#copy').hidden = !d;
+  $('#site').hidden = !d || d.pick;                 // 官网只认构筑的卡组，双选的打开是 404
+  $('#copy').textContent = $('#mCopy').textContent = d && d.pick ? '复制卡表' : '复制卡组码';
+  $('#copy').title = d && d.pick ? '双选的卡组没有卡组码，复制的是卡名和张数' : '复制后在游戏里「输入卡组码」直接粘贴';
   let t = say;
   if (!t && st && st.stage === 'ready' && st.memError && (st.battle || st.deck)) t = `现在读不到游戏，上面是之前的记录。${st.memError}`;
   if (!t && st && st.stage === 'ready') {
@@ -22,12 +25,19 @@ function foot() {
     else if (!st.total) t = (st.choices || []).length ? '' : '没读到卡组，只记打出的牌';
     else if (st.unseen) t = `有 ${st.unseen} 张离开牌库但看不到是哪张`;
     else if (!st.exact) t = '和游戏里的剩余张数对不上，仅供参考';
-    if (st.battle && st.partial) t = '记牌器有改进：关掉游戏，在主窗口重新替换一次会更准，还能看到对手的衍生法术';
+    if (st.battle && st.partial) t = '记牌器有改进：关掉游戏，在主窗口重新替换一次，才有增幅次数、对手的衍生法术、全明星双选的卡组';
     if (sv) t = t.replace('主窗口', '工具箱');
   }
   $('#note').textContent = t || '';
   $('#foot').hidden = !t && (!d || !!sv);
 }
+/* 双选的卡组没有卡组码：复制卡名和张数 */
+function deckText(s) {
+  if (!s.deck.pick) return s.deck.code;
+  const own = s.cards.filter((c) => c.n);
+  return [`${s.deck.cls} 双选 ${s.total} 张`, ...own.map((c) => `${c.n}× ${c.name}（${c.cost} 费）`)].join('\n');
+}
+const copied = () => st.deck.pick ? '已复制卡表' : '已复制卡组码';
 const art = (id) => `<div class="art" style="background-image:url(/img/card/${id})"></div>`;
 function empty(h, p, btn) { return `<div class="empty"><b>${h}</b>${p}${btn ? `<br><button class="go" id="go" type="button">${btn}</button>` : ''}</div>`; }
 
@@ -37,7 +47,18 @@ function oppo(o) {
   const h = !o ? '' : o.cards.map((c) => `<div class="row r${c.rarity} t${c.type}" title="${esc(c.name)}：对手手里${c.sure ? `还有 ${c.n} 张` : `大约 ${c.n} 张，有牌离开手牌时没公开是哪张，或他可能还有别的同名牌`}">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span><span class="n">${c.n}${c.sure ? '' : '<i>?</i>'}</span></div>`).join('')
     + (o.hidden ? `<p>另有最多 ${o.hidden} 张没公开是什么牌</p>` : '') + (o.late ? '<p>中途才开始记，之前加进去的不算</p>' : '');
   $('#oppo').hidden = !h;
+  $('#sides').hidden = $('#oppo').hidden && $('#boost').hidden;
   if (h !== oppoShown) { $('#oppoList').innerHTML = h; oppoShown = h; }
+}
+
+/* 自己的魔力增幅：这局几次，手上能被增幅的牌各几次 */
+let boostShown = '';
+function boost(o) {
+  const h = !o ? '' : o.cards.map((c) => `<div class="row r${c.rarity} t${c.type}" title="${esc(c.name)}：这张牌已经被增幅 ${c.n} 次">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span>${c.copies > 1 ? `<span class="tag">${c.copies} 张</span>` : ''}<span class="n">${c.n}</span></div>`).join('');
+  $('#boost').hidden = !o;
+  if (!o) { boostShown = ''; return; }
+  $('#boostN').textContent = `${o.least ? '至少 ' : ''}${o.n} 次`;
+  if (h !== boostShown) { $('#boostList').innerHTML = h; boostShown = h; }
 }
 
 function draw() {
@@ -54,9 +75,9 @@ function draw() {
   $('#cnt').textContent = has ? s.count : '';
   $('#tot').textContent = has && s.total ? '/' + s.total : '';
   $('#bar').style.width = has && s.total ? Math.min(100, s.count / s.total * 100) + '%' : '0';
-  const cls = ready && s.deck ? s.deck.cls : '';
-  $('#line1').textContent = !has ? '记牌器' : !s.battle ? `${cls}卡组` : s.battle.mulligan ? '换牌中' : sv ? `${s.battle.turn}回合` : `第 ${s.battle.turn} 回合`;
-  $('#line2').textContent = !has ? '' : !s.battle ? '等待开始' : [s.battle.first ? '先手' : '后手', sv ? '' : cls].filter(Boolean).join(' · ') + (s.memError ? sv ? ' 出错' : '（读取出错）' : s.running ? '' : sv ? ' 上次' : '（上次的记录）');
+  const pick = !!(ready && s.deck && s.deck.pick), cls = ready && s.deck ? s.deck.cls + (pick ? '双选' : '') : '';
+  $('#line1').textContent = !has ? '记牌器' : !s.battle ? pick ? cls : `${cls}卡组` : s.battle.mulligan ? '换牌中' : sv ? `${s.battle.turn}回合` : `第 ${s.battle.turn} 回合`;
+  $('#line2').textContent = !has ? '' : !s.battle ? pick && s.total < 30 ? `选牌中 ${s.total} / 30` : '等待开始' : [s.battle.first ? '先手' : '后手', sv ? '' : cls].filter(Boolean).join(' · ') + (s.memError ? sv ? ' 出错' : '（读取出错）' : s.running ? '' : sv ? ' 上次' : '（上次的记录）');
   $('#line2').title = $('#line2').textContent;
   $('#pn').textContent = has && s.plays.length ? s.plays.length : '';
   let h = '';
@@ -85,6 +106,7 @@ function draw() {
     h = s.plays.length ? s.plays.map((c, i) => `<div class="row r${c.rarity} t${c.type}">${art(c.id)}<span class="gem">${c.cost}</span><span class="nm">${esc(c.name)}</span>${c.token ? '<span class="tag">衍生</span>' : ''}<span class="n">${i + 1}</span></div>`).reverse().join('')
       : empty('还没打出牌', '打出的牌会按顺序记在这里。');
   }
+  boost(ready && s.battle && !s.task ? s.boost : null);
   oppo(ready && s.battle && !s.task ? s.oppo : null);
   const key = tab + h.replace(/ hit"/g, '"');
   if (key !== shown) {
@@ -125,14 +147,14 @@ $('#uninstall').onclick = async () => {
   if (!confirmOff) { confirmOff = true; b.textContent = '再点一次确认卸下'; setTimeout(() => { confirmOff = false; b.textContent = '从游戏里卸下记牌器'; }, 3000); return; }
   try { st = await post('/api/tracker/install', { on: false }); closeMenu(); draw(); } catch (e) { closeMenu(); tell(e.message); }
 };
-$('#copy').onclick = async () => { try { await navigator.clipboard.writeText(st.deck.code); tell('已复制卡组码'); } catch (e) { tell('复制失败'); } };
+$('#copy').onclick = async () => { try { await navigator.clipboard.writeText(deckText(st)); tell(copied()); } catch (e) { tell('复制失败'); } };
 $('#site').onclick = () => window.open(st.deck.url, '_blank');
 window.addEventListener('pagehide', () => { for (const u of ['/api/tracker/stop', '/api/bye']) { try { fetch(u, { method: 'POST', keepalive: true, headers: { 'X-SVWB': '1' } }); } catch (e) { /* 忽略 */ } } });
 const closeMenu = () => { if (sv && !$('#menu').hidden) $('#more').click(); };       // 小窗里菜单会挡住页脚的提示
 if (sv) {
   $('#mSmall').onclick = () => sv.small();
   $('#mSize').onclick = (e) => { const z = e.target.dataset.z; if (z) sv.size(...z.split(',').map(Number)); };
-  $('#mCopy').onclick = () => { closeMenu(); tell(sv.copy(st.deck.code) ? '已复制卡组码' : '复制失败'); };
+  $('#mCopy').onclick = () => { closeMenu(); tell(sv.copy(deckText(st)) ? copied() : '复制失败'); };
   $('#mClose').onclick = () => sv.close();
 }
 // 没有系统标题栏的窗口（webwin.py）：顶上空白处按住拖动，右边两个是最小化、关闭；用 Edge 打开时没有这些

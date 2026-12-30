@@ -900,6 +900,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(self._classic_upload())
             if path == '/api/mods/upload':                      # 请求体是 Mod 压缩包本身（2026-12-20）
                 return self._json(self._classic_upload(b.receive_mod_upload))
+            if path == '/api/custom_cards/upload':
+                return self._json(self._classic_upload(b.receive_card_mod))
             body = self._body(self.MOD_JSON_MAX if path == '/api/mods/import' else None)
             if path == '/api/dir':
                 return self._json(b.choose_dir(body.get('path', '')))

@@ -154,7 +154,18 @@ def errlog_tests():
     errlog.reset()
 
 
+def test_release_files():
+    from unittest.mock import patch
+    import release
+    with patch.object(release, 'git', return_value='svwb_dl/new.py\0svwb_skinswap/local.py\0'), \
+            patch.object(release, 'private_patterns', return_value=['*/local.py']), \
+            patch.object(release, 'ok', side_effect=lambda _, passed, info: (passed, info)):
+        passed, info = release.check_runtime_files()
+        check(not passed and 'new.py' in info and 'local.py' not in info, '发布检查拦截遗漏模块，排除本机私有脚本')
+
+
 def main():
+    test_release_files()
     rule_tests()
     errlog_tests()
     source_tests()

@@ -302,6 +302,123 @@ ck([(x['name'], x['n'], x['sure']) for x in got['cards']] == [('法术', 1, True
 L.feed(op('PlayCard', cards=[(83, S1)]))
 ck(TrackerMixin._tracker_oppo(L.battle, names, card) is None, '没有衍生法术时整块不显示')
 
+# ---------------------------------------------------------------- 2026-12-30 双选
+S = sorted(H.values())[60:80]
+pick = [c for c, n in zip(S, (5, 4, 3, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1)) for _i in range(n)]
+purl = lambda cards, mode=60, cls=3: f'https://x/deck/detail/?hash={mode}.{cls}' + ''.join('.' + hash_of[c] for c in cards) + '\n'        # noqa: E731
+L = new()
+L.feed(url(d1, 3) + purl([]))
+ck(L.deck['pick'] and not L.deck['cards'] and L.new_deck, '双选开始选牌：一张都没有')
+for i in range(2, 31, 2):
+    L.feed(purl(pick[:i]))
+ck(len(pick) == 30 and L.deck['cards'] == Counter(pick) and list(L.decks) == [L.decks[k]['code'] for k in L.decks] and len(L.decks) == 2, '双选选完：选到一半的样子不留，别的卡组还在')
+L.feed(purl(pick[::-1], 0))
+ck(len(L.decks) == 2 and L.deck['pick'], '大厅里再显示一次（顺序、赛制号不一样）：还是同一副，没写赛制号也认得是双选')
+h = [(3 + i, pick[::-1][i]) for i in (0, 5, 11, 29)]
+L.feed(st(26, 0, 0, h) + play() + st(26, 0, 1, h) + ev('Card', [(4, pick[-2])], 1) + st(25, 1, 1, h + [(4, pick[-2])]))
+ck(L.deck['pick'] and L.battle.start == 3 and L.battle.exact() and L.battle.remaining() == Counter(pick) - Counter([c for _u, c in h] + [pick[-2]]), '双选对局：30 张、同名 5 张也数得对')
+h = [(33 + i, pick[::-1][i]) for i in (0, 5, 11, 29)]
+L.feed(st(26, 0, 0, h) + play())
+ck(L.battle.start == 33 and L.deck['pick'], '接着打下一局、没有再写卡组：沿用这副')
+L.feed(purl([S[14]] * 2) + st(36, 0, 0, nine[:4]) + play())
+ck(L.deck['cls'] == 3 and not L.deck['pick'] and L.battle.deck == Counter(d1), '双选重选到一半，去打了构筑：用起手的牌认回构筑的卡组')
+p2 = [c for c in S[:10] for _i in range(3)]
+L.feed(purl(p2, 60, 5) + st(26, 0, 0, [(3 + i * 3, S[i]) for i in range(4)]) + play())
+ck(L.deck['cls'] == 5 and L.battle.deck == Counter(p2), '换了一副双选：不会沿用上一副')
+
+# ---------------------------------------------------------------- 2026-12-30 魔力增幅
+al = lambda *cs: 'PlayCardAlly Hand ' + ''.join(f'BattleCardUnique({u})/Card({c})/{n} ' for u, c, n in cs) + '\n'        # noqa: E731
+up = lambda n: f'PlayCardAlly Card {n} \n'                                    # noqa: E731
+base_ = url(big) + st(36, 0, 0, nine[:4]) + play() + st(36, 0, 1, nine[:4])
+bst = lambda L: L.battle.boost.view()                                       # noqa: E731
+L = new()
+L.feed(base_)
+ck(bst(L) == (0, False, []) and TrackerMixin._tracker_boost(L.battle, None) is None, '没有增幅的对局：不占位置')
+L.feed(st(35, 1, 1, nine[:5]) + al((3, big[0], 0), (4, big[1] + 1, 0)))
+ck(bst(L) == (0, False, [(big[0], 0), (big[1], 0)]), '手上有能增幅的牌：列出来，0 次')
+L.feed(up(1) + st(35, 1, 1, nine[:5]) + al((3, big[0], 1), (4, big[1], 1)) + up(3) + st(35, 1, 1, nine[:5]) + al((3, big[0], 4), (4, big[1], 4)))
+ck(bst(L) == (4, False, [(big[0], 4), (big[1], 4)]), '1 次加 3 次：一条明细发动几次算几次，和手牌上的数字一致')
+L.feed(st(35, 1, 1, nine[1:5]) + al((4, big[1], 4)) + up(1) + st(35, 1, 1, nine[1:5]) + al((4, big[1], 4), (90, big[2], 1)))
+ck(bst(L) == (5, False, [(big[1], 4), (big[2], 1)]), '只增幅其中一张：总次数加 1，每张各记各的')
+L.feed(st(35, 2, 1, nine[2:5]))
+ck(bst(L) == (5, False, []), '手上没有能增幅的牌了：总次数留着')
+L.feed(st(34, 2, 1, nine[2:5] + [(4, big[1])]) + al((4, big[1], 4)))
+ck(bst(L)[0] == 5, '洗回去又抽到的牌带着原来的次数：不重复算')
+rows = TrackerMixin._tracker_boost(L.battle, lambda c: {'id': c, 'cost': 1})
+ck(rows == {'n': 5, 'least': False, 'cards': [{'id': big[1], 'cost': 1, 'n': 4, 'copies': 1}]}, '小窗要的内容')
+L.feed(play() + st(36, 0, 0, nine[:4]))
+ck(bst(L) == (0, False, []), '新的一局清零')
+L = new()
+L.feed(base_ + al((3, big[0], 0)) + st(35, 1, 1, nine[:4]) + al((3, big[0], 2)) + st(35, 1, 1, nine[:4]) + al((3, big[0], 3)))
+ck(bst(L)[:2] == (3, True), '没有明细（国际服）：按手牌上的数字推算，标「至少」')
+L.feed('PlayCardAlly Hand \nPlayCardAlly Card\nPlayCardAlly Hand BattleCardUnique(3)/Card(1000\nPlayCardAlly Card x\n')
+ck(bst(L)[0] == 3 and not L.battle.plays, '残缺的行不要')
+
+# 手上没有能增幅的牌时：打出的法术、写明次数的技能照样算
+SP1, SP2, AMP, FOL, QUIET = big[0], big[3], big[6], big[9], big[12]          # 两种法术、能增幅的牌（也是法术）、随从、写明不发动增幅的法术
+RULES = {'spells': {SP1, SP2, AMP}, 'skills': {101: 2, 102: 3}, 'cards': {AMP}}
+sk = lambda *n: 'PlayCardAlly CardDetail ' + ''.join(f'{x} ' for x in n) + '\n'     # noqa: E731
+
+
+def ruled(text):
+    L = new()
+    L.rules = RULES
+    L.feed(text)
+    return L
+
+
+b0 = url(big) + st(36, 0, 0, nine[:4]) + play() + st(36, 0, 1, nine[:4])
+L = ruled(b0 + st(36, 1, 1, nine[1:4]) + play(SP1) + st(36, 1, 1, nine[2:4]) + play(SP1, SP2 + 1))
+ck(bst(L)[0] == 2, '手上没有能增幅的牌：打出两张法术算 2 次')
+L.feed(st(36, 1, 1, nine[3:4]) + play(SP1, SP2, QUIET) + st(36, 1, 1, []) + play(SP1, SP2, QUIET, FOL))
+ck(bst(L)[0] == 2, '写明不发动增幅的法术、随从不算')
+L.feed(sk(7, 101) + st(36, 2, 1, []) + play(SP1, SP2, QUIET, FOL))
+ck(bst(L)[0] == 4, '技能写明所有手牌发动 2 次：加 2')
+card3 = lambda c: {'id': c, 'cost': 1}                                      # noqa: E731
+ck(TrackerMixin._tracker_boost(L.battle, card3, RULES)['n'] == 4 and TrackerMixin._tracker_boost(L.battle, card3, {'cards': {1}}) is None, '卡组里有和增幅有关的牌才显示，别的职业打法术不占位置')
+L = ruled(b0 + st(36, 1, 1, nine[1:4] + [(9, AMP)]) + al((9, AMP, 0)) + up(1) + st(36, 1, 1, nine[2:4] + [(9, AMP)]) + al((9, AMP, 1)) + play(SP1))
+ck(bst(L)[0] == 1, '手上有能增幅的牌：明细里算过了，不重复算')
+L.feed(st(36, 1, 1, nine[2:4]) + play(SP1, AMP))
+ck(bst(L)[0] == 2, '打出最后一张能增幅的牌：它自己也是法术，算 1 次')
+
+# 随机对局：照规则打，服务器在手上没有目标时发不发技能编号两种都试；随时都不能比真的多
+for tells in (True, False):
+    for late_log in (False, True):
+        rnd, over, same, steps = random.Random(3), 0, 0, 0
+        for _g in range(150):
+            L, true, uid = ruled(b0), 0, 200
+            hand, plays = [], []
+            for _step in range(40):
+                while len(hand) < 9 and rnd.random() < .6:
+                    uid += 1
+                    hand.append([uid, rnd.choice((SP1, SP2, SP1, AMP, FOL, FOL, QUIET)), 0])
+
+                def amp(n):
+                    """发动 n 次：返回服务器的明细；没有目标就没有。"""
+                    global true
+                    true += n
+                    mine = [c for c in hand if c[1] == AMP]
+                    for c in mine:
+                        c[2] += n
+                    return up(n) if mine else ''
+                now = lambda: st(36, 1, 1, [c[:2] for c in hand]) + (al(*[(u, c, n) for u, c, n in hand if c == AMP]) if any(c[1] == AMP for c in hand) else '')      # noqa: E731, B023
+                L.feed(now() + play(*plays))
+                if not hand:
+                    continue
+                c = hand.pop(rnd.randrange(len(hand)))
+                plays.append(c[1])
+                tx = amp(1) if c[1] in RULES['spells'] else ''
+                if c[1] == FOL and rnd.random() < .5:                         # 随从的效果
+                    k = rnd.choice((101, 102))
+                    had = any(x[1] == AMP for x in hand)
+                    tx += (sk(k) if had or tells else '') + amp(RULES['skills'][k])
+                L.feed(now() + play(*plays) + tx if late_log else tx + now() + play(*plays))
+                steps += 1
+                over += bst(L)[0] > true
+                same += bst(L)[0] == true
+        print(f'    没有目标时{"也" if tells else "不"}发技能编号，明细{"后" if late_log else "先"}到：{steps} 步，多算 {over} 步，正好 {same / steps:.0%}')
+        ck(not over and (same == steps if tells else same > 0), '随机 150 局：' + ('一次不差' if tells else '只会少，不会多'))
+
 # 随机对局：和对手真正的手牌对。标成确定的张数必须一张不差
 for masked in (False, True):
     rnd, wrong, sure, shown = random.Random(5), 0, 0, 0

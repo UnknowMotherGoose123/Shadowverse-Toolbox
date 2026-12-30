@@ -324,7 +324,7 @@ def hidden_voice_tests():
         sw.__dict__.update(kw)
         report = []
         with mock.patch.object(sw, '_read_orig', lambda row: b'x'), \
-                mock.patch('svwb_skinswap.core_cards.MasterMemory', lambda data: mock.Mock(table=lambda n: tables[n])):
+                mock.patch('svwb_skinswap.core_custom_cards.MasterMemory', lambda data: mock.Mock(table=lambda n: tables[n])):
             sw._custom_card_voices({MASTER_NAME: {'h': 'M'}}, {}, {}, {}, report)
         want = f'测试卡：这张卡另外选了{by}' if by else '本来就没有语音'
         check(len(report) == 1 and want in report[0], f'一代语音让位给{by}时说明原因' if by else '没有让位时照常处理')
@@ -549,6 +549,47 @@ def mod_tests(c, b, tmp, game, files):
     check(tree(game) == before, '再替换一次，回到用 Mod 之前的样子')
 
 
+def card_mod_tests(c, b, files):
+    import zipfile
+    import zlib
+    from unittest.mock import patch
+
+    def vint(n):
+        return bytes([128 | (n & 127)]) + vint(n >> 7) if n >= 128 else bytes([n])
+
+    def block(header):
+        data = vint(len(header)) + header
+        return zlib.crc32(data).to_bytes(4, 'little') + data
+
+    def upload(payload):
+        return c.call('/api/custom_cards/upload', payload, {'Content-Type': 'application/octet-stream'})
+
+    h, disk, _ = next(v for k, v in files.items() if k.endswith('Textures/108041100'))
+    name = (h[:2] + '/' + h).encode()
+    size = vint(len(disk))
+    header = (b'\x02\x02' + size + b'\x04' + size + b' ' + zlib.crc32(disk).to_bytes(4, 'little')
+              + vint(3072) + b'\x00' + vint(len(name)) + name)
+    prefix = b'Rar!\x1a\x07\x01\x00' + block(b'\x01\x00\x00') + block(header)
+    end = block(b'\x05\x00\x00')
+    check(upload(prefix + disk[:-1] + bytes([disk[-1] ^ 1]) + end)[0] == 400 and not b._custom_cards(),
+          '卡图包校验失败不会保存')
+    folder = b._custom_cards_dir()
+    before = tree(folder)
+    with patch.object(b, '_save_cfg', side_effect=OSError('模拟配置写入失败')):
+        check(upload(prefix + disk + end)[0] == 400 and not b._custom_cards() and tree(folder) == before,
+              '卡图导入中途保存失败，撤销本次图片和配置')
+    code, data = upload(prefix + disk + end)
+    check(code == 200 and data['added'] == 1 and not b._custom_cards()[str(CARD)]['evoSame'],
+          f'RAR5 卡图匹配主图，不覆盖进化图（{data.get("error")}）')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('dat/' + name.decode(), disk)
+        z.writestr('Z' * 26, disk)
+    code, data = upload(buf.getvalue())
+    check(code == 200 and data['added'] == 0 and '未匹配 1' in data['message'], 'ZIP 卡图保留已有配置并报告未知编号')
+    c.call('/api/custom_cards', {'action': 'clear'})
+
+
 def main_test(tmp):
     from svwb_skinswap import server, updates
     game, data = os.path.join(tmp, 'game'), os.path.join(tmp, 'data')
@@ -574,6 +615,7 @@ def main_test(tmp):
         code, st = c.call('/api/dir', {'path': game})
         check(code == 200, '选迷你游戏目录')
         c.wait()
+        card_mod_tests(c, b, files)
         settings_tests(c)
         check(tree(game) == origin, '改设置不会动游戏文件')
 

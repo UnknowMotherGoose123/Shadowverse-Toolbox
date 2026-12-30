@@ -10,6 +10,8 @@
 加入手牌的衍生牌是哪张只在服务器推来的明细里，用完就丢，隔一会儿读一次内存接不住，所以没有对手的衍生法术。
 只收挂在 DeckInfoList 里的 DeckInfo：扫码、好友分享、一起玩来的别人的卡组是单独的 DeckInfo，不挂在清单里，不读也不存
 （2026-12-19 按游戏的类型表核对：用到 DeckInfoList 的都是「我的卡组」界面，外加练习里电脑对手的，赛制 127）。
+例外是双选：它的卡组不在清单里，按赛制号认（别人分享来的卡组码解析出来不带双选的赛制号）；选到一半的不要，满 30 张才收。
+魔力增幅：手牌里每张牌自己的次数读得到，总次数按这些数字推算（Battle.boost）；两个字段没有就不读，别的照常。
 
 卡组：只在选卡组的界面和结算界面才在内存里，开打后就没了，所以大厅里要勤看，见过的记在本机（store）下次接着用。
 服务器不说这局用的是哪副，靠牌的编号顺序和手牌认（pick_deck）；仍分不出来由用户在小窗里选（choices）。
@@ -24,7 +26,7 @@ import threading
 import time
 from collections import Counter
 
-from .cardtracker import PORTAL, Battle, deck_start
+from .cardtracker import PICK_MODES, PICK_SIZE, PORTAL, Battle, deck_start
 
 PROCESS = 'shadowversewb.exe'
 VIEW, DECK, DECKS = 'BattleViewServerData', 'DeckInfo', 'DeckInfoList'
@@ -195,10 +197,11 @@ class Reader:
                 time.sleep(0.001)        # 让出时间，别和游戏抢内存带宽
 
     def find_classes(self, names=(VIEW, DECKS)):
-        """按名字找 Il2CppClass。先找名字字符串的位置，再找哪里存着指向它的指针。游戏还没用到的类找不到，过会儿再来。"""
+        """按名字找 Il2CppClass。先找名字字符串的位置，再找哪里存着指向它的指针。游戏还没用到的类找不到，过会儿再来。
+        单独的卡组（DECK）顺便找，找不到不算没找齐：从清单里的卡组也能认出来，见 deck。"""
         import numpy as np
         t = time.perf_counter()
-        want = [n for n in names if n not in self.klass]
+        want = [n for n in (*names, DECK) if n not in self.klass]
         need = [n for n in want if n not in self.strings]
         if need:
             pats = {n: n.encode() + b'\0' for n in need}
@@ -218,7 +221,7 @@ class Reader:
                         if not i or b[i - 1] == 0:         # 前面也断开了才是完整的名字，不是别的名字的后半截
                             whole.add(n)
                         i = b.find(pat, i + 1)
-                if not self.full and not full_at and all(hit.values()):
+                if not self.full and not full_at and all(v for n, v in hit.items() if n in names):
                     full_at = r                   # 名字都在同一张表里：把这块看完，String 也在里面
             self.strings.update({n: v for n, v in hit.items() if v})
             self.whole |= whole
@@ -250,7 +253,7 @@ class Reader:
         h = self.p.read(k, K_HEAD)
         return bool(h and struct.unpack_from('<Q', h, K_SELF)[0] == k and struct.unpack_from('<Q', h, K_ELEM)[0] == k)
 
-    def find_objects(self, names=(VIEW, DECKS)):
+    def find_objects(self, names=(VIEW, DECKS, DECK)):
         """每个类现有的对象 {类名: [地址]}。认得出托管堆以后只扫托管堆和新出现的内存块，隔几次全扫一遍。"""
         import numpy as np
         t, self.passes, total = time.perf_counter(), self.passes + 1, 0
@@ -369,11 +372,16 @@ class Reader:
         def cards(lst, cls):
             out = {}
             for c in self.items(lst, 40, sure=True):
-                if self.class_of(c)[1] not in (cls, ''):
-                    raise Layout(f'{cls} 换成了 {self.class_of(c)[1]}')
-                _c, gc = self.obj(c, cls, ('uniqueid', 'cardid'))
+                k, name = self.class_of(c)
+                if name not in (cls, ''):
+                    raise Layout(f'{cls} 换成了 {name}')
+                more = tuple(x for x in ('hasspellboost', 'spellboostcount') if x in self.fields(k)) if cls == 'BattleHandCardMpo' else ()
+                _c, gc = self.obj(c, cls, ('uniqueid', 'cardid', *more))
                 out[gc('uniqueid')] = gc('cardid')
+                if len(more) == 2 and gc('hasspellboost', '<B'):
+                    boost[gc('uniqueid')] = (gc('cardid'), gc('spellboostcount'))
             return out
+        boost = {}                                # 能被增幅的手牌：编号 → (卡号, 次数)
         plays, pl = [], g('playedcardids', '<Q')
         if pl:
             n = self._len(pl)                     # ValueTuple<int, int>[]：卡号、风格号
@@ -386,6 +394,7 @@ class Reader:
         s = {'count': g('deckcount'), 'turn': g('turn'), 'first': bool(g('isfirstside', '<B')), 'ended': bool(g('isendmulligan', '<B')),
              'hand': cards(g('handcards', '<Q'), 'BattleHandCardMpo'),
              'field': cards(g('fieldcards', '<Q'), 'BattleFieldCardMpo'), 'plays': plays}
+        s['boost'] = boost
         if not (0 <= s['count'] <= 200 and 0 <= s['turn'] <= 200):
             raise MemError('读到的数不合理')
         return s
@@ -395,9 +404,15 @@ class Reader:
         _n, g = self.obj(addr, DECKS, ('deckinfodatalist',))
         return self.items(g('deckinfodatalist', '<Q'))
 
+    def picked(self, addr):
+        """单独的 DeckInfo 是不是双选的卡组。"""
+        _n, g = self.obj(addr, DECK, ('deckformatid',))
+        return g('deckformatid') in PICK_MODES
+
     def deck(self, addr):
         """DeckInfo → {'id', 'name', 'cls', 'mode', 'cards': [(卡号, 张数)]}；不是一副完整的牌返回 None。"""
         _n, g = self.obj(addr, DECK, ('cardlist', 'classid', 'deckformatid', 'deckname', 'deckid'))
+        self.klass.setdefault(DECK, self.class_of(addr)[0])
         cards = []
         for c in self.items(g('cardlist', '<Q'), 60):
             _c, gc = self.obj(c, 'DeckCardInfo', ('cardid', 'numberofsheets'))
@@ -447,6 +462,7 @@ class Live:
 
     def __init__(self, hash_of_card, base_of, pid=None, store=None):
         self.hash_of, self.base_of, self.fixed_pid = hash_of_card, base_of, pid
+        self.rules = None                         # 哪些牌会发动增幅（cardtracker.Boost）
         self.lock = threading.RLock()
         self.thread, self.touched = None, 0.0
         self.quit = False
@@ -602,7 +618,7 @@ class Live:
                 hit = rd.find_objects()
                 scanned = time.monotonic()
                 self.info.update(rd.cost, 对局对象=len(hit[VIEW]), 卡组清单=len(hit[DECKS]))
-                self._read_decks(rd, hit[DECKS])
+                self._read_decks(rd, hit[DECKS], hit[DECK])
                 views = []
                 for v in hit[VIEW]:
                     try:
@@ -658,7 +674,21 @@ class Live:
         except MemError:
             return False
 
-    def _read_decks(self, rd, addrs):
+    @staticmethod
+    def _picks(rd, addrs, why):
+        """不在清单里的卡组中，是双选的那些。"""
+        out = []
+        for a in addrs:
+            try:
+                if rd.picked(a):
+                    out.append(a)
+            except Layout:
+                raise
+            except MemError as ex:
+                why[str(ex)[:60]] += 1
+        return out
+
+    def _read_decks(self, rd, addrs, singles=()):
         found, why = {}, Counter()              # why：没认成卡组的原因（导出日志里有，不含牌）
         mine = {}
         for a in addrs:
@@ -668,7 +698,7 @@ class Live:
                 raise
             except MemError as ex:
                 why[str(ex)[:60]] += 1
-        for a in mine:
+        for a in [*mine, *self._picks(rd, [x for x in singles if x not in mine], why)]:
             try:
                 d = rd.deck(a)
             except Layout:
@@ -684,7 +714,9 @@ class Live:
                 continue
             order = [self.base_of(cid) for cid, n in d['cards'] for _ in range(n)]
             c = Counter(order)
-            if not 30 <= sum(c.values()) <= 60:
+            if a not in mine and len(order) != PICK_SIZE:
+                why['双选还没选完'] += 1
+            elif not 30 <= sum(c.values()) <= 60:
                 why[f'共 {sum(c.values())} 张'] += 1
             else:
                 key = self._key(d['cls'], c)
@@ -759,7 +791,8 @@ class Live:
         """新的一份状态。"""
         with self.lock:
             conv = lambda d: {u: self.base_of(c) for u, c in d.items()}                        # noqa: E731
-            s = dict(s, hand=conv(s['hand']), field=conv(s['field']), plays=[self.base_of(c) for c in s['plays']])
+            s = dict(s, hand=conv(s['hand']), field=conv(s['field']), plays=[self.base_of(c) for c in s['plays']],
+                     boost={u: (self.base_of(c), n) for u, (c, n) in s.get('boost', {}).items()})
             last = self.history[-1] if self.history else None
             if last and (last['ended'] and (not s['ended'] or s['first'] != last['first']) or s['turn'] < last['turn'] or s['plays'][:len(last['plays'])] != last['plays']):
                 self._clear()                                 # 同一个界面对象接着打下一局
@@ -801,13 +834,15 @@ class Live:
             mode = d['mode'] if d['own'] else 1                # 官方预设的赛制号官网不认
             code = f'{mode}.{d["cls"]}' + ''.join('.' + h for h in hashes if h)
             self.deck = {'key': key, 'code': code, 'url': PORTAL + code, 'mode': d['mode'], 'cls': d['cls'], 'name': d['name'],
-                         'cards': d['cards'], 'unknown': hashes.count(None)}
+                         'cards': d['cards'], 'unknown': hashes.count(None), 'pick': d['mode'] in PICK_MODES}
             self.choices = []
-        self.battle = Battle(d['cards'], d.get('order')) if d else Battle(None)
+        self.battle = Battle(d['cards'], d.get('order'), self.rules) if d else Battle(None, None, self.rules)
         for s in self.history:
             self._feed(s)
 
     def _feed(self, s):
         self.battle.state(s['count'], s['turn'], s['first'], s['ended'], s['hand'], s['field'], s['plays'])
+        if s['boost']:
+            self.battle.boosted(0, s['boost'])
         if s['plays'] != self.battle.plays:
             self.battle.play(list(s['plays']))

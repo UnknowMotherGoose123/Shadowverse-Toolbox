@@ -420,6 +420,7 @@ async function audit() {
   };
   p.ev('loadGuide()');
   await until(() => p.$('#guideList .guide-use'), '向导里的直接操作按钮');
+  ok(p.$('#guideOk').textContent === '先进入工具箱' && p.$('#guideSub').textContent.includes('目录'), '向导先说明待处理的项目');
   p.$('#guideList .guide-use').click();
   await until(() => p.$('#guideSub').textContent.includes('可以开始使用'), '换目录后重新检查');
   ok(asked.join() === 'D:/other' && !p.$('#guideList .guide-use'), '目录不一致时能直接改用游戏实际运行的目录');
@@ -436,6 +437,8 @@ async function audit() {
   p.ev('openDir(true); dirScan++; S.detected = []; renderDetected({mode:"shell",found:0,hint:"无可用目录"})');
   ok(shown(p.$('#dirSteps')) && p.$('#dirCompat').textContent.includes('调试权限'), '新用户能看到首次使用步骤和文件服务状态');
   ok(p.$('#detected').textContent.includes('重新扫描') && p.$('#dirOverlay .dialog-sub').textContent.includes('Shizuku'), '手机首次选目录提示权限与扫描');
+  p.ev('renderDetected({mode:"unknown",found:0,hint:"请重新授权"})');
+  ok(p.$('#detected').textContent.includes('恢复文件服务'), '权限未知时引导恢复服务，不让用户重复下载');
   p.ev('S.detected = [{dir:"/storage/example",kind:"intl",persist:"/storage/example"}]; renderDetected()');
   ok(p.$('#detected').textContent.includes('国际服 · 已找到资源目录'), '已识别的资源显示区服和目录状态');
   p.ev('closeDir()');
@@ -494,6 +497,26 @@ async function tracker() {
   }
   p = await load({ ...ready, oppo: { cards: [], hidden: 2, late: true } }, 372, 760, false);
   ok(p.$('#oppo').textContent.includes('最多 2 张没公开') && p.$('#oppo').textContent.includes('中途'), '没公开种类的只说张数');
+  const amp = { n: 12, least: false, cards: [{ id: 10131320, name: '名字比较长的增幅牌', cost: 3, type: 4, rarity: 1, n: 12, copies: 2 }, { id: 10132120, name: '另一张', cost: 5, type: 1, rarity: 2, n: 0, copies: 1 }] };
+  for (const [w, h, phone] of [[372, 760, false], [150, 210, true], [210, 330, true]]) {
+    p = await load({ ...ready, boost: amp, oppo: foe }, w, h, phone);
+    const rows = [...p.d.querySelectorAll('#boost .row')], sides = p.$('#sides').getBoundingClientRect();
+    ok(p.$('#boostN').textContent === '12 次' && rows.map((r) => r.querySelector('.n').textContent).join() === '12,0' && rows[0].querySelector('.tag').textContent === '2 张'
+      && rows.every((r) => r.querySelector('.n').getBoundingClientRect().right <= w) && sides.height <= h * .43 && shown(p.$('#oppo')) && whole(p) >= 2 && !errs(p).length, `魔力增幅 ${w}×${h}：总次数、每张几次，和对手的一起最多占四成高，牌库还看得到 ${whole(p)} 行`);
+  }
+  p = await load({ ...ready, boost: { n: 3, least: true, cards: [] } }, 372, 760, false);
+  ok(p.$('#boostN').textContent === '至少 3 次' && !p.$('#boostList').children.length && !shown(p.$('#oppo')), '可能有漏的写「至少」，手上没有增幅牌时只有总次数');
+  p = await load(ready, 372, 760, false);
+  ok(!shown(p.$('#sides')), '没有增幅时不占地方');
+  const two = { ...ready, total: 30, count: 26, cards: cards.map((c, i) => ({ ...c, n: i < 2 ? 5 : 2, left: 2 })).slice(0, 12), deck: { ...ready.deck, cls: '巫师', pick: true } };
+  p = await load(two, 176, 260, true);
+  p.$('#more').click(); p.$('#mCopy').click();
+  const text = (__calls.find((c) => c[0] === 'copy') || [])[1] || '';
+  ok(text.startsWith('巫师 双选 30 张\n5× 名字比较长的随从·第0张（1 费）\n') && text.split('\n').length === 13 && p.$('#mCopy').textContent === '复制卡表', '双选：复制的是卡名和张数，不是官网不认的卡组码');
+  p = await load(two, 372, 760, false);
+  ok(!shown(p.$('#site')) && shown(p.$('#copy')) && p.$('#line2').textContent.includes('巫师双选'), '双选：不给打不开的「官网查看」');
+  p = await load({ ...two, battle: null, total: 12, count: 12 }, 372, 760, false);
+  ok(p.$('#line1').textContent === '巫师双选' && p.$('#line2').textContent === '选牌中 12 / 30', '双选选牌时写选了几张');
   p = await load({ ...ready, partial: true }, 372, 760, false);
   ok(p.$('#note').textContent.includes('重新替换') && !shown(p.$('#oppo')), '还是旧补丁时提示重新替换');
   window.__trk = null;

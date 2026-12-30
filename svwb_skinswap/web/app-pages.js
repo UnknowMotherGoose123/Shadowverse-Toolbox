@@ -1068,10 +1068,10 @@ function renderModsPane() {
 }
 
 /* 手机版：压缩包直接当请求体发，后台边收边存（2026-12-20；以前先整个转成 base64 文本，大的 Mod 会把内存占满） */
-async function uploadThirdMod(f) {
+async function uploadThirdMod(f, url = '/api/mods/upload') {
   let res;
   try {
-    res = await fetch('/api/mods/upload', {
+    res = await fetch(url, {
       method: 'POST', body: f,
       headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(f.name), 'X-SVWB': '1' },
     });

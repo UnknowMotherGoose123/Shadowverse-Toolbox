@@ -664,6 +664,57 @@ class FakePatch:
         return []
 
 
+def test_prefetch_vs():
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    ev = threading.Event()
+    sw = SimpleNamespace(classic_pack=None, _apply_cancel=ev, _cancel_point=lambda: core._check(ev), _skin_label=str)
+    job = ClassicJob('1', 'n', A, PIC, {}, 'vs', None, None, None, 'current', None, None)
+    runner = ClassicRunner(sw, {}, [job], {}, None, {}, {}, False)
+    done = []
+    runner._keep = lambda i, hit: done.append(hit)
+    runner.gen = lambda j: 'normal'
+    with patch.object(core_classic_gen, '_classic_gb', return_value=0.01):
+        for key, result in [('current', 'early'), ('old', 'stale'), ('current', None)]:
+            future = Future()
+            future.set_result(result)
+            runner.early = {key: future}
+            runner._run_parallel([0], 2, lambda *args: None)
+            runner.run([0])
+        check(done == ['early'] * 2 + ['normal'] * 4, '立绘预计算仅复用相同键，设置变化或失败时正常生成')
+        ev.set()
+        check(raises(lambda: runner.run([0])) and len(done) == 6, '取消时不写入预计算结果')
+
+
+def test_card_batch(new):
+    """自定义卡面独立生成后，合并顺序、字节和失败记录必须与串行一致。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from svwb_skinswap.core_run import _Run
+    sw = Lab(new()).sw
+    pic = mini.add_image(sw, (20, 50, 220, 255), 'parallel.png')
+    sw.custom_cards = {str(mini.CARD): dict(cid=mini.CARD, normal=pic, fit='contain'),
+                       '7': dict(cid=7, normal=pic)}
+    rows = sw._rows()
+    sw._inc_skip, sw._failed = set(), {}
+    serial, owners, counts, notes = {}, {}, {}, []
+    sw._custom_card_files(rows, serial, owners, counts, notes)
+    expected = sw._inc_skip, sw._failed
+    sw._inc_skip, sw._failed = set(), {}
+    r = _Run([], [], None, None, {}, {})
+    r.groups, r.stats = {}, {}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        batch = pool.submit(sw._extra_batch, rows, True)
+        batch.result()
+        check(not sw._inc_skip and not sw._failed, '后台卡图任务不提前改动主线程的失败记录')
+        sw._merge_extra(r, batch)
+    check(serial and list(serial.items()) == list(r.files.items()) and owners == r.groups,
+          '并行卡图与串行的文件内容、顺序和归组一致')
+    check(counts == r.stats and notes == r.report and expected == (sw._inc_skip, sw._failed)
+          and 'customcard:7' in sw._failed, '并行卡图的跳过、失败和重试信息完整')
+
+
 def main(argv):
     os.makedirs(mini.TMP_ROOT, exist_ok=True)
     top = tempfile.mkdtemp(prefix='svwb_recover_', dir=mini.TMP_ROOT)
@@ -674,6 +725,8 @@ def main(argv):
         return tempfile.mkdtemp(dir=top)
     try:
         test_speed_guards(new)
+        test_prefetch_vs()
+        test_card_batch(new)
         test_late_video(new)
         test_memo(new)
         test_resources(new)

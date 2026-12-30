@@ -42,6 +42,7 @@ class _Run:
         self.donors = []                # 一代主战者借用的普通皮肤底子
         self.sel_donors = []
         self.donor_models = {}
+        self.early_vs = {}
         self.frame_slots = None
         self.hosts = {}                 # 另外加的边框图放在哪些小头像包里 {皮肤: [六个编号]}
         self.classic_done = []
@@ -97,17 +98,20 @@ class RunMixin:
         return r.stats['changed'], r.report
 
     def _generate_resources(self, r):
-        """全量替换时先算独立的战场背景，合并时保持原写入次序。"""
-        parallel = (r.only is None and self.stages and r.sel and os.name == 'nt'
+        """全量替换时并行计算相互独立的资源，保持原有合并次序。"""
+        parallel = (r.only is None and os.name == 'nt' and (self.stages or self.custom_cards)
                     and (os.cpu_count() or 1) >= 8 and (memuse.free_gb() or 0) >= memuse.gate.RESERVE + 5)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            stage = pool.submit(self._stage_batch, r.rows) if parallel else None
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            stage = pool.submit(self._extra_batch, r.rows, False) if parallel and self.stages and r.sel else None
             late = []
             try:
                 self._run_generate(r, late, pool)
                 self._cancel_point()
+                # 首次生成一代模型时让编码池独占资源。已有缓存时才并行处理卡面和主战者。
+                overlap = parallel and self.classic and self.custom_cards and not self._classic_stale()
+                cards = pool.submit(self._extra_batch, r.rows, True) if overlap else None
                 self._run_classic(r)
-                self._run_extras(r, stage)
+                self._run_extras(r, stage, cards)
                 # 视频编码最久（一段十几秒），别的都用不到它的结果：放在后台，最后才等
                 for build in late:
                     self._cancel_point()
@@ -117,12 +121,24 @@ class RunMixin:
                     build.close()
         self._cache_prune()
 
-    def _stage_batch(self, rows):
+    def _extra_batch(self, rows, cards):
         worker = copy.copy(self)
         worker._inc_skip, worker._failed = set(), {}
         files, groups, stats, report = memuse.Files(self._spool_dir()), {}, {}, []
-        worker._stage_files(rows, files, groups, stats, report)
+        build = worker._custom_card_files if cards else worker._stage_files
+        build(rows, files, groups, stats, report)
         return files, groups, stats, report, worker._inc_skip, worker._failed
+
+    def _merge_extra(self, r, future):
+        batch, owners, counts, notes, skip, failed = future.result()
+        for h, pair in batch.items():
+            r.files[h], r.groups[h] = pair, owners[h]
+        for key, count in counts.items():
+            r.stats[key] = r.stats.get(key, 0) + count
+        r.report.extend(notes)
+        self._inc_skip.update(skip)
+        for group, why in failed.items():
+            self._failed.setdefault(group, why)
 
     def _run_generate(self, r, late, pool):
         """生成换皮的文件。late：见 _compute，还没编码完的视频留到最后。pool：后台线程，用完由调用方等它做完。"""
@@ -137,6 +153,8 @@ class RunMixin:
         self._classic_pool = self._classic_prewarm(only)
         if self._classic_pool is not None:
             pool.submit(self._ui_frame_template, rows, 'medal')      # 一代主战者要用的默认边框，约 1 秒，趁换皮时先算好
+            if only is None and (sel or sel_donors):
+                r.early_vs = self._early_vs(rows, user_targets, pool)
         plan, results, r.total = self._compute(sel + sel_donors, rows, stats, r.progress, self._apply_cancel, late=late)
         self._cancel_point()
         plan_groups = getattr(self, '_plan_groups', [])
@@ -192,7 +210,7 @@ class RunMixin:
 
         def make():
             return self._classic_files(rows, r.user_targets, files, r.stats, r.report, r.progress, r.total,
-                                       r.donor_models, r.frame_slots, frame_groups, hosts=r.hosts)
+                                       r.donor_models, r.frame_slots, frame_groups, hosts=r.hosts, early=r.early_vs)
         if only is None:
             classic_done = make()
         else:
@@ -221,10 +239,15 @@ class RunMixin:
                 else:
                     groups.touch(h, g)       # 一代写在了别的项生成的包上（借来的底子模型等）
 
-    def _run_extras(self, r, stage=None):
+    def _run_extras(self, r, stage=None, cards=None):
         """自定义卡面、联动风格、战场背景。"""
         rows, files, groups, stats, report = r.rows, r.files, r.groups, r.stats, r.report
-        self._custom_card_files(rows, files, groups, stats, report, r.progress, r.total)
+        if cards is None:
+            self._custom_card_files(rows, files, groups, stats, report, r.progress, r.total)
+        else:
+            if not cards.done():
+                r.tell('正在生成自定义卡面…')
+            self._merge_extra(r, cards)
         self._custom_card_voices(rows, files, groups, stats, report)
         before_x = dict(files)
         if self.card_style:
@@ -238,14 +261,7 @@ class RunMixin:
         else:
             if not stage.done():
                 r.tell('正在生成战场背景…')
-            batch, owners, counts, notes, skip, failed = stage.result()
-            for h, pair in batch.items():
-                files[h], groups[h] = pair, owners[h]
-            for key, count in counts.items():
-                stats[key] = stats.get(key, 0) + count
-            report.extend(notes)
-            self._inc_skip.update(skip)
-            self._failed.update(failed)
+            self._merge_extra(r, stage)
         for a, b, _ in (r.donors if r.only is None else r.sel_donors):
             report.append(f'一代主战者：{self._skin_label(a)} 是特殊皮肤，模型借用了普通皮肤 {self._skin_label(b)} 的底子，'
                           f'进化和超进化改用通用效果')
@@ -431,7 +447,7 @@ class RunMixin:
             (truthy('frames'), '没有专属边框的皮肤也显示一代边框'),
             (vsown and truthy('vsown'), f'{len(vsown)} 个主战者的对战开场立绘改成替换后的'),
             (diag and wrote('evo'), '诊断：开局被踢回标题时把原因写进游戏日志'),
-            (tracker and truthy('tracker'), '记牌器：自己的卡组和牌、对手公开的衍生牌写进游戏日志'),
+            (tracker and truthy('tracker'), '记牌器：自己的卡组、牌和增幅次数，对手公开的衍生牌写进游戏日志'),
         )
         return [text for ok, text in rows if ok]
 

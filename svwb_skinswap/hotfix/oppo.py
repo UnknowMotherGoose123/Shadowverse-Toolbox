@@ -62,9 +62,9 @@ class _Refs:
         self.log = one('UnityEngine', 'Debug', 'Log', DIAG_LOGERROR_SIG)
         self.concat = one('System', 'String', 'Concat', b'\x00\x03\x0e\x0e\x0e\x0e')
         self.tostr = one('System', 'Object', 'ToString', b'\x20\x00\x0e')
-        self.strs = _us_tokens(a, {*OPP_HEAD, OPP_HAND, OPP_ADD, OPP_PLAY, OPP_LOSE, OPP_BACK, OPP_FUSED, OPP_TURN, ' ', '/'})
+        self.strs = _us_tokens(a, {*OPP_HEAD, OPP_HAND, OPP_ADD, OPP_PLAY, OPP_LOSE, OPP_BACK, OPP_FUSED, OPP_TURN, ' ', '/', 'Ally'})
         self.loc = _local_sig_tok(a, (b'\x07\x02\x08\x0e',))
-        if not (self.i4 and self.exc and self.log and self.concat and self.tostr and self.loc and len(self.strs) == 10):
+        if not (self.i4 and self.exc and self.log and self.concat and self.tostr and self.loc and len(self.strs) == 11):
             raise HotfixError('缺少记牌器要用的方法或字符串')
 
     def ret(self, tok):
@@ -101,10 +101,13 @@ class _Refs:
     def str(self, s):
         return b'\x72' + _T(self.strs[s])
 
+    def head(self, words=OPP_HEAD):
+        """栈上放一个 "PlayCardOppo "。"""
+        return self.str(words[0]) + self.str(words[1]) + self.str(' ') + b'\x28' + _T(self.concat)
+
     def start(self, kind):
         """s = "PlayCardOppo <kind> "。"""
-        cat = b'\x28' + _T(self.concat)
-        return self.str(OPP_HEAD[0]) + self.str(OPP_HEAD[1]) + self.str(' ') + cat + self.str(kind) + self.str(' ') + cat + b'\x0b'
+        return self.head() + self.str(kind) + self.str(' ') + b'\x28' + _T(self.concat) + b'\x0b'
 
     def glue(self, x, y):
         """s = s + x + y；x、y 是取出字符串的代码。"""
@@ -136,6 +139,18 @@ def _need(got, *want):
     if not all(got.get(w) for w in want):
         raise HotfixError('明细里的牌和预期不一样')
     return [got[w] for w in want]
+
+
+def _enum_locals(a, t):
+    """现成的、带 List<t>.Enumerator 的局部变量表：(第几张表, 第几个变量, 枚举器的类型字节)。t：元素的类型字节。"""
+    tail = b'\x01' + t
+    for i in range(1, _heap_table(a, 0x11)[1] + 1):
+        blob = _sig_blob(a, 0x11, i)
+        ls = _sig_locals(blob) or [] if tail in blob else []
+        hit = next(((i, k, x) for k, x in enumerate(ls) if x[:2] == b'\x15\x11' and x.endswith(tail)), None)
+        if hit:
+            return hit
+    raise HotfixError('没有能用的局部变量表')
 
 
 class _Details:
@@ -240,9 +255,30 @@ class _Details:
         self.cards(lst + _call(size), lst + b'\x06' + _call(item), _need(tm, 'get_UniqueId', 'get_CardId'))
         self.finish()
 
+    def skills(self):
+        """自己发动的技能的编号（PlayCardAlly CardDetail <编号> …）：数魔力增幅用（boost.py）。认不出就不写，不影响别的。"""
+        r, c = self.r, self.c
+        try:
+            _me, got = r.of('BattleResponseSkillEffectPrev', 'get_SkillIds', 'get_IsAlly')
+            size, item = _need(_members_of(self.a, spec=r.ret(got['get_SkillIds'])), 'get_Count', 'get_Item')
+        except HotfixError:
+            return
+        me, got = self.case('BattleResponseSkillEffectPrev', mine=None)
+        c.add(me + _call(got['get_IsAlly']))
+        c.br(BRFALSE, 'end')
+        lst = me + _call(got['get_SkillIds'])
+        c.add(r.head(('PlayCard', 'Ally')) + r.str('CardDetail') + r.str(' ') + b'\x28' + _T(r.concat) + b'\x0b\x16\x0a')
+        c.br(BR, 'skill?')
+        c.mark('skill')
+        c.add(r.glue(lst + b'\x06' + _call(item) + b'\x8c' + _T(r.i4) + b'\x6f' + _T(r.tostr), r.str(' ')), b'\x06\x17\x58\x0a')
+        c.mark('skill?')
+        c.add(b'\x06' + lst + _call(size))
+        c.br(BLT, 'skill')
+        self.finish()
+
     def build(self):
         self.skip_replay()
-        for part in (self.tokens, self.plays, self.fusion, self.turned, self.returned):
+        for part in (self.skills, self.tokens, self.plays, self.fusion, self.turned, self.returned):
             part()
         self.c.mark('end')
         return self.c.done(), self.r.loc[0], self.r.exc
@@ -256,15 +292,7 @@ def _oppo_removed(a):
     lm, tm, t = _elem(r, got['get_Targets'])
     each, = _need(lm, 'GetEnumerator')
     ally, flood, why, cid = _need(tm, 'get_IsAlly', 'get_IsFlood', 'get_RemoveType', 'get_CardId')
-    hit, tail = None, b'\x01' + t
-    for i in range(1, _heap_table(a, 0x11)[1] + 1):
-        blob = _sig_blob(a, 0x11, i)
-        ls = _sig_locals(blob) or [] if tail in blob else []
-        hit = next(((i, k, x) for k, x in enumerate(ls) if x[:2] == b'\x15\x11' and x.endswith(tail)), None)
-        if hit:
-            break
-    if not hit:
-        raise HotfixError('没有能用的局部变量表')
+    hit = _enum_locals(a, t)
     now, step = _need(_members_of(a, spec=hit[2]), 'get_Current', 'MoveNext')
     ref = b'\x12' + bytes([hit[1]])
     cur = ref + b'\x28' + _T(now)
@@ -281,7 +309,7 @@ def _oppo_removed(a):
         c.br(BRTRUE, 'next')
     c.add(cur + _call(why) + bytes([0x16 + FOR_PUT]))
     c.br(BEQ, 'next')
-    c.add(r.str(OPP_HEAD[0]) + r.str(OPP_HEAD[1]) + r.str(' ') + cat + r.str(OPP_LOSE) + r.str(' ') + cat
+    c.add(r.head() + r.str(OPP_LOSE) + r.str(' ') + cat
           + r.str('/') + cur + _call(cid) + r.text(cid) + cat + b'\x28' + _T(r.log))
     c.mark('next')
     c.add(ref + b'\x28' + _T(step))

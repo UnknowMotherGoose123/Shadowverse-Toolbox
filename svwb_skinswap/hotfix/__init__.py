@@ -21,14 +21,15 @@ CardUtils.ConvertStarterFullArtToNormalFullArt：原逻辑只有初始卡组的�
   diag.py     诊断（记录开局被踢的原因）。
   tracker.py  记牌器（只用 Debug.Log 把自己这边的卡组和出牌写进本机的游戏日志）。
   oppo.py     记牌器里对手这边公开的内容：加入手牌的衍生牌、打出和弃掉的牌、手牌张数。
+  boost.py    记牌器里自己的魔力增幅次数。
   ops.py      开场 VS 立绘，以及总入口 apply / revert / repair / status / analyze。
 
 外面照旧用 hotfix.xxx（包括带下划线的内部名字，hotfix_intl、core、测试会用到；缓存键用的包名 svwb_skinswap.hotfix 不变），这里把各子模块的名字全部导出。
 子模块之间互相调用的名字在各自文件末尾导入（到那时函数都已定义，循环导入不出错）；
 子模块里没有 global 重新赋值的变量，也不读数据文件。
 """
-from . import points, foil, evo, diag, tracker, oppo, ops  # noqa: F401
+from . import points, foil, evo, diag, tracker, oppo, boost, ops  # noqa: F401
 
-for _m in (points, foil, evo, diag, tracker, oppo, ops):
+for _m in (points, foil, evo, diag, tracker, oppo, boost, ops):
     globals().update({_k: _v for _k, _v in vars(_m).items() if not _k.startswith('__')})
 del _m

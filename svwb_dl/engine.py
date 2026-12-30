@@ -18,6 +18,7 @@ import sqlite3
 import ssl
 import struct
 import threading
+import tempfile
 import time
 import urllib.parse
 
@@ -339,6 +340,55 @@ def scan_installed(plan, local, official, keys, progress):
     return found
 
 
+_PENDING = 'install.pending.v1'
+
+
+def _record_install(stage, rows):
+    """只记录内容编号，不允许从日志恢复任意路径或写入指令。"""
+    os.makedirs(stage, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=stage, delete=False) as fp:
+        tmp = fp.name
+        try:
+            for _, h, *_ in rows:
+                fp.write((h + '\n').encode('ascii'))
+            fp.flush()
+            os.fsync(fp.fileno())
+        except BaseException:
+            fp.close()
+            os.remove(tmp)
+            raise
+    try:
+        os.replace(tmp, os.path.join(stage, _PENDING))
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _resume_files(plan, local):
+    """中断后只认当前索引里未登记且与本轮计划一致的文件，游戏已更新的条目不接管。"""
+    try:
+        with open(os.path.join(plan.stage, _PENDING), 'rb') as fp:
+            raw = fp.read(8 * MB + 1)
+        if len(raw) > 8 * MB:
+            return set()
+        pending = set(raw.decode('ascii').splitlines())
+    except (OSError, UnicodeError):
+        return set()
+    valid = {r[:4] for r in local if not r[5] and r[1] in pending}
+    found = set()
+    for r in plan.rows:
+        _, h, size, want = r[:4]
+        if r[:4] not in valid or not _HASH.fullmatch(h):
+            continue
+        path = stage_file(os.path.join(plan.persist, 'dat'), h)
+        try:
+            if os.path.getsize(path) == size and file_sum(path) == want:
+                found.add(h)
+        except OSError:
+            continue
+    return found
+
+
 class Plan:
     """一次检查的结果：游戏在哪、还缺哪些资源。"""
 
@@ -362,6 +412,7 @@ class Plan:
         if not any(r[2] > 0 for r in rows):
             raise Problem('游戏的资源索引是空的，看不出缺哪些文件。先启动游戏，等它开始检查或下载资源后退出，再重新检查')
         disk = Disk(self.persist, read_keys(self.meta))
+        local = rows
         if self.repair:
             self.rows = scan_installed(self, rows, official, disk.keys, repair_progress)
         elif online:
@@ -371,11 +422,12 @@ class Plan:
             self.rows = wanted(rows, disk)
             self.reasons = {r[0]: '补缺' for r in self.rows}
         self.code = sum(1 for r in rows if r[5] == 0 and r[0].startswith('Hotfix/'))
+        self.resuming = set() if self.repair else _resume_files(self, local)
         self.summarize()
 
     def summarize(self):
         self.counts = collections.Counter(self.reasons[r[0]] for r in self.rows)
-        self.cached = set()
+        self.cached = set(self.resuming)
         if os.path.isdir(self.stage):
             for _, h, size, *_ in self.rows:
                 try:
@@ -484,6 +536,10 @@ class Engine:
             try:
                 p = self._local(r)
                 ok = bool(p) and file_sum(p) == r[3]
+                if not ok and not self.repair:
+                    # 暂存副本损坏时，仍有机会复用上次已经移入游戏的完整文件。
+                    dst = stage_file(os.path.join(self.persist, 'dat'), r[1])
+                    ok = dst != p and os.path.getsize(dst) == r[2] and file_sum(dst) == r[3]
             except OSError:
                 ok = False
             with self.lock:
@@ -824,6 +880,7 @@ class Installer:
         if rows:
             self.stage = '正在备份索引'
             self._backup(meta)
+            _record_install(self.stage_dir, rows)
         self.stage, self.total = '正在移动文件', len(rows)
         changes = []
         self.rolled_back, self.index_committed = 0, False
@@ -850,5 +907,10 @@ class Installer:
         self.installed = len(ready)
         self.left = len(rows) - len(ready) + len(pending) - self.preloaded
         self.stage = '正在清理临时文件'
+        if rows:
+            try:
+                os.remove(os.path.join(self.stage_dir, _PENDING))
+            except OSError as ex:
+                log(f'装入已完成，未能清理续装记录：{ex}')
         clean_stage(self.stage_dir, {r[1] for r in self.plan.rows} - {r[1] for r in pending})
         self.stage = ''

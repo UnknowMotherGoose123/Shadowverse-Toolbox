@@ -4,7 +4,7 @@
     python tools/run_tests.py                 全部跑一遍
     python tools/run_tests.py formats safety  只跑这几份（不看覆盖率下限）
 
-覆盖率只算 svwb_skinswap/ 里函数内部的代码行（光导入模块就会执行的 def、import 不算），子进程里跑到的不算。
+覆盖率统计 svwb_skinswap/ 与 svwb_dl/ 已跟踪的函数内部代码行，子进程里跑到的不算。
 低于 MIN_COVER 算没通过：加了新功能要一起加测试。需要游戏文件的代码（游戏代码补丁、完整替换）这里跑不到，
 由 tools/check_apply.py 在装了游戏的电脑上检查。
 需要 Python 3.12 或更高版本（用 sys.monitoring 统计，几乎不拖慢测试）；更低的版本只跑测试、不统计。
@@ -21,19 +21,20 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PKG = os.path.join(ROOT, 'svwb_skinswap')
+PACKAGES = ('svwb_skinswap', 'svwb_dl')
 NEED_GAME = {'test_tracker_patch.py', 'test_frame_patch.py', 'test_pet_patch.py', 'test_intl_patch.py'}       # 要游戏的代码文件
 MIN_COVER = 38.0                            # 百分比；覆盖率涨上去以后跟着调高，不要调低
 
 
 def trace(out, script):
     """子进程里：跑一份测试，把跑到的 (文件, 行号) 写进 out。"""
-    root = os.path.normcase(PKG) + os.sep
+    root = os.path.normcase(ROOT) + os.sep
+    prefixes = tuple(root + pkg + os.sep for pkg in PACKAGES)
     hit, mon = set(), sys.monitoring
 
     def line(code, ln):
         f = os.path.normcase(os.path.abspath(code.co_filename))
-        if f.startswith(root):
+        if f.startswith(prefixes):
             hit.add((f[len(root):].replace(os.sep, '/'), ln))
         return mon.DISABLE              # 每行只记一次
 
@@ -68,7 +69,7 @@ def body_lines(code, inside=False):
 
 def coverage(hit):
     """[(文件, 总行数, 跑到的行数)]"""
-    files = subprocess.run(['git', 'ls-files', '-z', '--', 'svwb_skinswap/*.py'], cwd=ROOT, capture_output=True,
+    files = subprocess.run(['git', 'ls-files', '-z', '--', *(pkg + '/*.py' for pkg in PACKAGES)], cwd=ROOT, capture_output=True,
                            check=True).stdout.decode('utf-8').split('\0')
     rows = []
     for f in filter(None, files):
@@ -76,7 +77,7 @@ def coverage(hit):
         if os.path.isfile(path):
             with open(path, encoding='utf-8') as fp:
                 lines = body_lines(compile(fp.read(), f, 'exec'))
-            key = f[len('svwb_skinswap/'):]
+            key = f
             rows.append((key, len(lines), len(lines & hit.get(key.lower(), set()))))
     return rows
 
@@ -85,6 +86,10 @@ def show_coverage(hit):
     rows = coverage(hit)
     total, got = sum(r[1] for r in rows), sum(r[2] for r in rows)
     pct = got / max(1, total) * 100
+    for pkg in PACKAGES:
+        group = [r for r in rows if r[0].startswith(pkg + '/')]
+        count, ran = sum(r[1] for r in group), sum(r[2] for r in group)
+        print(f'{pkg}：{ran}/{count} 行，{ran / max(1, count) * 100:.1f}%')
     print(f'\n覆盖率：{total} 行里跑到 {got} 行，{pct:.1f}%（下限 {MIN_COVER}%）。没跑到最多的：')
     for key, n, h in sorted(rows, key=lambda r: r[2] - r[1])[:12]:
         print(f'  {key:28}{h:6} / {n:<6}{h / max(1, n) * 100:5.0f}%')
@@ -111,6 +116,8 @@ def main(argv):
     env = dict(os.environ, PYTHONUTF8='1', PYTHONHASHSEED='0')
     grouped = bool(os.environ.get('GITHUB_ACTIONS'))        # 在 GitHub 上把每份测试的输出折叠起来
     tmp = tempfile.mkdtemp(prefix='svwb_cover_')
+    # 驱动缓存可能一直被子进程占用到退出，父进程在所有用例结束后再清理一次。
+    env['SVWB_TEST_ROOT'] = tmp
     hit, bad = {}, []
     try:
         for t in tests:

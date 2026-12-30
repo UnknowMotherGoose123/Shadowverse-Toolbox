@@ -106,6 +106,9 @@ def run(a, rva, args, fields, boom=False):
                     if x is None:
                         raise RuntimeError('空引用')
                     st.append(len(x))
+                elif nm == 'HasHandCard':
+                    u, ally, me = st.pop(), st.pop(), st.pop()
+                    st.append(ally == 1 and u in me['mine'])
                 elif nm.startswith('get_'):
                     if boom:
                         raise RuntimeError('读状态出错')
@@ -130,6 +133,33 @@ def run(a, rva, args, fields, boom=False):
         pc = nx
     assert pc == ho + hl and peak <= m['maxs'], (pc, ho + hl, peak)
     return log, m['code'][pc:]
+
+
+def boost(a, a0, orig):
+    """全明星双选的卡组、魔力增幅（hotfix/tracker.py 的 _tracker_all_star、hotfix/boost.py）。"""
+    star = h._tracker_all_star(a, build=False)
+    ck([a.method(r)[0] for r, _v, _b, _m in star] == ['SetViewData', 'SetViewData', 'UpdateDeck'], '全明星双选的三个界面认出来了')
+    for r, rva, _b, _m in star:
+        go = lambda d, **k: run(a, a.method(r)[1], (None, d), {}, **k)       # noqa: E731, B023
+        lg, rest = go({'Deck': {'deck': '61.3.x'}})
+        ck(lg == ['URL:61.3.x'] and rest == orig[r] and not go({'Deck': None})[0] and not go(None)[0] and not go({'Deck': {'deck': 'x'}}, boom=True)[0],
+           f'{a.method(r)[0]}：有双选卡组写链接，没选、空引用、出错不影响')
+    hit = h._boost_bodies(a, build=False)
+    ck(len(hit) == 1 and not hit[0][3], '魔力增幅的代码认出来了')
+    r = hit[0][0]
+    me, t = {'mine': ['U3', 'U4']}, lambda *u: [{'UniqueId': x} for x in u]     # noqa: E731
+    go = lambda who, n, **k: run(a, a.method(r)[1], (me, who, 0, n), {}, **k)      # noqa: E731
+    lg, rest = go(t('U3', 'U4'), 2)
+    ck(lg == ['PlayCardAlly Card 2 '] and go(t('U9', 'U4'), 1)[0] == ['PlayCardAlly Card 1 '], '增幅：不管几张手牌，一条明细写一次、写发动几次')
+    ck(not go(t('U9'), 3)[0] and not go([], 1)[0] and not go(None, 1)[0], '对手的、没有牌被增幅、空引用不写')
+    old, new = ([x[1] for x in h._decode_il(c)] for c in (orig[r], rest))
+    plain = lambda ins: sorted(x for x in ins if x not in (b'\x0a', b'\x06', b'\x25'))        # noqa: E731
+    ck(plain(old) == plain(new) and not any(x[:1] in b'\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x11\x13' for x in new) and new[-1] == b'\x2a', '原来的动画代码：指令一条不少，只是不用局部变量')
+    try:
+        h._boost_original(a0, {'code': orig[r][:-1] + b'\x00\x2a', 'eh': []})
+        ck(False, '原代码变了就不改')
+    except h.HotfixError:
+        ck(True, '原代码变了就不改')
 
 
 def oppo(a, orig):
@@ -157,6 +187,7 @@ def oppo(a, orig):
     ck(not go(tok(IsAlly=1)) and not go(mk('SkillDamage')) and not go(None), '自己的、别的明细、空引用不写')
     ck(not go(tok(), ui='BattleReplayUIFacade') and not go(tok(), ui='BattleHistoryWatchUIFacade') and go(tok(), ui='BattleTutorialUIFacade'), '看回放时不写')
     ck(not go(tok(), boom=True), '出错吞掉')
+    ck(go(mk('SkillEffectPrev', SkillIds=[101321101, 7], IsAlly=1)) == ['PlayCardAlly CardDetail 101321101 7 '] and not go(mk('SkillEffectPrev', SkillIds=[5])), '自己发动的技能写编号，对手的不写')
     ck(go(mk('PlayHide', Card=three[0]))[0].split() == ['PlayCardOppo', 'PlayCard', 'UniqueId(83)/CardId(90031110)'], '对手打出')
     ck(go(mk('PlayOpen', PlayCardId=90031110))[0].split() == ['PlayCardOppo', 'PlayCard', '/90031110'] and not go(mk('PlayOpen', PlayCardId=1, IsAlly=1)), '双方公开的对战里打出，只写对手的')
     got = [x.split() for x in go(mk('Fusion', FusionCard=cd(50, 10244110), MaterialCards=three[:2]))]
@@ -200,8 +231,9 @@ def main(path):
         ck(l1 == ['URL:2.5.cdjE'] and not l2 and not l3 and rest == orig[r], f'{nm}：有卡组写链接、没卡组不写、出错吞掉、原代码原样')
     # 2026-12-20 加的几处：广场赛的卡组、抽牌、回牌库、塞进牌库、从牌库上场
     more = {a.method(r)[0]: (r, a.method(r)[1]) for r, _v, _b, _m in h._tracker_extra(a, build=False)}
-    ck(set(more) == {'<UpdateDecks>b__0', 'UpdateDeckSlot', '.ctor', 'DrawCardOpen', 'DrawShakdow', 'PutCardFromDeck', 'ReturnDeck', 'PushDeckQueue', 'AddBattleLog', 'AddFrame'}, f'新加的 8 处和对手的 2 处都认出来了（{len(more)}）')
+    ck(set(more) == {'<UpdateDecks>b__0', 'UpdateDeckSlot', '.ctor', 'DrawCardOpen', 'DrawShakdow', 'PutCardFromDeck', 'ReturnDeck', 'PushDeckQueue', 'AddBattleLog', 'AddFrame', 'SetViewData', 'UpdateDeck', 'RunSpellBoost'}, '后来加的都认出来了')
     oppo(a, orig)
+    boost(a, a0, orig)
     cd = lambda u, c: {'UniqueId': f'UniqueId({u})', 'CardId': f'CardId({c})'}     # noqa: E731
     two, dk = [cd(5, 10244110), cd(9, 10931311)], lambda i: {'deck': f'd{i}', 'DeckId': i}                  # noqa: E731
 
@@ -236,7 +268,7 @@ def main(path):
     ck(t(L(), L(*range(90)), 1)[0][0].count('CardId') == 90, '90 张也正常')
     ck(t(None, L(), 1)[1] == orig[r], '后面的原代码原样')
     r, rva = h._tracker_state_row(a)
-    card = lambda u, c: {'UniqueId': f'UniqueId({u})', 'CardId': f'CardId({c})'}   # noqa: E731
+    card = lambda u, c, n=None: {'UniqueId': f'UniqueId({u})', 'CardId': f'CardId({c})', 'HasSpellBoost': n is not None, 'SpellBoostCount': n or 0}   # noqa: E731
     me = {'DeckCount': 36, 'Turn': 1, 'IsFirstSide': 1, 'IsEndMulligan': 0, 'HandCards': [card(3, 10931311), card(7, 10244110)],
           'FieldCards': [card(81, 90021110)]}
     oppo_ = dict(me, DeckCount=99, HandCards=[card(50, 1)])
@@ -245,6 +277,8 @@ def main(path):
     ck(run(a, rva, (None, {'Players': [me, dict(oppo_, HandCards=None)]}), {})[0] == lg[:1], '对手的手牌读不出来：自己的照写')
     ck(lg == ['Hand 36 1 1 0 UniqueId(3)/CardId(10931311) UniqueId(7)/CardId(10244110) Field UniqueId(81)/CardId(90021110)', 'PlayCardOppo Hand 1 '], '状态行：自己的写全，对手的只写手牌张数')
     ck(rest == orig[r], '状态行后面的原代码原样')
+    got = run(a, rva, (None, root(HandCards=[card(3, 10931311, 0), card(7, 10244110), card(8, 10131320, 12)])), {})[0]
+    ck(got[1:] == ['PlayCardAlly Hand UniqueId(3)/CardId(10931311)/0 UniqueId(8)/CardId(10131320)/12 ', 'PlayCardOppo Hand 1 '], '手上能被增幅的牌各写次数，别的牌不写')
     same = root()
     ck(not run(a, rva, (None, same), {'_players': same['Players']})[0], '同一份状态连着刷新：只写一次')
     ck(len(run(a, rva, (None, root()), {'_players': same['Players']})[0]) == 2, '换了一份新状态：照常写')
@@ -290,6 +324,16 @@ def main(path):
             m._oppo_bodies = v
     sp = h._evo_state(h._Asm(bytearray(v282)))
     ck(sp['tracker'] and sp['tracker_part'] and h._evo_apply_raw(v282, (), tracker=True)[0] == new, '2.8.2 的补丁（没有对手的）认得出要更新，能直接换新')
+    keep = [(m, k, vars(m)[k]) for m in fam for k in ('_tracker_all_star', '_boost_bodies') if k in vars(m)]
+    for m, k, _v in keep:
+        setattr(m, k, lambda a, build=True: [])
+    try:
+        v283, _c = h._evo_apply_raw(plain, (), tracker=True)
+    finally:
+        for m, k, v in keep:
+            setattr(m, k, v)
+    sp = h._evo_state(h._Asm(bytearray(v283)))
+    ck(sp['tracker'] and sp['tracker_part'] and h._evo_apply_raw(v283, (), tracker=True)[0] == new, '2.8.3 的补丁（没有增幅、全明星双选）认得出要更新，能直接换新')
     both, _c = h._evo_apply_raw(plain, (1406,), tracker=True)
     h._Asm.memberref_toks = lambda self, ns, t, n, sig=None: real(self, ns, t, 'LogError' if (t, n) == ('Debug', 'Log') else n, sig)
     try:

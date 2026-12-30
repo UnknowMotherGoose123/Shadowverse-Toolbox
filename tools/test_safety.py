@@ -117,7 +117,16 @@ def test_intl_original(new_dir):
         with patch.object(remote, '_get', broken):
             got = [remote.download('', 'Windows', h, 1, intl=True) for _ in range(10)]
         ok('连不上时试两次就先停一会儿，不一个个等超时', got == [None] * 10 and len(urls) == 2, urls)
+        row = sw._rows()['res2']
+        raws[row['h']] = fs[2][1]
+        sw._fetch_fails.clear()
+        ok('暂停期间跳过的文件不记入十分钟失败', sw._fetch_original(row) is None and not sw._fetch_fails and len(urls) == 2)
         remote._mem['down'] = (2, time.time() - remote.DOWN_WAIT - 1)
+        ok('暂停到期后可以立即取回原版', sw._fetch_original(row) == fs[2][1])
+        remote._mem['down'] = (2, time.time())
+        sw._fetch_fails[h] = time.time()
+        remote.retry_originals(sw)
+        ok('主动重试清除冷却', not sw.__dict__.get('_fetch_fails') and 'down' not in remote._mem)
         ok('    过一会儿再试，连上了就恢复', remote.download('', 'Windows', h, len(raw), intl=True) == raw and 'down' not in remote._mem)
 
 

@@ -338,7 +338,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
             if self.tracker_outdated():
                 yield '工具修复了记牌器让游戏卡顿的问题，需要重新替换一次'
             elif have_trk and self.tracker_wanted() and self.tracker_partial():
-                yield '记牌器改进了：能看到对手手里还有几张衍生法术，需要重新替换一次'
+                yield '记牌器改进了：能看魔力增幅次数、对手手里的衍生法术，全明星双选也能读到卡组，需要重新替换一次'
             elif have_trk is not None and have_trk != self.tracker_wanted():
                 yield ('记牌器要装进游戏（或游戏更新把它盖掉了），需要重新替换一次' if self.tracker_wanted()
                        else '卸下了记牌器，需要重新替换一次把它从游戏代码里去掉')

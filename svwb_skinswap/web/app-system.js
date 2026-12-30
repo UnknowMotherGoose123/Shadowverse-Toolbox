@@ -457,7 +457,8 @@ function openDir(firstRun = false) {
   const st = S.state;
   $('#dirOverlay').hidden = false;
   $('#dirCancel').hidden = !(st && st.game.ok);
-  $('#dirDiag').hidden = $('#dirPatch').hidden = !(st && !st.game.ok && st.game.phone);
+  $('#dirDiag').hidden = !(st && st.game.phone);
+  $('#dirPatch').hidden = !(st && !st.game.ok && st.game.phone);
   $('#dirError').hidden = !(st && st.game.error && !st.game.ok);
   if (st && st.game.error && !st.game.ok) $('#dirError').textContent = st.game.error;
   $('#dirInput').value = (st && st.game.dir) || '';
@@ -480,6 +481,7 @@ async function refreshDetected() {
     const d = await api('/api/detect');
     if (scan !== dirScan || !S.dirOpen) return;
     S.detected = d.dirs || [];
+    if (d.compatibility && d.compatibility.found && d.compatibility.mode !== 'unknown') $('#dirError').hidden = true;
     renderDetected(d.compatibility);
   } catch (e) {
     if (scan !== dirScan || !S.dirOpen) return;
@@ -507,7 +509,9 @@ function renderDetected(status) {
   if (!S.detected) { box.innerHTML = '<div class="detected-loading"><div class="spinner"></div>正在自动查找…</div>'; return; }
   if (!S.detected.length) {
     box.innerHTML = '<div class="detected-none"></div>';
-    box.firstChild.textContent = S.state && S.state.game.phone
+    box.firstChild.textContent = status && status.mode === 'unknown'
+      ? '请先恢复文件服务，再重新扫描。无需重装游戏。'
+      : S.state && S.state.game.phone
       ? '未发现可用资源。下载完成后点「重新扫描」，仍找不到请点「诊断」。'
       : '没有自动找到。点「浏览」选择游戏安装目录，或粘贴路径。';
     return;
@@ -690,16 +694,26 @@ function renderGuide(st) {
   $('#guideOverlay').hidden = false;
   loadGuide();
 }
+let guideScan = 0;
 async function loadGuide() {
+  const scan = ++guideScan;
   const btn = $('#guideRerun');
   btn.disabled = true;
+  $('#guideOk').textContent = '跳过检查';
   $('#guideSub').textContent = '正在检查…';
   $('#guideList').innerHTML = '';
   try {
     const r = await api('/api/guide');
-    $('#guideSub').textContent = r.ready ? '检查完成，可以开始使用。' : '有需要先处理的问题，处理后点「重新检查」。';
-    $('#guideList').innerHTML = r.items.map(ckRow).join('');
-    r.items.forEach((it, i) => {
+    if (scan !== guideScan || !S.guideOpen) return;
+    const rank = it => it.status === 'bad' ? 0 : it.status === 'warn' ? 1 : 2;
+    const items = [...r.items].sort((a, b) => rank(a) - rank(b));
+    const first = items.find(it => rank(it) < 2);
+    const ready = r.ready && !first;
+    $('#guideOk').textContent = ready ? '开始使用' : '先进入工具箱';
+    $('#guideSub').textContent = ready ? '检查完成，可以开始使用。'
+      : `有需要先处理的问题：${first ? first.label : '游戏目录'}。处理后点「重新检查」。`;
+    $('#guideList').innerHTML = items.map(ckRow).join('');
+    items.forEach((it, i) => {
       if (!it.use) return;
       const b = document.createElement('button');
       b.type = 'button';
@@ -709,8 +723,8 @@ async function loadGuide() {
       $('#guideList').children[i].append(b);
     });
   } catch (e) {
-    $('#guideSub').textContent = `检查没有完成：${e.message || e}`;
-  } finally { btn.disabled = false; }
+    if (scan === guideScan) $('#guideSub').textContent = `检查没有完成：${e.message || e}，请重新检查。`;
+  } finally { if (scan === guideScan) btn.disabled = false; }
 }
 async function guideUse(path, btn) {
   btn.disabled = true;

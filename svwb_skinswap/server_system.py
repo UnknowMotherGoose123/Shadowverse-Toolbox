@@ -267,7 +267,7 @@ class SystemMixin:
         if phone:
             from . import phonedirs
             c = phonedirs.compatibility([{'persist': getattr(sw, 'persist', '')}])
-            items.append(ck('文件服务权限', 'warn' if c['mode'] == 'unknown' else 'ok',
+            items.append(ck('文件服务权限', 'bad' if c['mode'] == 'unknown' else 'ok',
                             {'shell': '调试权限', 'root': 'Root 权限'}.get(c['mode'], '无法确认'),
                             c['hint'] if c['mode'] == 'unknown' else ''))
         free = _free_gb(self.data_dir)
@@ -278,7 +278,7 @@ class SystemMixin:
             items.append(ck('功能限制', 'info', '手机国际服' if intl else '手机国服',
                             '卡面异画、120 帧、暗金卡框、普卡显示为闪卡和记牌器需要改游戏代码，暂不支持' if intl
                             else '登录界面换图只有电脑版支持'))
-        return {'items': items, 'ready': bool(sw) and not any(x['status'] == 'bad' for x in items)}
+        return {'items': items, 'ready': bool(sw) and not any(x['status'] in ('bad', 'warn') for x in items)}
 
     def guide_done(self):
         with self.lock:

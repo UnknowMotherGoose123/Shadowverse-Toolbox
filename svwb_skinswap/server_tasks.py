@@ -107,6 +107,9 @@ class TasksMixin:
         with self.lock:
             if self.task:
                 raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
+            if self.sw and not self.demo and (kind == 'restore' or (user and kind in ('apply', 'revert'))):
+                from . import remote
+                remote.retry_originals(self.sw)
             self.task = {'kind': kind, 'label': label, 'done': 0, 'total': 0, 'text': '准备中…',
                          'started': time.time()}
             if user and kind in ('apply', 'revert'):

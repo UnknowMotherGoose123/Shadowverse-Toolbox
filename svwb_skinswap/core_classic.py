@@ -383,8 +383,37 @@ class ClassicMixin:
             print(f'[一代主战者] 预开子进程失败（照常在用到时再开）：{ex!r}', flush=True)
             return None
 
+    def _early_vs(self, rows, skip_targets, pool):
+        """对战立绘不使用借来的战斗模型，换皮时可以先做。小文件预算更容易触发二次编码。"""
+        proc = self._classic_pool
+        if (proc is None or len(self.classic) < 2 or (os.cpu_count() or 1) < 8
+                or (memuse.free_gb() or 0) < memuse.gate.RESERVE + 8):
+            return {}
+        grow = bool(self.allow_grow)
+        runner = ClassicRunner(self, rows, [], {}, None, {}, {}, grow)
+        candidates = []
+        for a, cid in self._classic_pairs(skip_targets):
+            na = f'Prefabs/LeaderSkin/vs_{a}'
+            dst = rows.get(na)
+            if not dst or categorize(na) in self._classic_yield.get(a, ()) or not self._file_ok(dst):
+                continue
+            candidates.append((dst['l'], a, cid, na))
+        early = {}
+        for _, a, cid, na in sorted(candidates)[:2]:
+            leader = runner.pack.leaders[cid]
+            job = self._classic_render_job(cid, classic.leader_name(leader), a, na, rows[na], 'vs', leader, grow)
+            if not os.path.isfile(os.path.join(self.cache_dir, job.key + '.json')):
+                early[job.key] = pool.submit(runner.prefetch_vs, job, proc)
+        return early
+
+    def _classic_render_job(self, cid, nm, a, na, dst, kind, leader, grow, donor='', base=None, evo_vo=True):
+        adj = self.classic_adjust_for(cid, kind)
+        adj = json.loads(json.dumps(adj)) if adj else adj
+        key = self._classic_key(cid, a, na, dst, donor, base, grow, adj, None, kind == 'class' and not evo_vo)
+        return ClassicJob(cid, nm, a, na, dst, kind, None, base, (leader.get('frame') or {}).get('head'), key, None, adj)
+
     def _classic_files(self, rows, skip_targets, files, stats, report, progress=None, total=1,
-                       donor_models=None, frame_slots=None, frame_groups=None, bg=None, hosts=None):
+                       donor_models=None, frame_slots=None, frame_groups=None, bg=None, hosts=None, early=None):
         """生成一代主战者要写进各目标皮肤的文件，放进 files（{哈希: (资源名, 加密后的内容)}）。返回实际做了的 [(A, 一代 ID)]。
         bg：取消标记 = 后台提前生成（_precompute_classic）：只把没缓存的算好放进缓存，返回算了几项；随时可以停。
         donor_models：特殊皮肤借来的模型包 {A: (底子 ID, 明文)}，战斗模型写在它上面（见 _classic_donor_swaps）。
@@ -397,14 +426,28 @@ class ClassicMixin:
         pk = self.classic_pack
 
         def add(job):
-            hit = self._cache_get(job.key)
-            if hit is not None:
-                # 后台只需知道哪些项已通过缓存校验，避免把大文件再复制到暂存目录。
-                hits[len(jobs)] = None if bg is not None else (spool.hold(hit[0]),) + tuple(hit[1:])
             seq.append(('item', len(jobs), None))
             jobs.append(job)
         self._classic_list_jobs(rows, skip_targets, donor_models or {}, frame_slots or {}, grow, seq, add, bg, hosts or {})
+        # 一代的缓存包含大量独立贴图和语音。限制预读数量，仍按任务顺序收集结果。
+        from .core_swap import _ahead
+
+        def lookup(i):
+            if bg is not None:
+                _check(bg)
+            else:
+                self._cancel_point()
+            return self._cache_get(jobs[i].key)
+
+        parallel = (bg is None and len(jobs) >= 16 and os.name == 'nt' and not self._classic_stale()
+                    and (memuse.free_gb() or 0) >= memuse.gate.RESERVE + 3)
+        readers = 3 if parallel else 1
+        for i, hit in _ahead(lookup, range(len(jobs)), readers):
+            if hit is not None:
+                hits[i] = None if bg is not None else (spool.hold(hit[0]),) + tuple(hit[1:])
+        hit = None
         runner = ClassicRunner(self, rows, jobs, hits, spool, stats, self._classic_evo_vo, grow, bg)
+        runner.early = early or {}
         todo = [i for i in range(len(jobs)) if i not in hits]
         if bg is not None:
             if self.classic_pack is not pk:
@@ -465,10 +508,11 @@ class ClassicMixin:
                 if donor and base is None:
                     seq.append(('msg', f'一代 {nm}：借普通皮肤 {self._skin_label(donor)} 的模型失败，改用原模型（进化时可能还有原皮肤的专属演出）', None))
                     donor = ''
-                adj = self.classic_adjust_for(cid, kind) if kind in ('class', 'vs') else None
-                adj = json.loads(json.dumps(adj)) if adj else adj
-                key = self._classic_key(cid, a, na, dst, donor, base, grow, adj, recipe, kind == 'class' and not evo_vo)
-                add(ClassicJob(cid, nm, a, na, dst, kind, mk, base, (L.get('frame') or {}).get('head'), key, recipe, adj, extra.get(na)))
+                if kind in ('class', 'vs'):
+                    add(self._classic_render_job(cid, nm, a, na, dst, kind, L, grow, donor, base, evo_vo))
+                else:
+                    key = self._classic_key(cid, a, na, dst, donor, base, grow, None, recipe, False)
+                    add(ClassicJob(cid, nm, a, na, dst, kind, mk, base, (L.get('frame') or {}).get('head'), key, recipe, None, extra.get(na)))
             seq.append(('end', a, cid, nm))
 
     def _classic_plain_bg(self, rows):

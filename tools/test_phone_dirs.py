@@ -156,7 +156,9 @@ try:
         e, _ = err(b.browse_dir)
         ok('Root 不等于私有目录已兼容', '已使用 Root' in e and '未验证' in e and '调试权限' not in e, e)
     with patch.object(GameFs, 'whoami', side_effect=OSError()):
-        ok('服务不可用时不误报授权', phonedirs.compatibility([])['mode'] == 'unknown')
+        status = phonedirs.compatibility([{'persist': intl_dir}])
+        ok('服务不可用时已发现目录也不误报授权', status['mode'] == 'unknown' and '授权' in status['hint']
+           and '重新扫描' in status['hint'] and '已找到资源' not in status['hint'])
         ok('身份查询失败时仍能生成诊断', '无法确认文件服务权限' in b.diag_report()['text'])
     import svdiag
     from unittest.mock import MagicMock

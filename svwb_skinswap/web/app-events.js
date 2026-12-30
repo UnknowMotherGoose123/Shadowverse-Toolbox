@@ -692,6 +692,27 @@ function bind() {
       renderCustomCardEditor();
     } catch (err) { fail(err); }
   });
+  const importCards = $('#ccModImport');
+  importCards.addEventListener('click', () => $('#ccModFile').click());
+  $('#ccModFile').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 256 * 1024 * 1024) return toast('warn', '卡图包太大', '请选择 256 MB 以内的压缩包。');
+    importCards.disabled = true;
+    importCards.textContent = '正在识别卡图…';
+    try {
+      const r = await uploadThirdMod(file, '/api/custom_cards/upload');
+      onState(r.state);
+      renderCustomCardGrid();
+      renderCustomCardEditor();
+      toast(r.added ? 'ok' : 'warn', r.added ? '卡图已保存，点「一键替换」生效' : '没有新增卡面', r.message);
+    } catch (err) { fail(err); }
+    finally {
+      importCards.disabled = false;
+      importCards.textContent = '导入卡图 Mod';
+    }
+  });
   $('#ccClearAll').addEventListener('click', async () => {
     const nCc = Object.keys(ccPart(S.state && S.state.customCards, false)).length;
     if (!nCc || !confirm(`清空 ${nCc} 张自定义卡面？\n自己上传的图片没存进配置的话，之后找不回来。`)) return;

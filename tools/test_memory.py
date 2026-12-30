@@ -315,7 +315,29 @@ def test_upload():
         server.Handler.backend = saved
 
 
+def test_card_queue():
+    from concurrent.futures import ThreadPoolExecutor
+    from svwb_skinswap.core_custom_cards import _bounded_results
+    sent = []
+
+    def tasks():
+        for i in range(500):
+            sent.append(i)
+            yield i
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = _bounded_results(pool, lambda n: n * 2, tasks(), 4, lambda: None)
+        ok('卡图队列有上限，不会一次派发全部任务', next(results) == 0 and len(sent) == 4)
+        ok('多线程仍按原顺序合并', list(results) == list(range(2, 1000, 2)))
+        sent.clear()
+        results = _bounded_results(pool, lambda n: n, tasks(), 4, lambda: None)
+        next(results)
+        results.close()
+        ok('中途停止不继续提交卡图', len(sent) == 4)
+
+
 try:
+    test_card_queue()
     ok('数学库只开一个线程（不按核数预留内存）', os.environ.get('OPENBLAS_NUM_THREADS') == '1')
     for fn in (test_import, test_logs, test_spool, test_gate, test_cap, test_images, test_unitypy, test_lazy, test_upload):
         fn()

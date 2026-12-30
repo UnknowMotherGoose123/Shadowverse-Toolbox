@@ -100,7 +100,7 @@ svwb_skinswap/
   stage.py               战场背景
   titlescreen.py         登录界面
   xstyle.py              国际服独有的卡牌风格
-  hotfix/                国服游戏代码补丁（HybridCLR 程序集）：points 补丁点、foil 普卡闪卡、evo 一代进化、tracker 记牌器、oppo 记牌器里对手公开的内容、diag 诊断、ops 总入口
+  hotfix/                国服游戏代码补丁（HybridCLR 程序集）：points 补丁点、foil 普卡闪卡、evo 一代进化、tracker 记牌器、oppo 记牌器里对手公开的内容、boost 魔力增幅次数、diag 诊断、ops 总入口
   hotfix_intl.py         国际服的游戏代码补丁（GameAssembly.dll 的原生机器码，按特征自动定位）
   parkpatch.py           乐园小人、登录界面用的代码补丁（Presentation.bytes）
   darkframe.py           暗金卡框（主数据补卡框行）

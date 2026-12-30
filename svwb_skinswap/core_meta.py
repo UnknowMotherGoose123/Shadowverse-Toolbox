@@ -399,13 +399,16 @@ class MetaMixin:
                     raw = None
         if raw is None:
             fails = self.__dict__.setdefault('_fetch_fails', {})
-            if time.time() - fails.get(h, 0) < 600:       # 刚下载失败过（没网等）：十分钟内不再试
+            intl = self.is_intl()
+            if h in fails and time.time() - fails[h] < 600:
                 return None
             from . import remote
             raw = remote.download(os.path.join(self.state_dir, 'remote'), self._platform(), h, row['l'],
-                                  **({'intl': True} if self.is_intl() else {}))
+                                  **({'intl': True} if intl else {}))
             if not self._verify(row, raw):
-                fails[h] = time.time()
+                # 国际服连接中断由 remote 统一退避。未发请求的文件不能记成十分钟失败。
+                if not intl or raw is not None:
+                    fails[h] = time.time()
                 if not self.__dict__.get('_fetch_fail_said'):
                     self._fetch_fail_said = True
                     self.log(f'从官方资源服务器取 {row["n"]} 的原版失败（没联网或服务器拒绝），这个文件没法读取', 'warn')
