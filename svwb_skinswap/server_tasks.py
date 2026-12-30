@@ -4,7 +4,7 @@
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
 from . import errlog
 from .server_base import (_procs_under, ApiError, ApplyCancelled, classic, custom_cards_sig, exe_replaced,
-    EXE_REPLACED_MSG, FOIL_SCENE_LABELS, gamefs, hotpatch, is_game_proc_name, json, MASTER_NAME, memuse, NeedFull, os, re,
+    EXE_REPLACED_MSG, FOIL_SCENE_LABELS, gamefs, hotpatch, is_game_proc_name, json, MASTER_NAME, memuse, NeedFull, os,
     reason_kind, same_dir, SLEEVE_PARTS, stagemod, subprocess, swap_list, sys, thirdmod, threading, time, traceback,
     upgrade_info, VERSION, xstyle)
 from .server_hooks import (game_running)
