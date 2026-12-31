@@ -22,9 +22,20 @@ class TasksMixin:
         if not per:
             return True
         paths = [os.path.join(per, 'meta')]
+        dat_dir = os.path.join(per, 'dat')
         try:
-            for name in sorted(os.listdir(os.path.join(per, 'dat')))[:3]:
-                paths.append(os.path.join(per, 'dat', name))
+            for sub in sorted(os.listdir(dat_dir)):
+                sp = os.path.join(dat_dir, sub)
+                if os.path.isfile(sp):
+                    paths.append(sp)
+                elif os.path.isdir(sp):
+                    for fn in sorted(os.listdir(sp)):
+                        fp = os.path.join(sp, fn)
+                        if os.path.isfile(fp):
+                            paths.append(fp)
+                            break
+                if len(paths) >= 4:
+                    break
         except OSError:
             pass
         for q in paths:

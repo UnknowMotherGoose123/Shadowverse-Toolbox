@@ -23,6 +23,8 @@ def _boost_hand(a, r, players, hands):
     c = _Code()
     lst = players + b'\x16\x9a' + _call(hands)
     one = lst + b'\x06' + _call(item)
+    c.add(lst)
+    c.br(BRFALSE, 'end')
     c.add(r.str(' ') + b'\x0b\x16\x0a')
     c.br(BR, 'cond')
     c.mark('loop')

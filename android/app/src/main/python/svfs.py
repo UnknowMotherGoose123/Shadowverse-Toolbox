@@ -107,12 +107,18 @@ class ShizukuFS:
     def write_atomic(self, p, data):
         tmp = p + '.svwbtmp'
         self._forget(p)
-        with gopen(tmp, 'wb') as fp:
-            fp.write(data)
-        self._forget(p)
-        if not GameFs.rename(tmp, p):
-            GameFs.delete(tmp)
-            raise OSError(f'替换失败：{p}')
+        try:
+            with gopen(tmp, 'wb') as fp:
+                fp.write(data)
+            self._forget(p)
+            if not GameFs.rename(tmp, p):
+                raise OSError(f'替换失败：{p}')
+        except BaseException:
+            try:
+                GameFs.delete(tmp)
+            except Exception:
+                pass  # 清理半截临时文件失败时保留原始异常
+            raise
 
     def copy_out(self, src, dst):
         with gopen(src) as fi, open(dst, 'wb') as fo:
@@ -134,6 +140,7 @@ class ShizukuFS:
         GameFs.delete(p)
 
     def makedirs(self, p):
+        self._forget(p)
         self._forget(p + '/x')
         if not GameFs.mkdirs(p):
             raise OSError(f'创建目录或设置归属失败：{p}')

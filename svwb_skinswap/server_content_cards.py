@@ -10,6 +10,10 @@ class CardSettings:
     def _card_art(self):
         return [int(c) for c in self.cfg.get('card_art') or []]
 
+    def _card_art_eff(self):
+        """实际会生效的卡面异画：手机国际服改不了游戏代码，不能一直提示「有改动没替换」。"""
+        return self._card_art() if not self.sw or self.demo or self.sw._can_card_art() else []
+
     def _card_art_applied(self):
         return [int(c) for c in (self.sw.state.get('card_art') or [])] if self.sw and not self.demo else []
 
@@ -135,6 +139,9 @@ class CardSettings:
         art = set(self._card_art())
         return sorted(int(c) for c in self.cfg.get('card_quiet') or [] if int(c) in art)
 
+    def _card_quiet_eff(self):
+        return self._card_quiet() if not self.sw or self.demo or self.sw._can_card_art() else []
+
     def _card_quiet_applied(self):
         return sorted(int(c) for c in (self.sw.state.get('card_quiet') or [])) if self.sw and not self.demo else []
 
@@ -157,6 +164,10 @@ class CardSettings:
     def _frame_gold(self):
         """要显示暗金框的普通卡 ID（卡牌风格列表里逐张选）。"""
         return sorted({int(c) for c in self.cfg.get('frame_gold_cards') or [] if str(c).isdigit()})
+
+    def _frame_gold_eff(self):
+        """实际会生效的暗金卡框：手机国际服改不了游戏代码，不能一直提示「有改动没替换」。"""
+        return self._frame_gold() if not self.sw or self.demo or self.sw._can_gold() else []
 
     def _frame_gold_applied(self):
         if not self.sw or self.demo:

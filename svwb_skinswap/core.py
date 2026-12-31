@@ -245,7 +245,9 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
         have = sorted(swap_list(self.state.get('applied', [])), key=repr)
         if want != have:
             yield '替换方案有变化'
-        if sorted(map(int, self.card_art)) != sorted(map(int, self.state.get('card_art') or [])):
+        can_art = self._can_card_art()
+        eff_art = sorted(map(int, self.card_art)) if can_art else []
+        if eff_art != sorted(map(int, self.state.get('card_art') or [])):
             yield '卡面异画设置有变化'
         if norm_styles(self.card_style) != norm_styles(self.state.get('card_style')):
             yield '卡牌风格设置有变化'
@@ -259,9 +261,10 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
             yield '卡面互换设置有变化'
         if self.stage_swaps_effective() != stagemod.norm_stage_swaps(self.state.get('stage_swaps')):
             yield '场景互换设置有变化'
-        if (bool(self.frame_gold) != bool(self.state.get('frame_gold'))
-                or sorted(int(c) for c in self.frame_gold_cards)
-                != sorted(int(c) for c in self.state.get('frame_gold_cards') or [])):
+        can_gold = self._can_gold()
+        eff_gold = sorted(int(c) for c in self.frame_gold_cards) if can_gold else []
+        if (bool(eff_gold) != bool(self.state.get('frame_gold'))
+                or eff_gold != sorted(int(c) for c in self.state.get('frame_gold_cards') or [])):
             yield '暗金卡框设置有变化'
         if self.setfx_effective() != sorted(map(int, self.state.get('card_setfx') or [])):
             yield '兑换券专属入场特效设置有变化'
@@ -271,7 +274,6 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
             yield '普卡显示为闪卡设置有变化'
         need_foil = self.uses_foil_code()
         need_home = self.home_voice_map(want)
-        can_gold = self._can_gold()
         if need_foil or need_home or (self.frame_gold and can_gold) or (foil_have and can_foil):
             sts = self._code_patch().status(self.data_dir)
             if not self.is_intl():

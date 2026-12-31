@@ -553,7 +553,9 @@ class SceneMixin:
                 and a not in banks and b in banks)
 
     def home_voice_map(self, swaps, rows=None):
-        """方案里要借用来源语音包的主页插画：{原插画 ID: 来源插画 ID}。"""
+        """方案里要借用来源语音包的主页插画：{原插画 ID: 来源插画 ID}。手机国际服改不了游戏代码，返回空。"""
+        if not getattr(self, '_can_card_art', lambda: True)():
+            return {}
         rows = rows or self._rows()
         out = {}
         for a, b, parts in self._mod_effective(swap_list(swaps), rows):

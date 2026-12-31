@@ -3,66 +3,95 @@
    2026-12-21 从原来 6400 多行的 app.js 按原顺序拆出（纯搬家）。几个文件按 index.html 里的顺序加载，
    共用全局函数和变量（普通脚本，不是 ES 模块，cinema.js / mobile.js 照旧直接调用）。
    加载时就会执行的语句只能用到它前面（同一个或更早的文件里）定义的东西。 */
-/* ------------------------------------------------------------------ 120 帧 */
+/* ------------------------------------------------------------------ 帧率（60 / 90 / 120） */
 function renderFps(st) {
-  const f = st.fps, box = $('#fpsSwitch'), inp = $('#fps120');
-  box.hidden = !f;                 // 演示模式 / 还没选游戏目录
+  const f = st.fps, box = $('#fpsSwitch'), inp = $('#fps120'), seg = $('#fpsSeg');
   $('#fpsRow').hidden = !f;
-  if (f && f.phone) {
-    $('#fpsNote').textContent = f.intl
-      ? '手机版国际服暂不支持 120 帧：国际服的帧率代码直接编译在游戏安装包内（libil2cpp.so），免 Root 下 Shizuku 无法修改安装包签名与原生代码。'
-      : '开启后游戏设置里的「帧率」选项变成 120 / 60（原版是 60 / 30）。为了降低发热，最高渲染分辨率会限制在 894'
-        + '（游戏设置里「相机分辨率」100% 档原来是手机原生分辨率），帧率仍是 120；还是发烫的话，可以在游戏设置里把画质调低一档。'
-        + '游戏提示有版本更新时，请先关闭本开关，更新完成后再开启。';
+  if (!f) { box.hidden = true; if (seg) seg.hidden = true; return; }
+  const intl = !!f.intl, phone = !!f.phone, useSeg = !intl && !!seg;
+  box.hidden = useSeg;
+  if (seg) seg.hidden = !useSeg;
+  const title = $('#fpsTitle');
+  if (title) title.textContent = intl ? '120 帧' : '高帧率（90 / 120 帧）';
+  const b90 = seg && seg.querySelector('[data-fps="90"]');
+  if (b90) b90.textContent = phone ? '90 帧 · 省电' : '90 帧';
+  if (phone) {
+    $('#fpsNote').textContent = intl
+      ? '手机版国际服暂不支持高帧率：国际服的帧率代码直接编译在游戏安装包内（libil2cpp.so），免 Root 下 Shizuku 无法修改安装包签名与原生代码。'
+      : '推荐手机优先选「90 帧 · 省电」，发热比 120 帧低很多且更稳不掉帧。开启 90/120 帧时会自动附带无损降发热：整屏封顶 894、3D 场景相机分辨率 70%（卡面与文字保持满清晰度）、Spine 贴图 1024、关闭高帧物理同步。'
+        + '游戏提示有版本更新时，请先切回「原版 60」，更新完成后再开启。';
+  } else {
+    $('#fpsNote').textContent = intl
+      ? '开启后：游戏设置里选「60」那一档实际跑 120 帧（国际服的档位文字改不了，界面仍显示 60 / 30）。游戏提示有版本更新时，请先关闭本开关，更新完成后再开启。'
+      : '开启后游戏设置里的「帧率」选项变成 90 / 60 或 120 / 60（原版是 60 / 30）。游戏提示有版本更新时，请先切回「原版 60」，更新完成后再开启。';
   }
-  if (!f || S.fpsBusy) return;
-  const on = f.state === '120';
-  inp.checked = on;
+  if (S.fpsBusy) return;
+  const cur = f.state === '120' ? 120 : (f.state === '90' ? 90 : 60);
   const running = !!st.game.running;
-  inp.disabled = running || !!st.task || !(on ? f.canOff : f.canOn);
-  box.classList.toggle('is-disabled', inp.disabled);
+  const locked = running || !!st.task || f.state === 'unknown';
+  if (useSeg) {
+    seg.querySelectorAll('button[data-fps]').forEach((b) => {
+      const v = Number(b.dataset.fps);
+      b.classList.toggle('on', f.state !== 'unknown' && v === cur);
+      b.disabled = locked || (v === 60 && !f.canOff && cur === 60);
+    });
+  } else {
+    const on = cur === 120;
+    inp.checked = on;
+    inp.disabled = running || !!st.task || !(on ? f.canOff : f.canOn);
+    box.classList.toggle('is-disabled', inp.disabled);
+  }
   const tip = [];
-  const intl = !!f.intl;
-  if (f.state === 'unknown') tip.push(intl && f.phone
-    ? (f.error || '手机版国际服暂不支持 120 帧')
+  if (f.state === 'unknown') tip.push(intl && phone
+    ? (f.error || '手机版国际服暂不支持高帧率')
     : intl
       ? `这一版国际服的 GameAssembly.dll 认不出来，暂时开不了 120 帧（${f.error || '游戏可能更新了'}）`
-      : `这一版游戏代码认不出来，暂时开不了 120 帧（${f.error || '游戏可能更新了'}）`);
-  else if (on) tip.push(intl
+      : `这一版游戏代码认不出来，暂时开不了高帧率（${f.error || '游戏可能更新了'}）`);
+  else if (cur > 60) tip.push(intl
     ? '已开启 120 帧：游戏设置里选「60」那一档实际跑 120 帧（国际服的档位文字改不了，界面仍显示 60 / 30）'
-    : '已开启 120 帧：在游戏设置里把「帧率」选成 120 即可',
-    '游戏提示有版本更新时，请先关闭本开关，更新完成后再开启。', '关掉开关恢复原版 60 帧');
+    : `已开启 ${cur} 帧：在游戏设置里把「帧率」选成 ${cur} 即可`,
+    '游戏提示有版本更新时，请先切回原版 60，更新完成后再开启。');
   else tip.push(intl
     ? '开启后：游戏设置里选「60」那一档实际跑 120 帧（国际服的档位文字改不了，界面仍显示 60 / 30）'
-    : '开启后游戏设置里的「帧率」选项变成 120 / 60（原版是 60 / 30）');
-  if (f.phone && f.state !== 'unknown') tip.push('手机上开启时，为了降低发热，最高渲染分辨率限制在 894（游戏设置里「相机分辨率」100% 档原来是手机原生分辨率），帧率仍是 120');
-  if (f.want && !on && f.state !== 'unknown') tip.push('游戏更新把 120 帧补丁覆盖了，打开开关即可重新开启');
+    : '开启后游戏设置里的「帧率」选项变成 90 / 60 或 120 / 60（原版是 60 / 30）');
+  if (phone && f.state !== 'unknown') tip.push('手机版已内置无损降发热：整屏封顶 894、3D 相机 70%（卡面文字不变）、Spine 贴图 1024、关闭高帧物理同步');
+  if (f.want && cur === 60 && f.state !== 'unknown') tip.push('游戏更新把高帧率补丁覆盖了，重新选择档位即可开启');
   if (running) tip.push('游戏正在运行，退出游戏后才能切换');
-  if (f.hz && f.hz < 120) tip.push(`注意：显示器现在是 ${f.hz}Hz，要 120Hz 以上才看得出区别`);
+  if (f.hz && f.hz < cur) tip.push(`注意：显示器现在是 ${f.hz}Hz，要更高刷新率才看得出区别`);
   if (f.version) tip.push(`游戏代码版本 ${f.version}`);
-  box.title = tip.join('\n');
+  (useSeg ? seg : box).title = tip.join('\n');
 }
 
-async function onFpsToggle(e) {
-  const on = e.target.checked;
+async function applyFpsTarget(target) {
   S.fpsBusy = true;
-  e.target.disabled = true;
+  const seg = $('#fpsSeg'), inp = $('#fps120');
+  if (seg) seg.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+  if (inp) inp.disabled = true;
   let st = null;
   try {
-    st = await api('/api/fps', { on });
+    st = await api('/api/fps', { fps: target, on: target > 60 });
   } catch (err) {
-    e.target.checked = !on;
     fail(err);
   }
   S.fpsBusy = false;
   if (st) {
     onState(st);
     const hz = st.fps && st.fps.hz;
-    if (on) toast('ok', '已开启 120 帧', '重新打开游戏，在游戏设置里把「帧率」选成 120。'
-      + (hz && hz < 120 ? `你的显示器现在是 ${hz}Hz，要 120Hz 以上才看得出区别。` : '')
-      + ' 注意：游戏提示有版本更新时，请先关闭本开关，更新完成后再开启。', 12000);
+    if (target > 60) toast('ok', `已开启 ${target} 帧`, `重新打开游戏，在游戏设置里把「帧率」选成 ${target}。`
+      + (hz && hz < target ? `你的显示器现在是 ${hz}Hz，要 ${target}Hz 以上才看得出区别。` : '')
+      + ' 注意：游戏提示有版本更新时，请先切回原版 60，更新完成后再开启。', 12000);
     else toast('ok', '已恢复原版 60 帧', '重新打开游戏生效，帧率选项回到 60 / 30。', 5000);
   } else if (S.state) renderFps(S.state);
+}
+
+async function onFpsToggle(e) {
+  await applyFpsTarget(e.target.checked ? 120 : 60);
+}
+
+async function onFpsSegClick(e) {
+  const b = e.target.closest('button[data-fps]');
+  if (!b || b.disabled || b.classList.contains('on') || S.fpsBusy) return;
+  await applyFpsTarget(Number(b.dataset.fps));
 }
 
 /* ------------------------------------------------------------------ 国际服口令 */

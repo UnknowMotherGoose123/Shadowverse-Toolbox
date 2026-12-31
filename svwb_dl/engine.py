@@ -793,9 +793,41 @@ class Installer:
                 if self.running() or journal_busy(meta) or file_stamp(meta) != expected or file_stamp(dst) != written:
                     break
                 if saved is None:
-                    os.rename(dst, src)
+                    try:
+                        os.rename(dst, src)
+                    except OSError as ex:
+                        if ex.errno != errno.EXDEV and getattr(ex, 'winerror', 0) != 17:
+                            raise
+                        tmp = src + '.svwbtmp'
+                        try:
+                            shutil.copyfile(dst, tmp)
+                            if file_sum(tmp) != want:
+                                continue
+                            if self.running() or journal_busy(meta) or file_stamp(meta) != expected or file_stamp(dst) != written:
+                                break
+                            os.replace(tmp, src)
+                        finally:
+                            if os.path.exists(tmp):
+                                os.remove(tmp)
+                        os.remove(dst)
                 else:
-                    os.replace(saved, dst)
+                    try:
+                        os.replace(saved, dst)
+                    except OSError as ex:
+                        if ex.errno != errno.EXDEV and getattr(ex, 'winerror', 0) != 17:
+                            raise
+                        tmp = dst + '.svwbtmp'
+                        try:
+                            shutil.copyfile(saved, tmp)
+                            if file_sum(tmp) != old_sum:
+                                continue
+                            if self.running() or journal_busy(meta) or file_stamp(meta) != expected or file_stamp(dst) != written:
+                                break
+                            os.replace(tmp, dst)
+                        finally:
+                            if os.path.exists(tmp):
+                                os.remove(tmp)
+                        os.remove(saved)
                 self.rolled_back += 1
             except OSError as ex:
                 log(f'装入回滚未完成：{ex}')

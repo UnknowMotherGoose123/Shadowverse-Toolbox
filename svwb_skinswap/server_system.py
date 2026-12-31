@@ -126,7 +126,11 @@ class SystemMixin:
         label = '卡面异画补丁'
         cs = act.get('state') if act else 'unknown'
         why = (act.get('why') if act else '') or err
-        if not act:
+        if not sw._can_card_art():
+            items.append(ck(label, 'warn' if want else 'off', '需重替换恢复' if want else '不支持',
+                            '之前开启过卡面异画，手机国际服不支持该代码补丁会导致卡面变白，点「一键替换」恢复原卡面' if want
+                            else ('手机版国际服暂不支持' if self._card_art() else '')))
+        elif not act:
             items.append(ck(label, 'bad' if want else 'off', '已损坏' if want else '未打',
                             '找不到游戏代码文件' + (f'（{err}）' if err else '')))
         elif cs == 'patched':
@@ -202,13 +206,13 @@ class SystemMixin:
         if not f:
             return self._ck(label, 'off', '未打', '')
         st = f.get('state')
-        if st == '120':
-            return self._ck(label, 'ok', '正常（120 帧）', '')
+        if st in ('120', '90'):
+            return self._ck(label, 'ok', f'正常（{st} 帧）', '')
         if st == '60':
             if want:
                 tip = ('退出游戏后工具会自动重新打上' if self.cfg.get('auto_rescan', True)
-                       else '到「设置」里重新打开「120 帧」开关')
-                return self._ck(label, 'warn', '已过期', f'游戏更新把 120 帧补丁覆盖了，{tip}')
+                       else '到「设置」里重新选择高帧率档位')
+                return self._ck(label, 'warn', '已过期', f'游戏更新把高帧率补丁覆盖了，{tip}')
             return self._ck(label, 'off', '未打', '')
         if st == 'mixed':
             return self._ck(label, 'bad', '已损坏', '只有一部分游戏代码副本打上了。到「设置」里把「120 帧」关掉再打开')

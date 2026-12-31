@@ -1351,7 +1351,9 @@ class MetaMixin:
             con.close()
 
     def _meta_backups(self):
-        """可用的健康 meta 备份（新的在前）：本工具的备份、旧版工具留在游戏目录的备份。"""
+        """可用的健康 meta 备份（新的在前）：本工具的备份、旧版工具留在游戏目录的备份。国际服索引是加密的，不走明文恢复。"""
+        if self.is_intl():
+            return []
         out = []
         for p in (os.path.join(self.backup_dir, 'meta.good'), os.path.join(self.persist, 'meta.skinswap.bak')):
             if os.path.isfile(p):
@@ -1420,8 +1422,8 @@ class MetaMixin:
             raise RuntimeError(f'读不了国际服的资源索引：{ex}。')
 
     def backup_meta_if_healthy(self):
-        if getattr(self, 'hold_meta', False):
-            return False                # 游戏开着不打开 meta（见 _rows）
+        if getattr(self, 'hold_meta', False) or self.is_intl():
+            return False                # 游戏开着不打开 meta（见 _rows）；国际服索引加密，不做明文恢复备份
         try:
             if not self.meta_stats(self._meta_local())['healthy']:
                 return False
@@ -1481,6 +1483,8 @@ class MetaMixin:
 
     def restore_meta(self):
         """用健康的备份恢复 meta；备份里标为已下载但文件已不在的条目改回未下载（让游戏补下）。"""
+        if self.is_intl():
+            raise RuntimeError('国际服的资源索引是加密的，暂不支持一键恢复；请用游戏启动器（Steam / Epic）或游戏内修复功能')
         backs = self._meta_backups()
         if not backs:
             raise RuntimeError('没有找到可用的索引备份')
@@ -1523,12 +1527,15 @@ class MetaMixin:
         """国际服的 meta 是加密的（国服是明文 SQLite）。
         手机版游戏目录只能经 Shizuku 读，直接打开 meta 会失败（以前就被当成国服）：按包名判断，
         国服官服 com.netease.yzs、B 站服 com.netease.yzs.bili 都带 yzs，国际服 jp.co.cygames.ShadowverseWorldsBeyond 不带。"""
+        meta = getattr(self, 'meta', None)
+        if not meta:
+            return False
         from . import phonedirs
-        pkg = phonedirs.pkg_of(self.meta)
+        pkg = phonedirs.pkg_of(meta)
         if pkg:
             return 'yzs' not in pkg.lower()
         try:
-            return intl.is_encrypted(self.meta)
+            return intl.is_encrypted(meta)
         except OSError:
             return False
 
@@ -1589,10 +1596,14 @@ class MetaMixin:
         """要改的游戏代码：国服是 Hotfix 程序集（View.bytes），国际服是 GameAssembly.dll 的原生代码。"""
         return hotfix_intl if self.is_intl() else hotfix
 
+    def _can_card_art(self):
+        """卡面异画（含卡面互换选异画）和主页插画借用语音需要改游戏代码：国服全平台支持；国际服需有可写 GameAssembly.dll（手机版不支持）。"""
+        return not self.is_intl() or bool(hotfix_intl.copies(getattr(self, 'data_dir', '')))
+
     def _can_foil(self):
         """普卡显示为闪卡是否可用：国服全平台；国际服要有可写的 GameAssembly.dll（电脑版，hotfix_intl ⑦），手机国际服没有。"""
-        return not self.is_intl() or bool(hotfix_intl.copies(self.data_dir))
+        return not self.is_intl() or bool(hotfix_intl.copies(getattr(self, 'data_dir', '')))
 
     def _can_gold(self):
         """暗金卡框是否可用：国服全平台支持；国际服需有可写 GameAssembly.dll（电脑版支持，手机版不支持）。"""
-        return not self.is_intl() or bool(hotfix_intl.copies(self.data_dir))
+        return not self.is_intl() or bool(hotfix_intl.copies(getattr(self, 'data_dir', '')))

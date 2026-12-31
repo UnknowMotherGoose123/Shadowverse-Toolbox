@@ -620,7 +620,7 @@ class Live:
                             self._fail(why)
                         else:
                             self.info['错误'] = why            # 只是认不出卡组，打出的牌还能记
-                    elif len(rd.klass) == 2:
+                    elif VIEW in rd.klass and DECKS in rd.klass:
                         scanned = 0.0
                 if VIEW not in rd.klass:
                     if self.stage != 'error':

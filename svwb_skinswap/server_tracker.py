@@ -345,9 +345,9 @@ class TrackerMixin:
             info['hz'] = fps.refresh_rate()
         with self.lock:
             self.fps = info
-            if info and self.cfg.get('fps120') is None and info['state'] in ('120', '60'):
+            if info and self.cfg.get('fps120') is None and info['state'] in ('120', '90', '60'):
                 # 第一次见到时以游戏文件为准（之前可能用独立的帧率工具开过）
-                self.cfg['fps120'] = info['state'] == '120'
+                self.cfg['fps120'] = 90 if info['state'] == '90' else (info['state'] == '120')
                 self._save_cfg()
         return info
 
@@ -429,40 +429,45 @@ class TrackerMixin:
         except Exception as ex:
             self.log(f'读取帧率状态失败：{ex}', 'debug')
             return
-        if info and self.cfg.get('fps120') and info['state'] == '120' and info.get('needCap') and allow \
+        want = 90 if self.cfg.get('fps120') in (90, '90') else (120 if self.cfg.get('fps120') else 0)
+        if info and want and info['state'] in ('90', '120') and info.get('needCap') and allow \
                 and not self.task and not self.running and not fps.game_running(self.cfg.get('game_dir')):
-            # 手机版：旧版工具开的 120 帧没有限制分辨率，补上（降低发热，帧率不变）
+            # 手机版：旧版工具开的高帧率没打全降发热优化，自动补上（帧率不变，卡面文字清晰度不变）
+            cur_fps = 90 if info['state'] == '90' else 120
             with self.lock:
                 if self.task:
                     return
-                self.task = {'kind': 'fps', 'label': '120 帧降发热', 'done': 0, 'total': 0, 'text': '', 'started': time.time()}   # 同 _fps_switch
+                self.task = {'kind': 'fps', 'label': f'{cur_fps} 帧降发热优化', 'done': 0, 'total': 0, 'text': '', 'started': time.time()}   # 同 _fps_switch
             try:
                 lines = []
-                fps.enable_120(self.cfg.get('game_dir'), log=lines.append)
+                if cur_fps == 90:
+                    fps.enable_fps(self.cfg.get('game_dir'), 90, log=lines.append)
+                else:
+                    fps.enable_120(self.cfg.get('game_dir'), log=lines.append)
                 for x in lines:
                     self.log(x, 'debug')
-                self.log('120 帧降发热：已把最高渲染分辨率限制在 894（游戏设置里「相机分辨率」100% 档原来是手机原生分辨率），帧率仍是 120', 'ok')
+                self.log(f'{cur_fps} 帧降发热优化已更新：整屏封顶 894、3D 场景相机 70%（卡面文字仍满清晰度）、Spine 贴图 1024、关闭高帧物理同步', 'ok')
             except Exception as ex:
-                self.log(f'120 帧降发热没能打上：{ex}', 'warn')
+                self.log(f'{cur_fps} 帧降发热优化没能打上：{ex}', 'warn')
             finally:
                 with self.lock:
                     self.task = None
             self.refresh_fps()
             return
-        if not info or not self.cfg.get('fps120') or info['state'] == '120':
+        if not info or not want or info['state'] == str(want):
             return
-        if not info['canOn']:
+        if info['state'] == 'unknown':
             if not (self.is_phone() and info.get('intl')):
-                self.log(f'120 帧补丁被游戏更新覆盖了，但这一版游戏代码认不出来，暂时开不了（{info["error"] or "格式变了"}）', 'warn')
+                self.log(f'{want} 帧补丁被游戏更新覆盖了，但这一版游戏代码认不出来，暂时开不了（{info["error"] or "格式变了"}）', 'warn')
             return
         if not allow or not self.cfg.get('auto_rescan', True):
-            self.log('游戏更新覆盖了 120 帧补丁，到「设置」里打开「120 帧」开关即可重新开启', 'warn')
+            self.log(f'游戏更新覆盖了 {want} 帧补丁，到「设置」里重新选择 {want} 帧即可开启', 'warn')
             return
         if self.running or fps.game_running(self.cfg.get('game_dir')):
-            self.log('游戏更新覆盖了 120 帧补丁，退出游戏后会自动重新开启', 'warn')
+            self.log(f'游戏更新覆盖了 {want} 帧补丁，退出游戏后会自动重新开启', 'warn')
             return
         try:
-            self._fps_switch(True, auto=True)
+            self._fps_switch(want, auto=True)
         except ApiError as ex:
             self.log(str(ex), 'warn')
 
@@ -522,24 +527,35 @@ class TrackerMixin:
         if not g:
             raise ApiError('请先选择影之诗的安装目录')
         if self.is_phone() and self._intl_game():
-            raise ApiError('手机版国际服暂不支持 120 帧（帧率代码编译在游戏安装包内，免 Root 无法修改）')
+            raise ApiError('手机版国际服暂不支持高帧率（帧率代码编译在游戏安装包内，免 Root 无法修改）')
         if self._game_busy() or fps.game_running(g):
             raise ApiError('游戏正在运行，请先完全退出游戏再切换帧率', 409)
-        self._fps_switch(bool(on))
+        self._fps_switch(on)
         return self.state()
 
     def _fps_switch(self, on, auto=False):
-        label = '开启 120 帧' if on else '恢复原版 60 帧'
+        intl_game = self._intl_game()
+        if not on or on in (60, '60'):
+            target = 0
+        elif on in (90, '90') and not intl_game:
+            target = 90
+        else:
+            target = 120
+        label = f'开启 {target} 帧' if target else '恢复原版 60 帧'
         with self.lock:
             if self.task:
                 raise ApiError('正在执行：' + self.task['label'] + '，请稍候', 409)
             # 占住任务位，免得和“一键替换”（卡面异画也改 View.bytes）同时写文件
             self.task = {'kind': 'fps', 'label': label, 'done': 0, 'total': 0, 'text': '', 'started': time.time()}
         lines = []
-        intl_game = self._intl_game()
         try:
             mod = fps_intl if intl_game else fps
-            (mod.enable_120 if on else mod.restore_60)(self.cfg.get('game_dir'), log=lines.append)
+            if not target:
+                mod.restore_60(self.cfg.get('game_dir'), log=lines.append)
+            elif target == 90 and not intl_game:
+                fps.enable_fps(self.cfg.get('game_dir'), 90, log=lines.append)
+            else:
+                mod.enable_120(self.cfg.get('game_dir'), log=lines.append)
         except Exception as ex:
             for x in lines:
                 self.log(x, 'debug')
@@ -553,18 +569,18 @@ class TrackerMixin:
         for x in lines:
             self.log(x, 'debug')
         with self.lock:
-            self.cfg['fps120'] = on
+            self.cfg['fps120'] = 90 if target == 90 else bool(target)
             self._save_cfg()
-        if on:
+        if target:
             if intl_game:
                 self.log(('帧率补丁被游戏更新覆盖了，已自动重新开启' if auto else '已开启 120 帧')
                          + '。重新打开游戏，游戏设置里选「60」那一档实际就是 120 帧（国际服的档位文字改不了，界面上仍显示 60 / 30）', 'ok')
             else:
-                self.log(('游戏更新覆盖了 120 帧补丁，已自动重新开启' if auto else '已开启 120 帧')
-                         + '。重新打开游戏，在游戏设置里把「帧率」选成 120 即可', 'ok')
+                self.log((f'游戏更新覆盖了 {target} 帧补丁，已自动重新开启' if auto else f'已开启 {target} 帧')
+                         + f'。重新打开游戏，在游戏设置里把「帧率」选成 {target} 即可', 'ok')
             if not intl_game and fps.is_android(self.cfg.get('game_dir')):
-                self.log('为了降低发热，最高渲染分辨率限制在 894（游戏设置里「相机分辨率」100% 档原来是手机原生分辨率），帧率仍是 120', 'info')
-            self.log('注意：游戏提示有版本更新时，请先关闭「120 帧」开关，更新完成后再开启', 'warn')
+                self.log('手机版已自动开启无损降发热：整屏封顶 894、3D 场景相机 70%（卡面文字满清晰度）、Spine 贴图 1024、关闭高帧物理同步', 'info')
+            self.log('注意：游戏提示有版本更新时，请先切回「原版 60」，更新完成后再开启', 'warn')
         else:
             self.log('已恢复原版 60 帧，重新打开游戏生效（游戏设置里的帧率回到 60 / 30 两档）', 'ok')
 

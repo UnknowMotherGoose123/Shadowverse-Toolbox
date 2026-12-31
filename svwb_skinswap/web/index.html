@@ -299,7 +299,12 @@
         <div class="set-card" id="setGame">
           <h3><svg class="ico"><use href="#i-game"/></svg>游戏</h3>
           <div class="set-row" id="fpsRow">
-            <div class="set-text"><b>120 帧</b><small id="fpsNote">开启后游戏设置里的「帧率」选项变成 120 / 60（原版是 60 / 30）。游戏提示有版本更新时，请先关闭本开关，更新完成后再开启。</small></div>
+            <div class="set-text"><b id="fpsTitle">高帧率</b><small id="fpsNote">开启后游戏设置里的「帧率」选项变成 90 / 60 或 120 / 60（原版是 60 / 30）。游戏提示有版本更新时，请先切回原版 60，更新完成后再开启。</small></div>
+            <div class="seg seg-fps" id="fpsSeg" role="group" aria-label="帧率档位" hidden>
+              <button type="button" data-fps="60">原版 60</button>
+              <button type="button" data-fps="90">90 帧</button>
+              <button type="button" data-fps="120">120 帧</button>
+            </div>
               <label class="switch switch-fps" id="fpsSwitch" hidden>
         <input type="checkbox" id="fps120">
         <span class="switch-track"><span class="switch-thumb"></span></span>

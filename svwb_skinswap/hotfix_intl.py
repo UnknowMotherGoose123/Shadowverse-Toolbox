@@ -356,15 +356,18 @@ def _find_cave(raw, pe):
 
 
 def _looks_like_cave(raw, off, legacy=None):
-    """③ 的跳板。legacy=None 两种都认；True 只认旧写法（mov ebx,eax，跳回 +12，会跳过卡号为 0 的检查）；
-    False 只认新写法（mov ecx,eax，跳回 +6）。"""
+    """③ 的跳板。legacy=None 新旧都认；True 只认旧写法（mov ebx,eax，跳回 +12，会跳过卡号为 0 的检查）；
+    False 只认新写法（先 sub rsp,0x20 再 call，mov ecx,eax，跳回 +6）。"""
     mid = raw[off + 10:off + 12]
-    ok_mid = {None: (b'\x8b\xd8', b'\x8b\xc8'), True: (b'\x8b\xd8',), False: (b'\x8b\xc8',)}[legacy]
-    return (raw[off:off + 1] == b'\x53' and
-            raw[off + 1:off + 2] == b'\xe8' and
-            raw[off + 6:off + 10] == b'\x48\x83\xec\x20' and
-            mid in ok_mid and
-            raw[off + 12:off + 13] == b'\xe9')
+    if raw[off:off + 1] != b'\x53' or raw[off + 12:off + 13] != b'\xe9':
+        return False
+    new_ord = raw[off + 1:off + 6] == b'\x48\x83\xec\x20\xe8'
+    old_ord = raw[off + 1:off + 2] == b'\xe8' and raw[off + 6:off + 10] == b'\x48\x83\xec\x20'
+    if legacy is True:
+        return old_ord and mid == b'\x8b\xd8'
+    if legacy is False:
+        return new_ord and mid == b'\x8b\xc8'
+    return (new_ord and mid == b'\x8b\xc8') or (old_ord and mid in (b'\x8b\xd8', b'\x8b\xc8'))
 
 
 def _looks_like_home1(raw, off):
@@ -396,17 +399,18 @@ def _jmp_from(src_rva, dst_rva):
 
 def _patch_cave(cave_rva, cardid_rva, resume_rva):
     """洞穴里的跳板（17 字节，正好放进空洞）：
-        push rbx                        ; 等价于原函数的 prologue
+        push rbx                        ; 等价于原函数的 prologue（对齐栈）
+        sub rsp, 0x20                   ; 分配 Win64 ABI 规定的 32 字节 shadow space
         call ConvertStarterToCardIdInt  ; 普通卡 ID -> 异画卡 ID（查不到原样返回）
-        sub rsp, 0x20                   ; 等价于原函数的 prologue
         mov ecx, eax                    ; 换过的 ID 放回参数寄存器
         jmp  原函数 +6                   ; 从 mov ebx,ecx 接着跑：原版「卡号为 0 直接返回 false」的检查照常执行
     2026-12-04 之前跳的是 +12（mov ebx,eax 后直接查表），把卡号为 0 的检查跳过了：对战里对手的暗牌卡号是 0，
     FindByCardId(0) 抛 KeyNotFoundException，一匹配到人就报错退回主页。
+    2026-12-31 之前把 call 放在 sub rsp, 0x20 前面，被调函数的 shadow space 会落到刚保存的 rbx 和返回地址上。
     """
     return (b'\x53' +
-            b'\xe8' + struct.pack('<i', cardid_rva - (cave_rva + 1 + 5)) +
             b'\x48\x83\xec\x20' +
+            b'\xe8' + struct.pack('<i', cardid_rva - (cave_rva + 5 + 5)) +
             b'\x8b\xc8' +
             b'\xe9' + struct.pack('<i', resume_rva - (cave_rva + 12 + 5)))
 
@@ -417,9 +421,12 @@ def _legacy_entry(new_entry):
 
 
 def _legacy_cave(new_cave):
-    """旧写法的跳板：mov ebx,eax，跳回 +12（比新写法的 +6 远 6 个字节）。"""
-    rel = struct.unpack_from('<i', new_cave, 13)[0] + 6
-    return new_cave[:10] + b'\x8b\xd8' + b'\xe9' + struct.pack('<i', rel)
+    """旧写法的跳板（两种）：先 call 后 sub rsp, 0x20 的 +12 版和 +6 版。"""
+    call_rel = struct.unpack_from('<i', new_cave, 6)[0] + 4
+    jmp_rel = struct.unpack_from('<i', new_cave, 13)[0]
+    head = b'\x53\xe8' + struct.pack('<i', call_rel) + b'\x48\x83\xec\x20'
+    return (head + b'\x8b\xd8\xe9' + struct.pack('<i', jmp_rel + 6),
+            head + b'\x8b\xc8\xe9' + struct.pack('<i', jmp_rel))
 
 
 def _jmp8(src_rva, dst_rva):
@@ -482,13 +489,14 @@ def _patch_gold_cave(cave_rva, card_off, res_fn_rva, back_rva):
 
 # ---------------------------------------------------------------- 补丁点
 def _add(pts, raw, name, off, orig, new, legacy=None):
-    """legacy：本工具旧版写过的字节（当成「还没打新补丁」，重新打时直接覆盖）。"""
+    """legacy：本工具旧版写过的字节（bytes 或 bytes 元组，当成「还没打新补丁」，重新打时直接覆盖）。"""
     if off < 0 or len(raw) < off + len(new):
         raise HotfixError('「%s」的补丁点超出文件范围（游戏文件可能不完整）' % name)
     cur = raw[off:off + len(new)]
-    if cur != orig and cur != new and cur != legacy:
+    leg = legacy if isinstance(legacy, tuple) else ((legacy,) if legacy is not None else ())
+    if cur != orig and cur != new and cur not in leg:
         raise HotfixError('「%s」的字节特征对不上（游戏可能更新了）' % name)
-    pts.append({'name': name, 'off': off, 'orig': orig, 'new': new, 'legacy': legacy})
+    pts.append({'name': name, 'off': off, 'orig': orig, 'new': new, 'legacy': leg})
 
 
 def _points(raw):
@@ -1112,7 +1120,7 @@ def _group_state(raw, pts):
         cur = raw[pt['off']:pt['off'] + len(pt['new'])]
         if cur == pt['new']:
             done = True
-        elif cur == pt['orig'] or (pt.get('legacy') and cur == pt['legacy']):
+        elif cur == pt['orig'] or cur in (pt.get('legacy') or ()):
             done = False
         else:
             return 'unknown', '「%s」现在的字节对不上（游戏可能更新了）' % pt['name'], out
@@ -1133,12 +1141,12 @@ def _analyze(raw):
     except HotfixError as ex:
         f_state, f_why, f_scenes, f_lost = 'unknown', str(ex), [], {}
     return {'state': c_state, 'why': c_why,
-            'points': [(o, a, b) for o, a, b, _ in c_pts],
+            'points': [(o, None if d else a, b) for o, a, b, d in c_pts],
             'home': h_state, 'home_point': (h_pts[0][0] if h_pts else None),
-            'home_points': [(o, a, b) for o, a, b, _ in h_pts],
+            'home_points': [(o, None if d else a, b) for o, a, b, d in h_pts],
             'home_why': h_why,
             'frame_gold': g_state, 'frame_gold_why': g_why,
-            'frame_gold_points': [(o, a, b) for o, a, b, _ in g_pts],
+            'frame_gold_points': [(o, None if d else a, b) for o, a, b, d in g_pts],
             'foil': f_state, 'foil_why': f_why, 'foil_scenes': f_scenes, 'foil_lost': f_lost}
 
 
@@ -1196,17 +1204,17 @@ def apply(data_dir, card=True, home=False, frame_gold=False, foil_scenes=(), **_
             if st['state'] == 'unknown':
                 bad.append((p, st.get('why', '')))
             elif st['state'] != 'patched':
-                todo += st['points']
+                todo += [(o, a, b) for o, a, b in st['points'] if a]
         if home:
             if st.get('home') == 'unknown':
                 bad.append((p, st.get('home_why') or '主页插画语音的补丁点认不出来'))
             elif st.get('home') != 'patched':
-                todo += st.get('home_points') or []
+                todo += [(o, a, b) for o, a, b in (st.get('home_points') or []) if a]
         if frame_gold:
             if st.get('frame_gold') == 'unknown':
                 bad.append((p, st.get('frame_gold_why') or '战场暗金卡框的补丁点认不出来'))
             elif st.get('frame_gold') != 'patched':
-                todo += st.get('frame_gold_points') or []
+                todo += [(o, a, b) for o, a, b in (st.get('frame_gold_points') or []) if a]
         foil_items = []
         lost = st.get('foil_lost') or {}
         scenes = tuple(sc for sc in want_foil if sc not in lost)

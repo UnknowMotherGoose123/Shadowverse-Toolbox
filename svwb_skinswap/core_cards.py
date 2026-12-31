@@ -326,9 +326,12 @@ class CardsMixin(CustomCardsMixin):
                         'shop': shop})
         return out
 
+    def _effective_card_art(self):
+        return [int(x) for x in self.card_art] if getattr(self, '_can_card_art', lambda: True)() else []
+
     def quiet_effective(self):
-        """实际生效的“关掉入场立绘”的卡（必须同时选了卡面异画）。"""
-        art = {int(x) for x in self.card_art}
+        """实际生效的“关掉入场立绘”的卡（必须同时选了卡面异画，且当前区服支持卡面异画）。"""
+        art = set(self._effective_card_art())
         return sorted(int(c) for c in self.card_quiet if int(c) in art)
 
     def name_list(self):
@@ -530,7 +533,7 @@ class CardsMixin(CustomCardsMixin):
         （它们改的是同一批文件，以它们为准）。"""
         if not self.xstyles_supported():
             return {}          # 手机版不提供：以前选过的也不写，下次替换时先还原，装过的文件回到原版
-        art = {int(x) for x in self.card_art}
+        art = set(self._effective_card_art())
         custom = {int(k) for k in norm_custom_cards(self._custom_all())}
         out = {}
         for cid, sid in (self.card_style or {}).items():
@@ -544,7 +547,7 @@ class CardsMixin(CustomCardsMixin):
         手机版本来就不提供联动风格（xstyles_effective 直接不写），不算缺包，返回空。"""
         if not self.xstyles_supported():
             return []
-        return xstyles_missing_pack(self.card_style, self.card_art, self._custom_all())
+        return xstyles_missing_pack(self.card_style, self._effective_card_art(), self._custom_all())
 
     def _xstyle_layout(self, mm):
         """国际服风格的插画构图和原卡不同：这张卡的资源行（普通、闪卡……）里立绘缩放/偏移换成风格的。"""
@@ -935,7 +938,7 @@ class CardsMixin(CustomCardsMixin):
 
     def keepvoice_effective(self):
         """实际生效的“风格保留原版语音”的卡：选了风格、没被卡面异画盖掉、也没有改用卡面替换那边的语音。"""
-        skip = {int(x) for x in self.card_art} | {a for a, _b in self.facevoice_effective()}
+        skip = set(self._effective_card_art()) | {a for a, _b in self.facevoice_effective()}
         cards = self.card_style_keepvoice if self.card_style_voice else self.card_style
         return sorted(int(c) for c in cards if int(c) in self.card_style and int(c) not in skip)
 
@@ -944,7 +947,7 @@ class CardsMixin(CustomCardsMixin):
         那边没有换语音的、选了动态异画的、国际服联动风格（语音直接写在这张卡自己的语音包里）不算。"""
         if not self.card_style_facevoice:
             return []
-        art, style = {int(x) for x in self.card_art}, norm_styles(self.card_style)
+        art, style = set(self._effective_card_art()), norm_styles(self.card_style)
         faces = {p[0]: p[1] for p in norm_faces(self.card_faces) if p[2]}
         c1 = {v['cid'] for v in norm_custom_cards(self._custom_all()).values() if v.get('voice')}
         return [[c, faces.get(c) or 'c1'] for c in sorted({int(x) for x in self.card_style_facevoice})
@@ -968,11 +971,13 @@ class CardsMixin(CustomCardsMixin):
 
     def faces_effective(self):
         """实际生效的卡面互换：同一张卡也选了卡面异画或卡牌风格时以那两个为准（这组不生效）。"""
-        busy = {int(x) for x in self.card_art} | {int(k) for k in self.card_style}
+        busy = set(self._effective_card_art()) | {int(k) for k in self.card_style}
         return [p for p in norm_faces(self.card_faces) if p[0] not in busy]
 
     def _foil_faces(self, cm):
-        """卡面互换里要用来源卡动态异画的组：[(目标卡, 异画卡 ID, 语音也换)]（来源卡没有异画的忽略）。"""
+        """卡面互换里要用来源卡动态异画的组：[(目标卡, 异画卡 ID, 语音也换)]（来源卡没有异画或当前区服不支持的忽略）。"""
+        if not getattr(self, '_can_card_art', lambda: True)():
+            return []
         out = []
         for a, b, voice, foil, *_ in self.faces_effective():
             rb = cm.get(b)
@@ -983,6 +988,8 @@ class CardsMixin(CustomCardsMixin):
 
     def uses_foil_code(self):
         """需要改游戏代码（让普通卡也加载异画的人物动画）：选了卡面异画，或卡面互换里用了异画。"""
+        if not getattr(self, '_can_card_art', lambda: True)():
+            return False
         return bool(self.card_art) or any(p[3] for p in self.faces_effective())
 
     @staticmethod
@@ -1072,8 +1079,9 @@ class CardsMixin(CustomCardsMixin):
         crt = mm.table('CardResourceMaster')
         crm = {r[0]: r for r in crt}
         n = 0
+        can_art = getattr(self, '_can_card_art', lambda: True)()
         for a, b, voice, foil, *_ in pairs:
-            if foil and cm.get(cm.get(b, [0] * 9)[8], [0] * 6)[5] == 2:
+            if foil and can_art and cm.get(cm.get(b, [0] * 9)[8], [0] * 6)[5] == 2:
                 continue                          # 用来源卡的动态异画：在 _rewrite_cards 里处理
             va, vb = self._face_variants(cm, a), self._face_variants(cm, b)
             if 0 not in va or 0 not in vb or va[0] not in ocrm or vb[0] not in ocrm:
@@ -1106,6 +1114,10 @@ class CardsMixin(CustomCardsMixin):
         """把 card_art 里的卡（普通版和闪卡版）显示成它的动态异画（卡面互换选了“异画”的，显示成来源卡的异画）：
         CardMaster 的卡面资源指向异画的资源、FoilType 设成 2（游戏按它走异画的材质和 Spine 动画），
         HighPremiumCard 里给这两张卡复制一份异画的动画缩放/位置。卡的 ID 不变，拥有/对战数据不受影响。"""
+        if not getattr(self, '_can_card_art', lambda: True)():
+            if self.card_art or any(p[3] for p in self.faces_effective()):
+                self.log('卡面异画：手机版国际服暂不支持（改不了安装包里的游戏代码），这次没有生效')
+            return 0
         ocm = {r[0]: r for r in mm.original_table('CardMaster')}
         foil_faces = self._foil_faces(ocm)
         if not self.card_art and not foil_faces:

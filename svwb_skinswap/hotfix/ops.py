@@ -761,9 +761,12 @@ def revert(rec):
                 pre = []
             # 记录里的原值以撤之前的内容为准来核对：上一步估出来的代码段长度会少掉末尾本来就是 0 的几个字节，
             # 手机版比对代码时就一直当成还有补丁、不把版本号改回去（2026-12-24）
-            edits = [(r['off'], bytes.fromhex(r['orig'])) for r in items
-                     if isinstance(r, dict) and 'off' in r
-                     and raw[r['off']:r['off'] + len(bytes.fromhex(r['new']))] == bytes.fromhex(r['new'])]
+            edits = []
+            for r in items:
+                if isinstance(r, dict) and 'off' in r and r.get('orig') and r.get('new'):
+                    orig, new = bytes.fromhex(r['orig']), bytes.fromhex(r['new'])
+                    if len(orig) == len(new) and raw[r['off']:r['off'] + len(new)] == new:
+                        edits.append((r['off'], orig))
             for off, data in pre + edits:
                 raw[off:off + len(data)] = data
             if edits or pre or evo_n or foil_clean is not None:

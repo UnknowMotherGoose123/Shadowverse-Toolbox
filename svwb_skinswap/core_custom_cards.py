@@ -77,7 +77,8 @@ class CustomCardsMixin:
 
     def _custom_hidden(self):
         """自定义卡面让位的卡：工具里另外选了异画、卡牌风格、卡面互换的（联动风格除外，它反过来给自定义卡面让位）。"""
-        return ({int(c) for c in self.card_art} | {int(p[0]) for p in self.faces_effective()}
+        art = self._effective_card_art() if hasattr(self, '_effective_card_art') else [int(c) for c in self.card_art]
+        return (set(art) | {int(p[0]) for p in self.faces_effective()}
                 | {int(c) for c, s in (self.card_style or {}).items() if not xstyle.looks_like_xstyle(s)})
 
     def _custom_voice_hidden(self):
@@ -86,7 +87,8 @@ class CustomCardsMixin:
 
     def _custom_hidden_by(self, cid):
         """这张卡的自定义卡面让位给了哪一项（给替换报告用的名字）。"""
-        if cid in {int(c) for c in self.card_art}:
+        art = self._effective_card_art() if hasattr(self, '_effective_card_art') else [int(c) for c in self.card_art]
+        if cid in set(art):
             return '动态异画'
         return '卡牌风格' if cid in {int(c) for c in self.card_style or {}} else '卡面互换'
 

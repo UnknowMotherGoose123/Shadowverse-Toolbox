@@ -302,7 +302,7 @@ class RunMixin:
         """主数据写成功后，报告里各写一行这次换了什么。"""
         if evolve:
             report.append('主数据：已让原皮肤按来源皮肤的方式加载进化演出/战斗边框/进化点插图，并同步立绘摆放位置')
-        if self.card_art:
+        if self.card_art and self._can_card_art():
             report.append(f'卡面：{len(self.card_art)} 张卡显示成动态异画（普通版和闪卡版都换）')
             if self.quiet_effective():
                 report.append(f'卡面：其中 {len(self.quiet_effective())} 张关掉了入场立绘演出')
@@ -422,7 +422,7 @@ class RunMixin:
                                                   foil_scenes, evo_ids, zevo, vsown, diag, tracker)
         if done:
             report.append(f'游戏代码：已修改 {len(r.code_rec)} 份（{"；".join(done)}）')
-        if home_voice and has_master:
+        if home_voice and has_master and r.code_rec:
             report.append(f'主页插画：{len(home_voice)} 张原本没有语音（{"、".join(home_voice)}），'
                           f'已改成直接播放来源插画的语音和台词')
 
@@ -585,14 +585,14 @@ class RunMixin:
         has_master = MASTER_NAME in {v['name'] for v in written.values()}     # 主数据没写进去：靠它生效的设置都不算
         self.state = {'engine': 'inplace', 'files': written, 'applied': [swap_record(*s) for s in r.swaps],
                       'grow': bool(self.allow_grow),
-                      'card_art': [int(c) for c in self.card_art] if has_master else [],
+                      'card_art': [int(c) for c in self.card_art] if (has_master and self._can_card_art()) else [],
                       'card_style': {str(k): int(v) for k, v in self.card_style.items()} if has_master else {},
                       # 这次实际写进去的国际服联动风格（手机版 12-10 起不提供，用它判断要不要提示重新替换恢复原版）
                       'xstyles': sorted(self.xstyles_effective()),
                       'card_style_keepvoice': self.keepvoice_effective() if has_master else [],
                       'card_style_facevoice': self.facevoice_effective() if has_master else [],
                       'card_quiet': sorted(int(c) for c in self.card_quiet if int(c) in {int(x) for x in self.card_art})
-                      if has_master else [],
+                      if (has_master and self._can_card_art()) else [],
                       'card_faces': self.faces_effective() if has_master else [],
                       'hotfix': r.code_rec,
                       'hotfix_old': self._code_records(r.prev),      # 代码真正写进游戏后才去掉，见 _undo_code
@@ -603,8 +603,8 @@ class RunMixin:
                       'vsown': sorted({int(x) for its in (r.code_rec or {}).values()
                                        for it in (its if isinstance(its, list) else [its])
                                        if isinstance(it, dict) for x in (it.get('vsown') or [])}),
-                      'frame_gold': bool(self.frame_gold),
-                      'frame_gold_cards': sorted(int(c) for c in self.frame_gold_cards),
+                      'frame_gold': bool(self.frame_gold and self._can_gold()),
+                      'frame_gold_cards': sorted(int(c) for c in self.frame_gold_cards) if self._can_gold() else [],
                       'card_setfx': self.setfx_effective() if has_master else [],
                       # 部分替换时没重做的卡背还是上次的亮度
                       'sleeve_fx': {a: v for src, new in ((r.prev.get('sleeve_fx') or {}, False), (self.sleeve_fx_effective(r.swaps), True))

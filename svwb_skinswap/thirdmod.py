@@ -67,9 +67,14 @@ class _Entry:
                 self._head = f.read(16)
         return self._head
 
-    def read(self):
+    def read(self, limit=None):
         with self._open() as f:
-            return f.read()
+            if limit is None:
+                return f.read()
+            data = f.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError(f'Mod 中的文件过大（超过 {limit >> 20} MB），可能压缩包损坏或异常')
+            return data
 
 
 def _inside(p, d):
@@ -560,14 +565,19 @@ class _Found:
         fn = os.path.basename(rel)
         ext = os.path.splitext(fn.lower())[1]
 
-        def read():
+        def read_bounded(limit):
             with opener() as f:
-                return f.read()
+                data = f.read(limit + 1)
+                return None if len(data) > limit else data
         if fn.lower() == modformat.PREVIEW and size <= 8 << 20:
-            self.previews.append((rel, read()))
+            raw = read_bounded(8 << 20)
+            if raw is not None:
+                self.previews.append((rel, raw))
         if ext in LABEL_TEXT_EXTS:
             if size <= 4 << 20:
-                self.texts.append((rel, read()))
+                raw = read_bounded(4 << 20)
+                if raw is not None:
+                    self.texts.append((rel, raw))
             return False
         if '.' in fn and ext in SKIP_EXTS and not HASH_NAME_RE.fullmatch(fn.upper()):
             return False
@@ -597,9 +607,13 @@ def _collect(cleanup, src_path):
     elif zipfile.is_zipfile(root):
         zf = zipfile.ZipFile(root, 'r')
         cleanup.append(zf.close)
-        for zi in zf.infolist():
+        infos = zf.infolist()
+        if len(infos) > MAX_FILES * 2:
+            raise ValueError(f'压缩包里的文件太多（超过 {MAX_FILES * 2} 个），不像是 Mod')
+        for zi in infos:
             if not zi.is_dir():
-                found.add(zi.filename.replace('\\', '/').lstrip('/'), zi.file_size, functools.partial(zf.open, zi.filename))
+                if found.add(zi.filename.replace('\\', '/').lstrip('/'), zi.file_size, functools.partial(zf.open, zi.filename)) and len(found.entries) > MAX_FILES:
+                    raise ValueError(f'压缩包里的文件太多（超过 {MAX_FILES} 个），不像是 Mod')
     else:
         raise ValueError('请选择第三方 Mod 的文件夹或 .zip / .7z / .rar 压缩包')
     if not found.entries:
@@ -641,15 +655,21 @@ def _worth_reading(entries, by_hashes):
 
 def _identify_all(entries, use, skip, stage, identify):
     """逐个识别，识别一个往 stage 里写一个（不把整个 Mod 留在内存里）。返回 (认出来的, 没认出来的路径, 内容摘要)。"""
-    matched, unmatched, seen = [], [], set()
+    matched, unmatched, seen, read_total = [], [], set(), 0
     digest = hashlib.sha1()
     for ent in sorted(entries, key=lambda x: x.rel):
         if ent.rel in skip:
             continue
         res = None
         if ent.rel in use:
-            res = identify(ent.rel, ent.read())
-            memuse.done(ent.size)
+            left = MAX_TOTAL - read_total
+            if left <= 0:
+                raise ValueError(f'选中的内容太大（游戏资源超过 {MAX_TOTAL >> 30} GB），不像是一个 Mod。'
+                                 '请选 Mod 解压出来的那个文件夹；有很多 Mod 时请分开导入')
+            raw = ent.read(left)
+            read_total += len(raw)
+            res = identify(ent.rel, raw)
+            memuse.done(len(raw))
         orig_name, sid, cat, plain, fmt = res or (None,) * 5
         if orig_name and modformat.sleeve_id(orig_name):
             sid = _sid_of(orig_name)

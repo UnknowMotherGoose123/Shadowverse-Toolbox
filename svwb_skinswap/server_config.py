@@ -1009,12 +1009,14 @@ class ConfigMixin:
             self.log(f'已载入配置「{name}」：{self._profile_summary(data)}。点「一键替换」写进游戏', 'ok')
             if lost:
                 self.log(f'配置里有 {lost} 项自定义卡面 / 战场图片 / 卡背 Mod 在这台电脑上找不到（删掉了，或者配置是从别的电脑导入的？），已跳过这几项', 'warn')
-            if want_fps is not None and bool(want_fps) != bool(self.cfg.get('fps120')) and self.sw and not self.demo:
+            want_n = 90 if want_fps in (90, '90') else (120 if want_fps else 0)
+            cur_n = 90 if self.cfg.get('fps120') in (90, '90') else (120 if self.cfg.get('fps120') else 0)
+            if want_fps is not None and want_n != cur_n and self.sw and not self.demo:
                 if self.running or game_running():
-                    self.log('配置里的 120 帧设置和现在不同；游戏正在运行，退出游戏后到「设置」里切换', 'warn')
+                    self.log('配置里的帧率设置和现在不同；游戏正在运行，退出游戏后到「设置」里切换', 'warn')
                 else:
                     try:
-                        self._fps_switch(bool(want_fps))
+                        self._fps_switch(want_n or False)
                     except ApiError as ex:
                         self.log(str(ex), 'warn')
             self._kick_precompute(self._engine_swaps())

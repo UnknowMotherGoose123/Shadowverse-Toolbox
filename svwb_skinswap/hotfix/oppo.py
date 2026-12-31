@@ -323,7 +323,13 @@ def _oppo_hand(a, r, players, hands):
     size = _generic_tok(a, 'IReadOnlyCollection`1', 'BattleHandCardMpo', 'get_Count')
     if not size:
         raise HotfixError('手牌的类型和预期不一样')
-    return r.start(OPP_HAND) + r.glue(players + b'\x17\x9a' + _call(hands) + _call(size) + b'\x8c' + _T(r.i4) + b'\x6f' + _T(r.tostr), r.str(' ')) + r.write()
+    c = _Code()
+    lst = players + b'\x17\x9a' + _call(hands)
+    c.add(lst)
+    c.br(BRFALSE, 'end')
+    c.add(r.start(OPP_HAND) + r.glue(lst + _call(size) + b'\x8c' + _T(r.i4) + b'\x6f' + _T(r.tostr), r.str(' ')) + r.write())
+    c.mark('end')
+    return c.done()
 
 
 def _oppo_bodies(a, build=True):

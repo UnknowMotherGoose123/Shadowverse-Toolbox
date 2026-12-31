@@ -345,6 +345,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                                         and not self.sw.state.get('time') else 0),
                          'goldOk': bool(not self.sw or self.demo or self.sw._can_gold()),
                          'foilOk': bool(not self.sw or self.demo or self.sw._can_foil()),
+                         'cardArtOk': bool(not self.sw or self.demo or self.sw._can_card_art()),
                          'pending': self._pending_info()},
                 'options': {'autoRescan': bool(self.cfg.get('auto_rescan', True)),
                             'diagBattle': bool(self.cfg.get('diag_battle', False))},
@@ -359,14 +360,14 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                 'evoApplied': [str(x) for x in ((self.sw.applied_evo1() or []) if self.sw and not self.demo else [])],
                 'parts': PART_KEYS,
                 'dirty': (sorted(swap_list(eng), key=repr) != sorted(eng_applied, key=repr)
-                          or sorted(self._card_art()) != sorted(self._card_art_applied())
+                          or sorted(self._card_art_eff()) != sorted(self._card_art_applied())
                           or self._card_style() != self._card_style_applied()
-                          or self._frame_gold() != self._frame_gold_applied()
+                          or self._frame_gold_eff() != self._frame_gold_applied()
                           or self._card_setfx_eff() != self._card_setfx_applied()
                           or self._foil_scenes_eff() != self._foil_scenes_applied()
                           or self._names() != self._names_applied()
                           or self._avatar() != self._avatar_applied()
-                          or self._card_quiet() != self._card_quiet_applied()
+                          or self._card_quiet_eff() != self._card_quiet_applied()
                           or self._card_faces() != self._card_faces_applied()
                           or custom_cards_sig(self._custom_cards()) != custom_cards_sig(self._custom_cards_applied())
                           or stagemod.stages_sig(self._stages()) != stagemod.stages_sig(self._stages_applied())
@@ -908,7 +909,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/plan':
                 return self._json(b.set_plan(body.get('plan')))
             if path == '/api/fps':
-                return self._json(b.set_fps(bool(body.get('on'))))
+                return self._json(b.set_fps(body['fps'] if 'fps' in body else bool(body.get('on'))))
             if path == '/api/tracker/deck':
                 return self._json(b.tracker_deck(body.get('key', '')))
             if path == '/api/tracker/win':

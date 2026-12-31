@@ -929,6 +929,7 @@ img { user-select: none; -webkit-user-drag: none; }
 .seg button.on { color: #fff; background: linear-gradient(180deg, var(--violet), var(--violet-lo)); box-shadow: 0 3px 10px rgba(var(--acc-rgb), .3); }
 .seg button:disabled { opacity: .4; cursor: not-allowed; }
 .seg-server button.on[data-kind="intl"] { background: linear-gradient(180deg, #3aa0d8, #2373b0); box-shadow: 0 3px 10px rgba(35, 115, 176, .3); }
+.seg-fps button.on[data-fps="90"], .seg-fps button.on[data-fps="120"] { background: linear-gradient(180deg, var(--gold), var(--gold-lo)); color: #1b1408; box-shadow: 0 3px 10px rgba(233, 185, 73, .3); }
 
 /* ============================== 设置页 ============================== */
 .main > #pane-settings { grid-column: 1 / -1; }

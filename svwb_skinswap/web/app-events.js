@@ -792,7 +792,8 @@ function bind() {
   $('#faceAdd').addEventListener('click', () => {
     const { a, b } = S.facePick;
     if (!a || !b || a === b) return;
-    const voice = $('#faceVoice').checked, foil = $('#faceFoil').checked, name = $('#faceNameChk').checked;
+    const artNo = !!(S.state && S.state.game && S.state.game.cardArtOk === false);
+    const voice = $('#faceVoice').checked, foil = !artNo && $('#faceFoil').checked, name = $('#faceNameChk').checked;
     const add = [{ target: a, source: b, voice, foil: foil && faceHasFoil(b), name }];
     if ($('#faceBoth').checked) add.push({ target: b, source: a, voice, foil: foil && faceHasFoil(a), name });
     const ts = new Set(add.map((p) => p.target));
@@ -1021,6 +1022,7 @@ function bind() {
   });
   $('#verChip').addEventListener('click', onVersionClick);
   $('#fps120').addEventListener('change', onFpsToggle);
+  if ($('#fpsSeg')) $('#fpsSeg').addEventListener('click', onFpsSegClick);
   $('#btnIntlKey').addEventListener('click', openIntl);
   $('#intlNo').addEventListener('click', closeIntl);
   $('#xpackBtn').addEventListener('click', downloadXPack);

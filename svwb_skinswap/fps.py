@@ -41,6 +41,7 @@ TARGETS = ('Application', 'View')
 DATA_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'SVWBSkinSwap', 'fps120')
 
 GETNUM_ORIG = bytes.fromhex('02173303' '1f1e2a' '1f3c2a')     # index==1 ? 30 : 60
+GETNUM_90 = bytes.fromhex('02173303' '1f3c2a' '1f5a2a')       # index==1 ? 60 : 90
 GETNUM_NEW = bytes.fromhex('02173303' '1f3c2a' '1f782a')      # index==1 ? 60 : 120
 
 MENUS = ('OtherMenuSettingQuality', 'OtherMenuSettingSound')
@@ -48,6 +49,18 @@ MENUS = ('OtherMenuSettingQuality', 'OtherMenuSettingSound')
 ULTRA = ('NetEase.GameMain', 'QualitySettingManager', 'IsActiveUltraResolution')
 ULTRA_NATIVE = bytes.fromhex('172a')      # 原版：return true（100% 档用手机原生分辨率）
 ULTRA_CAPPED = bytes.fromhex('162a')      # 改后：return false（100% 档封顶 894）
+
+# 手机版降发热补充项（2026-12-31，全部原地改写、无损卡面文字清晰度、还原逐字节可逆）：
+# - 3D 战场与乐园相机分辨率上限 100% → 70%（2D 卡面/文字仍保持 894p 满清晰度，3D 背景 GPU 着色减半）
+# - 高端机 Spine 出场渲染贴图 2048 → 1024（显存带宽降 75%）
+# - 关闭高帧率物理步进同步（ShouldSyncFixedDeltaTimeWithFrameRate 改 false，乐园物理不再翻倍到 90/120Hz）
+CAM3D_APP_ORIG = bytes.fromhex('021f3c1f6428')      # Clamp(rate, 60, 100)
+CAM3D_APP_COOL = bytes.fromhex('021f3c1f4628')      # Clamp(rate, 60, 70)
+CAM3D_VIEW_ORIG = bytes.fromhex('1f321f6428')       # Clamp(_fieldCameraResolution, 50, 100)
+CAM3D_VIEW_COOL = bytes.fromhex('1f321f4628')       # Clamp(_fieldCameraResolution, 50, 70)
+SPINE_RT_ORIG = bytes.fromhex('20000800002a')       # ldc.i4 2048; ret
+SPINE_RT_COOL = bytes.fromhex('20000400002a')       # ldc.i4 1024; ret
+PHYS_SYNC_COOL = bytes.fromhex('160000000000')      # ldc.i4.0; nop*5
 
 
 class PatchError(Exception):
@@ -216,6 +229,19 @@ class Image:
                 out.append(struct.unpack_from('<I', self.raw, q)[0])
         return out
 
+    def method_token(self, ns, tname, mname):
+        ti = self._type_index(ns, tname)
+        if ti is None:
+            return None
+        base, size, sidx = self.method_rows
+        hits = []
+        for mi in self._range(ti, 3, self.rows[0x06]):
+            q = base + (mi - 1) * size
+            nm = struct.unpack_from('<H' if sidx == 2 else '<I', self.raw, q + 8)[0]
+            if self.string(nm) == mname:
+                hits.append(0x06000000 | mi)
+        return hits[0] if len(hits) == 1 else None
+
     def field_token(self, ns, tname, fname):
         ti = self._type_index(ns, tname)
         if ti is None:
@@ -350,42 +376,53 @@ def _menu_sites(img, tok_a, tok_b):
 
 @by_content()
 def state_of(name, plain):
-    """'120' / '60'（原版）/ 抛 PatchError（认不出来，游戏可能改了这部分逻辑）。"""
+    """'120' / '90' / '60'（原版）/ 抛 PatchError（认不出来，游戏可能改了这部分逻辑）。"""
     img = Image(plain)
     if name == 'Application':
         o, n = img.method_code('Wizard2.Application', 'OptionDefine', 'GetNumeric')
         code = bytes(img.raw[o:o + n])
         if code == GETNUM_NEW:
             return '120'
+        if code == GETNUM_90:
+            return '90'
         if code == GETNUM_ORIG:
             return '60'
         raise PatchError('Application：帧率代码和预期不一样（%s）' % code.hex())
-    t60, t30, t120 = img.find_us('60'), img.find_us('30'), img.find_us('120')
+    t60, t30, t90, t120 = img.find_us('60'), img.find_us('30'), img.find_us('90'), img.find_us('120')
     if _menu_sites(img, t120, t60):
         return '120'
+    if _menu_sites(img, t90, t60):
+        return '90'
     if _menu_sites(img, t60, t30):
         return '60'
     raise PatchError('View：帧率菜单和预期不一样')
 
 
-def to_120(name, plain):
+def to_fps(name, plain, target=120):
+    """改到 90 帧或 120 帧（从原版 60 帧、或 90↔120 互切都可以）。"""
+    target = 90 if int(target) == 90 else 120
     img = Image(plain)
     if name == 'Application':
         o, n = img.method_code('Wizard2.Application', 'OptionDefine', 'GetNumeric')
-        if bytes(img.raw[o:o + n]) != GETNUM_ORIG:
+        if bytes(img.raw[o:o + n]) not in (GETNUM_ORIG, GETNUM_90, GETNUM_NEW):
             raise PatchError('Application：帧率代码和预期不一样')
-        img.raw[o:o + n] = GETNUM_NEW
+        img.raw[o:o + n] = GETNUM_90 if target == 90 else GETNUM_NEW
         return bytes(img.raw)
-    t60, t30 = img.find_us('60'), img.find_us('30')
-    if not _menu_sites(img, t60, t30):
+    t60, t30, t90, t120 = img.find_us('60'), img.find_us('30'), img.find_us('90'), img.find_us('120')
+    cur = next(((a, b) for a, b in ((t60, t30), (t90, t60), (t120, t60)) if _menu_sites(img, a, b)), None)
+    if not cur:
         raise PatchError('View：帧率菜单和预期不一样')
-    t120 = img.find_us('120')
-    if not t120:
-        img, t120 = append_user_string(img, '120')
-    for a, b in _menu_sites(img, t60, t30):
-        struct.pack_into('<I', img.raw, a, t120)
+    t_new = img.find_us(str(target))
+    if not t_new:
+        img, t_new = append_user_string(img, str(target))
+    for a, b in _menu_sites(img, *cur):
+        struct.pack_into('<I', img.raw, a, t_new)
         struct.pack_into('<I', img.raw, b, t60)
     return bytes(img.raw)
+
+
+def to_120(name, plain):
+    return to_fps(name, plain, 120)
 
 
 def to_60(name, plain):
@@ -393,19 +430,18 @@ def to_60(name, plain):
     img = Image(plain)
     if name == 'Application':
         o, n = img.method_code('Wizard2.Application', 'OptionDefine', 'GetNumeric')
-        if bytes(img.raw[o:o + n]) != GETNUM_NEW:
-            raise PatchError('Application：不是 120 帧补丁后的样子')
+        if bytes(img.raw[o:o + n]) not in (GETNUM_NEW, GETNUM_90):
+            raise PatchError('Application：不是高帧率补丁后的样子')
         img.raw[o:o + n] = GETNUM_ORIG
         return bytes(img.raw)
-    t60, t30, t120 = img.find_us('60'), img.find_us('30'), img.find_us('120')
-    sites = _menu_sites(img, t120, t60)
+    t60, t30, t90, t120 = img.find_us('60'), img.find_us('30'), img.find_us('90'), img.find_us('120')
+    sites = _menu_sites(img, t120, t60) or _menu_sites(img, t90, t60)
     if not sites or not t30:
-        raise PatchError('View：不是 120 帧补丁后的样子')
+        raise PatchError('View：不是高帧率补丁后的样子')
     for a, b in sites:
         struct.pack_into('<I', img.raw, a, t60)
         struct.pack_into('<I', img.raw, b, t30)
     return bytes(img.raw)
-
 
 
 def ultra_state(plain):
@@ -428,6 +464,101 @@ def set_ultra(plain, capped):
     o, n = img.method_code(*ULTRA)
     img.raw[o:o + n] = ULTRA_CAPPED if capped else ULTRA_NATIVE
     return bytes(img.raw)
+
+
+def _find_unique_pair(code, orig, cool):
+    """在一段 IL 里唯一匹配 orig 或 cool 的偏移，找不到或重名返回 None。"""
+    hits = []
+    for pat in (orig, cool):
+        k = code.find(pat)
+        if k >= 0:
+            if code.find(pat, k + 1) >= 0:
+                return None
+            hits.append(k)
+    return hits[0] if len(hits) == 1 else None
+
+
+def _phone_cool_sites(name, img):
+    """手机降发热的原地补丁点：[(键名, 文件偏移, 原版字节, 降温字节)]；认不出的项跳过。"""
+    sites = []
+    if name == 'Application':
+        try:
+            o, n = img.method_code(*ULTRA)
+            if bytes(img.raw[o:o + n]) in (ULTRA_NATIVE, ULTRA_CAPPED):
+                sites.append(('ultra', o, ULTRA_NATIVE, ULTRA_CAPPED))
+        except PatchError:
+            pass
+        try:
+            o, n = img.method_code('Wizard2.Application', 'GraphicsUtil', 'SetMetaverse3dResulutionRate')
+            k = _find_unique_pair(bytes(img.raw[o:o + n]), CAM3D_APP_ORIG, CAM3D_APP_COOL)
+            if k is not None:
+                sites.append(('cam3d_app', o + k, CAM3D_APP_ORIG, CAM3D_APP_COOL))
+        except PatchError:
+            pass
+        tgt_tok = img.method_token('Wizard2.Application', 'Wizard2SceneManager', 'GetTargetFrameRate')
+        sync_tok = (img.method_token('', 'ISceneData', 'get_ShouldSyncFixedDeltaTimeWithFrameRate')
+                    or img.method_token('', 'SceneData', 'get_ShouldSyncFixedDeltaTimeWithFrameRate'))
+        if tgt_tok and sync_tok:
+            pre = b'\x28' + struct.pack('<I', tgt_tok)
+            orig = b'\x03\x6f' + struct.pack('<I', sync_tok)
+            for rva in img.method_rva('Wizard2.Application', 'Wizard2SceneManager', 'ChangeFrameRate'):
+                if not rva:
+                    continue
+                o, n = img.code(rva)
+                code = bytes(img.raw[o:o + n])
+                k = code.find(pre)
+                if k >= 0 and k + 12 <= n and code[k + 11:k + 12] == b'\x28' and code[k + 5:k + 11] in (orig, PHYS_SYNC_COOL):
+                    sites.append(('phys_sync', o + k + 5, orig, PHYS_SYNC_COOL))
+                    break
+        return sites
+    try:
+        o, n = img.method_code('Wizard2.View', 'BattleGraphicsQualitySwitcher', 'UpdateCameraResolution')
+        k = _find_unique_pair(bytes(img.raw[o:o + n]), CAM3D_VIEW_ORIG, CAM3D_VIEW_COOL)
+        if k is not None:
+            sites.append(('cam3d_view', o + k, CAM3D_VIEW_ORIG, CAM3D_VIEW_COOL))
+    except PatchError:
+        pass
+    try:
+        o, n = img.method_code('Wizard2.View', 'SpineCardSummonEffectView', 'GetSpineRenderTextureSizeByDeviceLevel')
+        code = bytes(img.raw[o:o + n])
+        sw = code.find(b'\x45')
+        if sw >= 0 and sw + 5 <= n:
+            cnt = struct.unpack_from('<I', code, sw + 1)[0]
+            pos = sw + 5 + cnt * 4
+            if pos + 14 <= n and code[pos] == 0x2B and code[pos + 2:pos + 8] in (SPINE_RT_ORIG, SPINE_RT_COOL) \
+                    and code[pos + 8:pos + 14] == SPINE_RT_COOL:
+                sites.append(('spine_rt', o + pos + 2, SPINE_RT_ORIG, SPINE_RT_COOL))
+    except PatchError:
+        pass
+    return sites
+
+
+def phone_cool_state(name, plain):
+    """手机降发热补丁状态：'cool'（已全部打上）/ 'orig'（有未打上的）/ None（认不出）。"""
+    try:
+        img = Image(plain)
+    except PatchError:
+        return None
+    sites = _phone_cool_sites(name, img)
+    if not sites:
+        return None
+    done = [bytes(img.raw[o:o + len(cool)]) == cool for _, o, _, cool in sites]
+    return 'cool' if all(done) else 'orig'
+
+
+def set_phone_cool(name, plain, on):
+    """开启/关闭手机版无损降发热补丁（原地改写，认不出的项自动跳过）。"""
+    try:
+        img = Image(plain)
+    except PatchError:
+        return bytes(plain)
+    changed = False
+    for _, o, orig, cool in _phone_cool_sites(name, img):
+        want = cool if on else orig
+        if bytes(img.raw[o:o + len(want)]) != want:
+            img.raw[o:o + len(want)] = want
+            changed = True
+    return bytes(img.raw) if changed else bytes(plain)
 
 
 def _is_phone_copy(c):
@@ -1103,10 +1234,19 @@ def status(game_dir):
         c['state'], c['files'], c['error'] = _copy_state(c)
     for c in copies:
         if _is_phone_copy(c):
-            try:
-                c['ultra'] = ultra_state(bytes(xor_head(_read(os.path.join(c['path'], 'Application.bytes')))))
-            except Exception:
-                c['ultra'] = None
+            cools = []
+            for n in TARGETS:
+                try:
+                    plain = bytes(xor_head(_read(os.path.join(c['path'], n + '.bytes'))))
+                    if n == 'Application':
+                        c['ultra'] = ultra_state(plain)
+                    cs = phone_cool_state(n, plain)
+                    if cs is not None:
+                        cools.append(cs)
+                except Exception:
+                    if n == 'Application':
+                        c['ultra'] = None
+            c['cool'] = 'orig' if 'orig' in cools else ('cool' if cools else None)
     act = next(c for c in copies if c['active'])
     # 手机版：热更新版本不比安装包新时，游戏加载的是安装包里自带的原版代码，这里的补丁不生效
     state = '60' if act.get('shadowed') and act['state'] != 'unknown' else act['state']
@@ -1114,11 +1254,12 @@ def status(game_dir):
         'state': state, 'version': ver_str(act['version']), 'error': act['error'],
         'copies': copies,
         'can_on': act['state'] != 'unknown' and (bool(act.get('shadowed'))
-                                                 or any(c['state'] in ('60', 'mixed') for c in copies)),
-        'can_off': any(c['state'] in ('120', 'mixed') for c in copies) or _android_bump_record(copies) is not None,
+                                                 or any(c['state'] in ('60', '90', 'mixed') for c in copies)),
+        'can_off': any(c['state'] in ('90', '120', 'mixed') for c in copies) or _android_bump_record(copies) is not None,
         'phone': any(_is_phone_copy(c) for c in copies),
-        # 手机版开着 120 帧、但分辨率上限还没封顶（旧版工具开的）：自动补上
-        'need_cap': any(_is_phone_copy(c) and c['state'] == '120' and c.get('ultra') == 'native' for c in copies),
+        # 手机版开着 90/120 帧、但降发热优化还没打全（旧版工具开的）：自动补上
+        'need_cap': any(_is_phone_copy(c) and c['state'] in ('90', '120')
+                        and (c.get('ultra') == 'native' or c.get('cool') == 'orig') for c in copies),
     }
 
 
@@ -1181,7 +1322,9 @@ def _label(c):
     return ('游戏自带' if c['kind'] == 'base' else '热更新') + ' ' + ver_str(c['version'])
 
 
-def enable_120(game_dir, log=print):
+def enable_fps(game_dir, target=120, log=print):
+    target = 90 if int(target) == 90 else 120
+    want = str(target)
     android_seed(game_dir, log)
     copies = hotfix_copies(game_dir)
     man = _load_manifest()
@@ -1198,42 +1341,50 @@ def enable_120(game_dir, log=print):
                     raise
                 log(f'[{_label(c)}] {n}：认不出来，跳过（游戏没在用这份）')
                 continue
-            cap = n == 'Application' and _is_phone_copy(c)
-            if st == '120':
-                if cap and ultra_state(plain) == 'native':
-                    # 已经是 120 帧，只差手机分辨率上限（旧版工具开的）
-                    plan.append((c, n, path, enc, bytes(xor_head(set_ultra(plain, True))), 'cap'))
+            cool = _is_phone_copy(c)
+            if st == want:
+                if cool and phone_cool_state(n, plain) == 'orig':
+                    plan.append((c, n, path, enc, bytes(xor_head(set_phone_cool(n, plain, True))), 'cap'))
                 continue
-            new_plain = to_120(n, plain)
-            if cap:
-                new_plain = set_ultra(new_plain, True)
-            if state_of(n, new_plain) != '120':
+            new_plain = to_fps(n, plain, target)
+            if cool:
+                new_plain = set_phone_cool(n, new_plain, True)
+            if state_of(n, new_plain) != want:
                 raise PatchError(f'{n}：补丁结果校验没通过，没有改动任何文件')
             plan.append((c, n, path, enc, bytes(xor_head(new_plain)), 'full'))
     os.makedirs(DATA_DIR, exist_ok=True)
     for c, n, path, enc, new_enc, kind in plan:          # 全部算好、校验通过之后才写
+        info = man.get(path)
+        keep_bak = isinstance(info, dict) and info.get('new_sha1') == sha1(enc) and info.get('backup') and os.path.exists(info['backup'])
         if kind == 'cap':
             _write(path, new_enc)
-            info = man.get(path)
             if info and info.get('new_sha1') == sha1(enc):
-                info['new_sha1'] = sha1(new_enc)          # 备份仍是开 120 帧之前的原版，还原时照样用
+                info['new_sha1'] = sha1(new_enc)          # 备份仍是开高帧之前的原版，还原时照样用
                 _save_manifest(man)
-            log(f'[{_label(c)}] {n}：手机分辨率上限改成 894（降低发热，帧率不变）')
+            log(f'[{_label(c)}] {n}：已补上手机降发热优化（分辨率封顶 894 / 3D 相机 70% / Spine 1024 / 关闭高帧物理同步）')
             continue
-        bak = os.path.join(DATA_DIR, f'{n}.{sha1(enc)[:12]}.bytes')
-        if not os.path.exists(bak):
-            gamefs.FS.copy_out(path, bak)
         _write(path, new_enc)
-        man[path] = {'orig_sha1': sha1(enc), 'new_sha1': sha1(new_enc), 'backup': bak,
-                     'time': time.strftime('%Y-%m-%d %H:%M:%S')}
+        if keep_bak:
+            info['new_sha1'] = sha1(new_enc)
+            info['time'] = time.strftime('%Y-%m-%d %H:%M:%S')
+        else:
+            bak = os.path.join(DATA_DIR, f'{n}.{sha1(enc)[:12]}.bytes')
+            if not os.path.exists(bak):
+                with open(bak, 'wb') as fp:
+                    fp.write(enc)
+            man[path] = {'orig_sha1': sha1(enc), 'new_sha1': sha1(new_enc), 'backup': bak,
+                         'time': time.strftime('%Y-%m-%d %H:%M:%S')}
         _save_manifest(man)
-        log(f'[{_label(c)}] {n}：已改成 120 帧' + ('（手机分辨率上限 894，降低发热）'
-                                                 if n == 'Application' and _is_phone_copy(c) else ''))
-    only_cap = bool(plan) and all(x[5] == 'cap' for x in plan)     # 只补手机分辨率上限：帧率补丁和版本号都已经是好的
+        log(f'[{_label(c)}] {n}：已改成 {target} 帧' + ('（含手机降发热优化）' if _is_phone_copy(c) else ''))
+    only_cap = bool(plan) and all(x[5] == 'cap' for x in plan)     # 只补手机降发热：帧率补丁和版本号都已经是好的
     bumped = False if only_cap else any(_android_bump(c, log) for c in copies)
     if not plan and not bumped:
-        log('所有副本都已经是 120 帧')
+        log(f'所有副本都已经是 {target} 帧')
     return len(plan) + bumped
+
+
+def enable_120(game_dir, log=print):
+    return enable_fps(game_dir, 120, log=log)
 
 
 def restore_60(game_dir, log=print):
@@ -1250,11 +1401,11 @@ def restore_60(game_dir, log=print):
             except PatchError:
                 log(f'[{_label(c)}] {n}：认不出来，跳过')
                 continue
-            phone_app = n == 'Application' and _is_phone_copy(c)
+            phone_copy = _is_phone_copy(c)
             if st == '60':
-                if phone_app and ultra_state(plain) == 'capped':
-                    _write(path, bytes(xor_head(set_ultra(plain, False))))
-                    log(f'[{_label(c)}] {n}：手机分辨率上限改回原版')
+                if phone_copy and phone_cool_state(n, plain) == 'cool':
+                    _write(path, bytes(xor_head(set_phone_cool(n, plain, False))))
+                    log(f'[{_label(c)}] {n}：手机降发热设置已恢复原版')
                     changed += 1
                 continue
             info = man.get(path) or (man.get(n) if c['kind'] == 'base' else None) or {}
@@ -1265,12 +1416,12 @@ def restore_60(game_dir, log=print):
                 log(f'[{_label(c)}] {n}：已用备份还原成原版')
             else:
                 new_plain = to_60(n, plain)
-                if phone_app:
-                    new_plain = set_ultra(new_plain, False)
+                if phone_copy:
+                    new_plain = set_phone_cool(n, new_plain, False)
                 if state_of(n, new_plain) != '60':
                     raise PatchError(f'{n}：还原结果校验没通过')
                 _write(path, bytes(xor_head(new_plain)))
-                why = ('开启 120 帧后文件又被改过（比如卡面异画），只把帧率改回去，其它改动保留' if info
+                why = ('开启高帧率后文件又被改过（比如卡面异画），只把帧率和降温改回去，其它改动保留' if info
                        else '没有备份记录，按补丁反向改回')
                 log(f'[{_label(c)}] {n}：已改回 60 帧（{why}）')
             changed += 1
@@ -1289,6 +1440,8 @@ def restore_60(game_dir, log=print):
 
 def refresh_rate():
     """主显示器当前刷新率（Hz），取不到返回 0。"""
+    if os.name != 'nt':
+        return 0
     class DEVMODEW(ctypes.Structure):
         _fields_ = [('dmDeviceName', ctypes.c_wchar * 32), ('dmSpecVersion', ctypes.c_ushort),
                     ('dmDriverVersion', ctypes.c_ushort), ('dmSize', ctypes.c_ushort),

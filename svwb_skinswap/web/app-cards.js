@@ -6,8 +6,9 @@
 /* ------------------------------------------------------------------ 卡面异画 */
 function renderCardArt(st) {
   renderFoilPanel(st);
-  const sel = [...(st.cardArt || [])].sort(), done = [...(st.cardArtApplied || [])].sort();
-  const fSel = st.foilScenes || [], fDone = st.foilScenesApplied || [];
+  const artNo = !!(st.game && st.game.cardArtOk === false);
+  const sel = artNo ? [] : [...(st.cardArt || [])].sort(), done = [...(st.cardArtApplied || [])].sort();
+  const fSel = (st.game && st.game.foilOk === false) ? [] : (st.foilScenes || []), fDone = st.foilScenesApplied || [];
   const fSame = JSON.stringify(fSel) === JSON.stringify(fDone);
   const sum = $('#cardArtSum');
   const qSame = JSON.stringify((st.cardQuiet || []).filter((x) => sel.includes(x)).sort()) === JSON.stringify([...(st.cardQuietApplied || [])].sort());
@@ -63,9 +64,11 @@ function renderCards() {
   // 竖版卡面小图（同一个 /img/cardtex 接口），名字在下面，选中的描金边 + 右上角打勾；「入场立绘」按钮放在名字下面，
   // 没选中时只隐藏不拿掉（visibility），勾选/取消时格子高度不跳。整个格子是 label，点哪里都能勾选。
   // 2026-12-18：兑换券专属入场特效直接合并到同一张网格里，并通过左上角角标（动态异画 / 入场特效）与蓝/金配色一眼区分。
+  const artNo = !!(S.state && S.state.game && S.state.game.cardArtOk === false);
+  const artNoTip = '手机版国际服暂不支持卡面异画（改不了安装包里的游戏代码），但下方的兑换券入场特效照常可用';
   const tiles = list.map((c) => {
-    const on = S.cardSel.has(c.id);
-    const tip = c.downloaded ? `${c.name}（#${c.id}）：动态异画，勾选后可替换动态卡面并控制入场立绘` : '这张卡的异画资源还没下载：先在游戏里打开一次这张卡的异画（商店/收藏），再回来勾选';
+    const on = !artNo && S.cardSel.has(c.id);
+    const tip = artNo ? artNoTip : (c.downloaded ? `${c.name}（#${c.id}）：动态异画，勾选后可替换动态卡面并控制入场立绘` : '这张卡的异画资源还没下载：先在游戏里打开一次这张卡的异画（商店/收藏），再回来勾选');
     const quiet = S.cardQuiet.has(c.id);
     const fxc = fxMap.get(c.id);
     let fxBtn = '';
@@ -75,12 +78,13 @@ function renderCards() {
       fxBtn = `<button type="button" class="quiet-btn fx-btn${fxOn ? '' : ' off'}" data-fxbtn="${fxc.id}"${fxc.downloaded ? '' : ' disabled'} title="${esc(SETFX_TIP)}">入场特效：${fxOn ? '开' : '关'}</button>`;
     }
     const kindTag = `<i class="art-kind hp">${fxc ? '动态+特效' : '动态异画'}</i>`;
-    return `<label class="art-tile${on ? ' on' : ''}${c.downloaded ? '' : ' off'}" title="${esc(tip)}">
-      <input type="checkbox" data-id="${c.id}"${on ? ' checked' : ''}${c.downloaded ? '' : ' disabled'}>
+    const artDis = artNo || !c.downloaded;
+    return `<label class="art-tile${on ? ' on' : ''}${artDis ? ' off' : ''}" title="${esc(tip)}">
+      <input type="checkbox" data-id="${c.id}"${on ? ' checked' : ''}${artDis ? ' disabled' : ''}>
       <span class="art-img">${c.tex ? `<img src="/img/cardtex/${c.tex}" alt="" loading="lazy" data-err="hide">`
-        : c.shop ? `<img class="art-img-hp" src="/img/hpcard/${c.shop}" alt="" loading="lazy" data-err="hide">` : ''}${kindTag}<i class="art-check" aria-hidden="true">✓</i>${c.downloaded ? '' : '<i class="art-miss">未下载</i>'}${c.shop ? `<button type="button" class="art-peek" data-peek="${c.id}" title="看看换成动态异画后是什么样">看异画</button>` : ''}</span>
+        : c.shop ? `<img class="art-img-hp" src="/img/hpcard/${c.shop}" alt="" loading="lazy" data-err="hide">` : ''}${kindTag}<i class="art-check" aria-hidden="true">✓</i>${artNo ? '<i class="art-miss">暂不支持</i>' : c.downloaded ? '' : '<i class="art-miss">未下载</i>'}${c.shop ? `<button type="button" class="art-peek" data-peek="${c.id}" title="看看换成动态异画后是什么样">看异画</button>` : ''}</span>
       <span class="art-nm">${esc(c.name)}</span>
-      <button type="button" class="quiet-btn${quiet ? ' off' : ''}" data-quiet="${c.id}" title="${esc(QUIET_TIP)}">入场立绘：${quiet ? '关' : '开'}</button>${fxBtn}
+      <button type="button" class="quiet-btn${quiet ? ' off' : ''}" data-quiet="${c.id}"${artNo ? ' disabled' : ''} title="${esc(artNo ? artNoTip : QUIET_TIP)}">入场立绘：${quiet ? '关' : '开'}</button>${fxBtn}
     </label>`;
   });
   for (const c of fx) {
@@ -117,7 +121,8 @@ function openArtPeek(id) {
   $('#artPeekB').src = `/img/hpcard/${c.shop}`;
   const on = S.cardSel.has(id);
   const btn = $('#artPeekPick');
-  btn.disabled = !c.downloaded;
+  const artNo = !!(S.state && S.state.game && S.state.game.cardArtOk === false);
+  btn.disabled = artNo || !c.downloaded;
   btn.textContent = !c.downloaded ? '异画资源还没下载' : on ? '取消勾选' : '勾选这张';
   btn.onclick = () => {
     const box = document.querySelector(`#cardList input[data-id="${id}"]`);
@@ -140,7 +145,8 @@ function renderCardStyle(st) {
   const sel = st.cardStyle || {}, done = st.cardStyleApplied || {};
   const n = Object.keys(sel).length, nd = Object.keys(done).length;
   // 暗金框逐张选（2026-12-07 起，原来是一个总开关），和风格一起显示在这一栏
-  const g = st.frameGoldCards || [], gd = st.frameGoldApplied || [];
+  const goldNo = !!(st.game && st.game.goldOk === false);
+  const g = goldNo ? [] : (st.frameGoldCards || []), gd = st.frameGoldApplied || [];
   const same = styleKey(sel) === styleKey(done) && JSON.stringify(g) === JSON.stringify(gd);
   const segs = (n ? [`${n} 张风格`] : []).concat(g.length ? [`暗金框 ${g.length} 张`] : []);
   // 2026-12-11：缺联动风格数据包的那几张不会生效，别只写「已生效」。复核 2026-12-11：「已生效」的张数也要扣掉它们，
