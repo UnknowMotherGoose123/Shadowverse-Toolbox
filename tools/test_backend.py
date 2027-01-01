@@ -257,6 +257,47 @@ def cardvoice_tests(tmp):
     check(CardsMixin._custom_voice_pck(sw, {'file': 'no.zip', 'sha1': 'x'}, 'dx_1', [], dst)[0] is None, '语音文件丢了会说明，不会写坏')
     hidden_voice_tests()
     style_voice_tests()
+    style_name_tests()
+
+
+def style_name_tests():
+    """风格的文本编号、标签和卡牌编号不同，普通和闪卡共用卡名，衍生卡用自己的标签。"""
+    from types import SimpleNamespace
+    from svwb_skinswap import core
+    tables = {
+        'CardMaster': [[1, 1, 100, 0, 0, 0], [2, 1, 110, 0, 0, 1], [3, 3, 130, 0, 0, 0]],
+        'BaseCardMaster': [], 'CardResourceMaster': [],
+        'CardStyleResource': [[9, 1, 102, 42, 0], [9, 2, 112, 42, 0], [9, 3, 132, 43, 0], [8, 1, 103, 44, 0]],
+        'CardText': [[42, 'CN_1_4'], [43, 'CN_3_2'], [44, 'CN_1']],
+    }
+    labels = {'CN_1': '原名', 'CN_1_4': '风格名', 'CN_3': '衍生', 'CN_3_2': '衍生风格', 'FT_1': '原文'}
+    mm = SimpleNamespace(header=tables, table=tables.__getitem__, set_table=lambda k, v, **kw: tables.update({k: v}))
+    sw = core.SkinSwapper.__new__(core.SkinSwapper)
+    sw._rows, sw._master, sw._labels = lambda: {}, lambda rows: mm, lambda rows: (labels, None)
+    sw.xstyles_supported, sw.xstyles_effective = lambda: False, lambda: {}
+    sw._classic_labels = sw._classic_evo_labels = lambda *a: 0
+    sw.names, sw.card_art, sw.card_faces = {}, [], []
+    sw.card_style, sw.card_style_rename = {1: 9}, {}
+    styles = sw.card_style_list()[0]['styles']
+    check({s['sid']: s['cardName'] for s in styles} == {8: '', 9: '风格名'}, '风格显示真实卡名，和原版同名时不提供改名')
+
+    def apply():
+        tables['MasterTextLabel'] = list(labels.items())
+        sw._master_texts(mm, [], [], [], None)
+        return dict(tables['MasterTextLabel'])
+
+    check(apply() == labels, '旧方案中游戏自带风格不改名')
+    sw.card_style_rename = {'1': True}
+    check(apply() == dict(labels, CN_1='风格名', CN_3='衍生风格'), '跟随风格改名，同组衍生卡各取自己的名字')
+    sw.names = {'1': '手动名'}
+    check(apply()['CN_1'] == '手动名', '手动卡名优先')
+    sw.card_style = {1: 81101100}
+    sw.xstyles_effective = lambda: {1: {'labels': {'CN_1': '联动名', 'FT_1': '联动说明'}}}
+    check(apply()['CN_1'] == '手动名', '联动风格不会覆盖手动卡名')
+    sw.names, sw.card_style_rename = {}, {}
+    check(apply()['CN_1'] == '联动名', '旧方案中的联动包仍默认改名')
+    sw.card_style_rename = {'1': False}
+    check(apply() == dict(labels, FT_1='联动说明'), '联动关闭改名后仍可替换风味文字')
 
 
 def style_voice_tests():
@@ -356,6 +397,7 @@ def settings_tests(c):
                        ('/api/plan', {'plan': [{'target': '1001', 'source': '1002', 'parts': 'model'}]}),
                        ('/api/card_art', {'ids': 'x'}), ('/api/card_faces', {'pairs': {}}), ('/api/avatar', {'list': 'x'}),
                        ('/api/foil_scenes', {'scenes': 'battle'}), ('/api/card_style', {'styles': []}),
+                       ('/api/card_style', {'styles': {'1': 9}, 'rename': {'1': 'false'}}),
                        ('/api/custom_cards', {'cid': 'x'}), ('/api/custom_cards', {'cid': CARD, 'data': ''}),
                        ('/api/custom_cards', {'cid': CARD, 'data': base64.b64encode(b'not an image').decode()}),
                        ('/api/stage_swap', {'target': 'x'}), ('/api/pet', {'id': 1000100}), ('/api/pet', {'id': 'x'}),
@@ -365,6 +407,10 @@ def settings_tests(c):
         code, r = c.call(path, body)
         check(code == 400 and bool(r.get('error')), f'{path} {json.dumps(body, ensure_ascii=False)[:46]}：{str(r.get("error"))[:40]}')
     print('[改设置：存得住、读得回]')
+    code, st = c.call('/api/card_style', {'styles': {'1': 9}, 'rename': {'1': True, '2': True}})
+    check(code == 200 and st['cardStyleRename'] == {'1': True}, '只记住已选风格卡的改名开关')
+    check(c.call('/api/card_style', {'styles': {'1': 9}})[1]['cardStyleRename'] == {'1': True}, '兼容未传改名开关的旧客户端')
+    check(c.call('/api/card_style', {'styles': {}})[1]['cardStyleRename'] == {}, '恢复原版时清除改名偏好')
     code, st = c.call('/api/names', {'names': {str(OTHER): ' 新名字 ', 'x': '丢掉', '10001110': ''}})
     check(code == 200, '改名')
     code, st = c.call('/api/custom_cards', {'cid': CARD, 'fit': 'cover', 'data': 'data:image/png;base64,'

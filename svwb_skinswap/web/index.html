@@ -102,7 +102,7 @@
     <div class="top-actions">
       <button class="btn btn-ghost" id="btnIntlKey" type="button" hidden title="国际服的资源索引 meta 是加密的，口令会随游戏更新变化；点这里让游戏自己启动一次，自动读出口令"><svg class="ico"><use href="#i-refresh"/></svg>国际服口令</button>
       <button class="btn btn-ghost" id="btnResources" type="button" hidden aria-label="更新资源" title="打开国服游戏资源下载器"><svg class="ico" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>更新资源</button>
-      <button class="btn btn-ghost" id="btnLaunch" type="button" hidden title="不经过 MuMu 模拟器，直接启动影之诗高清版"><svg class="ico"><use href="#i-play"/></svg>启动游戏</button>
+      <button class="btn btn-ghost" id="btnLaunch" type="button" hidden title="直接启动游戏"><svg class="ico"><use href="#i-play"/></svg>启动游戏</button>
       <button class="btn btn-ghost" id="btnCheck" type="button" title="游戏更新后，检查替换是否仍然有效"><svg class="ico"><use href="#i-refresh"/></svg>检查替换</button>
       <button class="btn btn-ghost" id="btnLog" type="button"><svg class="ico"><use href="#i-list"/></svg>日志<span class="count" id="logBadge" hidden>0</span></button>
       <button class="btn btn-ghost only-phone" id="btnHelp" type="button"><svg class="ico"><use href="#i-help"/></svg>使用说明</button>
@@ -136,6 +136,7 @@
       <button class="tab" type="button" data-tab="pet" title="没带伙伴时，对战里自己这边也显示一个伙伴（只有自己看得到）"><svg class="ico"><use href="#i-orb"/></svg><span class="tab-label">伙伴显示</span><i class="tab-dot" id="dotPet" hidden></i></button>
       <button class="tab" type="button" data-tab="mods" title="导入别人做的主战者 Mod，套到你装备的皮肤上"><svg class="ico"><use href="#i-puzzle"/></svg><span class="tab-label">第三方 Mod</span><i class="tab-dot" id="dotMods" hidden></i><b class="tab-n" data-n="mods" hidden></b></button>
       <button class="tab" type="button" data-tab="tracker" id="tabTracker" title="打开记牌器小窗：看牌库还剩哪些牌、打出过哪些牌"><svg class="ico"><use href="#i-deck"/></svg><span class="tab-label">记牌器</span></button>
+      <button class="tab" type="button" data-tab="record" title="每副卡组打了几局、胜率多少"><svg class="ico"><use href="#i-list"/></svg><span class="tab-label">战绩</span></button>
       <button class="tab tab-settings" type="button" data-tab="settings" title="120 帧、配置方案、更新、外观、导出日志"><svg class="ico"><use href="#i-sliders"/></svg><span class="tab-label">设置</span></button>
     </nav>
     <button class="side-ver" id="sideVer" type="button" title="检查 GitHub 上有没有新版本"><span class="ver-dot"></span><span id="sideVerText">v—</span></button>
@@ -832,6 +833,7 @@
       <div class="art-hint"><i class="art-dyn">动态异画</i>可替换动态卡面并开关入场立绘（金框）<i class="art-dyn art-dyn-fx">入场特效</i>兑换券风格专属落场光效，卡面不变（蓝框 · 换风格卡面到「卡牌风格」选）</div>
       <div class="card-list art-grid" id="cardList"><div class="detected-loading"><div class="spinner"></div>正在读取卡牌…</div></div>
       <div class="dialog-actions">
+        <button class="btn btn-ghost" id="cardAll" type="button" title="选中列表里的全部动态异画和入场特效；搜索时只选搜到的，没下载的不选">全选</button>
         <button class="btn btn-ghost" id="cardClear" type="button">全部取消</button>
       </div>
     </div>
@@ -841,7 +843,7 @@
   <div class="overlay" id="styleOverlay" hidden>
     <div class="dialog dialog-cards dialog-styles" role="dialog" aria-modal="true" aria-labelledby="styleTitle">
       <h2 id="styleTitle">换成其它卡牌风格</h2>
-      <p class="dialog-sub" data-intro="style" data-short="换成官方出过的其它风格（联动版等）：每张卡点一下想要的风格；暗金框在卡名下面逐张打开。改好点「一键替换」生效。">每张卡点一下想要的风格（不用拥有这个风格）。普通版、闪卡版都会换成它。只改你电脑上的显示，卡牌本身和对手看到的都不变。同一张卡也选了「卡面异画」时以异画为准。想要暗金框的卡，点卡名下面的「暗金框」按钮逐张打开（只有官方有暗金框版本的卡才有这个按钮，没打开的卡保持原版卡框）。标着「语音」的风格带专属语音，默认跟着换，可以在卡名下改回原版语音；这张卡在「一代卡面」「卡面互换」里也换了语音的，可以选用哪边的。改动自动保存，点「一键替换」生效。</p>
+      <p class="dialog-sub" data-intro="style" data-short="换成官方出过的其它风格（联动版等）：每张卡点一下想要的风格；有专属卡名的风格可在卡名下打开「改名」。暗金框也可逐张打开。改好点「一键替换」生效。">每张卡点一下想要的风格（不用拥有这个风格）。普通版、闪卡版都会换成它。只改你电脑上的显示，卡牌本身和对手看到的都不变。同一张卡也选了「卡面异画」时以异画为准。想要暗金框的卡，点卡名下面的「暗金框」按钮逐张打开（只有官方有暗金框版本的卡才有这个按钮，没打开的卡保持原版卡框）。有专属卡名的风格可以在卡名下切换「改名」，手动设置的卡名优先。标着「语音」的风格带专属语音，默认跟着换，可以在卡名下改回原版语音；这张卡在「一代卡面」「卡面互换」里也换了语音的，可以选用哪边的。改动自动保存，点「一键替换」生效。</p>
       <div class="card-tools">
         <input id="styleSearch" type="text" placeholder="搜索卡名或风格名" spellcheck="false">
         <label class="style-only" title="关掉后，所有选了风格的卡都只换卡面和特效，语音保留这张卡原来的"><input type="checkbox" id="styleVoiceAll">风格语音也一起换</label>
@@ -1220,6 +1222,26 @@
     </div>
   </div>
 
+  <!-- ================= 战绩 ================= -->
+  <div class="overlay" id="recordOverlay" hidden>
+    <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="recordTitle">
+      <h2 id="recordTitle">战绩</h2>
+      <p class="dialog-sub" data-intro="record" data-short="每副卡组打了几局、胜率多少。只存在这台设备上，从装好记牌器以后开始记。">看每副卡组打了几局、胜率多少，先手和后手分开算。同名、同职业的算同一副，改几张牌不会拆开；改了名字就从新的一副算起；双选按职业合在一起。无效的对局、看回放和观战不算。记录只存在这台设备上，不会上传；装好记牌器以后打的对局才有。</p>
+      <div class="rec-note" id="recNote" hidden><span id="recNoteText"></span><button class="btn btn-sm btn-gold" id="recInstall" type="button" hidden></button></div>
+      <div class="card-tools rec-tools">
+        <select id="recKind" class="face-class" aria-label="对战类型"></select>
+        <select id="recRange" class="face-class" aria-label="时间">
+          <option value="all">全部时间</option><option value="today">今天</option><option value="week">最近 7 天</option><option value="month">最近 30 天</option>
+        </select>
+        <span class="card-count" id="recSum"></span>
+      </div>
+      <div class="rec-list" id="recList"><div class="detected-loading"><div class="spinner"></div>正在读取战绩…</div></div>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" id="recClear" type="button">清空战绩</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ================= 战场背景 ================= -->
   <div class="overlay" id="stageOverlay" hidden>
     <div class="dialog dialog-cards dialog-home dialog-stage" role="dialog" aria-modal="true" aria-labelledby="stageTitle">
@@ -1521,6 +1543,7 @@
 <script src="app-ui.js"></script>
 <script src="app-sleevefx.js"></script>
 <script src="app-pet.js"></script>
+<script src="app-record.js"></script>
 <script src="app-classic.js"></script>
 <script src="app-pages.js"></script>
 <script src="app-system.js"></script>

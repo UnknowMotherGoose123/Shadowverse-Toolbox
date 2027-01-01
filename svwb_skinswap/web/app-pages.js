@@ -172,6 +172,7 @@ function renderStageBar(st) {
   renderTitleDot(st);
   if (S.tab === 'title') renderTitle();
   renderPetBar(st);
+  recTick();
 }
 function ssKey(map) {
   return JSON.stringify(Object.keys(map || {}).sort().map((k) => { const v = map[k] || {}; return [k, v.scene, v.bgm || '']; }));

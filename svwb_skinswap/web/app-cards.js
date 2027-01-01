@@ -53,13 +53,17 @@ function updateCardCount() {
   $('#cardCount').textContent = `已选 ${S.cardSel.size} / ${nArt}` + (nFx ? ` · 入场特效 ${S.setfxSel.size} / ${nFx}` : '');
 }
 
-function renderCards() {
+/* 按搜索框过滤后的 [动态异画, 兑换券入场特效] */
+function cardsFound() {
   const q = $('#cardSearch').value.trim();
-  const all = S.cards || [];
-  const list = all.filter((c) => !q || c.name.includes(q) || String(c.id).includes(q));
+  const hit = (c) => !q || c.name.includes(q) || String(c.id).includes(q);
+  return [(S.cards || []).filter(hit), (S.setfx || []).filter(hit)];
+}
+
+function renderCards() {
+  const [list, fx] = cardsFound();
   const fxMap = new Map((S.setfx || []).map((c) => [c.id, c]));
   const shown = new Set();
-  const fx = (S.setfx || []).filter((c) => !q || c.name.includes(q) || String(c.id).includes(q));
   // 2026-12-11：原来一行一张、缩略图是卡组列表的横条图（很窄，认不出是哪张卡），改成和卡面互换页一样的网格：
   // 竖版卡面小图（同一个 /img/cardtex 接口），名字在下面，选中的描金边 + 右上角打勾；「入场立绘」按钮放在名字下面，
   // 没选中时只隐藏不拿掉（visibility），勾选/取消时格子高度不跳。整个格子是 label，点哪里都能勾选。
@@ -139,6 +143,27 @@ async function saveCards() {
   } catch (e) { fail(e); }
 }
 
+async function setCardPicks(art, fx) {
+  S.cardSel = art; S.setfxSel = fx;
+  renderCards();
+  await saveCards();
+  await saveSetfx();
+}
+
+/* 全选：列表里能勾的都选上，已选的和入场立绘开关不动 */
+function selectAllCards() {
+  const artNo = !!(S.state && S.state.game && S.state.game.cardArtOk === false);
+  const [list, fx] = cardsFound();
+  const was = [S.cardSel, S.setfxSel];
+  const art = artNo ? [] : list.filter((c) => c.downloaded && !was[0].has(c.id));
+  const eff = fx.filter((c) => c.downloaded && !was[1].has(c.id));
+  const miss = new Set([...(artNo ? [] : list), ...fx].filter((c) => !c.downloaded).map((c) => c.id)).size;
+  const note = miss ? `${miss} 张还没下载资源，没有选` : '';
+  if (!art.length && !eff.length) { toast('ok', '没有可以再选的卡了', note); return; }
+  setCardPicks(new Set([...was[0], ...art.map((c) => c.id)]), new Set([...was[1], ...eff.map((c) => c.id)]));
+  undoToast('已全选', `新选异画 ${art.length} 张、入场特效 ${eff.length} 张${note ? `；${note}` : ''}`, () => setCardPicks(...was));
+}
+
 /* ------------------------------------------------------------------ 卡牌风格 */
 function styleKey(m) { return JSON.stringify(Object.keys(m || {}).sort().map((k) => [k, m[k]])); }
 function renderCardStyle(st) {
@@ -147,7 +172,8 @@ function renderCardStyle(st) {
   // 暗金框逐张选（2026-12-07 起，原来是一个总开关），和风格一起显示在这一栏
   const goldNo = !!(st.game && st.game.goldOk === false);
   const g = goldNo ? [] : (st.frameGoldCards || []), gd = st.frameGoldApplied || [];
-  const same = styleKey(sel) === styleKey(done) && JSON.stringify(g) === JSON.stringify(gd);
+  const same = styleKey(sel) === styleKey(done) && JSON.stringify(g) === JSON.stringify(gd)
+    && styleKey(st.cardStyleRename) === styleKey(st.cardStyleRenameApplied);
   const segs = (n ? [`${n} 张风格`] : []).concat(g.length ? [`暗金框 ${g.length} 张`] : []);
   // 2026-12-11：缺联动风格数据包的那几张不会生效，别只写「已生效」。复核 2026-12-11：「已生效」的张数也要扣掉它们，
   // 以前写「卡牌风格 N 张 已生效 · M 张缺数据包」，N 里含着 M，同一行自相矛盾
@@ -214,6 +240,7 @@ async function saveNames() {
 
 async function openStyles() {
   S.styleSel = Object.assign({}, (S.state && S.state.cardStyle) || {});
+  S.styleRename = { ...((S.state && S.state.cardStyleRename) || {}) };
   S.styleKeep = new Set(((S.state && S.state.cardStyleKeepVoice) || []).map(String));
   S.styleFace = new Set(((S.state && S.state.cardStyleFaceVoice) || []).map(String));
   $('#styleVoiceAll').checked = !S.state || S.state.cardStyleVoice !== false;
@@ -325,7 +352,8 @@ function styleFiltered(skipCls) {
   const cls = S.styleCls == null ? 'all' : S.styleCls;
   return (S.styleCards || []).filter((c) => {
     // 风格名也能搜（「哥斯拉」「王者基多拉」挂在阿尔比昂巴哈姆特、武皇的变貌·贝尔铁佐名下，只搜卡名找不到）
-    if (q && !(c.name.includes(q) || String(c.id).includes(q) || (c.styles || []).some((s) => (s.name || '').includes(q)))) return false;
+    if (q && !(c.name.includes(q) || String(c.id).includes(q)
+        || (c.styles || []).some((s) => (s.name || '').includes(q) || (s.cardName || '').includes(q)))) return false;
     if (!skipCls && cls !== 'all' && Number(c.cls || 0) !== cls) return false;
     if (pack && String(c.pack || 0) !== pack) return false;
     if (voice && !(c.styles || []).some((s) => s.voice)) return false;
@@ -394,7 +422,7 @@ function styleBatch(kind) {
     const change = list.filter((c) => S.styleSel[c.id]);
     if (!change.length) { toast('ok', '筛选出的卡都已经是原版了'); return; }
     if (change.length > 20 && !confirm(`把筛选出的 ${change.length} 张卡都改回原版？\n暗金框、语音设置不变。`)) return;
-    change.forEach((c) => { delete S.styleSel[c.id]; });
+    change.forEach((c) => { delete S.styleSel[c.id]; delete S.styleRename[c.id]; });
     toast('ok', `已把 ${change.length} 张卡改回原版`, '点「一键替换」生效。');
   }
   const top = $('#styleList').scrollTop;
@@ -416,6 +444,17 @@ function faceVoiceOn(id) {
   const st = S.state || {}, sid = Number((st.cardStyle || {})[id] || 0);
   return !!sid && !(sid >= 81000000 && sid < 82000000) && (st.cardStyleFaceVoice || []).includes(Number(id)) && !!faceVoiceName(id);
 }
+function styleRenameHtml(c, sel) {
+  if (!sel || !sel.cardName) return '';
+  const manual = ((S.state || {}).names || {})[c.id];
+  if (manual) return `<em>手动卡名：${esc(manual)}</em>`;
+  // 以前联动包默认替换名字，游戏自带风格默认保留原名。
+  const on = S.styleRename[c.id] ?? !!sel.intl;
+  return `<button type="button" class="quiet-btn rename-btn${on ? '' : ' off'}" data-rename="${c.id}" data-default="${!!sel.intl}"
+    aria-pressed="${on}" aria-label="跟随风格改名为${esc(sel.cardName)}" title="打开后显示为「${esc(sel.cardName)}」">改名：${on ? '开' : '关'}</button>`
+    + `<em class="rename-preview"${on ? '' : ' hidden'}>改为「${esc(sel.cardName)}」</em>`;
+}
+
 function styleVoiceHtml(c, sel) {
   const id = String(c.id), other = sel && !sel.intl ? faceVoiceName(id) : '';
   const own = !!(sel && sel.voice && $('#styleVoiceAll').checked), keep = S.styleKeep.has(id);
@@ -451,7 +490,7 @@ function renderStyles() {
     }
     const opt = (s) => {
       const on = s ? (s.sids || [s.sid]).includes(cur) : !cur;
-      const tip = s && !s.downloaded ? '这个风格的卡面还没下载' : s && s.darkGold ? darkTip : '';
+      const tip = s && !s.downloaded ? '这个风格的卡面还没下载' : s && s.darkGold ? darkTip : (s && s.cardName);
       return `<button type="button" class="style-opt${on ? ' on' : ''}" data-card="${c.id}" data-sid="${s ? s.sid : 0}"${s && !s.downloaded ? ' disabled' : ''}${tip ? ` title="${esc(tip)}"` : ''}>
         <img src="/img/cardtex/${s ? s.tex : c.origTex}" alt="" loading="lazy" data-err="hide">
         ${s && s.darkGold ? '<i class="gold-tag">暗金框</i>' : ''}<span>${esc(s ? s.name : '原版')}${s && s.voice ? ' · 语音' : ''}</span></button>`;
@@ -468,7 +507,7 @@ function renderStyles() {
     const xbtn = fx
       ? `<button type="button" class="quiet-btn setfx-btn${fxOn ? '' : ' off'}" data-setfx="${fx.id}"${fx.downloaded ? '' : ' disabled'} title="${esc(fx.downloaded ? SETFX_TIP : '这张卡的入场特效资源还没下载')}">入场特效：${fxOn ? '开' : '关'}</button>` : '';
     return `<div class="style-card${cur || gOn ? ' on' : ''}${compact ? ' open' : ''}" data-card-id="${c.id}">
-      <div class="nm">${esc(c.name)}<small>#${c.id}</small>${also}${vbtn}${gbtn}${xbtn}${fold}</div>
+      <div class="nm">${esc(c.name)}<small>#${c.id}</small>${also}${vbtn}${styleRenameHtml(c, sel)}${gbtn}${xbtn}${fold}</div>
       <div class="style-opts">${opt(null)}${c.styles.map(opt).join('')}</div>
     </div>`;
   }).join('') : `<div class="plan-empty">${!all.length ? '没有找到这张卡' : selF === 'sel' && !$('#styleSearch').value.trim() && S.styleCls === 'all'
@@ -495,6 +534,6 @@ async function saveStyles() {
     const faceVoice = [...S.styleFace].filter((id) => S.styleSel[id]).map(Number);
     const voice = $('#styleVoiceAll').checked;
     const goldCards = [...(S.goldSel || [])].map(Number);
-    onState(await api('/api/card_style', { styles: S.styleSel, keepVoice, faceVoice, voice, goldCards }));
+    onState(await api('/api/card_style', { styles: S.styleSel, keepVoice, faceVoice, voice, goldCards, rename: S.styleRename }));
   } catch (e) { fail(e); }
 }

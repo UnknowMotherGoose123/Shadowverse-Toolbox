@@ -136,8 +136,13 @@ class _WriteBuffer:
         k, v = self._get(p)
         if v is False:
             return self._base.stat_key(p)
+        if v[1] is None:
+            return None
+        # 每次写入都换一条新记录；同一份不可变内容只需扫描一次。
         import zlib
-        return None if v[1] is None else ('buffered', len(v[1]), zlib.crc32(v[1]))
+        if v[2] is None:
+            v[2] = ('buffered', len(v[1]), zlib.crc32(v[1]))
+        return v[2]
 
     def read(self, p):
         k, v = self._get(p)
@@ -152,7 +157,7 @@ class _WriteBuffer:
         if k is None:
             self.passed += 1
             return self._base.write_atomic(p, data)
-        self._buf[k] = (str(p), bytes(data))
+        self._buf[k] = [str(p), bytes(data), None]
 
     def copy_out(self, src, dst):
         k, v = self._get(src)
@@ -169,14 +174,14 @@ class _WriteBuffer:
             self.passed += 1
             return self._base.copy_in(src, dst)
         with open(src, 'rb') as fp:
-            self._buf[k] = (str(dst), fp.read())
+            self._buf[k] = [str(dst), fp.read(), None]
 
     def remove(self, p):
         k = self._k(p)
         if k is None:
             self.passed += 1
             return self._base.remove(p)
-        self._buf[k] = (str(p), None)
+        self._buf[k] = [str(p), None, None]
 
     def discard(self):
         """攒着的全部丢掉（替换在写游戏文件之前被取消：游戏代码保持原样）。"""
@@ -186,7 +191,7 @@ class _WriteBuffer:
         """攒着的写回游戏目录：内容和现在游戏里的一样就不写。返回实际写了几个。
         有写不进去的：其余的照样写完，最后抛 FilesBusy 说明是哪几个。"""
         n, bad, why = 0, [], ''
-        for k, (p, data) in list(self._buf.items()):
+        for k, (p, data, _stamp) in list(self._buf.items()):
             if data is None:
                 if self._base.getsize(p) >= 0:
                     self._base.remove(p)

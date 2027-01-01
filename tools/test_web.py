@@ -37,7 +37,7 @@ TRACKER_HOOK = b"""if(parent.__sv)window.SvWin=parent.__sv;
 PAGE = b'<!doctype html><meta charset="utf-8"><body style="margin:0"><script src="/__test.js"></script>'
 PAGE_JS = r"""
 const SKIN_A = '%A%', SKIN_B = '%B%';
-const TABS = ['skin', 'classic', 'avatar', 'mods', 'art', 'face', 'card1', 'customcard', 'style', 'name', 'sleeve', 'home', 'stage', 'title', 'pet', 'plan', 'checkup', 'settings'];
+const TABS = ['skin', 'classic', 'avatar', 'mods', 'art', 'face', 'card1', 'customcard', 'style', 'name', 'sleeve', 'home', 'stage', 'title', 'pet', 'record', 'plan', 'checkup', 'settings'];
 const out = [];
 const ok = (v, what) => out.push([!!v, what]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -59,6 +59,83 @@ async function open(ui, w, h) {
 const shown = (e) => !!e && e.getClientRects().length > 0;
 const errs = (p) => p.win.__errs.filter(Boolean);
 const toasts = (p) => [...p.d.querySelectorAll('#toasts .toast')].map((t) => [t.className, t.textContent]);
+
+async function styleRename(p, name) {
+  // 迷你游戏没有带独立名字的风格，补一张预览卡，点击和保存走正式接口。
+  p.ev(`S.styleCards = [{id:10001120, name:'叮当天使·莉亚', origTex:1, styles:[
+    {sid:1000100, tex:2, name:'风格 1', cardName:'', downloaded:true},
+    {sid:1030900, tex:3, name:'春乌菈菈', cardName:'春乌菈菈', voice:true, downloaded:true}]}];
+    setTab('style');`);
+  const expand = () => p.ev("$('#styleCompact').checked = false; renderStyles()");
+  expand();
+  const btn = () => p.$('#styleList .rename-btn');
+  ok(!btn(), name + '：原版没有改名开关');
+  p.$('#styleList [data-sid="1030900"]').click();
+  await until(() => p.ev('S.state.cardStyle[10001120] === 1030900'), '保存卡牌风格');
+  ok(shown(btn()) && btn().getAttribute('aria-pressed') === 'false', name + '：风格改名默认关闭');
+  btn().click();
+  await until(() => p.ev('S.state.cardStyleRename[10001120] === true'), '保存风格改名');
+  await p.ev('openStyles()');
+  expand();
+  const preview = p.$('#styleList .rename-preview');
+  ok(btn().getAttribute('aria-pressed') === 'true' && shown(preview) && preview.textContent.includes('春乌菈菈'),
+    name + '：重新打开仍显示风格名预览');
+  btn().click();
+  await until(() => p.ev('!S.state.cardStyleRename[10001120]'), '关闭风格改名');
+  ok(!shown(p.$('#styleList .rename-preview')) && p.ev('S.state.cardStyle[10001120] === 1030900'), name + '：关闭改名保留已选风格');
+  p.$('#styleList [data-sid="0"]').click();
+  await until(() => p.ev('!S.state.cardStyle[10001120]'), '恢复原版');
+  ok(!btn(), name + '：恢复原版移除开关');
+}
+
+async function artAll(p, name) {
+  p.ev("setTab('art')");
+  await until(() => p.ev('S.cards && S.setfxSel'), '异画列表');
+  await sleep(200);
+  p.ev(`window.__cards = [S.cards, S.setfx];
+    S.cards = [{id:101, name:'甲一', downloaded:true}, {id:102, name:'甲二', downloaded:true}, {id:103, name:'乙', downloaded:true}, {id:104, name:'丙', downloaded:false}];
+    S.setfx = [{id:102, name:'甲二', downloaded:true}, {id:105, name:'丁', downloaded:true}, {id:106, name:'戊', downloaded:false}];
+    S.cardSel = new Set([103]); S.cardQuiet = new Set([103]); S.setfxSel = new Set(); renderCards();`);
+  const saved = (art, fx) => until(() => p.ev('JSON.stringify([S.state.cardArt, S.state.cardSetfx])') === JSON.stringify([art, fx]), `保存 ${art} / ${fx}`);
+  const find = (q) => { p.$('#cardSearch').value = q; p.ev('renderCards()'); };
+  find('甲');
+  p.$('#cardAll').click();
+  await saved([101, 102, 103], [102]);
+  ok(shown(p.$('#cardAll')), name + '：搜索后全选只加搜到的，原来选的还在');
+  find('');
+  p.$('#cardAll').click();
+  await saved([101, 102, 103], [102, 105]);
+  ok(p.ev('S.state.cardQuiet').join() === '103' && !p.$('#cardList [data-id="104"]').checked, name + '：全选跳过没下载的，入场立绘开关不变');
+  [...p.d.querySelectorAll('.toast-undo')].pop().click();
+  await saved([101, 102, 103], [102]);
+  ok(true, name + '：全选可以撤销');
+  p.$('#cardClear').click();
+  await saved([], []);
+  p.$('#toasts').replaceChildren();
+  p.ev('[S.cards, S.setfx] = window.__cards; renderCards()');
+}
+
+async function recordPage(p, name) {
+  p.ev("setTab('record')");
+  await until(() => p.ev('S.record'), '战绩');
+  ok(shown(p.$('#pane-record')) && shown(p.$('#recInstall')) && p.$('#recList').textContent.includes('还没有记录') && p.$('#recClear').disabled, name + '：战绩页没装记牌器时说明怎么装');
+  const now = Math.floor(Date.now() / 1000), old = now - 10 * 86400;
+  p.ev(`S.recAt = Date.now() + 1e6; S.record = {stage: 'ready', decks: [{name: '<b>快攻</b>', cls: 1, clsName: '精灵', code: '1.1.abcd'}, {name: '双选', cls: 3, clsName: '巫师', pick: true, code: ''}],
+    games: [[${now}, 0, 1, 102, 1, 5], [${now}, 0, 1, 102, 0, 6], [${now}, 0, 0, 102, 0, 7], [${old}, 1, 1, 11, 1, 5], [${now}, 1, 0, 1002, 1, 5]]}; renderRecord()`);
+  const rows = () => [...p.d.querySelectorAll('#recList .rec-row')].map((x) => x.textContent.replace(/\s+/g, ' '));
+  const set = (id, v) => { const s = p.$(id); s.value = v; s.dispatchEvent(new p.win.Event('change')); };
+  ok(!shown(p.$('#recNote')) && rows().length === 2 && rows()[0].includes('<b>快攻</b>') && rows()[0].includes('66.7%') && rows()[0].includes('2 胜 1 负') && rows()[0].includes('先手 100%') && rows()[0].includes('后手 50%')
+    && p.$('#recSum').textContent === '共 4 局 · 3 胜 1 负 · 胜率 75%', name + '：战绩按卡组算胜率，默认不算人机');
+  const row = p.$('#recList .rec-row').getBoundingClientRect();
+  ok([...p.d.querySelectorAll('#recList .rec-row *')].every((x) => x.getBoundingClientRect().right <= row.right + 1), name + '：战绩每一行没有超出去');
+  set('#recKind', 'all');
+  const all = rows().length === 2 && p.$('#recSum').textContent.includes('共 5 局');
+  set('#recKind', '天梯');
+  const rank = rows().length === 1;
+  set('#recKind', 'all'); set('#recRange', 'week');
+  ok(all && rank && p.$('#recSum').textContent.includes('共 4 局'), name + '：战绩能按对战类型、时间筛选');
+  p.ev("S.record = null; S.recAt = 0");
+}
 
 async function pages(name, ui, w, h) {
   const p = await open(ui, w, h);
@@ -111,6 +188,9 @@ async function pages(name, ui, w, h) {
     if (!shown(t === 'skin' ? p.$('#grid') : p.$('#pane-' + t))) bad.push(t);
   }
   ok(!bad.length, `${name}：16 个页面都打得开${bad.length ? '，没显示的：' + bad : ''}`);
+  await artAll(p, name);
+  await recordPage(p, name);
+  await styleRename(p, name);
   await sleep(300);
   ok(!errs(p).length, `${name}：没有脚本报错${errs(p).length ? '：' + errs(p).slice(0, 3).join(' | ') : ''}`);
   if (w < 720) ok(p.d.documentElement.scrollWidth <= w + 1, `${name}：没有左右滚动条`);

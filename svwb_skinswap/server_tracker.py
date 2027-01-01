@@ -5,11 +5,11 @@
 import sys
 from collections import Counter
 
-from .server_base import (_SEED_LOCK, ApiError, cardtracker, clean_env, find_browser, find_launcher, fps, fps_intl,
-    game_kind, hotfix, launcher_token, LAUNCHER_VER, MASTER_NAME, memtracker, os, start_browser, subprocess,
+from .server_base import (_SEED_LOCK, ApiError, cardtracker, clean_env, find_browser, fps, fps_intl,
+    game_kind, hotfix, MASTER_NAME, memtracker, os, start_browser, subprocess,
     threading, time, traceback, trackerwin, VERSION, webwin)
 from .server_hooks import (game_running)
-from . import errlog, gamefs, phonelog
+from . import errlog, gamefs, gamelaunch, phonelog
 from .core_base import is_game_proc_name
 
 
@@ -157,6 +157,7 @@ class TrackerMixin:
                     tail = self._trk_tail = phonelog.Tail(os.path.join(self.data_dir, 'tracker_phone_decks.json'))
                 tail.touch()
                 tail.pump(live)
+                self._rec_add(live)
                 return dict(res, stage='ready', partial=bool(self._trk_in and self._trk_in[2]),
                             memError=tail.trouble(res['running']), **self._tracker_view(live, info))
         except ApiError:
@@ -496,29 +497,46 @@ class TrackerMixin:
         return {'ok': True}
 
     def launch_game(self):
-        """不经过 MuMu 模拟器，直接用合作版启动器启动影之诗高清版（做法同桌面的「影之诗高清版（免模拟器）」快捷方式）。"""
+        """启动当前选中的游戏：国服跳过启动器直启主程序（失败自动回退启动器），国际服走 Steam / Epic 静默启动或直启 exe。"""
         if os.name != 'nt' or self.demo:
             raise ApiError('只有电脑版能直接启动游戏')
-        exe = find_launcher(self.cfg.get('launcher_path'))
-        self.launcher = exe
-        if not exe:
-            raise ApiError('没找到影之诗高清版的启动器（MuMuGamePartnership\\Shadowverse\\launcher.exe），'
-                           '请确认装过「MuMu模拟器x影之诗高清版」')
         if self.task:
             raise ApiError('正在替换或还原，等它完成后再启动游戏')
         run = game_running()
         if run:
             raise ApiError(f'游戏已经在运行了（{run}）')
-        ver = self.cfg.get('launcher_ver') or LAUNCHER_VER
-        arg = f'authToken=Shadowverse_{ver}_{launcher_token()}'
+        now = time.monotonic()
+        if now - getattr(self, '_launched_at', 0.0) < 2.5:
+            raise ApiError('正在启动游戏，请稍候片刻')
+        self._launched_at = now
+        g = self.cfg.get('game_dir') or ''
         try:
-            subprocess.Popen([exe, arg], cwd=os.path.dirname(exe), env=clean_env(),
-                             creationflags=0x00000008 | 0x00000200, close_fds=True,      # 独立进程，工具关了游戏照常
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError as ex:
-            raise ApiError(f'启动失败：{ex}')
-        self.log(f'已启动游戏（免模拟器）：{exe}', 'ok')
-        return self.state()
+            res = gamelaunch.launch_game(
+                g,
+                launcher_path=self.cfg.get('launcher_path') or self.launcher,
+                launcher_ver=self.cfg.get('launcher_ver'),
+                log=self.log,
+            )
+        except gamelaunch.LaunchError as ex:
+            self._launched_at = 0.0
+            raise ApiError(str(ex)) from ex
+        if res.get('mode') == 'cn_launcher' and res.get('exe'):
+            self.launcher = res['exe']
+        self._launch_cache = None
+        labels = {
+            'cn_direct': '已直接启动国服主程序（跳过启动器）',
+            'cn_launcher': '已通过合作版启动器启动国服',
+            'intl_steam': '已通过 Steam 启动国际服',
+            'intl_epic': '已通过 Epic 静默启动国际服',
+            'intl_direct': '已直接启动国际服主程序',
+        }
+        mode = res.get('mode') or ''
+        target = res.get('uri') or res.get('exe') or ''
+        self.log(f'{labels.get(mode, "已启动游戏")}：{target}', 'ok')
+        st = self.state()
+        st['launched'] = {'mode': mode, 'title': res.get('title', '正在启动游戏'),
+                          'text': res.get('text', ''), 'fallback': bool(res.get('fallback'))}
+        return st
 
     def set_fps(self, on):
         g = self.cfg.get('game_dir') or ''

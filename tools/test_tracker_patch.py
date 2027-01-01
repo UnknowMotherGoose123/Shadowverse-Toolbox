@@ -162,6 +162,21 @@ def boost(a, a0, orig):
         ck(True, '原代码变了就不改')
 
 
+def result(a, orig):
+    """战绩：输赢、卡组名（hotfix/result.py）。"""
+    hit = {a.method(r)[0]: (r, a.method(r)[1]) for r, _v, _b, _m in h._result_bodies(a, build=False)}
+    ck(set(hit) == {'.ctor', 'GetUrlFromDeck'}, '结算和卡组名的代码认出来了')
+    r, rva = hit['.ctor']
+    go = lambda d, last=0, **k: run(a, rva, (None, d, last, 0), {}, **k)        # noqa: E731
+    end = {'BattleResult': 1, 'BattleType': 102}
+    lg, rest = go(end)
+    ck(lg == ['PlayCardAlly Battle 1 102 '] and rest == orig[r], '结算：写输赢和对战类型，原代码原样')
+    ck(go(dict(end, BattleResult=2))[0] == ['PlayCardAlly Battle 2 102 '] and not go(end, last=1)[0] and not go(None)[0], '输了也写；从回放进来的、空引用不写')
+    r, rva = hit['GetUrlFromDeck']
+    lg, rest = run(a, rva, ({'DeckName': '测试 卡组'},), {})
+    ck(lg == ['PlayCardAlly DeckList 测试 卡组 '] and rest == orig[r] and not run(a, rva, (None,), {})[0], '卡组链接前面写卡组名')
+
+
 def oppo(a, orig):
     """对手这边的（hotfix/oppo.py）：编几条服务器明细，看写出的日志。返回 (明细 → 日志, 类型 → 编的对象)。"""
     at = {a.method(r)[0]: (r, a.method(r)[1]) for r, _v, _b, _m in h._oppo_bodies(a, build=False)}
@@ -230,10 +245,11 @@ def main(path):
         l3, _x = run(a, rva, (None, {'deck': 'x'}, 0), {}, boom=True)
         ck(l1 == ['URL:2.5.cdjE'] and not l2 and not l3 and rest == orig[r], f'{nm}：有卡组写链接、没卡组不写、出错吞掉、原代码原样')
     # 2026-12-20 加的几处：广场赛的卡组、抽牌、回牌库、塞进牌库、从牌库上场
-    more = {a.method(r)[0]: (r, a.method(r)[1]) for r, _v, _b, _m in h._tracker_extra(a, build=False)}
-    ck(set(more) == {'<UpdateDecks>b__0', 'UpdateDeckSlot', '.ctor', 'DrawCardOpen', 'DrawShakdow', 'PutCardFromDeck', 'ReturnDeck', 'PushDeckQueue', 'AddBattleLog', 'AddFrame', 'SetViewData', 'UpdateDeck', 'RunSpellBoost'}, '后来加的都认出来了')
+    more = {a.method(r)[0]: (r, a.method(r)[1]) for r, _v, _b, _m in reversed(h._tracker_extra(a, build=False))}      # 两处 .ctor 同名：留前面那个
+    ck(set(more) == {'<UpdateDecks>b__0', 'UpdateDeckSlot', '.ctor', 'DrawCardOpen', 'DrawShakdow', 'PutCardFromDeck', 'ReturnDeck', 'PushDeckQueue', 'AddBattleLog', 'AddFrame', 'SetViewData', 'UpdateDeck', 'RunSpellBoost', 'GetUrlFromDeck'}, '后来加的都认出来了')
     oppo(a, orig)
     boost(a, a0, orig)
+    result(a, orig)
     cd = lambda u, c: {'UniqueId': f'UniqueId({u})', 'CardId': f'CardId({c})'}     # noqa: E731
     two, dk = [cd(5, 10244110), cd(9, 10931311)], lambda i: {'deck': f'd{i}', 'DeckId': i}                  # noqa: E731
 
@@ -334,6 +350,16 @@ def main(path):
             setattr(m, k, v)
     sp = h._evo_state(h._Asm(bytearray(v283)))
     ck(sp['tracker'] and sp['tracker_part'] and h._evo_apply_raw(v283, (), tracker=True)[0] == new, '2.8.3 的补丁（没有增幅、全明星双选）认得出要更新，能直接换新')
+    keep = [(m, vars(m)['_result_bodies']) for m in fam if '_result_bodies' in vars(m)]
+    for m, _v in keep:
+        m._result_bodies = lambda a, build=True: []
+    try:
+        v286, _c = h._evo_apply_raw(plain, (), tracker=True)
+    finally:
+        for m, v in keep:
+            m._result_bodies = v
+    sp = h._evo_state(h._Asm(bytearray(v286)))
+    ck(sp['tracker'] and sp['tracker_part'] and h._evo_apply_raw(v286, (), tracker=True)[0] == new, '2.8.6 的补丁（没有输赢）认得出要更新，能直接换新')
     both, _c = h._evo_apply_raw(plain, (1406,), tracker=True)
     h._Asm.memberref_toks = lambda self, ns, t, n, sig=None: real(self, ns, t, 'LogError' if (t, n) == ('Debug', 'Log') else n, sig)
     try:

@@ -286,14 +286,19 @@ class Spool:
     KEEP = 192 << 20
     SMALL = 64 << 10        # 很小的不值得写文件
 
-    def __init__(self, folder):
+    def __init__(self, folder, *, elastic=False):
         self.folder, self.used, self._lock = folder, 0, threading.Lock()
+        self.elastic = elastic and os.name == 'nt'
 
     def hold(self, x):
         if not isinstance(x, (bytes, bytearray)) or len(x) < self.SMALL:
             return x
         with self._lock:
-            if self.used + len(x) <= self.KEEP:
+            size = self.used + len(x)
+            # 前台替换会短时间持有明文和待写文件。只在内存宽裕时借用额外空间，
+            # 每次超出默认额度都重新看余量，给并发编码和系统留空间。
+            if size <= self.KEEP or (self.elastic and size <= 512 << 20
+                                     and (free_gb() or 0) >= gate.RESERVE + 5):
                 self.used += len(x)
                 return x
         try:
@@ -306,9 +311,9 @@ class Spool:
 class Files(dict):
     """{哈希: (资源名, 加密后的内容)}：要写进游戏的文件。放进来的内容超量时存到硬盘，用内容时要经过 data()。"""
 
-    def __init__(self, folder):
+    def __init__(self, folder, *, elastic=False):
         super().__init__()
-        self.spool = Spool(folder)
+        self.spool = Spool(folder, elastic=elastic)
 
     def __setitem__(self, h, v):
         super().__setitem__(h, (v[0], self.spool.hold(v[1])))

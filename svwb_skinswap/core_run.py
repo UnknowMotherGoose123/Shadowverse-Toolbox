@@ -99,19 +99,26 @@ class RunMixin:
 
     def _generate_resources(self, r):
         """全量替换时并行计算相互独立的资源，保持原有合并次序。"""
-        parallel = (r.only is None and os.name == 'nt' and (self.stages or self.custom_cards)
+        parallel = (r.only is None and os.name == 'nt' and (self.stages or self.custom_cards or self.card_style)
                     and (os.cpu_count() or 1) >= 8 and (memuse.free_gb() or 0) >= memuse.gate.RESERVE + 5)
         with ThreadPoolExecutor(max_workers=4) as pool:
-            stage = pool.submit(self._extra_batch, r.rows, False) if parallel and self.stages and r.sel else None
+            stage = pool.submit(self._extra_batch, r.rows, 'stage') if parallel and self.stages and r.sel else None
             late = []
             try:
                 self._run_generate(r, late, pool)
                 self._cancel_point()
-                # 首次生成一代模型时让编码池独占资源。已有缓存时才并行处理卡面和主战者。
-                overlap = parallel and self.classic and self.custom_cards and not self._classic_stale()
-                cards = pool.submit(self._extra_batch, r.rows, True) if overlap else None
+                # 首次生成时先让战场背景释放大图，再和剩余模型并行做卡面。原有线程数不变。
+                cards = styles = None
+                if parallel and self.classic:
+                    cold = self._classic_stale()
+                    if not cold or (stage is not None and self._classic_pool is not None):
+                        wait_for = stage if cold else None
+                        if self.custom_cards:
+                            cards = pool.submit(self._prepare_cards, r.rows, 'cards', wait_for)
+                        if self.card_style:
+                            styles = pool.submit(self._prepare_cards, r.rows, 'styles', wait_for)
                 self._run_classic(r)
-                self._run_extras(r, stage, cards)
+                self._run_extras(r, stage, cards, styles)
                 # 视频编码最久（一段十几秒），别的都用不到它的结果：放在后台，最后才等
                 for build in late:
                     self._cancel_point()
@@ -121,24 +128,43 @@ class RunMixin:
                     build.close()
         self._cache_prune()
 
-    def _extra_batch(self, rows, cards):
+    def _prepare_cards(self, rows, kind, wait_for):
+        if wait_for is not None:
+            wait_for.result()
+            self._cancel_point()
+            if (memuse.free_gb() or 0) < memuse.gate.RESERVE + 2:
+                return None   # 并行期间余量不足，交回主流程按顺序做
+        return self._extra_batch(rows, kind)
+
+    def _extra_batch(self, rows, kind):
         worker = copy.copy(self)
         worker._inc_skip, worker._failed = set(), {}
-        files, groups, stats, report = memuse.Files(self._spool_dir()), {}, {}, []
-        build = worker._custom_card_files if cards else worker._stage_files
-        build(rows, files, groups, stats, report)
-        return files, groups, stats, report, worker._inc_skip, worker._failed
+        worker._inc_missing = {} if getattr(self, '_inc_missing', None) is not None else None
+        files, groups, stats, report = memuse.Files(self._spool_dir()), _GroupLog(), {}, []
+        build = {'cards': worker._custom_card_files, 'stage': worker._stage_files, 'styles': worker._xstyle_files}[kind]
+        result = build(rows, files, groups, stats, report)
+        if kind == 'cards':
+            worker._cancel_point()
+            worker._custom_card_voices(rows, files, groups, stats, report)
+        return files, groups, stats, report, worker._inc_skip, worker._failed, worker._inc_missing, result
 
     def _merge_extra(self, r, future):
-        batch, owners, counts, notes, skip, failed = future.result()
+        batch, owners, counts, notes, skip, failed, missing, result = future.result()
         for h, pair in batch.items():
             r.files[h], r.groups[h] = pair, owners[h]
+        if isinstance(r.groups, _GroupLog):
+            # 多张卡可能共用同一份资源，增量更新还要知道之前写入过的组。
+            for h, contributors in owners.contrib.items():
+                r.groups.contrib.setdefault(h, set()).update(contributors)
         for key, count in counts.items():
             r.stats[key] = r.stats.get(key, 0) + count
         r.report.extend(notes)
         self._inc_skip.update(skip)
         for group, why in failed.items():
             self._failed.setdefault(group, why)
+        for group, names in (missing or {}).items():
+            self._inc_missing.setdefault(group, set()).update(names)
+        return result
 
     def _run_generate(self, r, late, pool):
         """生成换皮的文件。late：见 _compute，还没编码完的视频留到最后。pool：后台线程，用完由调用方等它做完。"""
@@ -162,7 +188,7 @@ class RunMixin:
 
         # 借来的模型包（一代骨骼写在它上面）：{A: (底子 ID, 明文 或 None)}
         r.donor_models = self._classic_donor_models(plan, results, donors)
-        r.files = memuse.Files(self._spool_dir())       # 取内容要用 memuse.data()
+        r.files = memuse.Files(self._spool_dir(), elastic=True)       # 取内容要用 memuse.data()
         self._absorb(r, plan, results, plan_groups)
 
     def _absorb(self, r, plan, results, plan_groups):
@@ -170,7 +196,7 @@ class RunMixin:
         rows, report, stats, files, groups = r.rows, r.report, r.stats, r.files, r.groups
         parts_of = r.sel + r.sel_donors
         ks = [k for k in sorted(results) if results[k][0] is not None]
-        sealed, sp = {}, memuse.Spool(self._spool_dir())
+        sealed, sp = {}, memuse.Spool(self._spool_dir(), elastic=True)
         while ks:                       # 一批一批加密，加密完就丢掉明文（以前两份都留到最后，内存多一倍）
             part, ks = ks[:32], ks[32:]
             sealed.update(zip(part, _each(lambda k: sp.hold(xor_file(memuse.data(results[k][0]), rows[plan[k][3]]['e'])), part)))
@@ -239,20 +265,26 @@ class RunMixin:
                 else:
                     groups.touch(h, g)       # 一代写在了别的项生成的包上（借来的底子模型等）
 
-    def _run_extras(self, r, stage=None, cards=None):
+    def _run_extras(self, r, stage=None, cards=None, styles=None):
         """自定义卡面、联动风格、战场背景。"""
         rows, files, groups, stats, report = r.rows, r.files, r.groups, r.stats, r.report
-        if cards is None:
+        if cards is not None and not cards.done():
+            r.tell('正在生成自定义卡面…')
+        if cards is None or cards.result() is None:
             self._custom_card_files(rows, files, groups, stats, report, r.progress, r.total)
+            self._custom_card_voices(rows, files, groups, stats, report)
         else:
-            if not cards.done():
-                r.tell('正在生成自定义卡面…')
             self._merge_extra(r, cards)
-        self._custom_card_voices(rows, files, groups, stats, report)
         before_x = dict(files)
         if self.card_style:
             r.tell('卡牌风格：准备要写的文件…')
-        self._xstyle_files(rows, files, groups, stats, report)
+        active = (self._merge_extra(r, styles) if styles is not None and styles.result() is not None
+                  else self._xstyle_files(rows, files, groups, stats, report))
+        # 校正引用必须看到自定义卡面和联动风格合并后的最终贴图。
+        if active:
+            n_fix = self._xstyle_fix_tex_refs(files, rows)
+            if n_fix:
+                report.append(f'卡牌风格：{n_fix} 个闪卡材质的卡面主图已对上卡图包里的贴图')
         for h in files:
             if before_x.get(h) is not files[h]:
                 groups.touch(h, 'cards')     # 联动风格写的、或校正过卡面引用的（可能是别的项生成的材质）
@@ -587,6 +619,7 @@ class RunMixin:
                       'grow': bool(self.allow_grow),
                       'card_art': [int(c) for c in self.card_art] if (has_master and self._can_card_art()) else [],
                       'card_style': {str(k): int(v) for k, v in self.card_style.items()} if has_master else {},
+                      'card_style_rename': dict(self.card_style_rename) if has_master else {},
                       # 这次实际写进去的国际服联动风格（手机版 12-10 起不提供，用它判断要不要提示重新替换恢复原版）
                       'xstyles': sorted(self.xstyles_effective()),
                       'card_style_keepvoice': self.keepvoice_effective() if has_master else [],

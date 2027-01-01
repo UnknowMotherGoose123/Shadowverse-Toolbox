@@ -130,6 +130,54 @@ def intl_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def animation_tests():
+    from unittest.mock import patch
+    from svwb_skinswap.classic import fx
+
+    print('[骨骼：关键帧写入和共用特效]')
+    keys = [{'x': '1.5', 'y': None, 'curve': [0, 1, 2, 3, 4, 5, 6, 7]},
+            {'time': 2, 'x': 0, 'curve': 'stepped'}, {'time': 3, 'y': -2}, {'time': 4}]
+    writer = skelbin._W()
+    skelbin._write_value_timeline(writer, keys, ('x', 'y'), 1)
+    expected = struct.pack('>6fB8f3fB3fB', 0, 1.5, 1, 2, 0, 1, 2, *range(8), 3, 1, -2, 1, 4, 1, 1, 0)
+    check(writer.b == expected, '两通道数值、默认值和三种曲线逐字节一致')
+    writer = skelbin._W()
+    skelbin._write_value_timeline(writer, [{'curve': ['1', 2, 3, 4]}, {'time': None, 'value': -0.0}], ('value',), 0)
+    check(writer.b == struct.pack('>4fB4f', 0, 0, 0, -0.0, 2, 1, 2, 3, 4), '单通道保留负零，兼容字符串曲线')
+    check(raises(lambda: skelbin._curve(writer, {'curve': [1, 2]}, 1), skelbin.SkelBinError), '曲线过短依旧报错')
+    check(fx._anim_duration({'bones': {'b': [{'time': 5}, {'time': 1}]}, 'events': [{'time': '8'}]}) == 5,
+          '时间未排序时也会取最大数值时间')
+
+    tr = {'att': [0, 0], 'col': [], 'm': [], 'dv': {'0': [[1, 2], [2, 3]]}}
+    effect = {'tracks': {'1': tr}, 'fps': 2, 'n': 2, 'dur': 1}
+    base = {'bones': {'fx_1': {'other': []}}, 'attachments': {'default': {'other': {}}}}
+    anims = {'a': base, 'b': base}
+    with patch.object(fx, '_bake_tracks', wraps=fx._bake_tracks) as bake:
+        fx._graft_animations(anims, dict.fromkeys(anims, effect), [{'v': None}], 'fx', {0: [1, 2]})
+    a, b = anims.values()
+    check(bake.call_count == 1 and a == b and 'other' in a['bones']['fx_1'] and 'other' in a['attachments']['default'],
+          '共用特效只生成一次，保留原有轨道')
+    a['attachments']['default']['fx_1']['a0']['deform'][1]['vertices'][0] = 9
+    a['bones']['fx_1']['rotate'][0]['value'] = 9
+    check(b['attachments']['default']['fx_1']['a0']['deform'][1]['vertices'][0] == 1
+          and b['bones']['fx_1']['rotate'][0]['value'] == 0 and 'slots' not in base, '单独调整一个动作不会改动其它动作')
+
+    raw = {'skeleton': {'spine': '4.2.38'}, 'bones': [{'name': 'root'}],
+           'animations': {n: {'events': [{'name': n}]} for n in ('idle', 'hit', 'unused', 'z_idle')}}
+    with patch.object(convert, 'convert_skeleton', wraps=convert.convert_skeleton) as run:
+        portrait = convert.build_skeleton(raw, None, 'vs', iter(('00_idle', 'hit1', 'hit2', 'none')),
+                                          anim_map={'hit1': 'hit', 'hit2': 'hit', '00_idle': 'missing'})
+        selected = run.call_args.args[0]['animations']
+        out = portrait['animations']
+        check(set(selected) == {'hit', 'idle'} and len(raw['animations']) == 4 and out['hit1'] is out['hit2']
+              and out['00_idle']['events'][0]['name'] == 'idle' and out['none'] == {},
+              '先按全表匹配自定义和回退动作，入场立绘只转换需要的动画，原件不变')
+        convert.build_skeleton(raw, None, 'vs', ['custom_loop'], anim_map={'custom_loop': 'hit'})
+        check('idle' in run.call_args.args[0]['animations'], '自定义循环动作仍可叠加待机')
+        convert.build_skeleton(raw, None, 'class', ['00_idle'])
+        check(set(run.call_args.args[0]['animations']) == set(raw['animations']), '进化后形态保留整套动作')
+
+
 def spine_tests():
     print('[骨骼：一代的格式转成二代的，JSON 转二进制]')
     with zipfile.ZipFile(os.path.join(DATA, 'classic_bg.zip')) as z:
@@ -476,6 +524,7 @@ if __name__ == '__main__':
     os.makedirs(mini.TMP_ROOT, exist_ok=True)
     crypto_tests()
     intl_tests()
+    animation_tests()
     spine_tests()
     sound_tests()
     master_tests()

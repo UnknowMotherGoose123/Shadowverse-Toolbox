@@ -984,9 +984,11 @@ function renderActions(st) {
   $('#btnRevert').disabled = blocked || (!appliedN && !planN && !st.game.unreverted);
   $('#btnPick').disabled = blocked || (!appliedN && !planN);
   $('#btnCheck').disabled = !st.game.ok || busy;
-  // 免模拟器启动：电脑上找到了合作版启动器才显示；游戏在运行或正在替换时不能点
-  $('#btnLaunch').hidden = !st.game.launcher;
-  $('#btnLaunch').disabled = !!st.game.running || !!st.task;
+  // 启动游戏：国服支持跳过启动器直启主程序，国际服支持 Steam / Epic / 直启；游戏运行或正在替换时不能点
+  const lb = $('#btnLaunch');
+  lb.hidden = !st.game.launcher;
+  lb.disabled = !!st.game.running || !!st.task || !!S.launching;
+  if (st.game.launchTip) lb.title = st.game.launchTip;
   $('#btnResources').disabled = !!st.task || !!S.openingResources;
 }
 
@@ -1007,11 +1009,19 @@ function applyDone() {
 
 async function doLaunch() {
   const b = $('#btnLaunch');
+  S.launching = true;
   b.disabled = true;
   try {
-    onState(await api('/api/launch', {}));
-    toast('ok', '正在启动游戏', '不经过 MuMu 模拟器，直接启动影之诗高清版。', 5000);
-  } catch (e) { fail(e); b.disabled = false; }
+    const res = await api('/api/launch', {});
+    onState(res);
+    const info = res.launched || {};
+    toast('ok', info.title || '正在启动游戏', info.text || '正在启动影之诗。', 5000);
+    setTimeout(() => { S.launching = false; if (S.state) renderActions(S.state); }, 2500);
+  } catch (e) {
+    S.launching = false;
+    fail(e);
+    if (S.state) renderActions(S.state); else b.disabled = false;
+  }
 }
 
 /* 手机竖屏：顶部固定的方案栏（电脑上 CSS 不显示它） */

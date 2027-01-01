@@ -72,7 +72,7 @@ python tools\check_apply.py E:\Shadowverse
 run_skinswap.py          入口
 svwb_skinswap/
   server.py              本地 HTTP 后端（只接受本机发来的请求）和界面后台类 Backend
-  server_*.py            base 公共部分、config 配置、content 各类设置、tasks 后台任务、tracker 记牌器和 120 帧、
+  server_*.py            base 公共部分、config 配置、content 各类设置、tasks 后台任务、tracker 记牌器和 120 帧、record 战绩、
                          system 体检和更新、hooks 手机版会替换掉的两个函数
   webwin.py              主窗口：没有系统标题栏的 WebView2 窗口（没有 WebView2 时退回 Edge 应用窗口）
   core.py                替换的核心类 SkinSwapper；各部分在下面几个文件里
@@ -100,12 +100,14 @@ svwb_skinswap/
   stage.py               战场背景
   titlescreen.py         登录界面
   xstyle.py              国际服独有的卡牌风格
-  hotfix/                国服游戏代码补丁（HybridCLR 程序集）：points 补丁点、foil 普卡闪卡、evo 一代进化、tracker 记牌器、oppo 记牌器里对手公开的内容、boost 魔力增幅次数、diag 诊断、ops 总入口
+  hotfix/                国服游戏代码补丁（HybridCLR 程序集）：points 补丁点、foil 普卡闪卡、evo 一代进化、tracker 记牌器、oppo 记牌器里对手公开的内容、boost 魔力增幅次数、result 战绩的输赢和卡组名、diag 诊断、ops 总入口
   hotfix_intl.py         国际服的游戏代码补丁（GameAssembly.dll 的原生机器码，按特征自动定位）
   parkpatch.py           乐园小人、登录界面用的代码补丁（Presentation.bytes）
   darkframe.py           暗金卡框（主数据补卡框行）
   fps.py / fps_intl.py   120 帧补丁（国服 / 国际服）
   cardtracker.py         国服记牌器：读游戏日志算牌库剩余、对手手里的衍生牌
+  battlestats.py         战绩：存每局结果，按卡组汇总
+  gamelaunch.py          电脑版启动游戏：国服跳过启动器直启主程序（失败回退启动器）、国际服一键启动
   phonelog.py            手机记牌器：跟着系统日志读，去掉前缀交给 cardtracker
   memtracker.py          国际服记牌器：只读游戏内存
   trackerwin.py          记牌器小窗（置顶、透明度）

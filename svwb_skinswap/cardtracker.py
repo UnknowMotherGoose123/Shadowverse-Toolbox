@@ -13,6 +13,8 @@
   PlayCardOppo Hand / Card / PlayCard / DestroyCard / CardBack / CardDetail / EvolveHandCard …
 自己的魔力增幅（2026-12-30，格式见 hotfix/boost.py），用来数次数（Boost）：
   PlayCardAlly Card / Hand / CardDetail …
+战绩用的（2026-12-31，格式见 hotfix/result.py）：
+  PlayCardAlly Battle <结果> <对战类型>、PlayCardAlly DeckList <卡组名>
 HashId 是主数据 CardMaster 第 12 列，闪卡和普通卡相同，同一张卡有几张就写几次。
 
 牌库剩余怎么算：有后四种记录（2026-12-20 加的）就按记录一张张加减。老补丁、国际服没有这些，只能推断：每张牌有自己的编号，
@@ -20,6 +22,7 @@ HashId 是主数据 CardMaster 第 12 列，闪卡和普通卡相同，同一张
 牌库少了却没看到新牌记进 unseen；牌库多了就是有牌洗回去。编号对得上卡组排列时（国际服核对过）更准：一次更新里洗回几张又抽
 几张、张数没变，也分得出来。推断只是暂时的：后面来了记录就推翻重算。和游戏给的张数对不上时 exact 为假，界面上标「约」。
 """
+import hashlib
 import os
 import re
 from collections import Counter
@@ -33,6 +36,8 @@ _STATE = re.compile(r'^Hand (\d+) (-?\d+) (\d) (\d)((?: [^ /]+/[^ /]+)*) Field((
 _PAIR = re.compile(r'(\d+)\D*/\D*(\d+)')
 
 
+_RESULT = re.compile(r'^PlayCardAlly Battle (\d+) (-?\d+)\s*$')
+_NAMED = 'PlayCardAlly DeckList '
 _ALLY = re.compile(r'^PlayCardAlly (?:Card (\d+)|Hand((?: [^ /]+/[^ /]+/\d+)+)|CardDetail((?: \d+)+))\s*$')
 _OPPO = re.compile(r'^PlayCardOppo (Hand|Card|PlayCard|DestroyCard|CardBack|CardDetail|EvolveHandCard)((?: \d+)*)((?: [^ /]*/[^ /]+)*)\s*$')
 _EVENT = re.compile(r'^(Card|CardBack|DeckList|DeckSelect)(?: (\d+))?((?: [^ /]+/[^ /]+)+)\s*$')
@@ -425,6 +430,7 @@ class Live:
     def __init__(self, card_of_hash, base_of):
         self.card_of_hash, self.base_of = card_of_hash, base_of
         self.rules = None                # 哪些牌、哪些技能会发动增幅（Boost）
+        self.results = []                # 打完的对局，由 take() 取走（战绩用）
         self.reset()
 
     def reset(self):
@@ -434,6 +440,9 @@ class Live:
         self.battle = None
         self.log, self.hands, self.lib = [], [], {}      # 这局到现在的内容、换牌阶段的手牌、确定来自牌库的牌
         self.new_deck = False            # 选了卡组、还没开打
+        self.over = False                # 这局的输赢已经记过
+        self.name = ''                   # 刚写出来的卡组名，属于下一行卡组链接
+        self.mark = hashlib.sha1()       # 上一局结束以后的状态行：里面有每张牌的编号，用来认是不是同一局
         self.rev = 0
 
     def poll(self, path):
@@ -470,15 +479,20 @@ class Live:
             if line.startswith('Hand '):
                 m = _STATE.match(line)
                 if m:
+                    self.mark.update(line.rstrip().encode('utf-8'))
                     self._state(m)
             elif line.startswith(('Card', 'Deck')):
                 m = _EVENT.match(line)
                 if m and (m.group(1) == 'Card') == bool(m.group(2)):
                     self._event(m.group(1), int(m.group(2) or 0), [(int(u), int(c) and self.base_of(int(c))) for u, c in _PAIR.findall(m.group(3))])
+            elif line.startswith(_NAMED):
+                self.name = line[len(_NAMED):].strip()
             elif line.startswith('PlayCardAlly '):
                 m = _ALLY.match(line)
                 if m:
                     self._boosted(*m.groups())
+                elif m := _RESULT.match(line):
+                    self._result(int(m.group(1)), int(m.group(2)))
             elif line.startswith('PlayCardOppo '):
                 m = _OPPO.match(line)
                 if m:
@@ -497,7 +511,8 @@ class Live:
         code = f'{mode}.{cls}{cards}'
         self.deck = {'code': code, 'url': PORTAL + code, 'mode': int(mode), 'cls': int(cls),
                      'cards': Counter(x for x in ids if x), 'order': ids, 'unknown': ids.count(None),
-                     'pick': is_pick(int(mode), len(ids))}
+                     'pick': is_pick(int(mode), len(ids)), 'name': self.name}
+        self.name = ''
         for old in [x for x in self.decks if x == code or pick_grew(x, code)]:
             del self.decks[old]              # 选牌选到一半的样子不留，不然会挤掉别的卡组
         self.decks[code] = self.deck
@@ -505,6 +520,23 @@ class Live:
             del self.decks[next(iter(self.decks))]
         self.new_deck = True                 # 回到选卡组的界面了：下面再有对战就是新的一局
         self.rev += 1
+
+    # ---------------------------------------------------------------- 输赢
+    def _result(self, result, kind):
+        """一局结束。没有状态行的（上一局已经记过、中途没看到这局）和无效对局不记。"""
+        b, d = self.battle, self.deck
+        if b is None or self.new_deck or self.over:
+            return
+        self.over = True
+        key, self.mark = self.mark.hexdigest(), hashlib.sha1()
+        if result in (1, 2):
+            d = d if b.deck else None
+            self.results.append({'key': key, 'won': result == 1, 'type': kind, 'first': bool(b.first), 'turn': b.turn,
+                                 'deck': d['code'] if d else '', 'cls': d['cls'] if d else 0, 'pick': bool(d and d['pick']), 'name': d['name'] if d else ''})
+
+    def take(self):
+        got, self.results = self.results, []
+        return got
 
     # ---------------------------------------------------------------- 这局用的是哪副
     def _fit(self, d):
@@ -543,7 +575,7 @@ class Live:
         d = self.deck
         self.battle = Battle(d['cards'], d['order'], self.rules) if d else Battle(None, None, self.rules)
         self.log, self.hands, self.lib = [], [], {}
-        self.new_deck = False
+        self.new_deck = self.over = False
         return self.battle
 
     def _state(self, m):

@@ -4,7 +4,7 @@
 手机外壳会改写的 game_running / detect_game_dirs 从 server_hooks 取（每次调用都去 server 上找，改写照样生效）。"""
 import re
 
-from . import errlog, privacy
+from . import cardtracker, errlog, privacy
 from .server_base import (_free_gb, _writable, ApiError, APP_NAME, checkupmod, exe_replaced, FOIL_SCENE_LABELS, game_kind,
     gamefs, hotfix, hotpatch, launch_exe, LOW_SPACE_GB, norm_foil_scenes, os, restart_args, sys, threading, time, updates,
     VERSION, webwin, xstyle, xstyles_missing_pack)
@@ -981,7 +981,12 @@ class SystemMixin:
                 pass
         self.quit_event.set()
 
-    def open_path(self, what):
+    def open_path(self, what, code=None):
+        if what == 'deck':                      # 战绩页的「看卡组」：只打开官方卡组网站
+            if os.name != 'nt' or not re.fullmatch(r'\d+\.\d+(\.[0-9A-Za-z_-]{4,5})+', str(code or '')):
+                raise ApiError('这副卡组打不开')
+            os.startfile(cardtracker.PORTAL + code)
+            return {'ok': True}
         if what == 'release':
             # 只打开本仓库的页面（地址来自版本检查结果）
             info = self.app_update or {}

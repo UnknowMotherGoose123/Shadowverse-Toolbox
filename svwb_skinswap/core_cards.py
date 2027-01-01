@@ -67,7 +67,7 @@ class CardsMixin(CustomCardsMixin):
         return mm.build(), n, other
 
     def _master_texts(self, mm, swaps, mod_labels, classic_done, home_src):
-        """文字标签（主战者名字、台词字幕、卡名）。后写的优先：来源皮肤的 → Mod 自带的 → 卡面互换带的卡名 → 手动改的卡名。
+        """文字标签（主战者名字、台词字幕、卡名）。手动卡名优先于风格名和卡面互换的名字。
         返回改了几条。home_src(来源皮肤, 部分)：主页台词从哪个主页插画取。"""
         self._face_names = 0
         if not (swaps or mod_labels or classic_done or self.names or self.card_faces or self.card_style):
@@ -116,12 +116,18 @@ class CardsMixin(CustomCardsMixin):
                     put(ka, str(text))
                     n += 1
         manual = {str(k) for k in (self.names or {})}
+        style_names = self._style_card_names(mm, d)
         for cid, new_name in self._face_card_names(mm).items():
             key = f'CN_{cid}'
             if cid not in manual and key in d and str(d[key][1]) != new_name:
                 put(key, new_name)
                 n += 1
                 self._face_names += 1
+        for cid, name in style_names.items():
+            key = f'CN_{cid}'
+            if cid not in manual and key in d and d[key][1] != name:
+                put(key, name)
+                n += 1
         # 卡牌改名：游戏显示卡名读的是 MasterTextLabel['CN_<基础卡ID>']（同一基础卡的普通/闪/异画共用）
         for cid, new_name in (self.names or {}).items():
             key = f'CN_{cid}'
@@ -350,9 +356,37 @@ class CardsMixin(CustomCardsMixin):
         out.sort(key=lambda x: x['id'])
         return out
 
+    @staticmethod
+    def _style_name_keys(mm):
+        # CardStyleResource[3] 是文本编号，CardText[1] 才是名称标签。不能用风格编号或末位猜。
+        if 'CardText' not in mm.header:
+            return {}
+        return {r[0]: r[1] for r in mm.table('CardText') if len(r) > 1 and isinstance(r[1], str) and r[1].startswith('CN_')}
+
+    def _style_card_names(self, mm, labels):
+        """按风格行分别取普通、活动和衍生卡的名字；普通和闪卡共用同一个基础卡名。"""
+        chosen = {(sid, cid) for cid, sid in norm_styles(self.card_style).items()
+                  if self.card_style_rename.get(str(cid)) and not xstyle.looks_like_xstyle(sid)}
+        if not chosen:
+            return {}
+        styles = mm.table('CardStyleResource')
+        wanted = {r[0] for r in styles if (r[0], r[1]) in chosen}
+        bases = {r[0]: r[1] for r in mm.table('CardMaster')}
+        keys = self._style_name_keys(mm)
+        out = {}
+        for sid, cid, _, text_id, *_rest in styles:
+            if sid not in wanted or cid not in bases:
+                continue
+            base = str(bases[cid])
+            source = keys.get(text_id)
+            row = labels.get(source)
+            if source != f'CN_{base}' and row and isinstance(row[1], str) and row[1].strip():
+                out[base] = row[1]
+        return out
+
     def card_style_list(self):
         """有卡牌风格的卡：[{id: 普通卡 ID, name, also: [一起换的同组卡名], origTex: 原卡面贴图, cls, pack, packName,
-        styles: [{sid, sids, name, tex, darkGold, downloaded}]}]。cls / pack 见 _card_cls_pack。
+        styles: [{sid, sids, name, cardName, tex, darkGold, downloaded}]}]。cardName 只放不同于原版的卡名。cls / pack 见 _card_cls_pack。
         CardStyleResource 列：[0]StyleId [1]CardId [2]CardResourceId [3]CardTextId [4]FrameId [5]StyleEffectId。
         - 同一张卡有两个风格插画相同、只是 FrameId 不同（101 = 暗金框）：合并成一个选项，标上 darkGold。
           卡框由服务器上“你装备的风格”决定，本工具只能换插画，所以两个选项效果一样。
@@ -379,6 +413,7 @@ class CardsMixin(CustomCardsMixin):
             n = f'Assets/_Wizard2Resources/Card/Textures/{t}'
             return n in rows and self._file_ok(rows[n])
 
+        name_keys = self._style_name_keys(mm)
         groups = {}
         for r in mm.table('CardStyleResource'):
             if r[0] in darkframe.SENTINELS:        # 暗金卡框补的哨兵行（CardStyleId.None），不是可选的风格
@@ -394,7 +429,9 @@ class CardsMixin(CustomCardsMixin):
                     continue
                 ent = cards.setdefault(c[0], {'id': c[0], 'name': lab.get(f'CN_{c[0]}') or str(c[0]),
                                               'origTex': tex(c[2]), 'raw': []})
-                ent['raw'].append((sid, tex(r[2]), r[4] or 0, voice(c[2], r[2])))
+                name = lab.get(name_keys.get(r[3]))
+                distinct = name if isinstance(name, str) and name.strip() and name != ent['name'] else ''
+                ent['raw'].append((sid, tex(r[2]), r[4] or 0, voice(c[2], r[2]), distinct))
         # 同一组风格的卡并成一条（编号最小的那张为主；8 开头的活动版排最后，不当主条目）
         merged = {}
         for cid in sorted(cards, key=lambda c: (str(c)[0] == '8', c)):
@@ -411,10 +448,11 @@ class CardsMixin(CustomCardsMixin):
         gold = darkframe.gold_base_cards(mm)
         for e in sorted(merged.values(), key=lambda x: (str(x['id'])[0] == '9', x['id'])):   # 衍生卡排在普通卡后面
             by_tex = {}
-            for sid, t, frame, vo in sorted(e.pop('raw')):
+            for sid, t, frame, vo, name in sorted(e.pop('raw'), key=lambda row: row[0]):
                 st = by_tex.get(t)
                 if st is None:
-                    st = by_tex[t] = {'sid': sid, 'sids': [], 'name': lab.get(f'CN_{sid}') or '', 'tex': t,
+                    st = by_tex[t] = {'sid': sid, 'sids': [], 'name': name or lab.get(f'CN_{sid}') or '', 'tex': t,
+                                      'cardName': name or '',
                                       'darkGold': False, 'voice': False, 'downloaded': ok(t)}
                 st['sids'].append(sid)
                 st['voice'] = st['voice'] or vo
@@ -477,7 +515,9 @@ class CardsMixin(CustomCardsMixin):
                        'styles': [], 'gold': False}
                 ent.update(self._card_cls_pack(cid, cm, bcm or {}, lab))     # 新加的这条也要能按职业、卡包筛选
                 out.append(ent)
+            label = (st.get('labels') or {}).get(f'CN_{cid}')
             ent['styles'].append({'sid': sid, 'sids': [sid], 'name': st.get('label') or st.get('name') or '国际服风格',
+                                  'cardName': label if label and label != ent['name'] else '',
                                   'tex': sid, 'darkGold': False, 'voice': True, 'downloaded': ok, 'intl': True})
 
     def _rewrite_card_styles(self, mm):
@@ -691,8 +731,12 @@ class CardsMixin(CustomCardsMixin):
     def _xstyle_labels(self, d):
         """国际服风格的卡名、风味文字（MasterTextLabel 里已有的键才改）。返回改了几条。"""
         n = 0
-        for st in self.xstyles_effective().values():
+        manual = {str(k) for k in (self.names or {})}
+        for cid, st in self.xstyles_effective().items():
+            rename = self.card_style_rename.get(str(cid), True) and str(cid) not in manual
             for key, text in (st.get('labels') or {}).items():
+                if key.startswith(('CN_', 'CNE_')) and not rename:
+                    continue
                 if key in d and str(d[key][1]) != str(text):
                     r = list(d[key])
                     r[1] = text
@@ -824,9 +868,7 @@ class CardsMixin(CustomCardsMixin):
                     self._note_failed('cards', f'{cname}：{(real or skipped)[0]}')
             stats['xstyle'] = stats.get('xstyle', 0) + done
             report.append(f'卡牌风格：{cname} 写入了 {done} 个文件' + (f'；跳过 {"、".join(skipped)}' if skipped else ''))
-        n_fix = self._xstyle_fix_tex_refs(files, rows)
-        if n_fix:
-            report.append(f'卡牌风格：{n_fix} 个闪卡材质的卡面主图已对上卡图包里的贴图')
+        return True  # 合并全部卡面后还需要校正材质引用
 
     def _xstyle_fix_tex_refs(self, files, rows):
         """联动风格的闪卡材质：卡面主图（_MainTex）要指到这张卡的卡图包里实际的贴图。
@@ -840,6 +882,14 @@ class CardsMixin(CustomCardsMixin):
         deps = self._deps()
         by_name = {na: h for h, (na, _e) in files.items()}
         cache = {}
+        digests = {}
+
+        def texture_key(name):
+            if name not in by_name:
+                return rows[name]['h']
+            if name not in digests:
+                digests[name] = hashlib.sha1(memuse.data(files[by_name[name]][1])).hexdigest()
+            return digests[name]
 
         def tex_bundle(name):
             """(主文件名 CAB-…, [贴图对象编号])；读不出返回 None。"""
@@ -859,15 +909,17 @@ class CardsMixin(CustomCardsMixin):
         for h, (na, enc) in list(files.items()):
             if not na.startswith(('Card/Materials/', 'Card/MaterialsLow/')) or na not in rows:
                 continue
-            texs = [(d, tex_bundle(d)) for d in deps.get(na, ()) if 'Card/Textures/' in d and d in rows]
-            texs = [(d, b) for d, b in texs if b and b[1]]
-            if not texs:
+            textures = [d for d in deps.get(na, ()) if 'Card/Textures/' in d and d in rows]
+            if not textures:
+                continue
+            # 本轮已经生成的卡图按实际内容查缓存，命中就不用解开 Unity 包。
+            # 依赖游戏原包时仍先确认可读，避免套用缺失贴图的旧引用。
+            if any(d not in by_name for d in textures) and not any(
+                    b and b[1] for b in map(tex_bundle, textures)):
                 continue
             row = rows[na]
             enc = memuse.data(enc)
-            # 按材质内容 + 用到的卡图包（要写进去的按内容、没写的按哈希名）缓存结果（2026-12-11 提速）
-            tid = [(d, hashlib.sha1(memuse.data(files[by_name[d]][1])).hexdigest() if d in by_name else rows[d]['h'])
-                   for d in sorted(deps.get(na, ())) if 'Card/Textures/' in d and d in rows]
+            tid = [(d, texture_key(d)) for d in sorted(textures)]
             tkey = hashlib.sha1('|'.join([FIT_CACHE_VER, 'xstyle-tex-1', na, hashlib.sha1(enc).hexdigest(),
                                             json.dumps(tid)]).encode()).hexdigest()
             hit = self._cache_get(tkey)
@@ -875,6 +927,10 @@ class CardsMixin(CustomCardsMixin):
                 if hit[0]:
                     files[h] = (na, hit[0])
                     fixed += 1
+                continue
+            texs = [(d, tex_bundle(d)) for d in textures]
+            texs = [(d, b) for d, b in texs if b and b[1]]
+            if not texs:
                 continue
             try:
                 env = UnityPy.load(xor_file(enc, row['e']))

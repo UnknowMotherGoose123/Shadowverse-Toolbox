@@ -1,0 +1,57 @@
+"""游戏代码补丁：战绩要用的两行（2026-12-31），和记牌器一起装、一起卸。
+
+  PlayCardAlly Battle <结果> <对战类型>     一局结束：结果 1 赢、2 输、3 无效；类型是游戏的 BattleType（102 天梯、1002 练习……）
+  PlayCardAlly DeckList <卡组名>            写在每行卡组链接的前面
+
+结果写在结算数据 BattleResultViewData 的构造函数里：打完一局、投降、断线都会走到。从回放进结算时第二个参数（只显示最后一页）为真，
+不写；观战有自己的收尾，只有无效的对局才走到这里。卡组名写在 GetUrlFromDeck 里，卡组链接都由它生成。
+开头用 PlayCardAlly：安装包按行首挑日志，PlayCard 开头的一律放行（见 oppo.py）。两处都不用局部变量。
+"""
+import struct
+
+RES_HEAD, RES_END, RES_DECK = ('PlayCard', 'Ally'), 'Battle', 'DeckList'
+_T = struct.Struct('<I').pack
+
+
+def _result_bodies(a, build=True):
+    """[(MethodDef 行, 原 RVA, 新方法体或 None, 必须有)]；认不出的那处不加。"""
+    exc, i4 = a.typeref_tok('System', 'Exception'), a.typeref_tok('System', 'Int32')
+    one = lambda ns, t, n, sig: (a.memberref_toks(ns, t, n, sig) or [0])[0]         # noqa: E731
+    log = one('UnityEngine', 'Debug', 'Log', DIAG_LOGERROR_SIG)
+    concat = one('System', 'String', 'Concat', b'\x00\x03\x0e\x0e\x0e\x0e')
+    tostr = one('System', 'Object', 'ToString', b'\x20\x00\x0e')
+    strs = _us_tokens(a, (*RES_HEAD, RES_END, RES_DECK, ' '))
+    if not (exc and i4 and log and concat and tostr and len(strs) == 5):
+        return []
+    text = lambda s: b'\x72' + _T(strs[s])                                          # noqa: E731
+    join = b'\x28' + _T(concat)
+    say = b'\x28' + _T(log)
+    head = lambda what: text(RES_HEAD[0]) + text(RES_HEAD[1]) + text(' ') + join + text(what) + text(' ') + join    # noqa: E731
+    out = []
+
+    def add(ns, tn, mn, like, guards, body):
+        """guards：[(取值的代码, 跳走的条件 0x39 为假 / 0x3A 为真)]，碰到就不写。"""
+        hit = [(r, rva) for r, (nm, rva) in a.methods_of(ns, tn).items() if nm == mn and rva and like(_method_sig(a, r))]
+        if len(hit) != 1:
+            return
+        code = body
+        for get, op in reversed(guards):
+            code = get + bytes([op]) + struct.pack('<i', len(code)) + code
+        out.append((*hit[0], _guarded(a, hit[0][1], code, exc) if build else None, True))
+
+    won, kind = (_any_method_tok(a, 'BattleFinishData', n) for n in ('BattleResult', 'BattleType'))
+    if won and kind:
+        num = lambda tok: b'\x03\x7b' + _T(tok) + b'\x8c' + _T(i4) + b'\x6f' + _T(tostr) + text(' ') + join         # noqa: E731
+        add('Wizard2.View', 'BattleResultViewData', '.ctor', lambda s: s[:4] == b'\x20\x03\x01\x12' and s[-2:] == b'\x02\x02',
+            [(b'\x04', 0x3A), (b'\x03', 0x39)], head(RES_END) + num(won) + num(kind) + say)
+    name = _any_method_tok(a, 'DeckInfo', 'DeckName')
+    if name:
+        add('Wizard2.View', TRK_URL[0], TRK_URL[1], lambda s: s[:4] == b'\x00\x01\x0e\x12',
+            [(b'\x02', 0x39)], head(RES_DECK) + b'\x02\x7b' + _T(name) + text(' ') + join + say)
+    return out
+
+
+# 别的子模块的名字放在最后导入，见 __init__.py
+from .evo import (_us_tokens)  # noqa: E402
+from .diag import (DIAG_LOGERROR_SIG, _any_method_tok)  # noqa: E402
+from .tracker import (TRK_URL, _guarded, _method_sig)  # noqa: E402

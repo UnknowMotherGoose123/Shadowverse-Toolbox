@@ -425,7 +425,7 @@ def _tracker_extra(a, build=True):
                 + cond + b'\x3a' + struct.pack('<i', -(len(loop) + len(cond) + 5)))
         return (b'\x04\x39' + struct.pack('<i', 6 + len(code)) + b'\x03\x39' + struct.pack('<i', len(code)) + code), 0x11000000 | hit[0]
     add(find('Wizard2.View', 'BattleView', 'PushDeckQueue', b'\x20\x04\x01\x15'), push, must=False)
-    return out + _tracker_all_star(a, build) + _boost_bodies(a, build) + _oppo_bodies(a, build)
+    return out + _tracker_all_star(a, build) + _boost_bodies(a, build) + _oppo_bodies(a, build) + _result_bodies(a, build)
 
 
 # 2026-12-30 乐园里的全明星双选：匹配页、活动页、私人广场赛的报名页，参数里带着自己的双选卡组（data.Deck）。
@@ -551,7 +551,8 @@ def _tracker_in(a, info):
 
 def _tracker_state(a, info):
     """尾部记录里的记牌器：'' 没有 / 'new' / 'part' = 以前的版本装的，能用但缺几项记录（v2.6.5～2.6.7 没有抽牌、回牌库的明细，
-    不认广场赛的卡组；v2.8.2 及以前没有对手的衍生牌；v2.8.3 及以前没有增幅次数、全明星双选的卡组）/
+    不认广场赛的卡组；v2.8.2 及以前没有对手的衍生牌；v2.8.3 及以前没有增幅次数、全明星双选的卡组；
+    v2.8.6 及以前没有输赢和卡组名）/
     'old' = 用 LogError 写日志的旧补丁（v2.6.4），会让游戏卡顿、触发错误上报，要换掉。"""
     ap, sr = _tracker_apply_row(a), _tracker_state_row(a)
     if not (info and ap and sr):
@@ -576,3 +577,4 @@ from .evo import (_us_tokens)  # noqa: E402
 from .diag import (DIAG_LOGERROR_SIG, _any_method_tok)  # noqa: E402
 from .oppo import (_oppo_bodies, _oppo_hand, _Refs)  # noqa: E402
 from .boost import (_boost_bodies, _boost_hand)  # noqa: E402
+from .result import (_result_bodies)  # noqa: E402

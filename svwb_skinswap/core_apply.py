@@ -3,7 +3,7 @@
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
 from . import errlog
-from .core_base import (_code_fp, _content_sig, _dir_stat, _each, _inc_guard, _sig_of, APPLY_LOGIC, ApplyCancelled, Cancelled, classic,
+from .core_base import (_check, _code_fp, _content_sig, _dir_stat, _each, _inc_guard, _sig_of, APPLY_LOGIC, ApplyCancelled, Cancelled, classic,
     CLASSIC_VSIMG_ADJ, contextlib, custom_cards_stale, CUSTOM_VER, filememo, FIT_CACHE_VER, gamefs, hashlib, HOME_ASSET, hotfix, INC_VER,
     is_skin_asset, json, LSM_COLS_FIX, MASTER_NAME, memuse, NeedFull, norm_custom_cards, norm_faces,
     norm_foil_scenes, norm_styles, os, parkpatch, PART_KEYS, sha1, short, sleeve1, SLEEVE_PARTS, stagemod,
@@ -174,7 +174,7 @@ class ApplyMixin:
                         sorted(int(c) for c in self.frame_gold_cards), bool(self.frame_gold), bool(self.diag_battle), bool(self.tracker_wanted()),
                         sorted(int(c) for c in self.card_setfx), sorted(int(c) for c in self.card_art),
                         sorted(map(str, self.swap_evo1)), sorted(map(str, self.classic_evo1)),
-                        self.title_sig(), self.pet_code()])
+                        self.title_sig(), self.pet_code(), *([self.card_style_rename] if self.card_style_rename else [])])
 
     def _file_sig(self, groups, sigs, glob):
         """一个文件的指纹：它的贡献组按 sigs 的签名（主数据用全局签名）。"""
@@ -911,9 +911,8 @@ class ApplyMixin:
                     eff = eff_clean
                     sel = [x for x in eff if self.group_of(x[0], x[2]) in only]
                     saved = {k: getattr(self, k) for k in ('classic', 'classic_addframe', 'classic_noframe', 'card_art', 'card_style', 'card_quiet',
-                                                           'card_style_keepvoice', 'card_style_facevoice', 'card_style_voice', 'card_faces', 'card_setfx',
-                                                           'custom_cards', 'foil_scenes', 'avatar', 'stages',
-                                                           'stage_swaps')}
+                                                           'card_style_keepvoice', 'card_style_facevoice', 'card_style_voice', 'card_style_rename',
+                                                           'card_faces', 'card_setfx', 'custom_cards', 'foil_scenes', 'avatar', 'stages', 'stage_swaps')}
                     if 'avatar' not in only:        # 乐园小人没选中：保持游戏里现在的样子
                         self.avatar = [tuple(x) for x in prev.get('avatar') or [] if len(x) == 3]
                     only, sel = self._pick_classic(eff, sel, only, prev, prev_classic)
@@ -937,6 +936,7 @@ class ApplyMixin:
                     if 'cards' not in only:
                         self.card_art = [int(c) for c in prev.get('card_art') or []]
                         self.card_style = norm_styles(prev.get('card_style'))
+                        self.card_style_rename = prev.get('card_style_rename') or {}
                         self.card_quiet = [int(c) for c in prev.get('card_quiet') or []]
                         self.card_style_keepvoice = [int(c) for c in prev.get('card_style_keepvoice') or []]
                         self.card_style_facevoice, self.card_style_voice = [int(x[0]) for x in prev.get('card_style_facevoice') or []], True
@@ -1066,12 +1066,19 @@ class ApplyMixin:
         """生成每一项要写入的内容（不碰游戏文件，结果进缓存）。返回 (plan, {k: (明文, 日志, 统计)}, total)。
         明文可能暂存在硬盘上，用 memuse.data() 取。keep=False（后台预先计算）：只放进缓存，不留结果；给一组目标时只留它们的。
         late：给一个空列表时不等视频编码完就返回，把生成器放进去，由调用方 finish_videos、close。"""
+        _check(cancel)
+        if not swaps:
+            # 只改卡面等设置时没有普通换皮。清掉上次的计划，但不用载入主数据、开线程池和全局回收。
+            self._sleeve_fx, self._plan_groups = {}, []
+            return [], {}, 1
         plan = SwapPlan(self, rows, stats)
         for a, b, parts in swaps:
             plan.add(a, b, parts)
         self._sleeve_fx = plan.sleeve_fx
         self._plan_groups = plan.groups
-        spool = memuse.Spool(self._spool_dir())
+        if not plan.items:
+            return [], {}, 1
+        spool = memuse.Spool(self._spool_dir(), elastic=keep is True)
 
         def hold(k, res):
             if res[0] is None or keep is True or (keep and plan.items[k][0] in keep):

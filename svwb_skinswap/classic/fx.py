@@ -246,71 +246,92 @@ def graft_fx(d, fx, wb_img, img, atlas_text, prefix='wbfx', max_h=8192):
                 verts = at['v'] if at['v'] is not None else setup_v[ai]
                 datt.setdefault(f'{prefix}_{si}', {})[f'a{ai}'] = {
                     'type': 'mesh', 'path': f'{prefix}_r{att_rect[ai]}', 'uvs': rel, 'triangles': at['tri'], 'vertices': verts}
-    # 3) 动作：用到的二代进化动作里加特效的逐帧关键帧（各个动作先拆开，一代多个二代动作可能共用一个动画对象）
+    _graft_animations(anims, use, atts, prefix, setup_v)
+    return canvas, new_atlas, len(fx['slots'])
+
+
+def _graft_animations(anims, use, atts, prefix, setup_v):
+    """多个进化动作常用同一套烘焙特效。只算一次逐帧矩阵和颜色，后续调整仍各用独立关键帧。"""
+    baked = {}
     for name, fa in use.items():
         an = anims[name] = _jcopy(anims[name])
-        fps, n, dur = fa['fps'], fa['n'], fa['dur']
-        times = [round(min(dur, f / fps), 4) for f in range(n)]
-        for si_s, tr in fa['tracks'].items():
-            si = int(si_s)
-            sn = f'{prefix}_{si}'
-            att = [(tr['att'][f] if f < len(tr['att']) and tr['att'][f] is not None else -1) for f in range(n)]
-            if all(v < 0 for v in att):
-                continue
-            keys = [{'time': times[f], 'name': (f'a{att[f]}' if att[f] >= 0 else None)}
-                    for f in range(n) if f == 0 or att[f] != att[f - 1]]
-            if att[-1] >= 0:
-                keys.append({'time': round(dur + 1.0 / fps, 4), 'name': None})
-            st = an.setdefault('slots', {}).setdefault(sn, {})
-            st['attachment'] = keys
-            # 颜色（看不见的帧沿用前一帧）
-            col, last = [], [1, 1, 1, 1]
+        key = id(fa)
+        if key in baked:
+            tracks = _jcopy(baked[key])
+        else:
+            tracks = baked[key] = _bake_tracks(fa, atts, prefix, setup_v)
+        for kind, channels in tracks.items():
+            target = an.setdefault(kind, {})
+            if kind == 'attachments':
+                target, channels = target.setdefault('default', {}), channels['default']
+            for sn, values in channels.items():
+                target.setdefault(sn, {}).update(values)
+
+
+def _bake_tracks(fa, atts, prefix, setup_v):
+    an = {}
+    fps, n, dur = fa['fps'], fa['n'], fa['dur']
+    times = [round(min(dur, f / fps), 4) for f in range(n)]
+    for si_s, tr in fa['tracks'].items():
+        si = int(si_s)
+        sn = f'{prefix}_{si}'
+        att = [(tr['att'][f] if f < len(tr['att']) and tr['att'][f] is not None else -1) for f in range(n)]
+        if all(v < 0 for v in att):
+            continue
+        keys = [{'time': times[f], 'name': (f'a{att[f]}' if att[f] >= 0 else None)}
+                for f in range(n) if f == 0 or att[f] != att[f - 1]]
+        if att[-1] >= 0:
+            keys.append({'time': round(dur + 1.0 / fps, 4), 'name': None})
+        st = an.setdefault('slots', {}).setdefault(sn, {})
+        st['attachment'] = keys
+        # 颜色（看不见的帧沿用前一帧）
+        col, last = [], [1, 1, 1, 1]
+        for f in range(n):
+            v = tr['col'][f] if f < len(tr['col']) and tr['col'][f] is not None and att[f] >= 0 else last
+            col.append(tuple(v))
+            last = v
+        st['rgba'] = [{'time': times[f], 'color': ''.join(f'{max(0, min(255, round(c * 255))):02x}' for c in col[f])}
+                      for f in _runs(col)]
+        # 骨骼矩阵：刚性图逐帧记矩阵；非刚性的帧骨骼保持单位矩阵（顶点已是世界坐标）
+        mats, lastm = [], (1, 0, 0, 1, 0, 0)
+        for f in range(n):
+            if att[f] >= 0 and atts[att[f]]['v'] is None:
+                m = (1, 0, 0, 1, 0, 0)
+            elif att[f] >= 0 and f < len(tr['m']) and tr['m'][f] is not None:
+                m = tuple(tr['m'][f])
+            else:
+                m = lastm
+            mats.append(m)
+            lastm = m
+        prs, prev = [], None
+        for m in mats:
+            p = _decompose(*m, prev_rot=prev)
+            prev = p[0]
+            prs.append(tuple(round(v, 3) for v in p))
+        bt = an.setdefault('bones', {}).setdefault(sn, {})
+        bt['rotate'] = [{'time': times[f], 'value': prs[f][0]} for f in _runs([p[0] for p in prs])]
+        bt['scale'] = [{'time': times[f], 'x': prs[f][1], 'y': prs[f][2]} for f in _runs([p[1:3] for p in prs])]
+        bt['shear'] = [{'time': times[f], 'y': prs[f][3]} for f in _runs([p[3] for p in prs])]
+        bt['translate'] = [{'time': times[f], 'x': prs[f][4], 'y': prs[f][5]} for f in _runs([p[4:6] for p in prs])]
+        # 非刚性图的形变
+        for ai_s, frames in (tr.get('dv') or {}).items():
+            ai = int(ai_s)
+            base = setup_v[ai]
+            vals = []
             for f in range(n):
-                v = tr['col'][f] if f < len(tr['col']) and tr['col'][f] is not None and att[f] >= 0 else last
-                col.append(tuple(v))
-                last = v
-            st['rgba'] = [{'time': times[f], 'color': ''.join(f'{max(0, min(255, round(c * 255))):02x}' for c in col[f])}
-                          for f in _runs(col)]
-            # 骨骼矩阵：刚性图逐帧记矩阵；非刚性的帧骨骼保持单位矩阵（顶点已是世界坐标）
-            mats, lastm = [], (1, 0, 0, 1, 0, 0)
-            for f in range(n):
-                if att[f] >= 0 and atts[att[f]]['v'] is None:
-                    m = (1, 0, 0, 1, 0, 0)
-                elif att[f] >= 0 and f < len(tr['m']) and tr['m'][f] is not None:
-                    m = tuple(tr['m'][f])
+                v = frames[f] if f < len(frames) and frames[f] else None
+                if v:
+                    vals.append(tuple(round(v[j] - base[j], 1) for j in range(len(base))))
                 else:
-                    m = lastm
-                mats.append(m)
-                lastm = m
-            prs, prev = [], None
-            for m in mats:
-                p = _decompose(*m, prev_rot=prev)
-                prev = p[0]
-                prs.append(tuple(round(v, 3) for v in p))
-            bt = an.setdefault('bones', {}).setdefault(sn, {})
-            bt['rotate'] = [{'time': times[f], 'value': prs[f][0]} for f in _runs([p[0] for p in prs])]
-            bt['scale'] = [{'time': times[f], 'x': prs[f][1], 'y': prs[f][2]} for f in _runs([p[1:3] for p in prs])]
-            bt['shear'] = [{'time': times[f], 'y': prs[f][3]} for f in _runs([p[3] for p in prs])]
-            bt['translate'] = [{'time': times[f], 'x': prs[f][4], 'y': prs[f][5]} for f in _runs([p[4:6] for p in prs])]
-            # 非刚性图的形变
-            for ai_s, frames in (tr.get('dv') or {}).items():
-                ai = int(ai_s)
-                base = setup_v[ai]
-                vals = []
-                for f in range(n):
-                    v = frames[f] if f < len(frames) and frames[f] else None
-                    if v:
-                        vals.append(tuple(round(v[j] - base[j], 1) for j in range(len(base))))
-                    else:
-                        vals.append(vals[-1] if vals else tuple([0.0] * len(base)))
-                dk = []
-                for f in _runs(vals):
-                    k = {'time': times[f]}
-                    if any(vals[f]):
-                        k['vertices'] = list(vals[f])
-                    dk.append(k)
-                an.setdefault('attachments', {}).setdefault('default', {}).setdefault(sn, {})[f'a{ai}'] = {'deform': dk}
-    return canvas, new_atlas, len(fx['slots'])
+                    vals.append(vals[-1] if vals else tuple([0.0] * len(base)))
+            dk = []
+            for f in _runs(vals):
+                k = {'time': times[f]}
+                if any(vals[f]):
+                    k['vertices'] = list(vals[f])
+                dk.append(k)
+            an.setdefault('attachments', {}).setdefault('default', {}).setdefault(sn, {})[f'a{ai}'] = {'deform': dk}
+    return an
 
 
 # ------------------------------------------------------------------ 一代背景骨骼
@@ -614,7 +635,7 @@ def classic_pfx(leader, place, anim_names, cutin_box=None):
 
 
 def _anim_duration(a):
-    """JSON 动画里最大的时间点（秒）。循环代替递归、只往字典和列表里钻（2026-12-11 提速，结果不变）。"""
+    """JSON 动画里最大的时间点（秒）。一条时间轴里的关键帧未必按时间排序。"""
     best = 0.0
     stack = [a]
     while stack:
@@ -622,12 +643,16 @@ def _anim_duration(a):
         if isinstance(x, dict):
             t = x.get('time')
             if isinstance(t, (int, float)):
-                f = float(t)
-                if f > best:
-                    best = f
-            stack.extend(v for v in x.values() if isinstance(v, (dict, list)))
+                best = float(t) if t > best else best
+            values = x.values()
         elif isinstance(x, list):
-            stack.extend(v for v in x if isinstance(v, (dict, list)))
+            values = x
+        else:
+            continue
+        # 大模型有几十万个关键帧，避免给每个字典和顶点列表都创建生成器。
+        for v in values:
+            if isinstance(v, (dict, list)):
+                stack.append(v)
     return best
 
 
@@ -652,12 +677,13 @@ def inject_wb_events(skel, wb_skel, zero_evo=False, evo_keys=None):
     anims = skel.get('animations') or {}
     # 几个二代动作常共用一代同一个动画对象（受伤 1～5 都借一代的受伤动画）：先记下一代语音事件的时间，再拆成各自一份
     t_old = {id(a): min((float(e.get('time', 0)) for e in a.get('events') or []), default=None) for a in anims.values()}
-    seen = set()
+    seen, durations = set(), {}
     renamed = {}                              # {新事件名: 原事件名}（双形态语音）
     for an in list(anims):
         a = anims[an]
-        t_cls = t_old.get(id(a))
-        if id(a) in seen:
+        source = id(a)
+        t_cls = t_old.get(source)
+        if source in seen:
             a = anims[an] = _jcopy(a)
         seen.add(id(a))
         a.pop('events', None)
@@ -665,7 +691,10 @@ def inject_wb_events(skel, wb_skel, zero_evo=False, evo_keys=None):
         wb = per.get(an) or per.get(evolved_base(an) or '') or []
         if not wb:
             continue
-        dur = _anim_duration(a)
+        # 同一动作的几份副本只替换语音事件，去掉事件后的最大时间一致。
+        if source not in durations:
+            durations[source] = _anim_duration(a)
+        dur = durations[source]
         t0 = min(k['time'] for k in wb)
         evs = []
         # 双形态语音：进化后版本动作改播进化形态（新事件名，见函数说明）

@@ -572,9 +572,9 @@ class TasksMixin:
         # 卡面类设置（异画、风格、互换、普卡变闪卡）算一组
         keep_now, keep_done = (self.sw.style_voice_sig(), self.sw.applied_style_voice()) if self.sw else ([], [])
         cw = (sorted(self._card_art()), self._card_style(), sorted(self._card_quiet()), self._card_faces(),
-              keep_now, self._foil_scenes_eff(), self._card_setfx_eff())
+              keep_now, self._foil_scenes_eff(), self._card_setfx_eff(), self._style_rename())
         ch = (sorted(self._card_art_applied()), self._card_style_applied(), sorted(self._card_quiet_applied()),
-              self._card_faces_applied(), keep_done, self._foil_scenes_applied(), self._card_setfx_applied())
+              self._card_faces_applied(), keep_done, self._foil_scenes_applied(), self._card_setfx_applied(), self._style_rename_applied())
         n_w = len(cw[0]) + len(cw[1]) + len(cw[3]) + len(cw[5]) + len(cw[6])
         n_h = len(ch[0]) + len(ch[1]) + len(ch[3]) + len(ch[5]) + len(ch[6])
         if n_w or n_h:
@@ -717,6 +717,7 @@ class TasksMixin:
             self.cfg['sleeves'] = []
             self.cfg['card_art'] = []
             self.cfg['card_style'] = {}
+            self.cfg['card_style_rename'] = {}
             self.cfg['card_quiet'] = []
             self.cfg['card_style_keepvoice'] = []
             self.cfg['card_style_facevoice'] = []
@@ -740,6 +741,7 @@ class TasksMixin:
                 self.sw.foil_scenes = []
                 self.sw.names = {}
                 self.sw.card_style = {}
+                self.sw.card_style_rename = {}
                 self.sw.card_quiet = []
                 self.sw.card_style_keepvoice = []
                 self.sw.card_style_facevoice = []

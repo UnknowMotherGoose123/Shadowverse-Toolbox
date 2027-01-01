@@ -700,13 +700,17 @@ img { user-select: none; -webkit-user-drag: none; }
 .style-opts { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .style-opt { position: relative; width: 92px; padding: 0; border-radius: 8px; border: 2px solid transparent; background: var(--bg3); cursor: pointer; overflow: hidden; color: var(--text2); font: inherit; }
 .style-opt img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
-.style-opt span { display: block; padding: 3px 0 4px; font-size: 11px; text-align: center; background: rgba(0, 0, 0, .35); }
+.style-opt span { display: block; padding: 3px 0 4px; font-size: 11px; text-align: center; background: rgba(0, 0, 0, .35); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .style-opt:hover { border-color: var(--line3); }
 .style-opt.on { border-color: var(--gold-text2); color: var(--gold-text); }
 .style-opt.on::after { content: '✓'; position: absolute; top: 4px; right: 4px; width: 18px; height: 18px; border-radius: 50%; background: var(--gold); color: #1a1406; font-size: 12px; font-weight: 800; display: grid; place-items: center; }
 .style-opt:disabled { opacity: .4; cursor: not-allowed; }
 .style-opt .gold-tag { position: absolute; left: 4px; top: 4px; padding: 1px 6px; border-radius: 6px; font-size: 10.5px; font-style: normal; font-weight: 700; color: #f6d58a; background: linear-gradient(180deg, #3b2c10, #1d1607); border: 1px solid #b98a2e; box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
-.style-card .voice-btn { display: inline-block; }
+.style-card .voice-btn, .style-card .rename-btn { display: inline-block; padding: 0 5px; }
+.style-card .voice-btn + .rename-btn { margin-left: 4px; }
+.style-card .nm .rename-preview { color: var(--gold-text); overflow-wrap: anywhere; }
+.style-card .nm .rename-preview[hidden] { display: none; }
+@media (pointer: coarse) { .style-card .rename-btn { min-height: 34px; } }
 .style-card .voice-src { display: block; width: 100%; padding: 0 4px; }
 .voice-src option { background: var(--panel-solid); color: var(--text); }
 .style-card .gold-btn { display: inline-block; }
@@ -2207,4 +2211,28 @@ img { user-select: none; -webkit-user-drag: none; }
   :root:not([data-ui="cinema"]) .main > .browser { overflow-x: hidden; overflow-y: auto; }     /* 经典界面换皮页同理：矮窗口整页滚，皮肤列表至少 260px */
   :root:not([data-ui="cinema"]) .main > .browser > * { flex-shrink: 0; }
   :root:not([data-ui="cinema"]) .main > .browser > .grid-wrap { flex: 1 0 260px; }
+}
+
+/* ---------- 战绩（2026-12-31） ---------- */
+.rec-note { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line2); background: var(--bg3); color: var(--text2); font-size: 13px; }
+.rec-note[hidden] { display: none; }
+.rec-note span { flex: 1; }
+.rec-note .btn { flex: none; }
+.rec-list { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; overflow-y: auto; }
+.rec-row { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 96px 96px; align-items: center; gap: 18px; padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line); border-left: 3px solid var(--cc); background: var(--bg3); }
+.rec-row small { display: block; font-size: 12px; color: var(--text3); }
+.rec-row small button { padding: 0; border: 0; background: none; color: var(--gold-text2); font: inherit; cursor: pointer; }
+.rec-row small button:hover { text-decoration: underline; }
+.rec-name b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rec-rate { display: flex; align-items: center; gap: 10px; }
+.rec-rate b { flex: none; width: 58px; font: 700 18px var(--num); color: var(--gold-text); }
+.rec-rate i { flex: 1; height: 6px; border-radius: 3px; background: var(--line2); overflow: hidden; }
+.rec-rate u { display: block; height: 100%; border-radius: 3px; background: var(--gold); }
+.rec-n { font-size: 13px; color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 720px) {
+  .rec-row { grid-template-columns: 1fr auto; gap: 8px 14px; padding: 10px 12px; }
+  .rec-rate { grid-column: 1 / -1; order: 1; }
+  .rec-n { order: 2; }
+  .rec-name { grid-column: 1 / -1; }
+  .rec-tools { flex-wrap: wrap; }
 }

@@ -323,7 +323,7 @@ class ComputeMixin:
             out.append((a, self._mod_base(a, b, rows) or b, parts))
         return out
 
-    def _fit_key(self, a, b, nb, na, dst, data, cab_map, emb, keep_voice=False):
+    def _fit_key(self, a, b, nb, na, dst, data, cab_map, emb, keep_voice=False, data_digest=None):
         h = hashlib.sha1()
         for part in (FIT_CACHE_VER, a, b, nb, na, dst['h'], dst['l'], sorted(cab_map.items())):
             h.update(repr(part).encode('utf-8') + b'\0')
@@ -336,7 +336,7 @@ class ComputeMixin:
         base_sig = self._base_sig(dst)
         if base_sig:
             h.update(f'base:{base_sig}\0'.encode())
-        h.update(hashlib.sha1(data).digest())
+        h.update(data_digest if data_digest is not None else hashlib.sha1(data).digest())
         for e in emb:
             h.update(hashlib.sha1(e).digest())
         return h.hexdigest()
@@ -467,10 +467,11 @@ class ComputeMixin:
         try:
             self._cache_share()
             items = []
-            for f in os.listdir(self.cache_dir):
-                if f.endswith('.bin'):
-                    st = os.stat(os.path.join(self.cache_dir, f))
-                    items.append((st.st_mtime, st.st_size, f[:-4]))
+            with os.scandir(self.cache_dir) as it:
+                for entry in it:
+                    if entry.name.endswith('.bin'):
+                        st = entry.stat()
+                        items.append((st.st_mtime, st.st_size, entry.name[:-4]))
             total = sum(x[1] for x in items)
             gone = set()
             for _, size, key in sorted(items):

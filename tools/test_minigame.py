@@ -193,6 +193,29 @@ def foil_hint_tests(sw):
         hotfix.status, hotfix.ops._copy_ver, hotfix.ops._active_copy, sw._can_foil, sw.foil_scenes, sw.state['foil_scenes'] = saved
 
 
+def style_name_tests(sw, game, files):
+    print('[增量替换：只切换卡牌风格改名]')
+    sw.card_style = {10001120: 1030900}
+    sw.apply_auto([])
+    before = tree(game)
+    sw.card_style_rename = {'10001120': True}
+    check(any('风格改名' in x for x in sw.update_reasons([])), '单独改名也会提示待替换')
+    info = sw.apply_auto([])[2]
+    check(info['mode'] == 'inc' and not info['groups'], '切换改名不用重做卡图、语音等资源组')
+    after = tree(game)
+    changed = [os.path.basename(k) for k in before if before[k] != after.get(k)]
+    check(changed == [files[core.MASTER_NAME][0]], '只有主数据发生变化')
+    mm = MasterMemory(read(sw, files, core.MASTER_NAME))
+    lab = {r[0]: r[1] for r in mm.table('MasterTextLabel')}
+    check(lab['CN_10001120'] == '春乌菈菈' and lab['CN_86201120'] == '春乌菈菈', '普通版和活动版均使用风格名')
+    check(not sw.update_reasons([]) and not sw.verify_incremental([]), '改名记录和替换结果一致')
+    sw.card_style_rename = {}
+    sw.apply_auto([])
+    check(tree(game) == before, '关闭改名后还原原名，风格不变')
+    sw.card_style = {}
+    sw.apply_auto([])
+
+
 def main_test(tmp):
     game, data = os.path.join(tmp, 'game'), os.path.join(tmp, 'data')
     files = make_game(game)
@@ -227,6 +250,8 @@ def main_test(tmp):
     check(sw.update_reasons([]) == [], '不提示要重新替换')
     sw.apply_auto([])
     check(tree(game) == now, '再替换一次，游戏文件一个字节都没变')
+    style_name_tests(sw, game, files)
+    check(tree(game) == now, '清空风格后保留原有的手动卡名和自定义卡面')
 
     print('[增量替换：只换图]')
     sw.custom_cards = {str(CARD): dict(sw.custom_cards[str(CARD)], normal=add_image(sw, (30, 60, 220, 255), 'blue.png'))}

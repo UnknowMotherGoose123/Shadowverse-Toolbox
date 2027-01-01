@@ -57,6 +57,12 @@ def _color_bytes(hexstr, n):
     s = (hexstr or 'ff' * n).strip().lstrip('#')
     if len(s) < 2 * n:
         s = s + 'ff' * (n - len(s) // 2)
+    try:
+        color = bytes.fromhex(s[:2 * n])
+        if len(color) == n:
+            return color
+    except ValueError:
+        pass  # 非标准写法仍按原来的逐通道规则解析
     return bytes(int(s[i:i + 2], 16) for i in range(0, 2 * n, 2))
 
 
@@ -71,7 +77,7 @@ class _W:
         self.b += struct.pack('>b', v) if v < 0 else struct.pack('>B', v & 0xFF)
 
     def ubyte(self, v):
-        self.b += struct.pack('>B', v & 0xFF)
+        self.b.append(v & 0xFF)
 
     def boolean(self, v):
         self.ubyte(1 if v else 0)
@@ -596,6 +602,9 @@ def _write_events(w, doc):
             w.float(_getv(e, 'balance', 0))
 
 
+_CURVE_PACK = {n: struct.Struct(f'>{4 * n}f').pack for n in range(1, 8)}
+
+
 def _curve(w, key, channels):
     """写一段曲线（这一帧到下一帧）：返回用掉的贝塞尔个数。"""
     c = key.get('curve') if isinstance(key, dict) else None
@@ -608,6 +617,12 @@ def _curve(w, key, channels):
     if not isinstance(c, list) or len(c) < 4 * channels:
         raise SkelBinError(f'曲线数据不够（要 {4 * channels} 个数，有 {len(c) if isinstance(c, list) else c!r}）')
     w.ubyte(CURVE_BEZIER)
+    if channels in _CURVE_PACK and len(c) == 4 * channels:
+        try:
+            w.b += _CURVE_PACK[channels](*c)
+            return channels
+        except (TypeError, struct.error):
+            pass  # 数字字符串等仍然逐个转为 float
     for i in range(4 * channels):
         w.float(c[i])
     return channels
@@ -626,17 +641,32 @@ def _t(k):
     return _getv(k, 'time', 0)
 
 
+_FRAME1 = struct.Struct('>ff').pack
+_FRAME2 = struct.Struct('>fff').pack
+
+
 def _write_value_timeline(w, keys, names, default):
-    """骨骼/路径/物理这类数值时间轴（readTimeline1/2）：帧数、贝塞尔个数在外面写。"""
-    w.float(_t(keys[0]))
-    for nm in names:
-        w.float(_getv(keys[0], nm, default))
-    for f in range(len(keys) - 1):
-        k, nk = keys[f], keys[f + 1]
-        w.float(_t(nk))
-        for nm in names:
-            w.float(_getv(nk, nm, default))
-        _curve(w, k, len(names))
+    """骨骼/路径/物理的单、双通道时间轴。每帧一次打包，曲线写在下一帧的值后面。"""
+    buf = w.b
+    channels = len(names)
+    x, y = names[0], names[1] if channels == 2 else None
+    previous = None
+    for frame in keys:
+        k = frame if isinstance(frame, dict) else {}
+        t, a = k.get('time'), k.get(x)
+        t = 0.0 if t is None else float(t)
+        a = default if a is None else float(a)
+        if y is None:
+            buf += _FRAME1(t, a)
+        else:
+            b = k.get(y)
+            buf += _FRAME2(t, a, default if b is None else float(b))
+        if previous is not None:
+            if previous.get('curve') is None:
+                buf.append(CURVE_LINEAR)
+            else:
+                _curve(w, previous, channels)
+        previous = k
 
 
 def _tl_slots(w, doc, an):

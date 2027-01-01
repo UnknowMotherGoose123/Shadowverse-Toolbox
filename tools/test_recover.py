@@ -297,6 +297,14 @@ def test_speed_guards(new):
     from svwb_skinswap import core_base
     from svwb_skinswap.hotfix.points import _type_names
     sw = Lab(new()).sw
+    sw._sleeve_fx, sw._plan_groups = {'old': True}, ['old']
+    late = []
+    with patch('svwb_skinswap.core_apply.SwapPlan', side_effect=AssertionError('空任务不应加载资源表')):
+        check(sw._compute([], {}, {}, late=late) == ([], {}, 1) and not late
+              and not sw._sleeve_fx and not sw._plan_groups, '空换皮任务不建计划，重置上次的分组和卡背特效')
+        ev = threading.Event()
+        ev.set()
+        check(raises(lambda: sw._compute([], {}, {}, cancel=ev)), '空换皮任务也会响应取消')
     before = sw.group_sigs([])
     master = sw._global_sig(before)
     sw.card_art = [10174110]
@@ -312,6 +320,17 @@ def test_speed_guards(new):
     table = b'\x01\x00\x03'
     check(_type_names('<BBB', table, b'\0A\0') != _type_names('<BBB', table, b'\0B\0'),
           '字符串等长变更时不能复用旧类型名')
+    sw.stages_dir = new()
+    put(os.path.join(sw.stages_dir, 'test.png'), b'cached')
+    sw.stages = {'1': {'file': 'test.png', 'sha1': 'test'}}
+    sw._file_ok = lambda row: True
+    sw._cache_get = lambda key: (b'scene', [], {})
+    names = [fmt.format(1) for fmt in core_base.stagemod.SCENES]
+    rows = {name: dict(h=name, l=5, e=0) for name in names}
+    files = {}
+    with patch.object(core_base.memuse, 'done') as collect:
+        sw._stage_files(rows, files, {}, {}, [])
+        check(set(files) == set(names) and not collect.called, '战场背景全命中时不触发全局回收')
 
 
 def test_late_video(new):
@@ -391,6 +410,9 @@ def test_late_video(new):
 
 
 def test_memo(new):
+    import zlib
+    from unittest.mock import patch
+
     print('[读不了文件时的结果不能存]')
     p = os.path.join(new(), 'x.bytes')
     put(p, b'hello')
@@ -415,10 +437,31 @@ def test_memo(new):
     first = filememo.call(key, read_value)
     with gamefs.buffered(match=lambda path: True):
         gamefs.FS.write_atomic(p, first)
+        with patch.object(zlib, 'crc32', wraps=zlib.crc32) as checksum:
+            stamp = gamefs.FS.stat_key(p)
+            check(stamp == gamefs.FS.stat_key(p) and checksum.call_count == 1, '相同缓冲只扫描一次')
         check(filememo.call(key, read_value) == first and len(calls) == 1, '还原缓冲与磁盘内容相同，复用计算结果')
         changed = bytes([first[0] ^ 1]) + first[1:]
         gamefs.FS.write_atomic(p, changed)
+        check(gamefs.FS.stat_key(p) != stamp, '等长改写也会更新缓冲标记')
         check(filememo.call(key, read_value) == changed and len(calls) == 2, '缓冲里文件等长变化，重新计算')
+        gamefs.FS.copy_in(p, p)
+        check(gamefs.FS.stat_key(p) == stamp, '从磁盘复制后重新计算缓冲标记')
+        gamefs.FS.remove(p)
+        check(gamefs.FS.stat_key(p) is None, '移除缓冲文件时清除标记')
+
+    def duplicate():
+        for path in (p, p + '.copy'):
+            gamefs.FS.write_atomic(path, first)
+        return 'done'
+
+    with patch.object(filememo._texfit, 'cache_put') as save, patch.object(filememo, '_blob_get', return_value=first) as load:
+        filememo.call('test.duplicate.' + p, duplicate)
+        put(p, changed)
+        put(p + '.copy', changed)
+        filememo.call('test.duplicate.' + p, duplicate)
+        check(sum(c.args[1] == '.cmb' for c in save.call_args_list) == 1 and load.call_count == 1
+              and all(gamefs.FS.read(path) == first for path in (p, p + '.copy')), '同内容缓存一份，两份文件都写回')
 
 
 def test_cancel_busy(new):
@@ -611,7 +654,7 @@ def test_batches(sw):
                              'rows': {f'dst{i}': {} for i in range(4)}, 'src_ids': {}})()
     fake = type('Sw', (), {'_file_ok': lambda *a: True, '_fit_key': lambda self, *a: a[3], '_cache_get': lambda *a: None})()
     build = core_swap.SwapBuilder(fake, plan, None, None, None)
-    build.srcs = Slow({(A, 'src'): b'data'})
+    build.srcs = Slow({(A, 'src'): (b'data', None)})
     got = []
     why = raises(lambda: got.extend(job for _k, job in core_swap._ahead(build._look_up, range(4), 4)))
     check(not why and [j[0] for j in got] == [f'dst{i}' for i in range(4)], '几项用同一份来源：同时查找不会抢' + (why and f'（{why}）'))
@@ -664,6 +707,37 @@ class FakePatch:
         return []
 
 
+def test_classic_cached_output(new):
+    from unittest.mock import patch
+    from svwb_skinswap import core_classic
+
+    sw = Lab(new()).sw
+    rows = {str(i): {'h': str(i), 'e': i} for i in range(17)}
+
+    def jobs(rows, skip, donors, slots, grow, seq, add, bg, hosts):
+        sw._classic_evo_vo = {}
+        for i in range(16):
+            key = str(i)
+            add(ClassicJob('1', 'n', A, key, rows[key], 'image', None, None, None,
+                           key, None, None, '16' if i == 15 else None))
+
+    sw._classic_list_jobs = jobs
+    sw._cache_get = lambda key: (key.encode(), [], {})
+    sw._rows = lambda: rows
+    sw._read_orig = lambda row: b'host:'
+    sw._classic_stale = lambda: False
+    outputs = []
+    with (patch.object(core_classic, 'xor_file', side_effect=lambda b, e: b + bytes([e])),
+          patch.object(core_classic._texfit, 'add_sprite', side_effect=lambda base, sprite, name: base + sprite)):
+        for free in (1, 64):
+            files = {}
+            with patch.object(core_classic.memuse, 'free_gb', return_value=free):
+                sw._classic_files(rows, (), files, {}, [])
+            outputs.append(files)
+    check(outputs[0] == outputs[1] and outputs[1]['2'][1] == b'2\x02'
+          and outputs[1]['16'][1] == b'host:15\x10', '并行预读与串行结果相同，借用头像包的图仍先合并再转换')
+
+
 def test_prefetch_vs():
     from concurrent.futures import Future
     from types import SimpleNamespace
@@ -688,31 +762,166 @@ def test_prefetch_vs():
         check(raises(lambda: runner.run([0])) and len(done) == 6, '取消时不写入预计算结果')
 
 
+def test_pool_retry():
+    from concurrent.futures import BrokenExecutor, Future
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    jobs = [ClassicJob('1', 'n', A, str(i), {}, kind, None, None, None, str(i), None, None)
+            for i, kind in enumerate(('vs', 'image', 'image', 'voice', 'voice'))]
+    ev = threading.Event()
+    sw = SimpleNamespace(classic_pack=None, _apply_cancel=ev, _cancel_point=lambda: core._check(ev),
+                         _skin_label=str, log=lambda text: None)
+
+    def run(free, fail_again=False, cancel=False):
+        pools, local, stored = [], [], []
+        runner = ClassicRunner(sw, {}, jobs, {}, None, {}, {}, False)
+        runner.task = lambda job, *_: job.na
+        runner.gen = lambda job: local.append(job.na) or job.na
+        runner.finish = lambda job, result, strict: result
+        runner.early['0'] = Future()
+        runner.early['0'].set_result('0')
+
+        def keep(i, hit):
+            stored.append((i, hit))
+            runner.hits[i] = hit
+
+        def submit(fn, task):
+            if len(pools) == 1 or fail_again:
+                if cancel:
+                    ev.set()
+                raise BrokenExecutor('模拟进程异常退出')
+            future = Future()
+            future.set_result(task)
+            return future
+
+        def pool(pre, workers, n):
+            pools.append((workers, n))
+            runner.proc = SimpleNamespace(submit=submit)
+
+        runner._keep, runner._open_pool = keep, pool
+        with (patch.object(core_classic_gen, '_classic_workers', return_value=6),
+              patch.object(core_classic_gen, '_classic_gb', return_value=0.01),
+              patch.object(core_classic_gen.memuse, 'free_gb', return_value=free),
+              patch.object(core_classic_gen.procwatch, 'close')):
+            runner.run(list(range(len(jobs))))
+        check(sorted(stored) == list(enumerate('01234')), '重试保留提前完成的立绘，每项只收一次结果')
+        return pools, sorted(local)
+
+    check(run(32) == ([(6, 5), (3, 4)], []), '进程池异常退出后减半并发，只重试未完成的任务')
+    check(run(32, True) == ([(6, 5), (3, 4)], list('1234')), '重试失败时不再开新池')
+    check(run(1) == ([(6, 5)], list('1234')), '内存不足直接串行补做')
+    check(raises(lambda: run(32, cancel=True)) and ev.is_set(), '取消时停止重试')
+
+
+def test_style_cache(new):
+    from unittest.mock import patch
+    from svwb_skinswap import core_cards
+
+    sw = Lab(new()).sw
+    mat, tex = 'Card/Materials/a', 'Card/Textures/a'
+    rows = {mat: {'e': 0}, tex: {'e': 0, 'h': 'tex'}}
+    files = {'mat': (mat, b'material'), 'tex': (tex, b'picture')}
+    sw._deps = lambda: {mat: {tex}}
+    keys = []
+
+    def lookup(key):
+        keys.append(key)
+        return (b'corrected', [], {}) if key == keys[0] else None
+
+    sw._cache_get = lookup
+    with (patch.object(core_cards, 'UnityPy') as unity, patch.object(core_cards, 'xor_file', side_effect=lambda b, e: b),
+          patch.object(core_cards.errlog, 'note')):
+        unity.load.side_effect = ValueError('模拟贴图损坏')
+        result = dict(files)
+        check(sw._xstyle_fix_tex_refs(result, rows) == 1 and result['mat'][1] == b'corrected'
+              and not unity.load.called, '联动材质命中缓存时直接复用，不解析卡图包')
+        files['tex'] = (tex, b'changed')
+        check(sw._xstyle_fix_tex_refs(files, rows) == 0 and keys[0] != keys[1] and unity.load.call_count == 1
+              and files['mat'][1] == b'material', '卡图变化重新解析，解析失败不复用旧材质')
+
+
+def test_cold_schedule(new):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from svwb_skinswap.core_run import _Run
+
+    jobs = [SimpleNamespace(kind=k, cid=str(i)) for i, k in enumerate(('vs', 'class', 'class', 'class', 'voice'))]
+    sizes = {'2/skel.json': 50, '3/skel.json': 90}
+    bg = SimpleNamespace(getinfo=lambda path: SimpleNamespace(file_size=sizes[path]))
+    with patch.object(core_classic_gen.classic, '_classic_bg_zip', return_value=bg):
+        check(core_classic_gen._job_order(jobs, list(range(5))) == [3, 2, 1, 0, 4],
+              '先生成有大背景的模型，保留任务编号')
+
+    sw = Lab(new()).sw
+    calls = []
+    sw._extra_batch = lambda rows, kind: calls.append(kind) or kind
+    stage = Future()
+    stage.set_result(None)
+    with patch.object(core_classic_gen.memuse, 'free_gb', return_value=64):
+        check(sw._prepare_cards({}, 'cards', stage) == 'cards' and calls == ['cards'], '背景结束后预先计算卡面')
+    with patch.object(core_classic_gen.memuse, 'free_gb', return_value=None):
+        check(sw._prepare_cards({}, 'styles', stage) is None and calls == ['cards'], '内存余量未知时延后生成')
+    stage = Future()
+    stage.set_exception(RuntimeError('模拟背景失败'))
+    check(raises(lambda: sw._prepare_cards({}, 'cards', stage)) and calls == ['cards'], '背景失败不启动后续任务')
+    r = _Run([], [], None, None, {}, {})
+    calls.clear()
+    sw._custom_card_files = lambda *args: calls.append('cards')
+    sw._custom_card_voices = lambda *args: calls.append('voices')
+    sw._xstyle_files = lambda *args: calls.append('styles')
+    sw._stage_files = lambda *args: calls.append('stage')
+    skipped = Future()
+    skipped.set_result(None)
+    sw._run_extras(r, cards=skipped, styles=skipped)
+    check(calls == ['cards', 'voices', 'styles', 'stage'], '延后的卡面和风格按原顺序各做一次')
+
+
 def test_card_batch(new):
     """自定义卡面独立生成后，合并顺序、字节和失败记录必须与串行一致。"""
     from concurrent.futures import ThreadPoolExecutor
-    from svwb_skinswap.core_run import _Run
+    from svwb_skinswap.core_run import _GroupLog, _Run
     sw = Lab(new()).sw
     pic = mini.add_image(sw, (20, 50, 220, 255), 'parallel.png')
     sw.custom_cards = {str(mini.CARD): dict(cid=mini.CARD, normal=pic, fit='contain'),
                        '7': dict(cid=7, normal=pic)}
     rows = sw._rows()
     sw._inc_skip, sw._failed = set(), {}
-    serial, owners, counts, notes = {}, {}, {}, []
+    def voices(rows, files, groups, stats, report):
+        for cid in ('1', '2'):
+            files['shared'] = ('voice', cid.encode())
+            groups['shared'] = 'customcard:' + cid
+            report.append('voice' + cid)
+
+    sw._custom_card_voices = voices
+    serial, owners, counts, notes = {}, _GroupLog(), {}, []
     sw._custom_card_files(rows, serial, owners, counts, notes)
+    sw._custom_card_voices(rows, serial, owners, counts, notes)
     expected = sw._inc_skip, sw._failed
     sw._inc_skip, sw._failed = set(), {}
     r = _Run([], [], None, None, {}, {})
-    r.groups, r.stats = {}, {}
+    r.groups, r.stats = _GroupLog(), {}
     with ThreadPoolExecutor(max_workers=1) as pool:
-        batch = pool.submit(sw._extra_batch, rows, True)
+        batch = pool.submit(sw._extra_batch, rows, 'cards')
         batch.result()
         check(not sw._inc_skip and not sw._failed, '后台卡图任务不提前改动主线程的失败记录')
         sw._merge_extra(r, batch)
-    check(serial and list(serial.items()) == list(r.files.items()) and owners == r.groups,
+    check(len(serial) > 1 and list(serial.items()) == list(r.files.items()) and owners == r.groups,
           '并行卡图与串行的文件内容、顺序和归组一致')
+    check(owners.contrib == r.groups.contrib and r.groups.contrib['shared'] == {'customcard:1', 'customcard:2'},
+          '并行生成同一资源仍记录全部来源，最后一项生效')
     check(counts == r.stats and notes == r.report and expected == (sw._inc_skip, sw._failed)
           and 'customcard:7' in sw._failed, '并行卡图的跳过、失败和重试信息完整')
+    sw._inc_missing = {'cards': {'old'}}
+    sw.xstyles_effective = lambda: {7: {'files': [{'kind': 'bundle', 'name': 'missing'}]}}
+    sw.keepvoice_effective = lambda: []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        styles = pool.submit(sw._extra_batch, rows, 'styles')
+        styles.result()
+        check(sw._inc_missing == {'cards': {'old'}}, '联动风格后台生成期间不改动缺失记录')
+        check(sw._merge_extra(r, styles) and sw._inc_missing == {'cards': {'old', 'missing'}},
+              '联动风格合并后保留全部缺失记录')
 
 
 def main(argv):
@@ -725,7 +934,11 @@ def main(argv):
         return tempfile.mkdtemp(dir=top)
     try:
         test_speed_guards(new)
+        test_classic_cached_output(new)
         test_prefetch_vs()
+        test_pool_retry()
+        test_style_cache(new)
+        test_cold_schedule(new)
         test_card_batch(new)
         test_late_video(new)
         test_memo(new)

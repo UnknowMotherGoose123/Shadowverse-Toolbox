@@ -10,14 +10,14 @@ from .server_base import (ApiError, APP_ID, APP_NAME, CLS_RANK, deque, find_pers
     hotfix_intl, json, known_dirs_file, MASTER_NAME, custom_card_paths, norm_custom_cards, norm_faces, norm_foil_scenes, norm_styles,
     note_known_dir, os, other_data_dirs, played_game_dirs, re, same_dir, SkinSwapper, stagemod, swap_list,
     swap_record, sys, thirdmod, threading, time, titlescreen, traceback, trackerwin, VERSION)
-from .core_base import (aside_name, CFG_SCHEMA, petpatch, read_json, stamped, StateBusy, take_schema)
+from .core_base import (aside_name, CFG_SCHEMA, norm_style_rename, petpatch, read_json, stamped, StateBusy, take_schema)
 from .server_hooks import (detect_game_dirs, game_running)
 
 
 _ID_KEYS = ('card_art', 'card_quiet', 'card_style_keepvoice', 'card_style_facevoice', 'frame_gold_cards', 'card_setfx')
 _PAIR_KEYS = ('swaps', 'home_swaps', 'sleeves', 'classic')
 _TEXT_KEYS = ('foil_scenes', 'classic_noframe', 'classic_addframe', 'classic_evo1', 'swap_evo1')
-_DICT_KEYS = ('ui', 'names', 'card_style', 'classic_adjust', 'sleeve_fx', 'stage_swaps', 'custom_cards', 'stages')
+_DICT_KEYS = ('ui', 'names', 'card_style', 'card_style_rename', 'classic_adjust', 'sleeve_fx', 'stage_swaps', 'custom_cards', 'stages')
 
 
 def clean_profile(d):
@@ -277,6 +277,7 @@ class ConfigMixin:
                 self.refresh_meta()
                 self.keep_fps()
                 self._backup_game_logs()
+                self._rec_logs()
                 self._exit_check_due = True
             if (not name and self._exit_check_due and not self.pending and not self.task and self.gone_rounds >= 2
                     and time.time() - (self.gone_since or time.time()) >= 8):
@@ -291,6 +292,8 @@ class ConfigMixin:
                 self._run_pending()
             try:
                 self._watch_index(bool(name) or exited)
+                if name:
+                    self._rec_poll()
             except Exception:
                 errlog.note()
             self.quit_event.wait(4)
@@ -726,6 +729,7 @@ class ConfigMixin:
             return
         sw.card_art = [int(c) for c in self.cfg.get('card_art') or []]
         sw.card_style = norm_styles(self.cfg.get('card_style'))
+        sw.card_style_rename = norm_style_rename(self.cfg.get('card_style_rename'), sw.card_style)
         sw.card_quiet = [int(c) for c in self.cfg.get('card_quiet') or []]
         sw.card_style_keepvoice = [int(c) for c in self.cfg.get('card_style_keepvoice') or []]
         sw.card_style_facevoice = [int(c) for c in self.cfg.get('card_style_facevoice') or []]
@@ -789,7 +793,7 @@ class ConfigMixin:
         raise ApiError(f'这台电脑上没找到{name}的安装目录。可以点「更换」手动选择{name}的游戏目录，之后就能一键切换了')
 
     # ------------------------------------------------------------ 配置方案（保存/载入替换方案和设置）
-    PROFILE_KEYS = ('swaps', 'home_swaps', 'sleeves', 'card_art', 'card_quiet', 'card_style', 'card_style_keepvoice',
+    PROFILE_KEYS = ('swaps', 'home_swaps', 'sleeves', 'card_art', 'card_quiet', 'card_style', 'card_style_keepvoice', 'card_style_rename',
                     'card_style_facevoice', 'card_style_voice', 'card_faces', 'classic', 'fps120', 'auto_rescan', 'ui',
                     'frame_gold_cards', 'card_setfx', 'foil_scenes', 'names', 'classic_frames', 'classic_noframe', 'classic_addframe', 'classic_evo1', 'swap_evo1',
                     'classic_adjust', 'sleeve_fx', 'stage_swaps', 'avatar', 'custom_cards', 'stages', 'mods', 'pet_show')
@@ -1096,6 +1100,7 @@ class ConfigMixin:
                 self._report_lost_pending(bool(started))
             if sw is self.sw and not self.running:
                 self._backup_game_logs()
+                self._rec_logs()
             else:
                 self._refresh_checkup_alert()      # 游戏开着没备份：按已有的备份看上次游戏有没有出错
             self._prewarm(sw)

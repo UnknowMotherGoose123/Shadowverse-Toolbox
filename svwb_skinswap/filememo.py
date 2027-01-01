@@ -226,7 +226,7 @@ def call(name, fn, *args, **kw):
         blobs = {}
         ok = True
         for p, h in ent['w']:
-            if h is None:
+            if h is None or h in blobs:  # 同一内容的多个副本只读、校验一次，仍按原顺序逐份写
                 continue
             b = _blob_get(h)
             if b is None or hashlib.sha1(b).hexdigest() != h:
@@ -253,12 +253,15 @@ def call(name, fn, *args, **kw):
         return res
     try:
         w = []
+        stored = set()
         for p, data in rec.w.items():
             if data is None:
                 w.append([p, None])
                 continue
             h = hashlib.sha1(data).hexdigest()
-            _texfit.cache_put(h, '.cmb', data)
+            if h not in stored:
+                _texfit.cache_put(h, '.cmb', data)
+                stored.add(h)
             w.append([p, h])
         ent = {'q': rec.q, 'w': w, 'res': _pack(res)}
         ents = [ent] + [e for e in _load(key) if e['q'] != ent['q']][:_MEM_MAX - 1]

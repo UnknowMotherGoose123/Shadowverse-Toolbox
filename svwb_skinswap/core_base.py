@@ -160,6 +160,14 @@ def norm_styles(d):
     return out
 
 
+def norm_style_rename(value, styles):
+    """按卡保存显式的改名偏好，未设置时沿用原有行为。"""
+    if not isinstance(value, dict):
+        return {}
+    selected = set(map(str, styles))
+    return {str(k): v for k, v in value.items() if str(k) in selected and isinstance(v, bool)}
+
+
 def norm_faces(x):
     """卡面互换设置统一成 [[目标卡 ID, 来源卡 ID, 语音也换(bool), 用来源卡的动态异画(bool), 名字也换(bool)], ...]
     （按目标卡排序，同一张目标卡只留第一条）。"""
@@ -717,10 +725,10 @@ def rename_spine_strings(skel: bytes, b, a) -> bytes:
 _CABS_MEMO = {}
 
 
-def bundle_cabs(data: bytes):
+def bundle_cabs(data: bytes, *, digest=None):
     """资源包里的 CAB 文件名。只取决于包的内容：按内容缓存（内存 + texcache），重新替换时不再整包加载
     （2026-12-11 提速：缓存命中的替换里每个来源包都要加载一遍拿名字，68 次约 1.4 秒）。"""
-    key = hashlib.sha1(data).hexdigest()
+    key = digest.hex() if digest is not None else hashlib.sha1(data).hexdigest()
     hit = _CABS_MEMO.get(key)
     if hit is None:
         raw = _texfit.cache_get(key, '.cab')

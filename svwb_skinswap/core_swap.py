@@ -215,7 +215,7 @@ class SwapBuilder:
         self.sw, self.plan, self.hold, self.progress, self.cancel = sw, plan, hold, progress, cancel
         self.total = len(plan.items) + 1
         self.cab_maps = {}          # A -> {来源 CAB 名: 改成的名字}
-        self.srcs = {}              # 留在内存里的来源内容
+        self.srcs = {}              # 留在内存里的来源内容和本次读取的摘要
         self.embeds = {}            # (A, 来源资源名) -> [(依赖包名, 内容[, 不改 CAB 名])]
         self.results = {}
         self.videos, self._video_pool = {}, None      # 还在后台编码的视频：序号 → future
@@ -254,15 +254,19 @@ class SwapBuilder:
         def read(item):
             _check(self.cancel)
             data = self.source(item[0], item[2])
-            return data, self._cabs(data)
-        for (a, _b, nb, _na), (data, cabs) in _ahead(read, self.plan.items, self._workers()):
+            # 读 CAB 名和查生成缓存用同一份摘要，仅在保留原始不可变字节时复用。
+            if isinstance(data, bytes) and data[:7] == b'UnityFS':
+                digest = hashlib.sha1(data).digest()
+                return data, digest, bundle_cabs(data, digest=digest)
+            return data, None, self._cabs(data)
+        # 读到的 bytes 没有循环引用。真正解包时由 watch_unitypy 按解包量触发回收。
+        for (a, _b, nb, _na), (data, digest, cabs) in _ahead(read, self.plan.items, self._workers()):
             _check(self.cancel)
             self.tell(0, f'读取 {os.path.basename(nb)}')
             self._add_cabs(a, cabs)
             if data is None or kept + len(data) <= SRC_KEEP:
-                self.srcs[(a, nb)] = data
+                self.srcs[(a, nb)] = (data, digest)
                 kept += len(data or b'')
-            memuse.done(len(data or b''))
         # 要并进模型的来源依赖包（改名规则和其它来源包一致，模型里对它们的引用才对得上）
         for (a, model), names in self.plan.merges.items():
             got = self.embeds[(a, model)] = []
@@ -302,10 +306,9 @@ class SwapBuilder:
     def _look_up(self, k):
         """第 k 项：没法做的、缓存里有的直接记进 results，返回 None；要生成的返回 (缓存键, _fit 的参数, 是不是视频)。"""
         a, b, nb, na = self.plan.items[k]
-        data = self.srcs.pop((a, nb), self)     # 几个线程同时查：一次取走，不能先看有没有再取
-        late = data is self                     # 没留在内存里的（或别的项取走了）：算缓存键时读一次，真要生成时再读一次
-        if late:
-            data = self.source(a, nb)
+        held = self.srcs.pop((a, nb), None)     # 几个线程同时查：一次取走，不能先看有没有再取
+        late = held is None
+        data, digest = (self.source(a, nb), None) if late else held
         dst = self.plan.rows[na]
         if data is None:
             self.results[k] = (None, [f'跳过（来源未下载）：{nb}'], {'skipped': 1})
@@ -316,7 +319,7 @@ class SwapBuilder:
         emb = self.embeds.get((a, nb), [])
         keep_voice = nb.startswith(HOME_PREFAB) and self.sw.home_voice_borrow(a, b, self.plan.rows)
         b_eff = self.plan.src_ids.get((a, nb), b)
-        key = self.sw._fit_key(a, b_eff, nb, na, dst, data, self.cab_maps.get(a, {}), [e[1] for e in emb], keep_voice)
+        key = self.sw._fit_key(a, b_eff, nb, na, dst, data, self.cab_maps.get(a, {}), [e[1] for e in emb], keep_voice, digest)
         hit = self.sw._cache_get(key)
         if hit is not None:
             self.results[k] = self.hold(k, hit)
@@ -346,6 +349,7 @@ class SwapBuilder:
                 else:
                     todo.append((k, key, args))
                 job = args = None
+            generated = bool(todo or self.videos)
             self._run_items(todo)
             if wait:
                 self.finish_videos()
@@ -355,7 +359,8 @@ class SwapBuilder:
                 self.close()
             shutdown_pool()
         self.srcs = self.embeds = None
-        memuse.done(memuse.STEP)                     # 普通换皮算完：先还回去，再做后面的
+        if generated:
+            memuse.done(memuse.STEP)                 # 刚生成过大图才要求全量回收，缓存命中只读了 bytes
         return self.results
 
     def finish_videos(self):

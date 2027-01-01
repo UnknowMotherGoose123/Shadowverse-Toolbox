@@ -825,8 +825,11 @@ function bind() {
     const was = { ...S.styleSel };
     const cnt = Array.isArray(was) ? was.length : Object.keys(was).length;
     if (!cnt) return;
-    const keep = new Set(S.styleKeep); S.styleSel = {}; renderStyles(); saveStyles();
-    undoToast('已全部清空', `${cnt} 张卡恢复原版风格`, () => { S.styleSel = was; S.styleKeep = keep; renderStyles(); saveStyles(); });
+    const keep = new Set(S.styleKeep), rename = S.styleRename;
+    S.styleSel = {}; S.styleRename = {}; renderStyles(); saveStyles();
+    undoToast('已全部清空', `${cnt} 张卡恢复原版风格`, () => {
+      S.styleSel = was; S.styleKeep = keep; S.styleRename = rename; renderStyles(); saveStyles();
+    });
   });
   $('#styleSearch').addEventListener('input', renderStyles);
   // 2026-12-11：职业、卡包、带语音、有暗金框、已选/未选筛选，批量，紧凑模式
@@ -903,6 +906,19 @@ function bind() {
       saveStyles();
       return;
     }
+    const rename = e.target.closest('.rename-btn');
+    if (rename) {
+      const id = rename.dataset.rename;
+      const on = rename.getAttribute('aria-pressed') !== 'true';
+      if (on === (rename.dataset.default === 'true')) delete S.styleRename[id];
+      else S.styleRename[id] = on;
+      rename.setAttribute('aria-pressed', String(on));
+      rename.classList.toggle('off', !on);
+      rename.textContent = `改名：${on ? '开' : '关'}`;
+      rename.nextElementSibling.hidden = !on;
+      saveStyles();
+      return;
+    }
     const v = e.target.closest('.voice-btn');
     if (v) {
       const id = v.dataset.voice;
@@ -916,7 +932,8 @@ function bind() {
     const b = e.target.closest('.style-opt');
     if (!b || b.disabled) return;
     const card = b.dataset.card, sid = Number(b.dataset.sid);
-    if (sid) S.styleSel[card] = sid; else delete S.styleSel[card];
+    if (sid) S.styleSel[card] = sid;
+    else { delete S.styleSel[card]; delete S.styleRename[card]; }
     const top = $('#styleList').scrollTop;
     renderStyles();                                  // 语音按钮跟着选中的风格出现/消失
     $('#styleList').scrollTop = top;
@@ -930,6 +947,7 @@ function bind() {
     if (s.value === 'orig') S.styleKeep.add(id); else if (s.value === 'style') S.styleKeep.delete(id);
     saveStyles();
   });
+  $('#cardAll').addEventListener('click', selectAllCards);
   $('#cardClear').addEventListener('click', () => {
     const was = [new Set(S.cardSel), new Set(S.cardQuiet), new Set(S.setfxSel || [])];
     if (!was[0].size && !was[2].size) return;

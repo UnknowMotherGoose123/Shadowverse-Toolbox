@@ -25,7 +25,7 @@ function foot() {
     else if (!st.total) t = (st.choices || []).length ? '' : '没读到卡组，只记打出的牌';
     else if (st.unseen) t = `有 ${st.unseen} 张离开牌库但看不到是哪张`;
     else if (!st.exact) t = '和游戏里的剩余张数对不上，仅供参考';
-    if (st.battle && st.partial) t = '记牌器有改进：关掉游戏，在主窗口重新替换一次，才有增幅次数、对手的衍生法术、全明星双选的卡组';
+    if (st.battle && st.partial) t = '记牌器有改进：关掉游戏，在主窗口重新替换一次，才有战绩、增幅次数、对手的衍生法术';
     if (sv) t = t.replace('主窗口', '工具箱');
   }
   $('#note').textContent = t || '';

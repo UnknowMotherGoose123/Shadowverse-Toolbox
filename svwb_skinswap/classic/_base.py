@@ -32,15 +32,18 @@ SPINE_VERSION = '4.2.38'
 ALGO_VER = 'classic-2026.12.19-1'
 
 
+_JSON_SCALARS = (float, int, str, bool, type(None))
+
+
 def _jcopy(o):
     """JSON 结构（dict / list / 标量）的深拷贝，比 copy.deepcopy 快几倍（一项一代模型生成里约 3 秒，2026-12-11 提速）。
     骨骼数据都来自 json.loads，没有共享的子对象；遇到别的可变类型退回 copy.deepcopy。"""
     t = type(o)
     if t is dict:
-        return {k: _jcopy(v) for k, v in o.items()}
+        return {k: v if type(v) in _JSON_SCALARS else _jcopy(v) for k, v in o.items()}
     if t is list:
-        return [_jcopy(v) for v in o]
-    if t in (str, int, float, bool) or o is None:
+        return [v if type(v) in _JSON_SCALARS else _jcopy(v) for v in o]
+    if t in _JSON_SCALARS:
         return o
     if t is tuple:
         return tuple(_jcopy(v) for v in o)

@@ -168,6 +168,17 @@ def test_spool():
     s, x = M.Spool(p), os.urandom(1 << 20)
     s.KEEP = 0
     ok('硬盘写不了时留在内存里，不出错', s.hold(x) is x)
+    from unittest.mock import patch
+    s = M.Spool(d, elastic=True)
+    s.used = s.KEEP
+    with patch.object(M, 'free_gb', return_value=M.gate.RESERVE + 8):
+        ok('只有 Windows 前台替换在余量充足时扩大暂存空间', (s.hold(x) is x) == (os.name == 'nt'))
+        s.used = 512 << 20
+        ok('内存充足也有上限', isinstance(s.hold(x), M._Disk))
+    s.used = s.KEEP
+    for free in (None, M.gate.RESERVE + 1):
+        with patch.object(M, 'free_gb', return_value=free):
+            ok('内存余量不足或未知时恢复磁盘暂存', isinstance(s.hold(x), M._Disk))
 
 
 def test_gate():

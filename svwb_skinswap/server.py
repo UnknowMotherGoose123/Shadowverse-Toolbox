@@ -12,6 +12,7 @@
   server_content_cards.py / server_content_mods.py / server_content_stages.py：卡牌和头像、第三方 Mod、战场背景
   server_tasks.py    TasksMixin：后台任务：一键替换、增量替换、按组替换、全部还原、游戏开着时等关闭后自动执行
   server_tracker.py  TrackerMixin：记牌器小窗、120 帧开关、国际服口令
+  server_record.py   RecordMixin：战绩页（按卡组的胜率）
   server_system.py   SystemMixin：体检、工具新版本和更新包
   server.py          这里：导出 server_base 的全部名字（外面和测试照旧用 server.xxx），组装 Backend
                      （__init__、state 留在这里），Handler、Server 和启动流程
@@ -36,10 +37,11 @@ from .server_config import ConfigMixin  # noqa: E402
 from .server_content import ContentMixin  # noqa: E402
 from .server_tasks import TasksMixin  # noqa: E402
 from .server_tracker import TrackerMixin  # noqa: E402
+from .server_record import RecordMixin  # noqa: E402
 from .server_system import SystemMixin  # noqa: E402
 
 
-class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
+class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, RecordMixin, SystemMixin):
     def __init__(self, data_dir, demo=False):
         self.data_dir = data_dir
         xstyle.set_data_dir(data_dir)           # 下载的联动风格数据包放在数据目录（2.5.4 起不随工具分发）
@@ -122,6 +124,8 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
             self.launcher = find_launcher(self.cfg.get('launcher_path')) if os.name == 'nt' and not demo else None
         except Exception:
             self.launcher = None
+        self._launch_cache = None   # (game_dir, launcher, info) 缓存，避免 state() 轮询反复扫盘
+        self._launched_at = 0.0     # 上次点击启动游戏的时间，防短时间内连点重复拉起
         if self._cfg_trouble:       # 配置读不了（_load_cfg 时还不能写日志）
             self.env_problem = {'level': 'danger', 'text': self._cfg_trouble}
             self.log(self._cfg_trouble, 'error')
@@ -322,19 +326,39 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
         out += [(a, b, SLEEVE_PARTS) for a, b in self._sleeve_pairs()]
         return out
 
+    def _launch_info(self):
+        """当前选定游戏目录能否直接启动及方式提示（按目录与启动器路径缓存，不拖慢 state() 轮询）。"""
+        if os.name != 'nt' or self.demo:
+            return {'ok': False, 'mode': '', 'tip': ''}
+        g = self.cfg.get('game_dir') or ''
+        key = (g, self.launcher or '')
+        cached = self._launch_cache
+        if cached and cached[0] == key:
+            return cached[1]
+        from . import gamelaunch
+        try:
+            info = gamelaunch.inspect_launch(g, launcher_path=self.launcher, demo=self.demo, scan_launcher=False)
+        except Exception:
+            info = {'ok': bool(self.launcher), 'mode': 'cn_launcher' if self.launcher else '', 'tip': ''}
+        self._launch_cache = (key, info)
+        return info
+
     def state(self):
         with self.lock:
             applied = self._applied()
             plan = self.cfg.get('swaps', [])
             eng = self._engine_swaps()
             eng_applied = swap_list(self._applied_all())
+            linfo = self._launch_info()
             return {
                 'app': {'id': APP_ID, 'name': APP_NAME, 'version': VERSION, 'demo': self.demo, 'build': build_id(),
                         'dataDir': self.data_dir},
                 'game': {'dir': self.cfg.get('game_dir', ''), 'ok': self.sw is not None,
                          'persist': self.sw.persist if self.sw else None,
                          'error': self.game_error, 'running': self.running,
-                         'launcher': bool(self.launcher),
+                         'launcher': bool(linfo.get('ok')),
+                         'launchMode': linfo.get('mode', ''),
+                         'launchTip': linfo.get('tip', ''),
                          'resourceDownloader': self.has_resource_downloader(),
                          # 2026-12-11 canWait：游戏开着时可以「等游戏关闭后自动替换」；pending：记下的待办
                          # canClose：能「现在关闭游戏」（电脑版；手机版要外壳的文件服务有 forceStop）；phone：界面按手机说法提示
@@ -362,6 +386,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                 'dirty': (sorted(swap_list(eng), key=repr) != sorted(eng_applied, key=repr)
                           or sorted(self._card_art_eff()) != sorted(self._card_art_applied())
                           or self._card_style() != self._card_style_applied()
+                          or self._style_rename() != self._style_rename_applied()
                           or self._frame_gold_eff() != self._frame_gold_applied()
                           or self._card_setfx_eff() != self._card_setfx_applied()
                           or self._foil_scenes_eff() != self._foil_scenes_applied()
@@ -396,6 +421,8 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, SystemMixin):
                 'cardSetfxApplied': self._card_setfx_applied(),
                 'cardStyle': {str(k): v for k, v in self._card_style().items()},
                 'cardStyleApplied': {str(k): v for k, v in self._card_style_applied().items()},
+                'cardStyleRename': self._style_rename(),
+                'cardStyleRenameApplied': self._style_rename_applied(),
                 'xstylePack': self.xstyle_pack_state(),
                 'barPad': self.bar_pad(),
                 'homeSwaps': [{'target': a, 'source': b} for a, b in self._home_pairs()],
@@ -676,6 +703,7 @@ class Handler(BaseHTTPRequestHandler):
         '/api/card_faces': 'card_faces_payload',
         '/api/cards1_list': 'cards1_payload',
         '/api/tracker': 'tracker',
+        '/api/tracker/record': 'record',
         '/api/cards': 'cards_payload',
         '/api/checkup': 'checkup',
         '/api/guide': 'guide',
@@ -692,6 +720,7 @@ class Handler(BaseHTTPRequestHandler):
         '/api/resources/open': 'open_resource_downloader',
         '/api/tracker/open': 'tracker_open',
         '/api/tracker/stop': 'tracker_stop',
+        '/api/tracker/record/clear': 'record_clear',
         '/api/xstyles_download': 'download_xstyles',
         '/api/apply/cancel': 'cancel_apply',
         '/api/upgrade_notice/ack': 'ack_upgrade_notice',
@@ -719,7 +748,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._from_local():
                 raise ApiError('只接受工具自己窗口发来的请求', 403)
             if path.startswith('/api/'):           # 图片、网页文件不核对口令：诊断（svdiag）自己也要读图片
-                if not self._phone_ok(strict=path == '/api/tracker'):      # 自己的卡组和手牌：没口令一律不给
+                if not self._phone_ok(strict=path.startswith('/api/tracker')):      # 自己的卡组、手牌和战绩：没口令一律不给
                     raise ApiError('只接受工具自己窗口发来的请求', 403)
                 self._touch()
                 if path == '/api/ping':
@@ -971,7 +1000,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(b.mod_action(body))
             if path == '/api/card_style':
                 return self._json(b.set_card_style(body.get('styles'), body.get('keepVoice'), body.get('voice'),
-                                                   body.get('goldCards'), body.get('faceVoice')))
+                                                   body.get('goldCards'), body.get('faceVoice'), body.get('rename')))
             if path == '/api/names':
                 return self._json(b.set_names(body.get('names')))
             if path == '/api/avatar':
@@ -992,7 +1021,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/foreign_mods/export':
                 return self._json(b.export_foreign_mod(body))
             if path == '/api/open':
-                return self._json(b.open_path(body.get('what')))
+                return self._json(b.open_path(body.get('what'), body.get('code')))
             if path in self.POST_PLAIN:
                 return self._json(getattr(b, self.POST_PLAIN[path])())
             if path == '/api/quit':

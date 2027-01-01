@@ -1,7 +1,8 @@
 """一代主战者：把要做的项真正生成出来（2026-12-21 从 core_classic._classic_files 拆出来）。
 
-重活交给子进程，子进程出任何问题都退回本进程做；内存不够时排队；可以取消。
+重活交给子进程，进程池异常退出时只重试未完成的任务，最后由本进程兜底。内存不够时排队，可以取消。
 要做哪些项由 core_classic 列好（ClassicJob），这里只管算，不碰游戏文件。"""
+import contextlib
 import threading
 import time
 from collections import namedtuple
@@ -19,10 +20,32 @@ ClassicJob = namedtuple('ClassicJob', 'cid nm a na dst kind mk base head key rec
 HEAVY = {'class': 0, 'vs': 1, 'voice': 2}        # 最重的先做
 
 
+def _job_order(jobs, todo):
+    """带独立背景骨骼的模型还要合并整套动画，优先排入队列。只看目录，不解压背景。"""
+    bg = classic._classic_bg_zip() if sum(jobs[i].kind == 'class' for i in todo) > 1 else None
+
+    def priority(i):
+        job = jobs[i]
+        size = 0
+        if bg and job.kind == 'class':
+            try:
+                size = bg.getinfo(f'{job.cid}/skel.json').file_size
+            except KeyError:
+                pass  # 大部分主战者没有独立背景
+        return HEAVY.get(job.kind, 3), -size, i
+
+    return sorted(todo, key=priority)
+
+
+class _RetryPool(Exception):
+    """当前池已经不可用，这一批留到收尾后再做。"""
+
+
 class ClassicRunner:
     """sw：SkinSwapper。hits：{序号: 结果}，已经在缓存里的先填好，生成完的也放进来（内容暂存在 spool）。
     bg：取消标记 = 后台提前生成；None = 正在替换。"""
     BATCH = 10
+    retry_pool = None
 
     def __init__(self, sw, rows, jobs, hits, spool, stats, evo_voice, grow, bg=None):
         self.sw, self.rows, self.jobs, self.hits, self.spool = sw, rows, jobs, hits, spool
@@ -98,6 +121,12 @@ class ClassicRunner:
             self.sw._cancel_point()
             return None  # 预计算失败时由正式队列重试，沿用原有进程故障处理
 
+    def _defer_broken(self, ex):
+        if (self.retry_pool is not None and isinstance(ex, BrokenExecutor)
+                and not getattr(self.proc, '_svwb_dead', False)):
+            self.retry_pool.set()
+            raise _RetryPool from ex
+
     def gen_child(self, job):
         """交给子进程生成（真正多核同时算）；子进程出任何问题都退回本进程线程里按原来的方式做。"""
         if self.bg is not None:
@@ -113,6 +142,7 @@ class ClassicRunner:
                 if dead:
                     raise
                 return None, [f'失败：{job.na}：{ex}'], {'failed': 1}
+            self._defer_broken(ex)
             print(f'[一代主战者] {job.na} 子进程{"不动了" if dead else "生成失败"}，改在本进程里做：{ex!r}', flush=True)
             if not dead:
                 return self.gen(job)
@@ -131,6 +161,7 @@ class ClassicRunner:
             got = procwatch.result(self.proc, self.proc.submit(_classic_batch, [self.task(j, True, self.pack) for j in jobs]))
         except Exception as ex:
             self.sw._cancel_point()
+            self._defer_broken(ex)
             got = [ex] * len(jobs)
         out = []
         for job, res in zip(jobs, got):
@@ -191,13 +222,35 @@ class ClassicRunner:
                 if pre is not None:
                     pre.shutdown(wait=False, cancel_futures=True)
             return
-        self._open_pool(pre, workers, len(todo))
-        try:
-            self._run_parallel(todo, workers, tell)
-        finally:
-            if self.proc is not None:
-                self.stats.pop('pool_stuck', 0)
-                procwatch.close(self.proc)
+        for attempt in range(2):
+            self._open_pool(pre if attempt == 0 else None, workers, len(todo))
+            if not attempt and self.proc is not None and self.bg is None:
+                self.retry_pool = threading.Event()
+            try:
+                if attempt and self.proc is None:
+                    break
+                self._run_parallel(todo, workers, tell)
+                if self.retry_pool is None or not self.retry_pool.is_set():
+                    return
+            finally:
+                self.retry_pool = None
+                if self.proc is not None:
+                    self.stats.pop('pool_stuck', 0)
+                    procwatch.close(self.proc)
+                    self.proc = None
+            todo = [i for i in todo if i not in self.hits]
+            if not todo:
+                return
+            self.sw._cancel_point()
+            # 池子异常退出会让整批排队任务报错。等原池收完，再按剩余内存缩小并发，只重试一次。
+            workers = min(max(1, workers // 2), _classic_workers(len(todo)))
+            if workers < 2 or (memuse.free_gb() or 0) < memuse.gate.RESERVE + 4:
+                break
+            self.sw.log(f'生成进程意外退出，保留已完成的结果，用 {workers} 个进程重试剩余 {len(todo)} 项')
+        for i in todo:
+            self.sw._cancel_point()
+            tell(i)
+            self._keep(i, self.gen(self.jobs[i]))
 
     def _open_pool(self, pre, workers, n):
         """2026-12-11 提速：重活交给子进程（线程受 GIL 限制，几位一代几乎是轮流算的）。临时画法函数传不进子进程，
@@ -218,7 +271,7 @@ class ClassicRunner:
         jobs = self.jobs
         # 最重的先交（战斗模型 > 对战立绘 > 语音 > 图片）：按位提交时最后一位的战斗模型很晚才开始，
         # 别的都做完了还要单独等它十几秒（2026-12-11 测时）
-        order = sorted(todo, key=lambda i: (HEAVY.get(jobs[i].kind, 3), i))
+        order = _job_order(jobs, todo)
         heavy = _heavy_workers(workers)
         if self.proc is not None and gpubc7.available():
             # 显卡编码时大模型不再各开一串编码进程，占的内存就是 _classic_gb 估的数，可以放心多排几个，由 gate 看当时的
@@ -229,11 +282,23 @@ class ClassicRunner:
         if self.proc is not None:
             self.bc7_each[0] = _encode_workers(min(len(todo), heavy))
 
+        # 大模型依次申请内存，获准后立刻放行下一项。否则几项同时轮询时，
+        # 后排的小立绘可能不断抢在等待中的战斗模型前面。编码本身仍并行。
+        admission = threading.Lock()
+
         def timed(ids):
             self.sw._cancel_point()
             if len(ids) == 1 and self._take_early(ids[0]):
                 return
-            with memuse.gate.room(max(_classic_gb(jobs[i]) for i in ids), check=self.sw._cancel_point):     # 内存不够时等前面的做完
+            if self.retry_pool is not None and self.retry_pool.is_set():
+                return
+            with contextlib.ExitStack() as stack:
+                with admission if jobs[ids[0]].kind in ('class', 'vs') else contextlib.nullcontext():
+                    self.sw._cancel_point()
+                    if self.retry_pool is not None and self.retry_pool.is_set():
+                        return
+                    need = max(_classic_gb(jobs[i]) for i in ids)
+                    stack.enter_context(memuse.gate.room(need, check=self.sw._cancel_point))
                 self.running[ids[0]] = time.time()
                 try:
                     some = [jobs[i] for i in ids]
@@ -251,7 +316,10 @@ class ClassicRunner:
                 ok, left = wait_futures(left, timeout=1, return_when=FIRST_COMPLETED)
                 self._stop_if_cancelled(left)
                 for fut in ok:
-                    fut.result()
+                    try:
+                        fut.result()
+                    except _RetryPool:
+                        self.sw._cancel_point()
                 now = sorted(self.running.items(), key=lambda x: x[1])
                 if left and now:
                     # 显示还在做的里面最久的那项，不再停在「最后做完的那项」上（看着像卡死，2026-12-18）

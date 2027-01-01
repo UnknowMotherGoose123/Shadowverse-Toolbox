@@ -905,7 +905,8 @@ class SceneMixin:
                                               json.dumps(recipe, sort_keys=True), 'grow' if self.allow_grow else ''])
                                    .encode()).hexdigest()
                 res = self._cache_get(key)
-                if res is None:
+                generated = res is None
+                if generated:
                     notes = []
                     try:
                         data_a = self._read_orig(dst)
@@ -972,7 +973,8 @@ class SceneMixin:
                     done += 1
                     scenes += kind == 'scene'
                 data_a = src = out = t = fitted = res = None      # 这一项的大图都放掉再做下一项
-                memuse.done(memuse.STEP)
+                if generated:   # 缓存命中只读 bytes，没有需要强制回收的 Unity 场景对象
+                    memuse.done(memuse.STEP)
             if scenes:
                 report.append(f'战场背景：{sid} 号场地换成了自定义图片（{done} 个文件）')
             elif done:

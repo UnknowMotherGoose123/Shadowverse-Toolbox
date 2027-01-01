@@ -1,5 +1,6 @@
 """界面后台的卡面、卡背、头像、主页和卡牌显示设置。"""
 from . import errlog
+from .core_base import norm_style_rename
 from .server_base import (
     ApiError, custom_card_paths, CUSTOM_FITS, json, memuse, norm_custom_cards, norm_faces, norm_foil_scenes,
     norm_styles, os, re, sleeve1, thirdmod,
@@ -352,6 +353,12 @@ class CardSettings:
     def _card_style_applied(self):
         return norm_styles(self.sw.state.get('card_style')) if self.sw and not self.demo else {}
 
+    def _style_rename(self):
+        return norm_style_rename(self.cfg.get('card_style_rename'), self._card_style())
+
+    def _style_rename_applied(self):
+        return (self.sw.state.get('card_style_rename') or {}) if self.sw and not self.demo else {}
+
     def card_styles_payload(self):
         if not self.sw or self.demo:
             return {'cards': []}
@@ -360,13 +367,16 @@ class CardSettings:
         except Exception as ex:
             raise ApiError(f'读取卡牌风格失败：{ex}')
 
-    def set_card_style(self, styles, keep_voice=None, voice=None, gold=None, face_voice=None):
+    def set_card_style(self, styles, keep_voice=None, voice=None, gold=None, face_voice=None, rename=None):
         """styles：{普通卡 ID: 风格 ID}；keep_voice：其中保留原版语音的卡（不传就保持原设置）；
         gold：要显示暗金框的普通卡 ID 列表（逐张选，不传就保持原设置）；
-        face_voice：语音用卡面替换那边的卡（一代卡面 / 卡面互换，不传就保持原设置）。"""
+        face_voice：语音用卡面替换那边的卡（一代卡面 / 卡面互换，不传就保持原设置）；
+        rename：逐张选择是否采用风格卡名，旧客户端不传时保留已有选择。"""
         if not isinstance(styles, dict):
             raise ApiError('styles 必须是对象')
         st = {k: v for k, v in norm_styles(styles).items() if v}
+        if rename is not None and (not isinstance(rename, dict) or any(not isinstance(v, bool) for v in rename.values())):
+            raise ApiError('rename 必须是卡牌编号到开关值的对象')
         if keep_voice is None:
             keep_voice = self.cfg.get('card_style_keepvoice') or []
         if not isinstance(keep_voice, list):
@@ -384,7 +394,9 @@ class CardSettings:
                 raise ApiError('goldCards 必须是列表')
             gold = sorted({int(x) for x in gold if str(x).isdigit()})
         with self.lock:
+            rename = norm_style_rename(self.cfg.get('card_style_rename') if rename is None else rename, st)
             self.cfg['card_style'] = {str(k): v for k, v in st.items()}
+            self.cfg['card_style_rename'] = rename
             self.cfg['card_style_keepvoice'] = keep_voice
             self.cfg['card_style_facevoice'] = face_voice
             self.cfg['card_style_voice'] = bool(voice)
@@ -393,6 +405,7 @@ class CardSettings:
             self._save_cfg()
             if self.sw:
                 self._live().card_style = st
+                self._live().card_style_rename = rename
                 self._live().card_style_keepvoice = keep_voice
                 self._live().card_style_facevoice = face_voice
                 self._live().card_style_voice = bool(voice)

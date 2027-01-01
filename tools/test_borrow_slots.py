@@ -64,7 +64,6 @@ def make(pairs, add, hosts=None, intl=False):
     sw._rows = lambda: ROWS
     sw._file_ok = lambda r: r['h'] not in MISSING
     sw.is_intl = lambda: intl
-    sw.classic_frame_targets = lambda rows=None: {'100000', '1201', '1203'}
     return sw
 
 
@@ -95,6 +94,15 @@ def main():
           len(got) == 1 and len(set(n)) == len(n) and not {'1001', '1002', '1003'} & set(n), got)
     keep = ['9016', '9015', '9014', '9013', '9012', '9011']
     check('上次用的接着用', plan(make(one, ['1001'], {'1001': keep})) == {'1001': keep})
+    reused = make(one, ['1001'], {'1001': keep})
+    checked = []
+    reused._file_ok = lambda row: checked.append(row['h']) or True
+    check('原来六张都可用，不检查其它头像包', plan(reused) == {'1001': keep}
+          and [h for h in checked if h in HEADS] == keep, checked)
+    recovered = plan(make(one, ['1001'], {'1001': ['9016'] * 6}))
+    check('旧记录有重复编号，重新分配六个不同的头像包', len(set(recovered['1001'])) == 6)
+    reused._lsm = lambda: {**LSM, '1204': skin(1204, 1, 1203)}
+    check('只检查选中皮肤时也要排除其它皮肤共用的边框', not reused.classic_frame_targets(ROWS, only={'1203'}))
     got = plan(make(one, ['1001'], {'1001': keep}), [('9016', '1002', None)])
     check('上次用的包被换皮占了：换一组', '9016' not in got['1001'] and len(set(got['1001'])) == 6, got)
     check('这一位另设了战斗界面：不加', plan(make(one, ['1001']), [('1001', '1002', ('battle_ui',))]) == {})

@@ -79,6 +79,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
         self.card_style = {}                    # 卡牌风格：{普通卡 ID: 风格 ID}，见 _rewrite_card_styles
         self.card_quiet = []                    # 卡面异画里关掉入场立绘演出的卡（普通卡 ID），见 _quiet_summons
         self.card_style_keepvoice = []          # 卡牌风格里保留原版语音的卡（普通卡 ID），见 _rewrite_card_styles
+        self.card_style_rename = {}             # {普通卡 ID 字符串: 是否显示风格卡名}
         self.card_style_facevoice = []          # 选了风格、语音却用卡面替换（一代卡面 / 卡面互换）那边的卡，见 facevoice_effective
         self.card_style_voice = True            # 总开关：风格的语音也一起换；关掉 = 所有风格都保留原版语音
         self.allow_grow = True                  # 放不进原文件时直接写入更大的文件（不降画质），见 fit_size；2026-12-06 实测游戏不核对大小
@@ -245,12 +246,13 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
         have = sorted(swap_list(self.state.get('applied', [])), key=repr)
         if want != have:
             yield '替换方案有变化'
-        can_art = self._can_card_art()
-        eff_art = sorted(map(int, self.card_art)) if can_art else []
+        eff_art = sorted(self._effective_card_art())
         if eff_art != sorted(map(int, self.state.get('card_art') or [])):
             yield '卡面异画设置有变化'
         if norm_styles(self.card_style) != norm_styles(self.state.get('card_style')):
             yield '卡牌风格设置有变化'
+        if (getattr(self, 'card_style_rename', None) or {}) != (self.state.get('card_style_rename') or {}):
+            yield '卡牌风格改名设置有变化'
         if self.quiet_effective() != sorted(map(int, self.state.get('card_quiet') or [])):
             yield '异画入场立绘设置有变化'
         if self.style_voice_sig() != self.applied_style_voice():
@@ -340,7 +342,7 @@ class SkinSwapper(MetaMixin, BackupMixin, ApplyMixin, RunMixin, ComputeMixin, Cl
             if self.tracker_outdated():
                 yield '工具修复了记牌器让游戏卡顿的问题，需要重新替换一次'
             elif have_trk and self.tracker_wanted() and self.tracker_partial():
-                yield '记牌器改进了：能看魔力增幅次数、对手手里的衍生法术，全明星双选也能读到卡组，需要重新替换一次'
+                yield '记牌器改进了：能记战绩和每副卡组的胜率、看魔力增幅次数和对手手里的衍生法术，需要重新替换一次'
             elif have_trk is not None and have_trk != self.tracker_wanted():
                 yield ('记牌器要装进游戏（或游戏更新把它盖掉了），需要重新替换一次' if self.tracker_wanted()
                        else '卸下了记牌器，需要重新替换一次把它从游戏代码里去掉')

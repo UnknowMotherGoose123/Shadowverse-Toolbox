@@ -93,7 +93,7 @@ class ClassicMixin:
         pairs = self._classic_pairs(skip_targets)
         if not pairs:
             return {}
-        ok_targets = self.classic_frame_targets(rows)
+        ok_targets = self.classic_frame_targets(rows, only={a for a, _ in pairs})
         # 普通换皮里把它当来源、并且会用到来源边框的（选了战斗界面/进化，或整套）：那个皮肤会在主数据里指向这套边框，
         # 也会显示一代边框 → 这种目标不换边框，保证不串
         borrowed = set()
@@ -131,17 +131,33 @@ class ClassicMixin:
         yields = self._classic_yields(items)
         can = self.classic_add_targets(rows)
         want = sorted(a for a in want if a in can and not self.FRAME_OFF & set(yields.get(a, ())))
+        if not want:
+            return {}
         used = {x for x, _y, _p in items} | {y for _x, y, _p in items} | {str(a) for a, _c in self.classic or []}
-        head = self.HOST.format('')
-        free = {n[len(head):] for n in rows if n.startswith(head) and self._file_ok(rows[n])} - used
         out, prev = {}, self.state.get('classic_hosts') or {}
+
+        def available(h):
+            name = self.HOST.format(h)
+            return name in rows and self._file_ok(rows[name])
+
+        # 先核对已用的六张图，只有缺位置时才找新包。不能因为只用一套边框就逐个打开所有头像。
         for a in want:
             hs = [str(h) for h in prev.get(a) or []]
-            if len(hs) == 6 and free.issuperset(hs):
+            if len(hs) == len(set(hs)) == 6 and used.isdisjoint(hs) and all(map(available, hs)):
                 out[a] = hs
-                free.difference_update(hs)
+                used.update(hs)
+        if len(out) == len(want):
+            return out
+        head = self.HOST.format('')
+        free = {n[len(head):] for n in rows if n.startswith(head)} - used
         lsm = self._lsm()
-        rest = sorted((h for h in free if h.isdigit()), key=lambda h: (h in lsm, not h.startswith('9'), int(h)))      # 先用剧情人物的
+        order = sorted((h for h in free if h.isdigit()), key=lambda h: (h in lsm, not h.startswith('9'), int(h)))
+        rest = []
+        for h in order:
+            if available(h):
+                rest.append(h)
+                if len(rest) == (len(want) - len(out)) * 6:
+                    break
         for a in want:
             if a not in out and len(rest) >= 6:
                 out[a], rest = rest[:6], rest[6:]
@@ -149,9 +165,10 @@ class ClassicMixin:
 
     def _frame_template(self, rows):
         """画边框用的底图编号：六张图都有、都下载了的专属边框皮肤里编号最小的（各套尺寸一样）。没有返回 None。"""
-        ok = [f for f in self.classic_frame_targets(rows) if f != '100000'
-              and all(n in rows and self._file_ok(rows[n]) for n in (x.format(f) for x in self.FRAME_SIX))]
-        return min(ok, key=int, default=None)
+        for f in sorted(self.classic_frame_targets(rows), key=int):
+            if f != '100000' and all(n in rows and self._file_ok(rows[n]) for n in (x.format(f) for x in self.FRAME_SIX)):
+                return f
+        return None
 
     def classic_add_targets(self, rows=None):
         """自己没有专属边框、能加一套一代边框的皮肤（底子就是自己的普通皮肤）。国际服没有代码补丁，不提供。"""
@@ -323,7 +340,7 @@ class ClassicMixin:
             cache[ck] = tpl
             return tpl
 
-    def classic_frame_targets(self, rows=None):
+    def classic_frame_targets(self, rows=None, *, only=None):
         """能挂一代重绘边框的二代皮肤：有专属边框（SkinType 1/2）、边框 ID 就是自己（BaseSkinId 为 0 或等于自己）、
         没有别的皮肤指向这套边框，并且边框、进化点框都已下载（遮罩有的话也要已下载；有的豪华皮肤本来就没有遮罩）。换的只是它自己的边框，不会串到别的皮肤。"""
         if not classic._classic_frames_zip():
@@ -346,6 +363,9 @@ class ClassicMixin:
         out = set()
         for sid, r in lsm.items():
             sid = str(sid)
+            # 仍按全表统计共用关系，只减少不在替换方案里的文件检查。
+            if only is not None and sid not in only:
+                continue
             if is_special(r) and str(r[9] or sid) == sid and users.get(sid, set()) <= {sid} and slot_ok(sid):
                 out.add(sid)
         return out
@@ -421,7 +441,7 @@ class ClassicMixin:
         grow = bool(self.allow_grow)       # 设置在算缓存键时就定下来：后台生成期间用户可能正在改，键和内容要对得上
         # 按原顺序记下要做的事：('msg', 文本, 统计键) / ('item', 序号) / ('end', A, 一代 ID, 名字)
         seq, jobs = [], []
-        spool = memuse.Spool(self._spool_dir())
+        spool = memuse.Spool(self._spool_dir(), elastic=bg is None)
         hits = {}
         pk = self.classic_pack
 
@@ -432,17 +452,26 @@ class ClassicMixin:
         # 一代的缓存包含大量独立贴图和语音。限制预读数量，仍按任务顺序收集结果。
         from .core_swap import _ahead
 
+        parallel = (bg is None and len(jobs) >= 16 and os.name == 'nt' and not self._classic_stale()
+                    and (memuse.free_gb() or 0) >= memuse.gate.RESERVE + 3)
+
         def lookup(i):
             if bg is not None:
                 _check(bg)
             else:
                 self._cancel_point()
-            return self._cache_get(jobs[i].key)
+            job = jobs[i]
+            hit = self._cache_get(job.key)
+            # 并行预读时顺便转换成待写内容。加边框的图还要并入别的包，必须保留明文。
+            if parallel and hit is not None and hit[0] is not None and not job.host:
+                return (xor_file(hit[0], job.dst['e']), hit[1], hit[2]), True
+            return hit, False
 
-        parallel = (bg is None and len(jobs) >= 16 and os.name == 'nt' and not self._classic_stale()
-                    and (memuse.free_gb() or 0) >= memuse.gate.RESERVE + 3)
+        sealed = set()
         readers = 3 if parallel else 1
-        for i, hit in _ahead(lookup, range(len(jobs)), readers):
+        for i, (hit, ready) in _ahead(lookup, range(len(jobs)), readers):
+            if ready:
+                sealed.add(i)
             if hit is not None:
                 hits[i] = None if bg is not None else (spool.hold(hit[0]),) + tuple(hit[1:])
         hit = None
@@ -455,18 +484,18 @@ class ClassicMixin:
             self._classic_bg_failed = runner.background(todo) if todo else 0
             return len(todo) - self._classic_bg_failed
         runner.run(todo, progress, total)
-        return self._classic_collect(seq, jobs, hits, files, stats, report, frame_groups)
+        return self._classic_collect(seq, jobs, hits, files, stats, report, frame_groups, sealed)
 
     def _classic_list_jobs(self, rows, skip_targets, donor_models, frame_slots, grow, seq, add, bg, hosts):
         """第一遍：列出每位要做的项（ClassicJob），交给 add；顺序和要写进报告的话记在 seq。"""
         pk = self.classic_pack
         evo_voice_ok = self._classic_evo_vo = {}   # {A: 语音包由一代生成}（双形态语音，只记有进化形态语音的主战者，见下面）
-        bg100k = self._classic_plain_bg(rows)
-        tpl = self._frame_template(rows) if hosts else None
-        yields = getattr(self, '_classic_yield', None) or {}
         pairs = self._classic_pairs(skip_targets)
         if not pairs:
             return
+        bg100k = self._classic_plain_bg(rows) if frame_slots else None
+        tpl = self._frame_template(rows) if hosts else None
+        yields = getattr(self, '_classic_yield', None) or {}
         by_id, _ = self._asset_index(rows)
         for a, cid in pairs:
             L = pk.leaders[cid]
@@ -616,7 +645,7 @@ class ClassicMixin:
                 parts.append(f'idle:{st.st_size}-{int(st.st_mtime)}')
         return hashlib.sha1('\0'.join(parts).encode()).hexdigest()
 
-    def _classic_collect(self, seq, jobs, hits, files, stats, report, frame_groups):
+    def _classic_collect(self, seq, jobs, hits, files, stats, report, frame_groups, sealed):
         """第三遍：按原顺序汇总，加密后放进 files，写报告。返回 [(A, 一代 ID)]。"""
         done, wrote = [], 0
         for op in seq:
@@ -650,7 +679,7 @@ class ClassicMixin:
             if job.host:                                   # 加的边框：画好的图放进小头像包，不写进底图那个皮肤
                 na, dst = job.host, self._rows()[job.host]
                 fitted = _texfit.add_sprite(self._read_orig(dst), fitted, na)
-            files[dst['h']] = (na, xor_file(fitted, dst['e']))
+            files[dst['h']] = (na, fitted if op[1] in sealed else xor_file(fitted, dst['e']))
             if frame_groups is not None and not is_skin_asset(na, job.a):
                 frame_groups[dst['h']] = f'skin:{job.a}'
             wrote += 1

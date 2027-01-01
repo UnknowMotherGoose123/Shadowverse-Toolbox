@@ -191,7 +191,23 @@ def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None
     head：一代待机首帧的头部框 [x0, y0, x1, y1]（打包时算好的）；kind：'class' 或 'vs'；wb_anims：目标骨骼的全部动作名。
     body + max_top：全身框的顶（耳朵、头发）摆放后不能高过 max_top，高了整体往下挪（Q 版在匹配界面用）。
     adjust：用户的位置调整 {'x','y','s'}（见 place_params），None = 不调整。"""
-    d = convert_skeleton(sv1_json if isinstance(sv1_json, dict) else json.loads(sv1_json), skins)
+    raw = sv1_json if isinstance(sv1_json, dict) else json.loads(sv1_json)
+    animations = raw.get('animations', {})
+    have = set(animations)
+    src_of = {}
+    for n in wb_anims:
+        a = (anim_map or {}).get(n)
+        # 先按完整名单确定 Mod 自定义映射、表情和回退动作，不能拿裁过的名单重新匹配。
+        src_of[n] = a if a in have else anim_source(n, have, emote)
+    # 入场立绘通常只用待机。复制、换算曲线和缩放之前就去掉不用的动作。
+    # 结算循环还要叠加待机；带进化后形态的战斗模型要查找其它动作，保留整套。
+    if kind == 'vs' or 'z_idle' not in have:
+        needed = set(src_of.values())
+        if kind == 'class' or any(n.lower().endswith('_loop') for n in src_of):
+            needed.add('idle')
+        if not have.issubset(needed):
+            raw = dict(raw, animations={k: v for k, v in animations.items() if k in needed})
+    d = convert_skeleton(raw, skins)
     hide_background(d, keep_bg=kind == 'class')
     s, ox, oy = place_params(head, kind, body, max_top, adjust)
     # 缩放直接乘进数值（和 Spine 运行库读 JSON 时的 scale 一样）：不能靠外层骨骼的缩放，
@@ -204,14 +220,8 @@ def build_skeleton(sv1_json, head, kind, wb_anims, skins=('JP', 'US'), body=None
     if kind == 'vs':
         add_vs_clip(d)
     src = d['animations']
-    have = set(src)
-    out, src_of = {}, {}
-    for n in wb_anims:
-        a = (anim_map or {}).get(n)
-        if a not in have:
-            # anim_map：Mod 制作器里指定的对应（玩家自己的骨骼动作名和一代对不上）；没指定的按一代的规则找
-            a = anim_source(n, have, emote)
-        src_of[n] = a
+    out = {}
+    for n, a in src_of.items():
         out[n] = src[a] if a else {}
         if a and a != 'idle' and n.lower().endswith('_loop'):
             # 结算的 12_result_lose_loop 二代是循环播放的；一代的失败动作是一段完整的表演，循环起来就是一遍遍重做
