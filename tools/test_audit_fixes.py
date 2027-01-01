@@ -162,7 +162,7 @@ def test_android_intl_guards(tmp):
        and server_content_cards.CardSettings._frame_gold_eff(fake_b) == [])
 
     # Bug 1：card_faces 中同时选了 card_style 或 card_art 的卡由那边优先，不应导致永久 dirty / 未应用
-    from svwb_skinswap import server, server_tasks
+    from svwb_skinswap import server_tasks
     faces_cfg = [[10101110, 10101120, True, False, False], [10102110, 10102120, True, False, False]]
     faces_eff = [[10102110, 10102120, True, False, False]]
     sw_ok = make_android_intl_sw(tmp)
