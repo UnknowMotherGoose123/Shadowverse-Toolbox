@@ -22,7 +22,7 @@ SKIP = ('android/pyvendor/', 'tools/', 'devtools/')      # 第三方代码；开
 MAX_LINES = 150
 KNOWN = {
     'android/app/src/main/python/svapp.py:_patch': 184,
-    'svwb_skinswap/classic/paint.py:rewrite_spine_bundle': 197,
+    'svwb_skinswap/classic/paint.py:rewrite_spine_bundle': 195,
     'svwb_skinswap/classic/uma_clean.py:clean_uma_spine': 296,
     'svwb_skinswap/classic/uma.py:static_idle': 278,
     'svwb_skinswap/classic/voice.py:rewrite_voice_pck': 167,

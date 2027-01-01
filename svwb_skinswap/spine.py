@@ -193,13 +193,14 @@ class Skel:
                 r.byte()
         # 插槽
         self.slots = []
+        self.slot_blends = []    # 和 slots 一一对应：0 普通、1 叠加、2 正片叠底、3 滤色
         for _ in range(r.varint()):
             name = r.string()
             r.varint()
             r.i32()
             r.i32()
             r.varint()
-            r.varint()
+            self.slot_blends.append(r.varint())
             if ne:
                 r.byte()
             self.slots.append(name)

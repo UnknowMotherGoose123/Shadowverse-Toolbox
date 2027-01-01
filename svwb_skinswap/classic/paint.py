@@ -193,6 +193,60 @@ def enable_clipping(env, skel):
     return n
 
 
+def _load_target(data_a):
+    """打开目标的 Spine 包。骨骼资源声明了「叠加也换材质」却一份叠加材质都没给的，关掉这个声明（2027-01-01）：
+    原版骨骼没有叠加插槽所以没事（1503 的开场立绘），一代几乎都有，不关就拿到空材质、一开战被踢回标题。
+    关掉以后叠加插槽用普通材质画，发光效果和其它目标一样（运行库把顶点透明度写成 0）。"""
+    from ..unitypy import UnityPy
+    env = UnityPy.load(data_a)
+    for o in env.objects:
+        if o.type.name != 'MonoBehaviour':
+            continue
+        try:
+            tt = o.read_typetree()
+        except Exception:
+            errlog.note()
+            continue
+        bm = tt.get('blendModeMaterials') if 'skeletonJSON' in tt else None
+        if bm and bm.get('applyAdditiveMaterial') and not bm.get('additiveMaterials'):
+            bm['applyAdditiveMaterial'] = 0
+            o.save_typetree(tt)
+    return env
+
+
+def fit_blend_modes(env, skel, page):
+    """目标的骨骼资源要求按混合模式换材质（requiresBlendModeMaterials），却没备齐骨骼要用的那几种时，把缺材质的插槽
+    改成普通混合（2027-01-01）。不改的话游戏给这些插槽一个空材质，开场立绘画到它就抛异常，每次开战都被踢回标题
+    （玛莉亚 1002 只备了正片叠底，一代蛟螭 3504 有 10 个滤色插槽）。备齐的插槽不动；不要求换材质的目标本来就全用普通材质画，也不动。
+    page：写进图集的页名。返回改了几个插槽。"""
+    used = {s['blend'] for s in skel.get('slots') or [] if s.get('blend', 'normal') != 'normal'}
+    if not used:
+        return 0
+    lack = set()
+    for o in env.objects:
+        if o.type.name != 'MonoBehaviour':
+            continue
+        try:
+            tt = o.read_typetree()
+        except Exception:
+            errlog.note()
+            continue
+        bm = tt.get('blendModeMaterials') if 'skeletonJSON' in tt else None
+        if not bm or not bm.get('requiresBlendModeMaterials'):
+            continue
+        for mode in used:
+            if mode == 'additive' and not bm.get('applyAdditiveMaterial'):
+                continue                      # 叠加默认用普通材质画，不换
+            if not any(x['pageName'] == page and x['material']['m_PathID'] for x in bm.get(mode + 'Materials') or []):
+                lack.add(mode)
+    n = 0
+    for s in skel['slots'] if lack else ():
+        if s.get('blend') in lack:
+            del s['blend']
+            n += 1
+    return n
+
+
 def spine_chain(env, skel_obj):
     """主骨骼在预制体里的显示比例：(k, px, py)，预制体里的位置 = k × 骨骼坐标 + (px, py)。
     k = SkeletonDataAsset.scale × Spine 节点到预制体根的节点缩放连乘（只看 x）。找不到返回 None。"""
@@ -253,12 +307,20 @@ def refit_to_chain(d, kind, chain):
 
 def _reload_spine(data_a, sk_name, base):
     """重做一遍时重新载入目标包，返回 (包, 主骨骼, 图集, 贴图)。"""
-    from ..unitypy import UnityPy
-    env = UnityPy.load(data_a)
+    env = _load_target(data_a)
     texts = [o.read() for o in env.objects if o.type.name == 'TextAsset']
     skel = max((d for d in texts if d.m_Name == sk_name), key=lambda d: len(_script_bytes(d)))
     atlas = next(d for d in texts if d.m_Name == base + '.atlas')
     return env, skel, atlas, next(o.read() for o in env.objects if o.type.name == 'Texture2D' and o.read().m_Name == base)
+
+
+def _skeleton_out(env, skel, base):
+    """骨骼改好以后，和目标模型的组件对一遍（剪裁、混合材质），再转成要写进包的内容：(资源名, 字节)。"""
+    enable_clipping(env, skel)
+    n = fit_blend_modes(env, skel, base + '.png')
+    if n:
+        print(f'[一代主战者] {base}：{n} 个插槽的混合模式没有对应的材质，改用普通材质', flush=True)
+    return skeleton_payload(skel, base)
 
 
 def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=False, adjust=None, evo_voice=True):
@@ -267,8 +329,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
     adjust：用户在「位置调整」里设的这一界面（kind）的偏移/缩放（2026-12-08），None = 自动摆放。
     evo_voice：这个目标的语音包也由一代替换生成（双形态语音的进化后新事件在里面）。False = 语音包不归一代管（普通换皮设了
     语音、没下载），进化后动作不改事件名，免得播不存在的事件没声音（2026-12-08）。"""
-    from ..unitypy import UnityPy
-    env = UnityPy.load(data_a)
+    env = _load_target(data_a)
     tas = [o for o in env.objects if o.type.name == 'TextAsset']
     skels = [(o, o.read()) for o in tas]
     # 骨骼一般是二进制 .skel；阿尼亚（1406）的模型、对战立绘存成 .json（2026-12-04 全量测试发现，原来直接报「包里没有 Spine 骨骼」）
@@ -397,8 +458,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         gone = drop_missing_regions(cur_skel, cur_page)
         if gone:
             print(f'[一代主战者] {base}：{len(gone)} 个附件的图集区域不存在，已去掉（{", ".join(sorted({g[3] for g in gone})[:6])}）', flush=True)
-        enable_clipping(cur_env, cur_skel)
-        sk_name_out, sk_bytes = skeleton_payload(cur_skel, base)
+        sk_name_out, sk_bytes = _skeleton_out(cur_env, cur_skel, base)
         cur_sk_obj.m_Name = sk_name_out
         cur_sk_obj.m_Script = sk_bytes
         cur_sk_obj.save()

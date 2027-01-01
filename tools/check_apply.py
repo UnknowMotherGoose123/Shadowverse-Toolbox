@@ -9,6 +9,8 @@
   6. 材质引用的对象在被引用的包里不存在 —— 2026-12-09 联动闪卡材质的卡面主图还是国际服的对象编号，卡面纯白
   7. 换皮后的主战者名字不是来源皮肤的原版名字 —— 2026-12-10 来源皮肤自己也被换过时（互换、A←B 且 B←C）拿到改过的名字
 
+  10. 骨骼用了目标没备好的混合材质 —— 2027-01-01 玛莉亚（1002）换成一代蛟螭，滤色插槽拿到空材质，一开战就被踢回标题
+
 不改游戏目录，也不动工具的数据目录（状态、备份放在临时目录；配置只读）。
 
   8. 增量替换（一键替换只重做有变化的项）和整套替换结果不一样 —— 2026-12-14 加增量替换时补：在虚拟游戏目录里
@@ -20,7 +22,7 @@
 用法：
     python tools/check_apply.py <游戏目录> [工具数据目录] [--no-inc | --inc-only] [--no-guard] [--no-cancel]
 工具数据目录默认 %LOCALAPPDATA%\\SVWBSkinSwap（读里面的 config.json）。有问题时退出码为 1。
---no-inc 只跑 1～7（和 9）；--inc-only 只跑 8；--no-guard 去掉增量替换的防漏改机制做对照（应该报出不一致）；
+--no-inc 只跑 1～7、10（和 9）；--inc-only 只跑 8；--no-guard 去掉增量替换的防漏改机制做对照（应该报出不一致）；
 --no-cancel 不跑 9。
 新出了问题、修好以后，把它的检查加到这里（check_bundle 里加一项），下次改动前跑一遍。
 """
@@ -58,11 +60,16 @@ def _uvarint(b, p):
 def skel_regions(data):
     """二进制 4.2 骨骼里所有带贴图的附件（区域、网格、链接网格）实际用的图集区域名（有路径用路径，否则用附件名）。"""
     from svwb_skinswap import spine as _sp
-    sk = _sp.Skel(data)
+    return set().union(*slot_regions(_sp.Skel(data)).values())
+
+
+def slot_regions(sk):
+    """{插槽序号: 这个插槽里带贴图的附件用的图集区域名}。sk：spine.Skel。"""
     strs = sk.strings
-    out = set()
+    res = {}
     for s in sk.skins:
-        for _slot, atts in s['slots'].items():
+        for slot, atts in s['slots'].items():
+            out = res.setdefault(slot, set())
             for key_ref, a in atts.items():
                 raw = a.raw
                 flags = raw[0]
@@ -89,6 +96,39 @@ def skel_regions(data):
                         out.add(base + str(start + i).zfill(digits))
                     continue
                 out.add(base)
+    return res
+
+
+def atlas_region_pages(text):
+    """图集文本 → {区域名: 页名}。"""
+    out, page = {}, None
+    for ln in text.replace('\r\n', '\n').split('\n'):
+        if not ln.strip():
+            page = None
+        elif page is None:
+            page = ln.strip()
+        elif ':' not in ln:
+            out[ln.strip()] = page
+    return out
+
+
+def missing_blend_materials(sda, skel, atlas_text):
+    """骨骼资源要求按混合模式换材质、却没给某种混合模式备材质：返回 {(混合模式, 页名): 插槽个数}，没有问题返回空。
+    游戏会给这些插槽一个空材质，开场立绘画到它时抛异常，一开战就被踢回标题（2027-01-01，玛莉亚 1002 ← 一代蛟螭 3504）。
+    sda：SkeletonDataAsset 的类型树；skel：二进制骨骼；atlas_text：它的图集文本。"""
+    from svwb_skinswap import spine as _sp
+    bm = sda.get('blendModeMaterials') or {}
+    if not bm.get('requiresBlendModeMaterials'):
+        return {}
+    have = {i: {x['pageName'] for x in bm.get(k) or [] if x['material']['m_PathID']}
+            for i, k in ((1, 'additiveMaterials'), (2, 'multiplyMaterials'), (3, 'screenMaterials'))}
+    sk, pages, out = _sp.Skel(skel), atlas_region_pages(atlas_text), {}
+    for slot, regions in slot_regions(sk).items():
+        mode = sk.slot_blends[slot]
+        if not mode or (mode == 1 and not bm.get('applyAdditiveMaterial')):
+            continue
+        for page in {pages.get(r) for r in regions} - have[mode]:
+            out[mode, page] = out.get((mode, page), 0) + 1
     return out
 
 
@@ -207,6 +247,30 @@ class Checker:
                 todo.append(d)
         return out
 
+    @staticmethod
+    def blend_probs(tt, nm, local):
+        """骨骼资源 tt（类型树）里有没有插槽会拿到空材质，返回问题列表。local：按引用取包里的对象。"""
+        sk_obj = local(tt['skeletonJSON'])
+        if sk_obj is None:
+            return []
+        t = sk_obj.read()
+        if not t.m_Name.endswith('.skel'):
+            return []                         # JSON 骨骼只有原版 1406，它不换材质
+        raw = t.m_Script.encode('utf-8', 'surrogateescape') if isinstance(t.m_Script, str) else bytes(t.m_Script)
+        text = ''
+        for x in tt['atlasAssets']:
+            at = local(local(x).read_typetree()['atlasFile'])
+            if at is not None:
+                s = at.read().m_Script
+                text += (s if isinstance(s, str) else bytes(s).decode('utf-8', 'ignore')).strip('\r\n') + '\n\n'
+        try:
+            miss = missing_blend_materials(tt, raw, text)
+        except Exception as ex:
+            return [f'{nm}：查混合材质时出错：{ex!r}'[:200]]
+        kinds = {1: '叠加', 2: '正片叠底', 3: '滤色'}
+        return [f'{nm}：{n} 个「{kinds[m]}」插槽没有对应的材质（图集页 {page}），游戏画到会报错'
+                for (m, page), n in sorted(miss.items(), key=str)]
+
     def check_bundle(self, name, data):
         """返回问题列表（字符串）。"""
         probs = []
@@ -314,6 +378,8 @@ class Checker:
                     probs.append(f'{nm}：骨骼资源没有骨骼文本')
                 if not tt['atlasAssets'] or any(local(x) is None for x in tt['atlasAssets']):
                     probs.append(f'{nm}：骨骼资源的图集资源不在包里')
+                    continue
+                probs += self.blend_probs(tt, nm, local)
 
         # 6. 材质引用的外部对象要真的存在（按这次写进游戏的新内容查）
         dep_names = set()

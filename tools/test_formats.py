@@ -9,6 +9,7 @@ import os
 import random
 import struct
 import sys
+import types
 import warnings
 import zipfile
 
@@ -19,7 +20,7 @@ from test_minigame import FAILS, ROOT, check  # noqa: E402
 
 from svwb_skinswap import (core, crypto, darkframe, hca, intl, modformat, skelbin, spine, texfit, wwise, wwvorbis,  # noqa: E402
                            xstyle, xxforge)
-from svwb_skinswap.classic import convert, opp_evolve  # noqa: E402
+from svwb_skinswap.classic import convert, opp_evolve, paint  # noqa: E402
 from svwb_skinswap.master import MasterMemory  # noqa: E402
 
 DATA = os.path.join(ROOT, 'svwb_skinswap', 'data')
@@ -231,6 +232,60 @@ def spine_tests():
     bad['slots'][0]['bone'] = '没有这根骨骼'
     check(raises(lambda: skelbin.json_to_skel(bad)), '引用了不存在的骨骼：报错，不写出坏文件')
     check(raises(lambda: spine.Skel(b'\0' * 8 + b'\x043.8')), '版本不对的骨骼：报错')
+
+
+class FakeMono:
+    """假的骨骼资源对象：只有 rewrite_spine_bundle 用到的几个接口。"""
+    type = types.SimpleNamespace(name='MonoBehaviour')
+
+    def __init__(self, **blend):
+        self.tt = {'skeletonJSON': {'m_PathID': 1}, 'blendModeMaterials': {
+            'requiresBlendModeMaterials': 1, 'applyAdditiveMaterial': 0, 'additiveMaterials': [], 'multiplyMaterials': [],
+            'screenMaterials': [], **blend}}
+
+    def read_typetree(self):
+        return json.loads(json.dumps(self.tt))
+
+    def save_typetree(self, tt):
+        self.tt = tt
+
+
+def blend_tests():
+    print('[骨骼：目标没备好的混合材质]')
+    import check_apply
+    from svwb_skinswap import unitypy
+    mat = [{'pageName': 'p.png', 'material': {'m_PathID': 5}}]
+    modes = ('normal', 'additive', 'multiply', 'screen')
+    atlas = 'p.png\nsize:8,8\nfilter:Linear,Linear\na\nbounds:0,0,2,2\n'
+
+    def skel():
+        return {'skeleton': {'spine': '4.2.38'}, 'bones': [{'name': 'root'}],
+                'slots': [{'name': m, 'bone': 'root', 'attachment': 'a', 'blend': m} for m in modes],
+                'skins': [{'name': 'default', 'attachments': {m: {'a': {'width': 2, 'height': 2}} for m in modes}}]}
+
+    def run(**blend):
+        """(没修之前缺的材质, 修完还缺的, 各插槽修完后的混合模式, 叠加还换不换材质)"""
+        o, d, real = FakeMono(**blend), skel(), unitypy.UnityPy
+        before = check_apply.missing_blend_materials(o.tt, skelbin.json_to_skel(d), atlas)
+        unitypy.UnityPy = types.SimpleNamespace(load=lambda _data: types.SimpleNamespace(objects=[o]))
+        try:
+            env = paint._load_target(b'')
+        finally:
+            unitypy.UnityPy = real
+        paint.fit_blend_modes(env, d, 'p.png')
+        out = skelbin.json_to_skel(d)
+        return (sorted(m for m, _p in before), sorted(check_apply.missing_blend_materials(o.tt, out, atlas)),
+                spine.Skel(out).slot_blends, o.tt['blendModeMaterials']['applyAdditiveMaterial'])
+    check(run(multiplyMaterials=mat) == ([3], [], [0, 1, 2, 0], 0), '只备了正片叠底：滤色改成普通混合，正片叠底和叠加不动')
+    check(run(screenMaterials=mat) == ([2], [], [0, 1, 0, 3], 0), '只备了滤色：正片叠底改成普通混合')
+    check(run(multiplyMaterials=mat, screenMaterials=mat) == ([], [], [0, 1, 2, 3], 0), '都备齐了：一个插槽都不动')
+    check(run(applyAdditiveMaterial=1, screenMaterials=mat) == ([1, 2], [], [0, 1, 0, 3], 0),
+          '声明叠加要换材质却一份都没给：关掉声明，叠加插槽保持发光')
+    check(run(applyAdditiveMaterial=1, additiveMaterials=mat, multiplyMaterials=mat, screenMaterials=mat) == ([], [], [0, 1, 2, 3], 1),
+          '叠加材质备好了：声明和插槽都不动')
+    check(run(requiresBlendModeMaterials=0) == ([], [], [0, 1, 2, 3], 0), '目标不换材质：一个插槽都不动')
+    other = [{'pageName': '别的页.png', 'material': {'m_PathID': 5}}]
+    check(run(multiplyMaterials=other, screenMaterials=mat) == ([2], [], [0, 1, 0, 3], 0), '材质是给别的图集页用的：不算备好')
 
 
 def xfile(suffix):
@@ -526,6 +581,7 @@ if __name__ == '__main__':
     intl_tests()
     animation_tests()
     spine_tests()
+    blend_tests()
     sound_tests()
     master_tests()
     texture_tests()

@@ -10,6 +10,7 @@ _PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # svw
 
 SPINE_VERSION = '4.2.38'
 # 生成算法有变化时改 ALGO_VER，让结果缓存失效。改动记录（新的在前）：
+#   2027-01-01-1 目标没备好的混合材质（滤色、正片叠底）改用普通材质，不再一开战就被踢回标题（fit_blend_modes）
 #   2026-12-19-1 进化时不再叠被替换的二代主战者自己的特效（WB_EVO_FX）；2026-12-18-4 进化时头顶（含头发帽子）统一放在离屏幕上沿 15% 处，下半身没画的几位放大到切口出屏，背景底图往下补长
 #   -2 扣减 root 原点偏差并按全身居中右侧全景目标重标定 175 位 AUTO_EVO_TUNE，保证放大右移且完整显示全身
 #   -1 为缺乏右移放大进化构图的一代主战者自动补齐 evo_tune 平移/缩放，同步补偿 noScale/onlyTranslation/相对变换约束防止骨骼扭曲
@@ -29,7 +30,7 @@ SPINE_VERSION = '4.2.38'
 #   -10 头部框被长发撑大时改用脸框摆放（1602 蒂欧涅头被推出头像框）
 #   12-08-1 对手进化不再叠成两层（换身体/特写段判断改按实际显示状态，卡缇亚、巴妮等）
 #   -4 表情脸也合并进 default 皮肤（放在怀旧皮肤等用 default 的目标上时一代伊莉丝没脸）
-ALGO_VER = 'classic-2026.12.19-1'
+ALGO_VER = 'classic-2027.01.01-1'
 
 
 _JSON_SCALARS = (float, int, str, bool, type(None))
