@@ -128,6 +128,16 @@ def opened(events=True, late=False):
 L = opened()
 L.feed(ev('Card', [(20, big[17])], 0) + st(30, 6, 1, nine))
 ck(L.battle.remaining()[big[17]] == 2 and L.battle.unseen == 0 and L.battle.exact(), '手牌满了爆掉的牌：从牌库里扣掉')
+L = opened()
+L.feed(st(31, 5, 1, nine, [(90, 90051120)]))
+L.feed(ev('Card', [(20, big[17])], 1) + st(31, 5, 1, nine) + st(30, 6, 1, nine + [(20, big[17])]))
+ck(90051120 not in L.battle.remaining() and not L.battle.extra and L.battle.unseen == 0 and L.battle.added == 0 and L.battle.exact(),
+   '抽牌明细先到、中间状态行蝙蝠离场：不会把蝙蝠误算进牌库')
+L = opened()
+L.feed(st(31, 5, 1, nine, [(90, 90051120)]))
+L.feed(ev('Card', [(20, big[17])], 0) + st(31, 5, 1, nine) + st(30, 6, 1, nine))
+ck(90051120 not in L.battle.remaining() and not L.battle.extra and L.battle.unseen == 0 and L.battle.added == 0 and L.battle.exact(),
+   '爆牌明细先到、中间状态行张数未变：不会产生虚假 added/unseen')
 L = opened(late=True)
 L.feed(st(30, 6, 1, nine))
 was = L.battle.unseen

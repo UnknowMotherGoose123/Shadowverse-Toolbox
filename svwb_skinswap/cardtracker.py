@@ -37,6 +37,7 @@ _PAIR = re.compile(r'(\d+)\D*/\D*(\d+)')
 
 
 _RESULT = re.compile(r'^PlayCardAlly Battle (\d+) (-?\d+)\s*$')
+_CR = re.compile(r'^PlayCardAlly Class (-?\d+) (-?\d+)(?: (-?\d+))?\s*$')
 _NAMED = 'PlayCardAlly DeckList '
 _ALLY = re.compile(r'^PlayCardAlly (?:Card (\d+)|Hand((?: [^ /]+/[^ /]+/\d+)+)|CardDetail((?: \d+)+))\s*$')
 _OPPO = re.compile(r'^PlayCardOppo (Hand|Card|PlayCard|DestroyCard|CardBack|CardDetail|EvolveHandCard)((?: \d+)*)((?: [^ /]*/[^ /]+)*)\s*$')
@@ -232,23 +233,24 @@ class Battle:
         self.off, self.back = set(), set()         # 已经从牌库出来的 / 已经回到牌库的编号
         self.unseen = 0                  # 离开牌库但没看到是哪张
         self.added = 0                   # 进了牌库但没看到是哪张
+        self.ahead = []                  # 提前到达、还没在 Hand 状态行里体现的明细：(delta, watch_uid, expect_present)
         self.new, self.gone, self.played = {}, [], []             # 最近一次更新：新出现的、不见了的、刚打出的
         self._keep()
 
     def _keep(self):
         """记下现在这份账；后面的推断都从这里重来。"""
-        self._base = (dict(self.out), dict(self.extra), set(self.off), set(self.back), self.unseen, self.added)
+        self._base = (dict(self.out), dict(self.extra), set(self.off), set(self.back), self.unseen, self.added, list(self.ahead))
 
     def _undo(self):
-        o, e, f, b, self.unseen, self.added = self._base
-        self.out, self.extra, self.off, self.back = dict(o), dict(e), set(f), set(b)
+        o, e, f, b, self.unseen, self.added, ah = self._base
+        self.out, self.extra, self.off, self.back, self.ahead = dict(o), dict(e), set(f), set(b), list(ah)
 
     def remaining(self):
         return self.deck - Counter(self.out.values()) + Counter(self.extra.values())
 
     def _over(self):
         """账上的牌库比游戏给的多几张。"""
-        return sum(self.remaining().values()) - self.unseen + self.added - (self.count or 0)
+        return sum(self.remaining().values()) - self.unseen + self.added - (self.count or 0) - sum(d for d, _u, _e in self.ahead)
 
     # ---------------------------------------------------------------- 一张牌进出牌库
     def _draw(self, uid, card):
@@ -316,7 +318,7 @@ class Battle:
                     used[c] -= 1
                 elif u not in self.back:
                     can.append(u)
-            can.sort(key=lambda u: u not in self.out)
+            can.sort(key=lambda u: (u not in self.out, str(self.known.get(u) or '').startswith('9')))
             for u in can[:-more]:
                 self._return(u, 0)
             left = -self._over()
@@ -328,6 +330,24 @@ class Battle:
     def state(self, count, turn, first, ended, hand, field, plays=None):
         self.boost.state()
         now = {**field, **hand}
+        if self.count is not None and self.ended and ended and self.ahead:
+            keep, md = [], 0
+            for d, u, exp in self.ahead:
+                if u is not None and (u in now) == exp:
+                    md += d
+                else:
+                    keep.append((d, u, exp))
+            rem_dc = (count - self.count) - md
+            for unwatched in (True, False):
+                nxt = []
+                for item in keep:
+                    d, u, exp = item
+                    if (u is None) == unwatched and ((rem_dc < 0 and d < 0) or (rem_dc > 0 and d > 0)):
+                        rem_dc -= d
+                    else:
+                        nxt.append(item)
+                keep = nxt
+            self.ahead = keep
         total = sum(self.deck.values())
         gone = [u for u in self.now if u not in now]
         self.known.update(now)
@@ -354,6 +374,16 @@ class Battle:
         self.seen |= set(now)
         self.now, self.ended = now, bool(ended)
 
+    def _ahead_note(self, d, u, exp):
+        """记录提前到达的明细；同一张牌一进一出（如洗回又立刻抽回）时直接抵消。"""
+        if u is not None:
+            hit = next((i for i, (d0, u0, _e0) in enumerate(self.ahead) if u0 == u and d0 == -d), None)
+            if hit is not None:
+                self.ahead.pop(hit)
+                return
+        if self.early:
+            self.ahead.append((d, u, exp))
+
     def event(self, kind, n, cards):
         """一条记录：cards 是 [(编号, 底牌)]。"""
         for u, c in cards:
@@ -373,12 +403,18 @@ class Battle:
             self._keep()                                     # 刚才那份已经算完了，推断的结果定下来
         else:
             self._undo()                                     # 有明细了：刚才的推断推翻，明细没说到的再推断
-        for u, c in cards:
+        for i, (u, c) in enumerate(cards):
             if kind in ('CardBack', 'DeckList'):
+                was_back = u in self.back
                 self._return(u, c)
+                if not was_back:
+                    self._ahead_note(+1, u if kind == 'CardBack' else None, False if kind == 'CardBack' else None)
             else:
+                was_off = u in self.off
                 self._draw(u, c)
                 self.seen.add(u)
+                if not was_off:
+                    self._ahead_note(-1, u if (kind == 'DeckSelect' or i < n) else None, True if (kind == 'DeckSelect' or i < n) else None)
         self._keep()
         if not self.early:
             self._infer()
@@ -441,6 +477,7 @@ class Live:
         self.log, self.hands, self.lib = [], [], {}      # 这局到现在的内容、换牌阶段的手牌、确定来自牌库的牌
         self.new_deck = False            # 选了卡组、还没开打
         self.over = False                # 这局的输赢已经记过
+        self.cr = None                   # 这局天梯结算的 (战前CR, 战后CR, 评级)
         self.name = ''                   # 刚写出来的卡组名，属于下一行卡组链接
         self.mark = hashlib.sha1()       # 上一局结束以后的状态行：里面有每张牌的编号，用来认是不是同一局
         self.rev = 0
@@ -493,6 +530,8 @@ class Live:
                     self._boosted(*m.groups())
                 elif m := _RESULT.match(line):
                     self._result(int(m.group(1)), int(m.group(2)))
+                elif m := _CR.match(line):
+                    self.cr = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
             elif line.startswith('PlayCardOppo '):
                 m = _OPPO.match(line)
                 if m:
@@ -525,6 +564,7 @@ class Live:
     def _result(self, result, kind):
         """一局结束。没有状态行的（上一局已经记过、中途没看到这局）和无效对局不记。"""
         b, d = self.battle, self.deck
+        cr, self.cr = self.cr, None
         if b is None or self.new_deck or self.over:
             return
         self.over = True
@@ -532,7 +572,8 @@ class Live:
         if result in (1, 2):
             d = d if b.deck else None
             self.results.append({'key': key, 'won': result == 1, 'type': kind, 'first': bool(b.first), 'turn': b.turn,
-                                 'deck': d['code'] if d else '', 'cls': d['cls'] if d else 0, 'pick': bool(d and d['pick']), 'name': d['name'] if d else ''})
+                                 'deck': d['code'] if d else '', 'cls': d['cls'] if d else 0, 'pick': bool(d and d['pick']), 'name': d['name'] if d else '',
+                                 'cr_before': cr[0] if cr else 0, 'cr_after': cr[1] if cr else 0, 'cr_grade': cr[2] if cr else 0})
 
     def take(self):
         got, self.results = self.results, []
@@ -576,6 +617,7 @@ class Live:
         self.battle = Battle(d['cards'], d['order'], self.rules) if d else Battle(None, None, self.rules)
         self.log, self.hands, self.lib = [], [], {}
         self.new_deck = self.over = False
+        self.cr = None
         return self.battle
 
     def _state(self, m):

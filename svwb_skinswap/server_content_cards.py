@@ -416,6 +416,11 @@ class CardSettings:
     def _card_faces(self):
         return norm_faces(self.cfg.get('card_faces'))
 
+    def _card_faces_eff(self):
+        """实际会生效的卡面互换（去掉同时也选了有效卡面异画或卡牌风格的，和 core.faces_effective 一致）。"""
+        busy = set(self._card_art_eff()) | {int(k) for k in self._card_style()}
+        return [p for p in self._card_faces() if p[0] not in busy]
+
     def _card_faces_applied(self):
         return norm_faces(self.sw.state.get('card_faces')) if self.sw and not self.demo else []
 

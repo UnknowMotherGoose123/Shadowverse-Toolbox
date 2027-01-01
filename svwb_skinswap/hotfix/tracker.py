@@ -565,7 +565,9 @@ def _tracker_state(a, info):
         err = {struct.pack('<I', t) for t in a.memberref_toks('UnityEngine', 'Debug', 'LogError', DIAG_LOGERROR_SIG)}
         if any(x[1][:1] == b'\x28' and x[1][1:] in err for x in _decode_il(_parse_method_blob(a, sr[1])['code'])):
             return 'old'
-        return 'new' if all(r in rows for r in decks + [x[0] for x in _tracker_extra(a, build=False) if x[3]]) else 'part'
+        res_row = next((r for r, _v, _b, _m in _result_bodies(a, build=False) if a.method(r)[0] == '.ctor'), 0)
+        cr_ok = not res_row or _result_has_cr(a, a.method(res_row)[1])
+        return 'new' if (cr_ok and all(r in rows for r in decks + [x[0] for x in _tracker_extra(a, build=False) if x[3]])) else 'part'
     except HotfixError:
         return ''
 
@@ -577,4 +579,4 @@ from .evo import (_us_tokens)  # noqa: E402
 from .diag import (DIAG_LOGERROR_SIG, _any_method_tok)  # noqa: E402
 from .oppo import (_oppo_bodies, _oppo_hand, _Refs)  # noqa: E402
 from .boost import (_boost_bodies, _boost_hand)  # noqa: E402
-from .result import (_result_bodies)  # noqa: E402
+from .result import (_result_bodies, _result_has_cr)  # noqa: E402

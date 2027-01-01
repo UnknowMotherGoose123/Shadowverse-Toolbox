@@ -1224,21 +1224,35 @@
 
   <!-- ================= 战绩 ================= -->
   <div class="overlay" id="recordOverlay" hidden>
-    <div class="dialog dialog-cards" role="dialog" aria-modal="true" aria-labelledby="recordTitle">
-      <h2 id="recordTitle">战绩</h2>
-      <p class="dialog-sub" data-intro="record" data-short="每副卡组打了几局、胜率多少。只存在这台设备上，从装好记牌器以后开始记。">看每副卡组打了几局、胜率多少，先手和后手分开算。同名、同职业的算同一副，改几张牌不会拆开；改了名字就从新的一副算起；双选按职业合在一起。无效的对局、看回放和观战不算。记录只存在这台设备上，不会上传；装好记牌器以后打的对局才有。</p>
+    <div class="dialog dialog-cards dialog-record" role="dialog" aria-modal="true" aria-labelledby="recordTitle">
+      <div class="rec-head">
+        <div class="rec-head-l">
+          <div class="rec-title-row">
+            <h2 id="recordTitle">战绩</h2>
+            <span class="rec-badge rec-num" id="recBadge" hidden></span>
+          </div>
+          <p class="dialog-sub" data-intro="record" data-short="按卡组统计胜率、先/后手与回合节奏，并追踪国服天梯分职业 CR 走势；记录仅存于本机。">看每副卡组打了几局、胜率多少，先手和后手分开算，并追踪国服天梯分职业 CR 走势。同名、同职业的算同一副，改几张牌不会拆开；改了名字就从新的一副算起；双选按职业合在一起。无效的对局、看回放和观战不算。记录只存在这台设备上，不会上传；装好记牌器以后打的对局才有。</p>
+        </div>
+        <div class="rec-head-r">
+          <div class="rec-view-seg" id="recViewSeg" role="tablist" aria-label="战绩布局视图">
+            <button type="button" data-rec-view="A" class="on" title="剧场仪表盘视图">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="18" height="8" rx="2"/></svg>
+              仪表盘
+            </button>
+            <button type="button" data-rec-view="B" title="双栏战报台视图">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="18" rx="2"/><rect x="12" y="3" width="9" height="18" rx="2"/></svg>
+              双栏战报
+            </button>
+            <button type="button" data-rec-view="C" title="画廊卡组墙视图">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>
+              卡组画廊
+            </button>
+          </div>
+          <button class="rec-pill rec-clear-btn" id="recClear" type="button" disabled>清空战绩</button>
+        </div>
+      </div>
       <div class="rec-note" id="recNote" hidden><span id="recNoteText"></span><button class="btn btn-sm btn-gold" id="recInstall" type="button" hidden></button></div>
-      <div class="card-tools rec-tools">
-        <select id="recKind" class="face-class" aria-label="对战类型"></select>
-        <select id="recRange" class="face-class" aria-label="时间">
-          <option value="all">全部时间</option><option value="today">今天</option><option value="week">最近 7 天</option><option value="month">最近 30 天</option>
-        </select>
-        <span class="card-count" id="recSum"></span>
-      </div>
-      <div class="rec-list" id="recList"><div class="detected-loading"><div class="spinner"></div>正在读取战绩…</div></div>
-      <div class="dialog-actions">
-        <button class="btn btn-ghost" id="recClear" type="button">清空战绩</button>
-      </div>
+      <div class="rec-stage" id="recRoot"><div class="detected-loading"><div class="spinner"></div>正在读取战绩…</div></div>
     </div>
   </div>
 

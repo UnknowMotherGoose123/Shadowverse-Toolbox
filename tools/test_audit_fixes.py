@@ -161,6 +161,54 @@ def test_android_intl_guards(tmp):
        and server_content_cards.CardSettings._card_quiet_eff(fake_b) == []
        and server_content_cards.CardSettings._frame_gold_eff(fake_b) == [])
 
+    # Bug 1：card_faces 中同时选了 card_style 或 card_art 的卡由那边优先，不应导致永久 dirty / 未应用
+    from svwb_skinswap import server, server_tasks
+    faces_cfg = [[10101110, 10101120, True, False, False], [10102110, 10102120, True, False, False]]
+    faces_eff = [[10102110, 10102120, True, False, False]]
+    sw_ok = make_android_intl_sw(tmp)
+    sw_ok.card_art = []
+    sw_ok.card_style = {10101110: 999}
+    sw_ok.card_faces = faces_cfg
+    sw_ok.state['card_style'] = {'10101110': 999}
+    sw_ok.state['card_faces'] = faces_eff
+    sw_ok.style_voice_sig = lambda: ([], [])
+    sw_ok.applied_style_voice = lambda: ([], [])
+    sw_ok.logic_stale = lambda: False
+    fb = types.SimpleNamespace(
+        sw=sw_ok, demo=False,
+        cfg={'card_art': [], 'card_quiet': [], 'card_style': {'10101110': 999}, 'card_faces': faces_cfg,
+             'foil_scenes': [], 'card_setfx': [], 'card_style_rename': {}, 'swaps': [], 'home_swaps': [],
+             'sleeves': [], 'mods': [], 'classic': [], 'custom_cards': {}, 'stages': {}, 'stage_swaps': []},
+        _card_art=lambda: [], _card_art_eff=lambda: [], _card_art_applied=lambda: [],
+        _card_quiet=lambda: [], _card_quiet_eff=lambda: [], _card_quiet_applied=lambda: [],
+        _card_style=lambda: {10101110: 999}, _card_style_applied=lambda: {10101110: 999},
+        _style_rename=lambda: {}, _style_rename_applied=lambda: {},
+        _foil_scenes_eff=lambda: [], _foil_scenes_applied=lambda: [],
+        _card_setfx_eff=lambda: [], _card_setfx_applied=lambda: [],
+        _custom_cards=lambda: {}, _custom_cards_applied=lambda: {},
+        _stages=lambda: {}, _stages_applied=lambda: {},
+        _stage_swaps_want=lambda: {}, _stage_swaps_applied=lambda: {},
+        _sleeve_fx_want=lambda: {},
+        _engine_swaps=lambda: [], _applied=lambda: [],
+        _classic_plan=lambda: [], _classic_applied=lambda: [],
+        _avatar=lambda: [], _avatar_applied=lambda: [],
+        _names=lambda: {}, _names_applied=lambda: {},
+        _home_pairs=lambda: [], _home_applied=lambda: [],
+        _sleeve_pairs=lambda: [], _sleeve_applied=lambda: [],
+        _mods_plan=lambda: [], _mods_applied=lambda: [],
+        _frame_gold_eff=lambda: [], _frame_gold_applied=lambda: [],
+        _group_label=lambda *_a: '', _card_name=lambda c: str(c),
+        _card_faces=lambda: faces_cfg,
+        _card_faces_applied=lambda: faces_eff,
+    )
+    fb._card_faces_eff = lambda: server_content_cards.CardSettings._card_faces_eff(fb)
+    fb._applied_all = lambda: []
+    items = server_tasks.TasksMixin.apply_groups(fb)['groups']
+    card_item = next((x for x in items if x['key'] == 'cards'), None)
+    ok('Bug1 卡面互换被风格/异画覆盖时有效名单与已应用一致，不误报待写入',
+       fb._card_faces_eff() == faces_eff and card_item is not None and card_item['status'] == 'done',
+       (fb._card_faces_eff(), card_item))
+
 
 def test_intl_meta_backup_guards(tmp):
     sw = make_android_intl_sw(tmp)

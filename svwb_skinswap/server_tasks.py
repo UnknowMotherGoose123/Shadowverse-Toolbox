@@ -571,7 +571,7 @@ class TasksMixin:
                         'was': self._group_label(h[0], h[1], h[2], h[3]) if h and st == 'changed' else ''})
         # 卡面类设置（异画、风格、互换、普卡变闪卡）算一组
         keep_now, keep_done = (self.sw.style_voice_sig(), self.sw.applied_style_voice()) if self.sw else ([], [])
-        cw = (sorted(self._card_art()), self._card_style(), sorted(self._card_quiet()), self._card_faces(),
+        cw = (sorted(self._card_art_eff()), self._card_style(), sorted(self._card_quiet_eff()), self._card_faces_eff(),
               keep_now, self._foil_scenes_eff(), self._card_setfx_eff(), self._style_rename())
         ch = (sorted(self._card_art_applied()), self._card_style_applied(), sorted(self._card_quiet_applied()),
               self._card_faces_applied(), keep_done, self._foil_scenes_applied(), self._card_setfx_applied(), self._style_rename_applied())

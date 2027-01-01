@@ -58,6 +58,13 @@ def test_live():
     check(not x.take(), '同一局写了两次结果：只算一次')
     x.feed(state(0, 0, (7, 13, 18, 24), 0) + 'PlayCardAlly Battle x\nPlayCardAlly Battle\n')
     check(not x.take(), '残缺的行不要')
+    x.feed(deck('增幅法', 0) + state(0, 0, (8, 14, 19, 25), 0) + state(5, 1, (8, 14, 19, 25), 0)
+           + 'PlayCardAlly Class 1712 1730 2 \nPlayCardAlly Battle 1 102 \n')
+    rcr = x.take()
+    check(len(rcr) == 1 and rcr[0]['cr_before'] == 1712 and rcr[0]['cr_after'] == 1730 and rcr[0]['cr_grade'] == 2, '天梯 CR 分与评级读取正确')
+    x.feed(state(0, 0, (9, 15, 20, 26), 0) + state(4, 1, (9, 15, 20, 26), 0) + 'PlayCardAlly Battle 2 102 \n')
+    rno = x.take()
+    check(len(rno) == 1 and rno[0]['cr_after'] == 0, '上一局的 CR 分不会串到下一局')
     x = live()
     x.feed('PlayCardAlly Battle 1 102 \n' + deck('快攻', 0) + 'PlayCardAlly Battle 1 102 \n')
     check(not x.take(), '没看到对局：不记')
@@ -88,6 +95,7 @@ def test_store(tmp):
     v = battlestats.Stats(path).view()
     names = {d['name']: d for d in v['decks']}
     check(set(names) == {'快攻', '控制'} and names['控制']['clsName'] == '梦魇' and names['快攻']['code'].endswith('.c013'), '重开工具还在：两副卡组')
+    check(all(len(g) == 9 and g[6] == 0 and g[7] == 0 and g[8] == 0 for g in v['games']), '旧记录无 CR 时 view 返回 9 项并补 0')
     won = [(v['decks'][g[1]]['name'], g[2]) for g in v['games']]
     check(sorted(won) == [('快攻', 0), ('快攻', 1), ('控制', 0), ('控制', 1)], '每局归到对的卡组')
     x = live()
@@ -96,6 +104,12 @@ def test_store(tmp):
     v = s.view()
     count = {d['name']: sum(g[1] == i for g in v['games']) for i, d in enumerate(v['decks'])}
     check(count == {'快攻': 3, '控制': 2, '双选': 2} and not next(d for d in v['decks'] if d['pick'])['code'], '同名的改了牌还是一副；双选合在一起')
+    x = live()
+    x.feed(deck('CR卡组', 0) + state(0, 0, (11, 16, 21, 27), 0) + state(7, 1, (11, 16, 21, 27), 0)
+           + 'PlayCardAlly Class 1680 1702 2 \nPlayCardAlly Battle 1 102 \n')
+    s.add(x.take(), 3500)
+    gv = [g for g in s.view()['games'] if g[0] == 3500]
+    check(len(gv) == 1 and gv[0][6:9] == [1680, 1702, 2], '含 CR 分的对局正确存盘与返回')
     s.clear()
     os.rename(os.path.join(logs, '20261231-200000_国服.log'), os.path.join(logs, '20261231-200001_国服.log'))
     check(not s.view()['games'] and s.scan(logs, '国服', live) == 0, '清空以后，备份的日志不会把它们读回来')

@@ -13,14 +13,22 @@ function faceOk(a, b) {            // b 的卡面能不能给 a 用：随从（�
   return !(ca && cb && ca.evo && !cb.evo);
 }
 function renderFaceBar(st) {
-  const sel = st.cardFaces || [], done = st.cardFacesApplied || [];
+  const sel = st.cardFaces || [], eff = st.cardFacesEff ?? sel, done = st.cardFacesApplied || [];
   const sum = $('#faceSum');
+  const synced = faceKey(eff) === faceKey(done);
   if (!sel.length && !done.length) sum.textContent = '把任意一张卡显示成另一张卡的卡面';
-  else if (faceKey(sel) === faceKey(done)) sum.innerHTML = doneText(st, 'face', sel.length, '张');
-  else if (!sel.length) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原样';
+  else if (synced) {
+    if (eff.length) {
+      const skipped = sel.length - eff.length;
+      sum.innerHTML = doneText(st, 'face', eff.length, '张')
+        + (skipped > 0 ? ` · ${skipped} 张以异画/风格为准` : '');
+    } else if (sel.length) sum.innerHTML = `<span class="on">已选 ${sel.length} 张</span> · 均以异画/风格为准`;
+    else sum.textContent = '把任意一张卡显示成另一张卡的卡面';
+  }
+  else if (!eff.length) sum.innerHTML = '已全部取消 · 点「一键替换」恢复原样';
   else sum.innerHTML = `<span class="on">已选 ${sel.length} 张</span> · 点「一键替换」生效`;
   $('#btnFace').disabled = !st.game.ok || !!st.task;
-  $('#dotFace').hidden = faceKey(sel) === faceKey(done);
+  $('#dotFace').hidden = synced;
 }
 
 async function openFaces() {

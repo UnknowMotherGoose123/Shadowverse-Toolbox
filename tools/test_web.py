@@ -121,19 +121,27 @@ async function recordPage(p, name) {
   ok(shown(p.$('#pane-record')) && shown(p.$('#recInstall')) && p.$('#recList').textContent.includes('还没有记录') && p.$('#recClear').disabled, name + '：战绩页没装记牌器时说明怎么装');
   const now = Math.floor(Date.now() / 1000), old = now - 10 * 86400;
   p.ev(`S.recAt = Date.now() + 1e6; S.record = {stage: 'ready', decks: [{name: '<b>快攻</b>', cls: 1, clsName: '精灵', code: '1.1.abcd'}, {name: '双选', cls: 3, clsName: '巫师', pick: true, code: ''}],
-    games: [[${now}, 0, 1, 102, 1, 5], [${now}, 0, 1, 102, 0, 6], [${now}, 0, 0, 102, 0, 7], [${old}, 1, 1, 11, 1, 5], [${now}, 1, 0, 1002, 1, 5]]}; renderRecord()`);
+    games: [[${now}, 0, 1, 102, 1, 5, 1650, 1672, 2], [${now}, 0, 1, 102, 0, 6, 1672, 1690, 2], [${now}, 0, 0, 102, 0, 7, 1690, 1675, 2], [${old}, 1, 1, 11, 1, 5, 0, 0, 0], [${now}, 1, 0, 1002, 1, 5, 0, 0, 0]]}; renderRecord()`);
   const rows = () => [...p.d.querySelectorAll('#recList .rec-row')].map((x) => x.textContent.replace(/\s+/g, ' '));
-  const set = (id, v) => { const s = p.$(id); s.value = v; s.dispatchEvent(new p.win.Event('change')); };
   ok(!shown(p.$('#recNote')) && rows().length === 2 && rows()[0].includes('<b>快攻</b>') && rows()[0].includes('66.7%') && rows()[0].includes('2 胜 1 负') && rows()[0].includes('先手 100%') && rows()[0].includes('后手 50%')
     && p.$('#recSum').textContent === '共 4 局 · 3 胜 1 负 · 胜率 75%', name + '：战绩按卡组算胜率，默认不算人机');
+  ok(!!p.$('.rec-cr-svg') && p.$('.rec-cr-card').textContent.includes('1675'), name + '：显示 CR 分走势折线图');
   const row = p.$('#recList .rec-row').getBoundingClientRect();
   ok([...p.d.querySelectorAll('#recList .rec-row *')].every((x) => x.getBoundingClientRect().right <= row.right + 1), name + '：战绩每一行没有超出去');
-  set('#recKind', 'all');
+  p.$('[data-rec-kind="all"]').click();
   const all = rows().length === 2 && p.$('#recSum').textContent.includes('共 5 局');
-  set('#recKind', '天梯');
+  p.$('[data-rec-kind="天梯"]').click();
   const rank = rows().length === 1;
-  set('#recKind', 'all'); set('#recRange', 'week');
+  p.$('[data-rec-kind="all"]').click();
+  p.$('[data-rec-range="week"]').click();
   ok(all && rank && p.$('#recSum').textContent.includes('共 4 局'), name + '：战绩能按对战类型、时间筛选');
+  p.$('[data-rec-view="B"]').click();
+  ok(!!p.$('.rec-b-grid') && !!p.$('.rec-cr-svg'), name + '：切到双栏战报视图正常');
+  p.$('[data-rec-view="C"]').click();
+  ok(!!p.$('.rec-c-grid') && !!p.$('.rec-cr-svg'), name + '：切到卡组画廊视图正常');
+  p.$('[data-rec-view="A"]').click();
+  p.$('[data-rec-range="all"]').click();
+  p.$('[data-rec-kind="pvp"]').click();
   p.ev("S.record = null; S.recAt = 0");
 }
 
@@ -424,10 +432,12 @@ async function audit() {
   const adj = (x) => `S.state.classic = Object.assign({}, S.state.classic, { adjust: { 9: { class: { x: ${x}, y: 0, s: 2 } } } });`;
   ok(p.ev(`${adj(0.1)} classicAdjSelect('9'); ${adj(0.9)} setClassicPage('adj'); S.classicAdjVal.class.x`) === 0.9, '载入别的配置后，位置调整页用新的数值');
   ok(p.ev(`S.classicAdjVal.class.x = 0.3; S.classicAdjPending = {}; setClassicPage('adj'); const v = S.classicAdjVal.class.x; S.classicAdjPending = null; S.classicAdjId = ''; setClassicPage('pick'); v`) === 0.3, '还没存的调整不会被冲掉');
-  p.ev(`window.__one = [{ target: '${ids[0]}', source: '${ids[1]}' }]; window.__st = Object.assign({}, S.state, { plan: __one, applied: __one, cardFaces: [{ target: 1, source: 2 }], cardFacesApplied: [{ target: 1, source: 2 }],
+  p.ev(`window.__one = [{ target: '${ids[0]}', source: '${ids[1]}' }]; window.__st = Object.assign({}, S.state, { plan: __one, applied: __one, cardFaces: [{ target: 1, source: 2 }], cardFacesEff: [{ target: 1, source: 2 }], cardFacesApplied: [{ target: 1, source: 2 }],
     failed: { ['skin:${ids[0]}']: '放不下', cards: '来源没下载' } }); renderFaceBar(__st); renderRightPanel(__st)`);
   ok(p.$('#efItems').textContent.includes('没换成') && !p.$('#efItems').textContent.includes('已生效'), '替换队列：没换成的不写「已生效」');
   ok(p.$('#faceSum').textContent.includes('没换成') && !p.$('#rpBody [data-go="face"]').textContent.includes('已生效') && p.$('#rpBody [data-go="face"]').classList.contains('warn'), '卡面互换没换成时写明');
+  p.ev(`window.__st2 = Object.assign({}, S.state, { cardFaces: [{ target: 1, source: 2 }, { target: 3, source: 4 }], cardFacesEff: [{ target: 1, source: 2 }], cardFacesApplied: [{ target: 1, source: 2 }], failed: {} }); renderFaceBar(__st2); renderRightPanel(__st2)`);
+  ok(p.$('#dotFace').hidden && p.$('#faceSum').textContent.includes('1 张已生效') && p.$('#faceSum').textContent.includes('以异画/风格为准'), 'Bug1：卡面互换被覆盖时不显示未应用');
   p.$('#intlOverlay').hidden = false;
   p.d.dispatchEvent(new p.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   ok(p.$('#intlOverlay').hidden, 'Esc 能关掉「自动获取口令」');

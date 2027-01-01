@@ -9,8 +9,35 @@
 """
 import struct
 
-RES_HEAD, RES_END, RES_DECK = ('PlayCard', 'Ally'), 'Battle', 'DeckList'
+RES_HEAD, RES_END, RES_DECK, RES_CR = ('PlayCard', 'Ally'), 'Battle', 'DeckList', 'Class'
 _T = struct.Struct('<I').pack
+
+
+def _cr_body(a, head, text, join, say, i4, tostr, strs):
+    """天梯结算的 CR 分行：PlayCardAlly Class <战前> <战后> <评级>；缺字段就跳过，不影响输赢。"""
+    rk = a.typeref_tok('Wizard2.Domain', 'RankBattleFinishData')
+    rm = _any_method_tok(a, 'RankBattleFinishData', 'RankMatchResult')
+    cr = _any_method_tok(a, 'RankMatchResultData', 'ClassRating')
+    cb, ca, cg = (_any_method_tok(a, 'ClassRatingResult', n) for n in ('before_rating', 'after_rating', 'after_grade'))
+    if not (rk and rm and cr and cb and ca and cg and RES_CR in strs):
+        return b''
+    cast = b'\x03\x75' + _T(rk)
+    get_rm = cast + b'\x7b' + _T(rm)
+    get_cr = get_rm + b'\x7b' + _T(cr)
+    val = lambda tok, conv=b'': get_cr + b'\x7b' + _T(tok) + conv + b'\x8c' + _T(i4) + b'\x6f' + _T(tostr) + text(' ') + join  # noqa: E731
+    inner = head(RES_CR) + val(cb) + val(ca) + val(cg, b'\x69') + say
+    for check in (get_cr, get_rm, cast):
+        inner = check + b'\x39' + struct.pack('<i', len(inner)) + inner
+    return inner
+
+
+def _result_has_cr(a, rva):
+    """已打补丁的 BattleResultViewData..ctor 是否包含 CR 分记录；游戏里没有 CR 字段时视为满足。"""
+    rk = a.typeref_tok('Wizard2.Domain', 'RankBattleFinishData')
+    ca = _any_method_tok(a, 'ClassRatingResult', 'after_rating')
+    if not (rk and ca):
+        return True
+    return _T(ca) in _parse_method_blob(a, rva)['code']
 
 
 def _result_bodies(a, build=True):
@@ -20,8 +47,8 @@ def _result_bodies(a, build=True):
     log = one('UnityEngine', 'Debug', 'Log', DIAG_LOGERROR_SIG)
     concat = one('System', 'String', 'Concat', b'\x00\x03\x0e\x0e\x0e\x0e')
     tostr = one('System', 'Object', 'ToString', b'\x20\x00\x0e')
-    strs = _us_tokens(a, (*RES_HEAD, RES_END, RES_DECK, ' '))
-    if not (exc and i4 and log and concat and tostr and len(strs) == 5):
+    strs = _us_tokens(a, (*RES_HEAD, RES_END, RES_DECK, RES_CR, ' '))
+    if not (exc and i4 and log and concat and tostr) or not {RES_HEAD[0], RES_HEAD[1], RES_END, RES_DECK, ' '}.issubset(strs):
         return []
     text = lambda s: b'\x72' + _T(strs[s])                                          # noqa: E731
     join = b'\x28' + _T(concat)
@@ -42,8 +69,9 @@ def _result_bodies(a, build=True):
     won, kind = (_any_method_tok(a, 'BattleFinishData', n) for n in ('BattleResult', 'BattleType'))
     if won and kind:
         num = lambda tok: b'\x03\x7b' + _T(tok) + b'\x8c' + _T(i4) + b'\x6f' + _T(tostr) + text(' ') + join         # noqa: E731
+        cr_code = _cr_body(a, head, text, join, say, i4, tostr, strs)
         add('Wizard2.View', 'BattleResultViewData', '.ctor', lambda s: s[:4] == b'\x20\x03\x01\x12' and s[-2:] == b'\x02\x02',
-            [(b'\x04', 0x3A), (b'\x03', 0x39)], head(RES_END) + num(won) + num(kind) + say)
+            [(b'\x04', 0x3A), (b'\x03', 0x39)], cr_code + head(RES_END) + num(won) + num(kind) + say)
     name = _any_method_tok(a, 'DeckInfo', 'DeckName')
     if name:
         add('Wizard2.View', TRK_URL[0], TRK_URL[1], lambda s: s[:4] == b'\x00\x01\x0e\x12',
@@ -53,5 +81,6 @@ def _result_bodies(a, build=True):
 
 # 别的子模块的名字放在最后导入，见 __init__.py
 from .evo import (_us_tokens)  # noqa: E402
+from .foil import (_parse_method_blob)  # noqa: E402
 from .diag import (DIAG_LOGERROR_SIG, _any_method_tok)  # noqa: E402
 from .tracker import (TRK_URL, _guarded, _method_sig)  # noqa: E402

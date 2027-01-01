@@ -171,6 +171,11 @@ def result(a, orig):
     end = {'BattleResult': 1, 'BattleType': 102}
     lg, rest = go(end)
     ck(lg == ['PlayCardAlly Battle 1 102 '] and rest == orig[r], '结算：写输赢和对战类型，原代码原样')
+    rk = {'_t': 'RankBattleFinishData', 'BattleResult': 1, 'BattleType': 102,
+          'RankMatchResult': {'ClassRating': {'before_rating': 1650, 'after_rating': 1668, 'after_grade': 2}}}
+    ck(go(rk)[0] == ['PlayCardAlly Class 1650 1668 2 ', 'PlayCardAlly Battle 1 102 '], '天梯结算：带 CR 分和评级')
+    ck(go({'_t': 'RankBattleFinishData', 'BattleResult': 2, 'BattleType': 102, 'RankMatchResult': {'ClassRating': None}})[0] == ['PlayCardAlly Battle 2 102 ']
+       and go({'_t': 'RankBattleFinishData', 'BattleResult': 1, 'BattleType': 102, 'RankMatchResult': None})[0] == ['PlayCardAlly Battle 1 102 '], '没解锁 CR 或空引用时跳过 CR 行')
     ck(go(dict(end, BattleResult=2))[0] == ['PlayCardAlly Battle 2 102 '] and not go(end, last=1)[0] and not go(None)[0], '输了也写；从回放进来的、空引用不写')
     r, rva = hit['GetUrlFromDeck']
     lg, rest = run(a, rva, ({'DeckName': '测试 卡组'},), {})
@@ -360,6 +365,16 @@ def main(path):
             m._result_bodies = v
     sp = h._evo_state(h._Asm(bytearray(v286)))
     ck(sp['tracker'] and sp['tracker_part'] and h._evo_apply_raw(v286, (), tracker=True)[0] == new, '2.8.6 的补丁（没有输赢）认得出要更新，能直接换新')
+    keep = [(m, vars(m)['_cr_body']) for m in fam if '_cr_body' in vars(m)]
+    for m, _v in keep:
+        m._cr_body = lambda *a, **k: b''
+    try:
+        v287, _c = h._evo_apply_raw(plain, (), tracker=True)
+    finally:
+        for m, v in keep:
+            m._cr_body = v
+    sp = h._evo_state(h._Asm(bytearray(v287)))
+    ck(sp['tracker'] and sp['tracker_part'] and h._evo_apply_raw(v287, (), tracker=True)[0] == new, '2.8.7 的补丁（没有 CR 分）认得出要更新，能直接换新')
     both, _c = h._evo_apply_raw(plain, (1406,), tracker=True)
     h._Asm.memberref_toks = lambda self, ns, t, n, sig=None: real(self, ns, t, 'LogError' if (t, n) == ('Debug', 'Log') else n, sig)
     try:

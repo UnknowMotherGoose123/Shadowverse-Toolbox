@@ -56,7 +56,12 @@ class Stats:
             self.keys.add(r['key'])
             if r['deck']:
                 self.d['decks'].setdefault(r['deck'], {}).update(cls=r['cls'], pick=r['pick'])
-            self.d['games'].append({'k': r['key'], 't': int(when), 'w': r['won'], 'm': r['type'], 'f': r['first'], 'n': r['turn'], 'd': r['deck']})
+            item = {'k': r['key'], 't': int(when), 'w': r['won'], 'm': r['type'], 'f': r['first'], 'n': r['turn'], 'd': r['deck']}
+            if r.get('cr_after', 0) > 0:
+                item['cb'] = int(r.get('cr_before') or 0)
+                item['ca'] = int(r['cr_after'])
+                item['cg'] = int(r.get('cr_grade') or 0)
+            self.d['games'].append(item)
             n += 1
         return n
 
@@ -116,7 +121,8 @@ class Stats:
                     at[key] = len(decks)
                     decks.append({'name': '双选' if pick else name, 'cls': cls, 'clsName': CLASS_NAMES.get(cls, ''), 'pick': pick,
                                   'code': '' if pick else code})        # 双选 30 张，官方网站不认
-                games.append([g['t'], at[key], 1 if g['w'] else 0, g['m'], 1 if g['f'] else 0, g['n']])
+                games.append([g['t'], at[key], 1 if g['w'] else 0, g['m'], 1 if g['f'] else 0, g['n'],
+                              int(g.get('cb') or 0), int(g.get('ca') or 0), int(g.get('cg') or 0)])
             return {'decks': decks, 'games': games}
 
 

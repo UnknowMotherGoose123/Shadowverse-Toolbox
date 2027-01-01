@@ -393,7 +393,7 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, RecordMixin, 
                           or self._names() != self._names_applied()
                           or self._avatar() != self._avatar_applied()
                           or self._card_quiet_eff() != self._card_quiet_applied()
-                          or self._card_faces() != self._card_faces_applied()
+                          or self._card_faces_eff() != self._card_faces_applied()
                           or custom_cards_sig(self._custom_cards()) != custom_cards_sig(self._custom_cards_applied())
                           or stagemod.stages_sig(self._stages()) != stagemod.stages_sig(self._stages_applied())
                           or self._stage_swaps_want() != self._stage_swaps_applied()
@@ -441,6 +441,8 @@ class Backend(ConfigMixin, ContentMixin, TasksMixin, TrackerMixin, RecordMixin, 
                 'avatar': self._avatar(),
                 'avatarApplied': self._avatar_applied(),
                 'cardFaces': [{'target': a, 'source': b, 'voice': v, 'foil': f, 'name': nm} for a, b, v, f, nm in self._card_faces()],
+                'cardFacesEff': [{'target': a, 'source': b, 'voice': v, 'foil': f, 'name': nm}
+                                 for a, b, v, f, nm in self._card_faces_eff()],
                 'cardFacesApplied': [{'target': a, 'source': b, 'voice': v, 'foil': f, 'name': nm}
                                      for a, b, v, f, nm in self._card_faces_applied()],
                 'customCards': self._custom_cards_state(),
