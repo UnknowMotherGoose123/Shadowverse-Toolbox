@@ -7,6 +7,7 @@
 - 不下载电脑版 exe；新版本有热更新包（只更新 Python 代码和网页，见 svwb_skinswap/hotpatch.py）时可以一键更新，
   装好后重启 App；需要完整安装包的更新只提示去 GitHub 下载新 APK。不打开资源管理器。
 """
+import contextlib
 import os
 import re
 import threading
@@ -28,6 +29,25 @@ def _pkg_of(path):
 
 def _running(*_a, **_k):
     return '影之诗' if GameFs.isRunning(_current['pkg']) else None
+
+
+@contextlib.contextmanager
+def _using_pkg(pkg):
+    """检测“游戏是否在运行”看实际用的那个应用：载入途中就会查，要先换好；没换成目录再换回去。"""
+    old, _current['pkg'] = _current['pkg'], pkg
+    try:
+        yield
+    except BaseException:
+        _current['pkg'] = old
+        raise
+
+
+def _remember_pick(backend, manual):
+    """只有用户在「游戏资源位置」里点选的才算「上次用的」；工具自动选的下次启动按最近玩过的重新选。"""
+    with backend.lock:
+        if bool(backend.cfg.get('game_dir_manual')) != manual:
+            backend.cfg['game_dir_manual'] = manual
+            backend._save_cfg()
 
 
 def _fps_running(game_dir=None):
@@ -197,12 +217,9 @@ def _patch(server, core, fps, data_dir):
         if p and GameFs.list(p) is not None and not core.find_persistent(p):
             raise server.ApiError('这个位置没有影之诗的游戏资源（应有 meta 文件和 dat 文件夹）。'
                                   '请先打开游戏、登录并等资源下载完，再回来点「重新扫描」')
-        st = _orig_set(self, path, *a, **k)
-        _current['pkg'] = _pkg_of(path)            # 检测“游戏是否在运行”看实际用的那个应用
-        # 只有用户在「游戏资源位置」里点选的才算「上次用的」；工具自动选的下次启动按最近玩过的重新选
-        if bool(self.cfg.get('game_dir_manual')) != (not auto_pick):
-            self.cfg['game_dir_manual'] = not auto_pick
-            self._save_cfg()
+        with _using_pkg(_pkg_of(path)):
+            st = _orig_set(self, path, *a, **k)
+        _remember_pick(self, not auto_pick)
         return st
     B.set_game_dir = set_game_dir
     B.is_phone = lambda self: True
@@ -216,7 +233,7 @@ def _patch(server, core, fps, data_dir):
         pick, _why = pick_game_dir(dirs, self.cfg.get('game_dir') if self.cfg.get('game_dir_manual') else '')
         return {'path': pick, 'state': self.set_game_dir(pick, auto_check=False, auto_pick=True)}
 
-    def open_path(self, what):
+    def open_path(self, what, code=None):
         raise server.ApiError('手机版不能打开文件夹或网页，请在电脑上查看')
 
     _orig_can = B.can_install
@@ -445,7 +462,6 @@ def start(data_dir):
     backend.httpd, backend.port = httpd, port
     server.Handler.backend = backend
     server.Handler.web_dir = _phone_web(os.path.join(server.resource_dir(), 'web'), data_dir)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
     backend.log(f'{server.APP_NAME} 手机版已启动（工具核心 v{server.VERSION}）', 'info')
     if hasattr(server, 'log_hotpatch'):
         server.log_hotpatch(backend)
@@ -471,6 +487,8 @@ def start(data_dir):
     except Exception as ex:
         backend.game_error = str(ex)
         backend.log(str(ex), 'error')
+    # 初始目录扫描完成后再开始监听端口，缩短无 Cookie 启动窗口期
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
     _started['port'] = port
     _started['backend'] = backend
     return port

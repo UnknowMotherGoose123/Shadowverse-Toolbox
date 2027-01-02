@@ -78,6 +78,7 @@ function recDeltaHtml(delta, suffix) {
   return `<span class="rec-delta ${delta > 0 ? 'up' : 'dn'} rec-num">${delta > 0 ? '+' : ''}${delta}${esc(sf)}</span>`;
 }
 function recDeckName(d) { return d && d.name ? d.name : (d && d.cls ? '没起名的卡组' : '没读到卡组的对局'); }
+function recDeckKey(d) { return `${d && d.pick ? 'P' : 'N'}|${(d && d.cls) || 0}|${(d && (d.name || d.code)) || ''}`; }
 function recRingSvg(w, n, size, stroke) {
   const sz = size || 76, st = stroke || 7, r = (sz - st) / 2, c = 2 * Math.PI * r;
   const pct = n ? w / n : 0, fs = sz >= 86 ? 20 : 15;
@@ -111,7 +112,8 @@ function recCompute(data) {
   for (const d of decks) {
     if (d && d.cls) allClsSet.add(d.cls);
   }
-  for (const g of allGames) {
+  for (let idx = 0; idx < allGames.length; idx++) {
+    const g = allGames[idx];
     const t = g[0], di = g[1], win = g[2], type = g[3], first = g[4], turn = g[5] || 0;
     const crB = g.length > 6 ? (g[6] || 0) : 0;
     const crA = g.length > 7 ? (g[7] || 0) : 0;
@@ -121,16 +123,16 @@ function recCompute(data) {
     const deck = decks[di] || { name: '', cls: 0, clsName: '', pick: false, code: '' };
     if (crA > 0 && deck.cls) {
       if (!crByCls.has(deck.cls)) crByCls.set(deck.cls, []);
-      crByCls.get(deck.cls).push({ t, di, deck, w: win, first, turn, crB, crA, delta: crB > 0 ? crA - crB : 0, grade });
+      crByCls.get(deck.cls).push({ idx, t, di, deck, w: win, first, turn, crB, crA, delta: crB > 0 ? crA - crB : 0, grade });
     }
     if (REC_STATE.kind === 'pvp' ? recPve(type) : (REC_STATE.kind !== 'all' && recKind(type) !== REC_STATE.kind)) continue;
     if (REC_STATE.cls !== 'all' && String(deck.cls) !== String(REC_STATE.cls)) continue;
-    filtered.push({ t, di, w: win, type, first, turn, crB, crA, delta: (crA > 0 && crB > 0) ? (crA - crB) : null, grade, deck });
+    filtered.push({ idx, t, di, w: win, type, first, turn, crB, crA, delta: (crA > 0 && crB > 0) ? (crA - crB) : null, grade, deck });
   }
 
-  // 保证时间倒序用于展示，CR 折线翻为从旧到新
-  filtered.sort((a, b) => b.t - a.t);
-  for (const arr of crByCls.values()) arr.sort((a, b) => a.t - b.t);
+  // 保证时间倒序用于展示，同秒/日志补记的多局按原始顺序（idx 小者更新）兜底；CR 折线翻为从旧到新
+  filtered.sort((a, b) => b.t - a.t || a.idx - b.idx);
+  for (const arr of crByCls.values()) arr.sort((a, b) => a.t - b.t || b.idx - a.idx);
   const crClasses = [...crByCls.entries()].sort((a, b) => b[1].length - a[1].length).map((e) => e[0]);
   if (REC_STATE.cls !== 'all' && crByCls.has(Number(REC_STATE.cls))) REC_STATE.crCls = Number(REC_STATE.cls);
   else if (crClasses.length && !crByCls.has(REC_STATE.crCls)) REC_STATE.crCls = crClasses[0];
@@ -142,7 +144,7 @@ function recCompute(data) {
     if (g.first) { fn++; fw += g.w; } else { sn++; sw += g.w; }
     let dr = byDeck.get(g.di);
     if (!dr) {
-      dr = { di: g.di, deck: g.deck, n: 0, w: 0, fn: 0, fw: 0, sn: 0, sw: 0, turnSum: 0, wTurn: 0, lTurn: 0, crDelta: 0, crGames: 0, last: 0, games: [] };
+      dr = { di: g.di, key: recDeckKey(g.deck), deck: g.deck, n: 0, w: 0, fn: 0, fw: 0, sn: 0, sw: 0, turnSum: 0, wTurn: 0, lTurn: 0, crDelta: 0, crGames: 0, last: 0, games: [] };
       byDeck.set(g.di, dr);
     }
     dr.n++; dr.w += g.w; dr.turnSum += g.turn;
@@ -165,7 +167,7 @@ function recCompute(data) {
 
   const rows = [...byDeck.values()];
   if (REC_STATE.sort === 'rate') rows.sort((a, b) => (b.w / b.n) - (a.w / a.n) || b.n - a.n);
-  else if (REC_STATE.sort === 'cr') rows.sort((a, b) => b.crDelta - a.crDelta || b.n - a.n);
+  else if (REC_STATE.sort === 'cr') rows.sort((a, b) => (b.crGames > 0) - (a.crGames > 0) || b.crDelta - a.crDelta || b.n - a.n);
   else if (REC_STATE.sort === 'last') rows.sort((a, b) => b.last - a.last);
   else rows.sort((a, b) => b.n - a.n || b.last - a.last);
 
@@ -182,7 +184,7 @@ function recCompute(data) {
 
 function recCrChartHtml(s, opts) {
   const o = opts || {};
-  const activeCls = o.clsOverride || REC_STATE.crCls;
+  const activeCls = o.clsOverride !== undefined ? o.clsOverride : REC_STATE.crCls;
   const pts = s.crByCls.get(activeCls) || [];
   const titlePrefix = o.titlePrefix || '分职业 CR 分走势';
   if (!s.crClasses.length || !pts.length) {
@@ -400,11 +402,11 @@ function recRenderViewA(s) {
   </div>` : '';
 
   const list = !s.rows.length ? recEmptyHtml(s) : `<div class="rec-list" id="recList">${s.rows.map((x) => {
-    const ci = recClsInfo(x.deck.cls), name = recDeckName(x.deck), isOpen = REC_STATE.openDeck === x.di;
+    const ci = recClsInfo(x.deck.cls), name = recDeckName(x.deck), isOpen = REC_STATE.openDeck === x.key;
     const pct = x.w / x.n * 100;
     const linkBtn = x.deck.code && !s.data.phone ? `<span>·</span><button type="button" class="rec-link" data-code="${esc(x.deck.code)}" title="在浏览器里打开官方网站的卡组页">看卡组 ↗</button>` : '';
     return `<div class="rec-row${isOpen ? ' open' : ''}" style="--cc:${ci.color}">
-      <div class="rec-row-head" data-rec-toggle="${x.di}">
+      <div class="rec-row-head" data-rec-toggle="${esc(x.key)}">
         <div class="rec-row-deck">
           <div class="rec-cls-badge">${recClsSvg(x.deck.cls, 18)}</div>
           <div class="rec-row-title">
@@ -447,8 +449,8 @@ function recRenderViewA(s) {
 
 function recRenderViewB(s) {
   if (!s.rows.length) return recFilterBarHtml(s) + recEmptyHtml(s);
-  if (!s.rows.some((r) => r.di === REC_STATE.selDeck)) REC_STATE.selDeck = s.rows[0].di;
-  const cur = s.rows.find((r) => r.di === REC_STATE.selDeck) || s.rows[0];
+  if (!s.rows.some((r) => r.key === REC_STATE.selDeck)) REC_STATE.selDeck = s.rows[0].key;
+  const cur = s.rows.find((r) => r.key === REC_STATE.selDeck) || s.rows[0];
   const ci = recClsInfo(cur.deck.cls), curName = recDeckName(cur.deck);
   const strip = `<div class="rec-card rec-strip">
     <div class="rec-strip-l">
@@ -463,7 +465,7 @@ function recRenderViewB(s) {
 
   const left = `<div class="rec-b-list" id="recList">${s.rows.map((x) => {
     const xci = recClsInfo(x.deck.cls), xname = recDeckName(x.deck);
-    return `<button type="button" class="rec-row rec-b-item${x.di === cur.di ? ' on' : ''}" data-rec-sel="${x.di}" style="--cc:${xci.color}">
+    return `<button type="button" class="rec-row rec-b-item${x.key === cur.key ? ' on' : ''}" data-rec-sel="${esc(x.key)}" style="--cc:${xci.color}">
       <div class="rec-cls-badge">${recClsSvg(x.deck.cls, 17)}</div>
       <div class="rec-b-mid">
         <b>${esc(xname)}</b>
@@ -491,7 +493,7 @@ function recRenderViewB(s) {
         <div class="rec-mini-box rec-mini-col"><span class="rec-kicker">对局节奏与手感</span>${recWlDotsHtml(cur.games, 8)}<div class="rec-kpi-foot rec-num"><span>胜均 <b class="up">${cur.w ? (cur.wTurn / cur.w).toFixed(1) : '—'}T</b></span><span>负均 <b class="dn">${(cur.n - cur.w) ? (cur.lTurn / (cur.n - cur.w)).toFixed(1) : '—'}T</b></span></div></div>
       </div>
     </div>
-    ${recCrChartHtml(s, { clsOverride: cur.deck.cls || undefined, highlightDeckIdx: cur.di, compact: true })}
+    ${recCrChartHtml(s, { clsOverride: cur.deck.cls, highlightDeckIdx: cur.di, compact: true })}
     <div class="rec-card rec-glog-card">
       <div class="rec-row-body-h"><span>「${esc(curName)}」最近对局记录</span><span class="rec-muted">当前筛选区间</span></div>
       ${recGameLogHtml(cur.games, 8)}
@@ -523,11 +525,11 @@ function recRenderViewC(s) {
   </div>` : '';
 
   if (!s.rows.length) return hero + recFilterBarHtml(s) + recEmptyHtml(s);
-  if (!s.rows.some((r) => r.di === REC_STATE.selDeck)) REC_STATE.selDeck = s.rows[0].di;
-  const sel = s.rows.find((r) => r.di === REC_STATE.selDeck) || s.rows[0];
+  if (!s.rows.some((r) => r.key === REC_STATE.selDeck)) REC_STATE.selDeck = s.rows[0].key;
+  const sel = s.rows.find((r) => r.key === REC_STATE.selDeck) || s.rows[0];
   const cards = `<div class="rec-c-grid" id="recList">${s.rows.map((x) => {
-    const ci = recClsInfo(x.deck.cls), name = recDeckName(x.deck), on = sel && sel.di === x.di;
-    return `<div class="rec-row rec-c-card${on ? ' on' : ''}" data-rec-sel="${x.di}" style="--cc:${ci.color}">
+    const ci = recClsInfo(x.deck.cls), name = recDeckName(x.deck), on = sel && sel.key === x.key;
+    return `<div class="rec-row rec-c-card${on ? ' on' : ''}" data-rec-sel="${esc(x.key)}" style="--cc:${ci.color}">
       <div class="rec-c-glow" aria-hidden="true"></div>
       <div class="rec-c-top">
         <div class="rec-row-deck">
@@ -585,6 +587,8 @@ function recBindCrHover() {
       tip.classList.add('show');
     };
     wrap.addEventListener('mousemove', (e) => showAt(e.clientX));
+    wrap.addEventListener('click', (e) => showAt(e.clientX));
+    wrap.addEventListener('touchstart', (e) => { if (e.touches && e.touches[0]) showAt(e.touches[0].clientX); }, { passive: true });
     wrap.addEventListener('mouseleave', () => { cross.setAttribute('opacity', '0'); tip.classList.remove('show'); });
   });
 }
@@ -597,7 +601,7 @@ function renderRecord() {
   $('#recNoteText').textContent = note;
   $('#recInstall').hidden = !btn;
   $('#recInstall').textContent = btn;
-  $('#recInstall').disabled = !!(S.state && (S.state.task || S.state.pending));
+  $('#recInstall').disabled = !!(S.state && (S.state.task || S.state.game.pending));
   $('#recClear').disabled = !(r.games && r.games.length);
   const badge = $('#recBadge');
   if (badge) {
@@ -616,14 +620,19 @@ function renderRecord() {
   recBindCrHover();
 }
 
-async function openRecord() {
+async function openRecord(silent) {
   S.recAt = Date.now();
-  try { S.record = await api('/api/tracker/record'); } catch (e) { fail(e); return; }
+  let data;
+  try { data = await api('/api/tracker/record'); } catch (e) { if (!silent) fail(e); return; }
+  const sig = JSON.stringify(data);
+  if (silent && S.record && sig === S.recSig) return;
+  S.record = data;
+  S.recSig = sig;
   renderRecord();
 }
 
-/* 停在这一页时隔十几秒重读一次：刚打完的那局会自己出现 */
-function recTick() { if (S.tab === 'record' && Date.now() - (S.recAt || 0) > 12000) openRecord(); }
+/* 停在这一页时隔十几秒重读一次：数据有变化才重绘，避免打断下拉框和悬停提示 */
+function recTick() { if (S.tab === 'record' && Date.now() - (S.recAt || 0) > 12000) openRecord(true); }
 
 $('#recViewSeg').addEventListener('click', (e) => {
   const b = e.target.closest('[data-rec-view]');
@@ -649,9 +658,9 @@ $('#recRoot').addEventListener('click', (e) => {
   const c = e.target.closest('[data-rec-cls]');
   if (c) { REC_STATE.cls = c.dataset.recCls; renderRecord(); return; }
   const tg = e.target.closest('[data-rec-toggle]');
-  if (tg) { const id = Number(tg.dataset.recToggle); REC_STATE.openDeck = REC_STATE.openDeck === id ? null : id; renderRecord(); return; }
+  if (tg) { const id = tg.dataset.recToggle; REC_STATE.openDeck = REC_STATE.openDeck === id ? null : id; renderRecord(); return; }
   const sl = e.target.closest('[data-rec-sel]');
-  if (sl) { REC_STATE.selDeck = Number(sl.dataset.recSel); renderRecord(); }
+  if (sl) { REC_STATE.selDeck = sl.dataset.recSel; renderRecord(); }
 });
 $('#recRoot').addEventListener('change', (e) => {
   if (e.target.id === 'recSort') { REC_STATE.sort = e.target.value; renderRecord(); }
@@ -659,5 +668,5 @@ $('#recRoot').addEventListener('change', (e) => {
 $('#recClear').addEventListener('click', async () => {
   if (!S.record || !S.record.games.length) return;
   if (!confirm(`清空全部 ${S.record.games.length} 局战绩？\n清空后找不回来。`)) return;
-  try { S.record = await api('/api/tracker/record/clear', {}); renderRecord(); } catch (e) { fail(e); }
+  try { S.record = await api('/api/tracker/record/clear', {}); S.recSig = JSON.stringify(S.record); renderRecord(); } catch (e) { fail(e); }
 });

@@ -41,7 +41,8 @@ def clean_profile(d):
             elif ok and k in _TEXT_KEYS:
                 v = [x for x in v if text(x)]
             elif ok and k == 'avatar':
-                v = [x for x in v if isinstance(x, (list, tuple)) and len(x) == 3 and all(map(text, x))]
+                v = [x for x in v if isinstance(x, (list, tuple)) and len(x) == 3 and all(map(text, x))
+                     and re.fullmatch(r'[A-Za-z0-9_]+', str(x[0]).strip())]
             elif ok:
                 v = [x for x in v if isinstance(x, (list, tuple, dict))]
         else:
@@ -67,6 +68,9 @@ CFG_STEPS = (_cfg_to_1,)
 
 
 class ConfigMixin:
+    _write_lock = threading.Lock()              # 写设置、写方案文件时用：两处同时写不会互相拿走临时文件
+    _profile_lock = threading.RLock()           # 方案文件从读到写回整段用：同时存两份时不会丢掉一份
+
     # ------------------------------------------------------------ config / log
     def _load_cfg(self):
         cfg = {'game_dir': '', 'auto_rescan': True, 'swaps': []}
@@ -99,14 +103,15 @@ class ConfigMixin:
 
     def _save_cfg(self):
         os.makedirs(self.data_dir, exist_ok=True)
-        tmp = self.cfg_path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as fp:
-            json.dump(stamped(self.cfg, CFG_SCHEMA), fp, ensure_ascii=False, indent=1)
-        if getattr(self, '_cfg_aside', '') and os.path.exists(self.cfg_path):
-            # 打开时没读出来的那份先挪开再写新的；挪不开（还被占着）就报错，不覆盖
-            os.replace(self.cfg_path, aside_name(self.cfg_path, self._cfg_aside))
-        os.replace(tmp, self.cfg_path)
-        self._cfg_aside = ''
+        with self._write_lock:
+            tmp = self.cfg_path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as fp:
+                json.dump(stamped(self.cfg, CFG_SCHEMA), fp, ensure_ascii=False, indent=1)
+            if getattr(self, '_cfg_aside', '') and os.path.exists(self.cfg_path):
+                # 打开时没读出来的那份先挪开再写新的；挪不开（还被占着）就报错，不覆盖
+                os.replace(self.cfg_path, aside_name(self.cfg_path, self._cfg_aside))
+            os.replace(tmp, self.cfg_path)
+            self._cfg_aside = ''
 
     def _append_log_file(self, line):
         try:
@@ -830,10 +835,11 @@ class ConfigMixin:
 
     def _save_profiles(self, items):
         os.makedirs(self.data_dir, exist_ok=True)
-        tmp = self._profiles_path() + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as fp:
-            json.dump(items, fp, ensure_ascii=False, indent=1)
-        os.replace(tmp, self._profiles_path())
+        with self._write_lock:
+            tmp = self._profiles_path() + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as fp:
+                json.dump(items, fp, ensure_ascii=False, indent=1)
+            os.replace(tmp, self._profiles_path())
 
     def _drop_missing_images(self):
         """cfg 里自定义卡面 / 战场背景引用的图片、卡背 Mod 不在了就去掉那一项，返回去掉几项（调用方持锁）。"""
@@ -925,6 +931,10 @@ class ConfigMixin:
                              for p in self._load_profiles()]}
 
     def profile_action(self, body):
+        with self._profile_lock:
+            return self._profile_action(body)
+
+    def _profile_action(self, body):
         act = body.get('action')
         name = str(body.get('name') or '').strip()[:40]
         items = self._load_profiles()

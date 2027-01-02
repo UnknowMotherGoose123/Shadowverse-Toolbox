@@ -464,20 +464,28 @@ function rpFeatures(st) {
   }
   return { card, other };
 }
+/* 每组换皮、一代主战者和游戏里的是不是一样（部位、边框、进化动画都算）。右栏和新界面的队列都用它，两处才不会各说各的 */
+function planDone(st) {
+  const sig = (x) => `${x.target}>${x.source}>${JSON.stringify(x.parts || null)}`;
+  const evoOk = !!(st.classic && st.classic.evoSupported !== false);
+  const cSig = (p) => `${p.target}>${p.source}>${p.frame !== false}>${evoOk ? p.evo1 === true : ''}`;
+  const applied = new Set(st.applied.map(sig)), cApplied = new Set(classicApplied(st).map(cSig));
+  // 二代换皮每一组也能选「一代进化动画」（进化卡牌放左上角）：开关状态和已替换进游戏的名单不一致时算未应用
+  const evOn = new Set(st.swapEvo1 || []), evDone = new Set(st.evoApplied || []);
+  return {
+    skin: (x) => applied.has(sig(x)) && (!evoOk || evOn.has(x.target) === evDone.has(x.target)),
+    classic: (p) => cApplied.has(cSig(p)),
+  };
+}
 function renderRightPanel(st) {
   const body = $('#rpBody');
   if (!body || !st) return;
   const tab = S.tab || 'skin';
-  const sig = (x) => `${x.target}>${x.source}>${JSON.stringify(x.parts || null)}`;
-  const applied = new Set(st.applied.map(sig));
   const cpl = classicPlan(st), cap = classicApplied(st);
   const evoOk = !!(st.classic && st.classic.evoSupported !== false);
-  const cSig = (p) => `${p.target}>${p.source}>${p.frame !== false}>${evoOk ? p.evo1 === true : ''}`;
-  const cApplied = new Set(cap.map(cSig));
+  const done = planDone(st);
   const { card, other } = rpFeatures(st);
-  // 二代换皮每一组也能选「一代进化动画」（进化卡牌放左上角）：开关状态和已替换进游戏的名单不一致时算未应用
-  const evOn = new Set(st.swapEvo1 || []), evDone = new Set(st.evoApplied || []);
-  const skinOk = (x) => applied.has(sig(x)) && (!evoOk || evOn.has(x.target) === evDone.has(x.target));
+  const evOn = new Set(st.swapEvo1 || []);
   // 「N 项未应用」：换皮每组算一项（不管在哪一页、列出来还是收成一行，数字都一样）；
   // 2026-12-11 修：以前换皮页以外的页面，逐组列表和收起的那一行各算了一次（1 组显示「2 项未应用」）
   let wait = 0;
@@ -498,7 +506,7 @@ function renderRightPanel(st) {
   // 主战者换皮：在换皮页完整列出，其它页收成一行
   const skinRows = st.plan.map((x) => {
     const A = S.byId.get(x.target), B = S.byId.get(x.source);
-    const ok = skinOk(x);
+    const ok = done.skin(x);
     if (!ok) { wait++; waitNames.push(A ? A.name : x.target); }   // 每组算一次；收起的那一行（skinLine）不再另算
     const ps = partsSummary(x.parts) || '全部部位';
     const evBit = evoOk ? `<label class="mini-switch" title="打开：用一代的进化动画，随从进化时放大的卡牌放到左上角（不挡主战者的脸）；关掉：用二代的进化动画，卡牌照原样放在中间。改完点「一键替换」生效"><input type="checkbox" data-ev-s="${x.target}"${evOn.has(x.target) ? ' checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span>进化卡牌放左上角</label>` : '';
@@ -512,14 +520,14 @@ function renderRightPanel(st) {
   const removed = st.applied.filter((x) => !st.plan.some((p) => p.target === x.target && p.source === x.source));
   if (!st.plan.length && removed.length) { wait++; skinRows.push(`<div class="rp-note">方案已清空，游戏里仍有 ${removed.length} 组换皮生效中，点「一键替换」撤销。</div>`); }
   const skinLine = (st.plan.length || removed.length)
-    ? { tab: 'skin', icon: 'i-crown', title: st.plan.length ? `主战者换皮 ${st.plan.length} 组` : '主战者换皮 · 已全部取消', ok: st.plan.every(skinOk) && !removed.length, noCount: true } : null;
+    ? { tab: 'skin', icon: 'i-crown', title: st.plan.length ? `主战者换皮 ${st.plan.length} 组` : '主战者换皮 · 已全部取消', ok: st.plan.every(done.skin) && !removed.length, noCount: true } : null;
   if (tab === 'skin' && skinRows.length) out.push(sec('主战者换皮', st.plan.length, skinRows.join('')));
   // 一代主战者
   let classicLine = null;
   if (cpl.length || cap.length) {
     const fr = S.classicFrame || new Set();
     const rows = cpl.map((p, i) => {
-      const ok = cApplied.has(cSig(p));
+      const ok = done.classic(p);
       if (!ok) { wait++; waitNames.push(wbName(p.target, true)); }
       const frame = p.frame !== false;
       const frBit = tab === 'classic' && fr.has(p.target)
@@ -537,7 +545,7 @@ function renderRightPanel(st) {
     });
     if (!cpl.length) { wait++; rows.push('<div class="rp-note">一代主战者已全部取消，点「一键替换」恢复原样。</div>'); }
     if (tab === 'classic') out.push(sec('一代主战者', cpl.length, rows.join('')));
-    else classicLine = { tab: 'classic', icon: 'i-history', title: cpl.length ? `一代主战者 ${cpl.length} 位` : '一代主战者 · 已全部取消', ok: cpl.length > 0 && cpl.every((p) => cApplied.has(cSig(p))) && cap.length === cpl.length, noCount: true };
+    else classicLine = { tab: 'classic', icon: 'i-history', title: cpl.length ? `一代主战者 ${cpl.length} 位` : '一代主战者 · 已全部取消', ok: cpl.length > 0 && cpl.every((p) => done.classic(p)) && cap.length === cpl.length, noCount: true };
     if (cpl.some((p) => !(S.classicById || {})[p.source]) && !S.classicLoading && st.classic && st.classic.pack) loadClassicMeta();
   }
   const heads = [tab !== 'skin' ? skinLine : null, classicLine].filter(Boolean);
@@ -583,7 +591,7 @@ async function setSwapEvo(target, on) {
 async function loadClassicMeta() {
   S.classicLoading = true;
   try {
-    const d = await api('/api/classic');
+    const d = await listApi('/api/classic');
     S.classic = d.leaders;
     S.classicById = Object.fromEntries(d.leaders.map((L) => [L.id, L]));
     S.classicTargets = new Set(d.targets);

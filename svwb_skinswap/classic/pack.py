@@ -33,13 +33,20 @@ class Pack:
         self.path = paths[0]
         self.paths = list(paths)
         self._layers = []
-        for p in paths:
-            zf = zipfile.ZipFile(p)
-            m = json.loads(zf.read('pack.json').decode('utf-8'))
-            if m.get('kind') != PACK_KIND:
-                zf.close()
-                raise ValueError('不是一代主战者数据包')
-            self._layers.append((p, zf, m, threading.Lock()))
+        try:
+            for p in paths:
+                zf = zipfile.ZipFile(p)
+                try:
+                    m = json.loads(zf.read('pack.json').decode('utf-8'))
+                    if m.get('kind') != PACK_KIND:
+                        raise ValueError('不是一代主战者数据包')
+                except BaseException:
+                    zf.close()
+                    raise
+                self._layers.append((p, zf, m, threading.Lock()))
+        except BaseException:
+            self.close()
+            raise
         self._zf = self._layers[0][1]
         merged_leaders = {}
         order_ids = []

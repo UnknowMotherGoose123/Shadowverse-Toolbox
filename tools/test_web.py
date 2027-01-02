@@ -120,12 +120,13 @@ async function recordPage(p, name) {
   await until(() => p.ev('S.record'), '战绩');
   ok(shown(p.$('#pane-record')) && shown(p.$('#recInstall')) && p.$('#recList').textContent.includes('还没有记录') && p.$('#recClear').disabled, name + '：战绩页没装记牌器时说明怎么装');
   const now = Math.floor(Date.now() / 1000), old = now - 10 * 86400;
+  // view() 返回的对局是从新到旧：games[0] 是最新局（1690 -> 1675），games[2] 是最早局（1650 -> 1672）
   p.ev(`S.recAt = Date.now() + 1e6; S.record = {stage: 'ready', decks: [{name: '<b>快攻</b>', cls: 1, clsName: '精灵', code: '1.1.abcd'}, {name: '双选', cls: 3, clsName: '巫师', pick: true, code: ''}],
-    games: [[${now}, 0, 1, 102, 1, 5, 1650, 1672, 2], [${now}, 0, 1, 102, 0, 6, 1672, 1690, 2], [${now}, 0, 0, 102, 0, 7, 1690, 1675, 2], [${old}, 1, 1, 11, 1, 5, 0, 0, 0], [${now}, 1, 0, 1002, 1, 5, 0, 0, 0]]}; renderRecord()`);
+    games: [[${now}, 0, 0, 102, 0, 7, 1690, 1675, 2], [${now}, 0, 1, 102, 0, 6, 1672, 1690, 2], [${now}, 0, 1, 102, 1, 5, 1650, 1672, 2], [${old}, 1, 1, 11, 1, 5, 0, 0, 0], [${now}, 1, 0, 1002, 1, 5, 0, 0, 0]]}; renderRecord()`);
   const rows = () => [...p.d.querySelectorAll('#recList .rec-row')].map((x) => x.textContent.replace(/\s+/g, ' '));
   ok(!shown(p.$('#recNote')) && rows().length === 2 && rows()[0].includes('<b>快攻</b>') && rows()[0].includes('66.7%') && rows()[0].includes('2 胜 1 负') && rows()[0].includes('先手 100%') && rows()[0].includes('后手 50%')
     && p.$('#recSum').textContent === '共 4 局 · 3 胜 1 负 · 胜率 75%', name + '：战绩按卡组算胜率，默认不算人机');
-  ok(!!p.$('.rec-cr-svg') && p.$('.rec-cr-card').textContent.includes('1675'), name + '：显示 CR 分走势折线图');
+  ok(!!p.$('.rec-cr-svg') && p.$('.rec-cr-card').textContent.includes('1675') && p.$('.rec-cr-card').textContent.includes('+25 CR'), name + '：同秒多局 CR 走势图按从旧到新排列');
   const row = p.$('#recList .rec-row').getBoundingClientRect();
   ok([...p.d.querySelectorAll('#recList .rec-row *')].every((x) => x.getBoundingClientRect().right <= row.right + 1), name + '：战绩每一行没有超出去');
   p.$('[data-rec-kind="all"]').click();
@@ -438,6 +439,21 @@ async function audit() {
   ok(p.$('#faceSum').textContent.includes('没换成') && !p.$('#rpBody [data-go="face"]').textContent.includes('已生效') && p.$('#rpBody [data-go="face"]').classList.contains('warn'), '卡面互换没换成时写明');
   p.ev(`window.__st2 = Object.assign({}, S.state, { cardFaces: [{ target: 1, source: 2 }, { target: 3, source: 4 }], cardFacesEff: [{ target: 1, source: 2 }], cardFacesApplied: [{ target: 1, source: 2 }], failed: {} }); renderFaceBar(__st2); renderRightPanel(__st2)`);
   ok(p.$('#dotFace').hidden && p.$('#faceSum').textContent.includes('1 张已生效') && p.$('#faceSum').textContent.includes('以异画/风格为准'), 'Bug1：卡面互换被覆盖时不显示未应用');
+  const queue = (more) => p.ev(`window.__q = Object.assign({}, window.__st, { failed: {} }, ${more}); renderRightPanel(__q); $('#efItems').textContent + '|' + $('#rpBadge').textContent`);
+  ok(queue('{}').includes('已生效'), '（前提）没改动时队列写「已生效」');
+  const evo = queue(`{ swapEvo1: ['${ids[0]}'], evoApplied: [], classic: Object.assign({}, S.state.classic, { evoSupported: true }) }`);
+  ok(evo.includes('待写入') && !evo.includes('已生效') && evo.includes('未应用'), '只改进化动画：队列和右栏都说还没写入 ' + evo);
+  p.ev(`window.__rs = S.state; S.record = { games: [], decks: [], stage: 'install' }; S.state = Object.assign({}, S.state, { task: null, game: Object.assign({}, S.state.game, { pending: { kind: 'apply' } }) }); renderRecord()`);
+  ok(p.$('#recInstall').disabled, '等游戏退出时，战绩页的安装按钮不能再点');
+  p.ev('S.state = window.__rs; renderRecord()');
+  const fxSent = [];
+  hook(async (u, o) => { if (u !== '/api/sleeve_fx') return null; fxSent.push(JSON.parse(o.body)); return bad(); });
+  p.ev(`window.__sl = S.sleeves; S.sleeves = [{ id: 'c1_1', name: '甲', classic: true, anim: true }, { id: 'c1_2', name: '乙', classic: true, anim: true }];
+    S.sleeveSel = S.sleeveSel || []; S.sfxId = 'c1_1'; renderSleeveFx(); $('#sfxRange').value = 40; $('#sfxRange').dispatchEvent(new Event('input')); S.sfxId = 'c1_2'; renderSleeveFx()`);
+  await sleep(900);
+  ok(fxSent.length === 1 && fxSent[0].id === 'c1_1' && fxSent[0].level === 40, '调完亮度马上换一张卡背：存的是刚才那张 ' + JSON.stringify(fxSent));
+  p.ev('S.sleeves = window.__sl; S.sfxId = null');
+  p.win.fetch = real;
   p.$('#intlOverlay').hidden = false;
   p.d.dispatchEvent(new p.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   ok(p.$('#intlOverlay').hidden, 'Esc 能关掉「自动获取口令」');

@@ -117,41 +117,45 @@ class StageSettings:
     def set_stage_swap(self, body):
         """场景互换：action = set（target, scene, bgm）/ remove（target）/ clear。"""
         act = str(body.get('action') or 'set')
-        ss = self._stage_swaps()
         if act == 'clear':
-            ss = {}
-        else:
+            with self.lock:
+                self.cfg['stage_swaps'] = {}
+                self._save_cfg()
+                if self.sw:
+                    self._live().stage_swaps = {}
+            self.log('已清空全部场景互换', 'info')
+            return self.state()
+        try:
+            t = int(body.get('target'))
+        except (TypeError, ValueError):
+            raise ApiError('无效的场地编号')
+        if act == 'set':
             try:
-                t = int(body.get('target'))
+                sc = int(body.get('scene'))
             except (TypeError, ValueError):
-                raise ApiError('无效的场地编号')
+                raise ApiError('无效的场景编号')
+            bgm = str(body.get('bgm') or '')
+            fields = self._field_info() if self.sw and not self.demo else {}
+            if fields and t not in fields:
+                raise ApiError(f'游戏里没有 {t} 号场地')
+            if fields and bgm and bgm not in {b for _s, b in fields.values()}:
+                raise ApiError('没有这首 BGM')
+        elif act != 'remove':
+            raise ApiError(f'未知操作：{act}')
+        with self.lock:
+            ss = self._stage_swaps()
             if act == 'remove':
                 ss.pop(str(t), None)
-            elif act == 'set':
-                try:
-                    sc = int(body.get('scene'))
-                except (TypeError, ValueError):
-                    raise ApiError('无效的场景编号')
-                bgm = str(body.get('bgm') or '')
-                fields = self._field_info() if self.sw and not self.demo else {}
-                if fields and t not in fields:
-                    raise ApiError(f'游戏里没有 {t} 号场地')
-                if fields and bgm and bgm not in {b for _s, b in fields.values()}:
-                    raise ApiError('没有这首 BGM')
-                if fields and sc == fields[t][0] and (not bgm or bgm == fields[t][1]):
-                    ss.pop(str(t), None)            # 换回自己的场景、BGM 也没变：等于取消
-                else:
-                    ss[str(t)] = {'scene': sc, 'bgm': bgm}
+            elif fields and sc == fields[t][0] and (not bgm or bgm == fields[t][1]):
+                ss.pop(str(t), None)            # 换回自己的场景、BGM 也没变：等于取消
             else:
-                raise ApiError(f'未知操作：{act}')
-        with self.lock:
+                ss[str(t)] = {'scene': sc, 'bgm': bgm}
             self.cfg['stage_swaps'] = stagemod.norm_stage_swaps(ss)
             self._save_cfg()
             if self.sw:
                 self._live().stage_swaps = self._stage_swaps()
-        if act == 'clear':
-            self.log('已清空全部场景互换', 'info')
-        elif act == 'remove' or str(t) not in self.cfg['stage_swaps']:
+            kept = str(t) in self.cfg['stage_swaps']
+        if act == 'remove' or not kept:
             self.log(f'已取消 {t} 号场地的场景互换（替换后恢复原样）', 'info')
         else:
             self.log(f'{t} 号场地对战时换成 {self._scene_label(sc)}，点「一键替换」生效', 'ok')
@@ -178,15 +182,8 @@ class StageSettings:
         except (TypeError, ValueError):
             raise ApiError('无效的场地编号')
         k = str(sid)
-        st = self._stages()
-        recipe = stagemod.norm_recipe(dict(st.get(k) or {}, **(body.get('recipe') or {})))
-        if act == 'remove':
-            st.pop(k, None)
-        elif act == 'update':
-            if k not in st:
-                raise ApiError('这个场地还没有选图片')
-            st[k].update(recipe)
-        elif act == 'set':
+        new_pic = None
+        if act == 'set':
             data = str(body.get('data') or '')
             if ',' in data[:128]:
                 data = data.split(',', 1)[1]
@@ -219,10 +216,20 @@ class StageSettings:
                 with open(dst + '.tmp', 'wb') as fp:
                     fp.write(png)
                 os.replace(dst + '.tmp', dst)
-            st[k] = dict({'sid': sid, 'file': fname, 'sha1': digest}, **recipe)
-        else:
+            new_pic = {'sid': sid, 'file': fname, 'sha1': digest}
+        elif act not in ('remove', 'update'):
             raise ApiError(f'未知操作：{act}')
         with self.lock:
+            st = self._stages()
+            recipe = stagemod.norm_recipe(dict(st.get(k) or {}, **(body.get('recipe') or {})))
+            if act == 'remove':
+                st.pop(k, None)
+            elif act == 'update':
+                if k not in st:
+                    raise ApiError('这个场地还没有选图片')
+                st[k].update(recipe)
+            else:
+                st[k] = dict(new_pic, **recipe)
             self.cfg['stages'] = stagemod.norm_stages(st)
             self._save_cfg()
             if self.sw:

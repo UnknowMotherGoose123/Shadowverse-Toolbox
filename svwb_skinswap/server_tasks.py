@@ -671,7 +671,7 @@ class TasksMixin:
                                          + ([f'普卡闪卡（{"/".join(FOIL_SCENE_LABELS.get(s, s) for s in self._foil_scenes())}）']
                                             if self._foil_scenes() else [])
                                          + ([f'卡牌改名 {len(self._names())} 张'] if self._names() else [])
-                                         + ([f'卡面互换 {len(self._card_faces())} 张'] if self._card_faces() else [])
+                                         + ([f'卡面互换 {len(self._card_faces_eff())} 张'] if self._card_faces_eff() else [])
                                          + ([f'自定义卡面 {len(self._custom_cards())} 张'] if self._custom_cards() else [])
                                          + ([f'战场背景 {len(self._stages())} 个场地'] if self._stages() else [])
                                          + ([f'场景互换 {len(self._stage_swaps())} 个场地'] if self._stage_swaps() else [])
@@ -726,6 +726,10 @@ class TasksMixin:
             self.cfg['card_setfx'] = []
             self.cfg['card_tracker'] = False
             self.cfg['pet_show'] = 0
+            if isinstance(self.cfg.get('title_screen'), dict):
+                self.cfg['title_screen'] = dict(self.cfg['title_screen'], mode='off')
+            else:
+                self.cfg['title_screen'] = {'mode': 'off'}
             self.cfg['foil_scenes'] = []
             self.cfg['names'] = {}
             self.cfg['custom_cards'] = {}
@@ -738,6 +742,7 @@ class TasksMixin:
                 self.sw.card_setfx = []
                 self.sw.card_tracker = False
                 self.sw.pet_show = 0
+                self.sw.title_screen = dict(self.cfg['title_screen'])
                 self.sw.foil_scenes = []
                 self.sw.names = {}
                 self.sw.card_style = {}

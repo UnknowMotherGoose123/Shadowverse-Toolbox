@@ -65,6 +65,15 @@ def test_live():
     x.feed(state(0, 0, (9, 15, 20, 26), 0) + state(4, 1, (9, 15, 20, 26), 0) + 'PlayCardAlly Battle 2 102 \n')
     rno = x.take()
     check(len(rno) == 1 and rno[0]['cr_after'] == 0, '上一局的 CR 分不会串到下一局')
+    junk = 'CSysThread::CSysThread :thread 159'
+    hand = (10, 16, 21, 27)
+    plain = state(0, 0, hand, 0) + state(6, 1, hand, 0)
+    x.feed(plain + junk + 'PlayCardAlly Class 1600 1582 1 \n\n' + junk + 'PlayCardAlly Battle 2 102 \n')
+    rg = x.take()
+    check(len(rg) == 1 and not rg[0]['won'] and (rg[0]['cr_before'], rg[0]['cr_after'], rg[0]['cr_grade']) == (1600, 1582, 1), '引擎日志没换行、粘在 CR 行和输赢行前面：照样认得')
+    y = live()
+    y.feed(state(0, 0, hand, 0) + junk + state(3, 0, hand, 0) + state(6, 1, hand, 0) + 'PlayCardAlly Battle 2 102 \n')
+    check(y.take()[0]['key'] == rg[0]['key'], '被粘住的状态行不算进对局编号：和以前的版本一样')
     x = live()
     x.feed('PlayCardAlly Battle 1 102 \n' + deck('快攻', 0) + 'PlayCardAlly Battle 1 102 \n')
     check(not x.take(), '没看到对局：不记')
@@ -110,6 +119,23 @@ def test_store(tmp):
     s.add(x.take(), 3500)
     gv = [g for g in s.view()['games'] if g[0] == 3500]
     check(len(gv) == 1 and gv[0][6:9] == [1680, 1702, 2], '含 CR 分的对局正确存盘与返回')
+    hand = (12, 17, 22, 28)
+    old, log = deck('补分', 0) + state(0, 0, hand, 0) + state(7, 1, hand, 0), os.path.join(logs, '20270101-120000_国服.log')
+    x = live()
+    x.feed(old + 'PlayCardAlly Battle 2 102 \n')
+    s.add(x.take(), 3600)
+    with open(log, 'w', encoding='utf-8') as fp:
+        fp.write(old + 'CSysThread::CSysThread :thread 159PlayCardAlly Class 1600 1582 1 \nPlayCardAlly Battle 2 102 \n')
+    with open(path, encoding='utf-8') as fp:
+        d = json.load(fp)
+    d['logs'].append(os.path.basename(log))
+    d.pop('cr_scan')                                     # v2.8.9 存的：日志读过了，这局没有 CR 分
+    with open(path, 'w', encoding='utf-8') as fp:
+        json.dump(d, fp)
+    s, many = battlestats.Stats(path), len(d['games'])
+    check(s.scan(logs, '国服', live) == 1 and [g[6:9] for g in s.view()['games'] if g[0] == 3600] == [[1600, 1582, 1]]
+          and len(s.view()['games']) == many, '以前漏掉的 CR 分从备份的日志补上，不多记一局')
+    check(battlestats.Stats(path).scan(logs, '国服', lambda: made.append(1) or live()) == 0 and len(made) == 1, '只重读一遍')
     s.clear()
     os.rename(os.path.join(logs, '20261231-200000_国服.log'), os.path.join(logs, '20261231-200001_国服.log'))
     check(not s.view()['games'] and s.scan(logs, '国服', live) == 0, '清空以后，备份的日志不会把它们读回来')

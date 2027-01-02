@@ -83,7 +83,7 @@ async function openClassic() {
   S.classicSel = classicPlan(st).map((p) => ({ target: p.target, source: p.source, frame: p.frame !== false, evo1: p.evo1 === true }));
   S.classicPick = S.classicPick || { a: '', b: '', slot: 'a' };
   try {
-    const d = await api('/api/classic');
+    const d = await listApi('/api/classic');
     S.classic = d.leaders;
     S.classicById = Object.fromEntries(d.leaders.map((L) => [L.id, L]));
     S.classicTargets = new Set(d.targets);

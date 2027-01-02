@@ -93,7 +93,11 @@ class BackupMixin:
                 continue                              # 备份本身不完整，不能用
             self._write_backup(bp, orig)
             if not known:
-                files[h] = {'name': name, 'new': sha1(cur)}
+                rec = {'name': name, 'new': sha1(cur)}
+                if len(cur) != row['l']:
+                    rec['size'] = len(cur)
+                files[h] = rec
+                self.state['inc_dirty'] = True
             n += 1
         if n:
             self._save_state()

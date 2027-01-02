@@ -32,10 +32,15 @@ class Stats:
         if busy:
             raise Busy(why)
         if d is None and why:
-            os.replace(self.path, aside_name(self.path))
+            try:
+                os.replace(self.path, aside_name(self.path))
+            except OSError as ex:
+                raise Busy(str(ex)) from ex
         d = d or {}
         self.d = {'schema': SCHEMA, 'games': [g for g in d.get('games') or [] if isinstance(g, dict) and g.get('k')],
-                  'decks': dict(d.get('decks') or {}), 'gone': list(d.get('gone') or []), 'logs': list(d.get('logs') or [])}
+                  'decks': dict(d.get('decks') or {}), 'gone': list(d.get('gone') or []), 'logs': list(d.get('logs') or []), 'cr_scan': d.get('cr_scan') or 0}
+        if not self.d['cr_scan']:            # v2.8.9 及以前会漏掉一部分 CR 分：备份的日志重读一遍补上，只做一次
+            self.d['logs'] = []
         self.keys = {g['k'] for g in self.d['games']} | set(self.d['gone'])
 
     def _save(self):
@@ -46,21 +51,34 @@ class Stats:
             os.fsync(fp.fileno())
         os.replace(tmp, self.path)
 
+    @staticmethod
+    def _set_cr(item, r):
+        if r.get('cr_after', 0) > 0:
+            item['cb'] = int(r.get('cr_before') or 0)
+            item['ca'] = int(r['cr_after'])
+            item['cg'] = int(r.get('cr_grade') or 0)
+            return True
+        return False
+
+    def _fill_cr(self, r):
+        """这局已经存过但没有 CR 分，这次读到了：补上。返回补了几局。"""
+        old = next((g for g in self.d['games'] if g['k'] == r['key'] and 'ca' not in g), None) if r.get('cr_after', 0) > 0 else None
+        return int(bool(old and self._set_cr(old, r)))
+
     def _put(self, results, when):
+        """返回新存的和补上 CR 分的一共几局。"""
         n = 0
         for r in results:
             if r['deck'] and r['name']:
                 self.d['decks'].setdefault(r['deck'], {})['name'] = r['name']
             if r['key'] in self.keys:
+                n += self._fill_cr(r)
                 continue
             self.keys.add(r['key'])
             if r['deck']:
                 self.d['decks'].setdefault(r['deck'], {}).update(cls=r['cls'], pick=r['pick'])
             item = {'k': r['key'], 't': int(when), 'w': r['won'], 'm': r['type'], 'f': r['first'], 'n': r['turn'], 'd': r['deck']}
-            if r.get('cr_after', 0) > 0:
-                item['cb'] = int(r.get('cr_before') or 0)
-                item['ca'] = int(r['cr_after'])
-                item['cg'] = int(r.get('cr_grade') or 0)
+            self._set_cr(item, r)
             self.d['games'].append(item)
             n += 1
         return n
@@ -86,15 +104,25 @@ class Stats:
             except OSError:
                 return 0
             todo = [f for f in names if f not in self.d['logs']]
-            n = 0
+            n, scanned = 0, set()
             for f in todo:
                 p = os.path.join(folder, f)
-                if _has_result(p):
+                try:
+                    if not _has_result(p):
+                        scanned.add(f)
+                        continue
                     one = live()
                     one.poll(p)
-                    n += self._put(one.take(), _log_time(f) or os.path.getmtime(p))
-            if todo:
-                self.d['logs'] = names               # 已经删掉的备份不用再记
+                    if one.pos > 0:
+                        n += self._put(one.take(), _log_time(f) or os.path.getmtime(p))
+                        scanned.add(f)
+                except OSError:
+                    continue
+            existing = set(names)
+            new_logs = sorted((set(self.d['logs']) & existing) | scanned)
+            if n or new_logs != self.d['logs'] or not self.d['cr_scan']:
+                self.d['cr_scan'] = 1
+                self.d['logs'] = new_logs            # 已经删掉的备份不用再记；读失败的下次重试
                 self.d['games'] = sorted(self.d['games'], key=lambda g: g['t'])[-KEEP:]
                 self._save()
             return n

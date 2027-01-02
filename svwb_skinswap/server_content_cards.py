@@ -307,7 +307,7 @@ class CardSettings:
             if not isinstance(x, (list, tuple)) or len(x) != 3:
                 continue
             slot, src, dst = (str(x[0]).strip(), str(x[1]).strip(), str(x[2]).strip())
-            if not slot or not src or not dst or src == dst:
+            if not slot or not src or not dst or src == dst or not re.fullmatch(r'[A-Za-z0-9_]+', slot):
                 continue
             clean.append([slot, src, dst])
         with self.lock:
@@ -552,10 +552,10 @@ class CardSettings:
         except (TypeError, ValueError):
             raise ApiError('无效的卡牌 ID')
         cid_s = str(cid)
-        cc = self._custom_cards()
 
         if act == 'remove':
             with self.lock:
+                cc = self._custom_cards()        # 在锁里读最新的：不然会盖掉刚加的别的卡面
                 cc.pop(cid_s, None)
                 self.cfg['custom_cards'] = cc
                 self._save_cfg()
@@ -566,18 +566,30 @@ class CardSettings:
             return self.state()
 
         if act == 'update':
-            item = cc.get(cid_s)
-            if not item:
-                raise ApiError('这张卡还没有自定义图片')
-            if body.get('fit') in CUSTOM_FITS:
-                item['fit'] = body['fit']
-            if 'evoSame' in body:
-                item['evoSame'] = bool(body['evoSame'])
-            if body.get('clearSlot') == 'evo':
-                item['evo'] = None
-            if 'voice' in body:
-                item['voice'] = self._save_cards1_voice(cid_s, item['normal'].get('src', '')) if body['voice'] else None
+            voice = src = None
+            if body.get('voice'):
+                # 打包语音要读写文件，放在锁外；存之前再核对图没换过、文件还在
+                item = self._custom_cards().get(cid_s)
+                if not item:
+                    raise ApiError('这张卡还没有自定义图片')
+                src = item['normal'].get('src', '')
+                voice = self._save_cards1_voice(cid_s, src)
             with self.lock:
+                cc = self._custom_cards()
+                item = cc.get(cid_s)
+                if not item:
+                    raise ApiError('这张卡还没有自定义图片')
+                if body.get('voice') and (item['normal'].get('src', '') != src or voice and not os.path.isfile(
+                        os.path.join(self._custom_cards_dir(), voice['file']))):
+                    raise ApiError('这张卡的图刚刚换过，请再点一次')
+                if body.get('fit') in CUSTOM_FITS:
+                    item['fit'] = body['fit']
+                if 'evoSame' in body:
+                    item['evoSame'] = bool(body['evoSame'])
+                if body.get('clearSlot') == 'evo':
+                    item['evo'] = None
+                if 'voice' in body:
+                    item['voice'] = voice
                 self.cfg['custom_cards'] = norm_custom_cards(cc)
                 self._save_cfg()
                 if self.sw:

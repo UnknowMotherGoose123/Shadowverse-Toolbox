@@ -326,7 +326,8 @@ def launch_cn_direct(game_dir, ver=None, log=None, popen=subprocess.Popen, start
             st = cn_header_state(o_path)
             if st == 'unknown':
                 raise LaunchError('国服主程序文件头格式无法识别（可能官方已变更保护方式）')
-            should_reencrypt = (st == 'encrypted')
+            # 上次直启若中途关了工具箱会留下明文 .o，这里统一在游戏退出后恢复加密
+            should_reencrypt = st in ('encrypted', 'plain')
             try:
                 os.replace(o_path, exe_path)
                 renamed_from_o = True
@@ -337,13 +338,13 @@ def launch_cn_direct(game_dir, ver=None, log=None, popen=subprocess.Popen, start
             st = cn_header_state(exe_path)
             if st == 'unknown' and has_o and cn_header_state(o_path) in ('plain', 'encrypted'):
                 st = cn_header_state(o_path)
-                should_reencrypt = (st == 'encrypted')
+                should_reencrypt = st in ('encrypted', 'plain')
                 os.replace(o_path, exe_path)
                 renamed_from_o = True
             elif st == 'unknown':
                 raise LaunchError('国服主程序文件头格式无法识别')
             else:
-                should_reencrypt = (st == 'encrypted') or (not has_o)
+                should_reencrypt = (st in ('encrypted', 'plain')) if has_o else (st == 'encrypted' or not has_o)
 
         # 确保 .exe 文件头为明文 MZ
         if cn_header_state(exe_path) == 'encrypted':

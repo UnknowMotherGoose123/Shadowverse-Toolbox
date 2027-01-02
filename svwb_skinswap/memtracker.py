@@ -774,6 +774,10 @@ class Live:
         own = [k for k in self.decks if self.decks[k]['own']]
         for k in own[:-KEEP]:
             del self.decks[k]
+            self.born.pop(k, None)
+        if len(self.born) > KEEP * 4:
+            for k in [x for x in self.born if x not in self.decks][:-KEEP * 2]:
+                self.born.pop(k, None)
         if not fresh or not self.store:
             return
         try:
@@ -865,5 +869,5 @@ class Live:
         self.battle.foe = s['foe']
         if s['boost']:
             self.battle.boosted(0, s['boost'])
-        if s['plays'] != self.battle.plays:
+        if s['plays'] != self.battle.plays or self.battle.joined_late:
             self.battle.play(list(s['plays']))

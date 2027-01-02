@@ -7,10 +7,21 @@ from .server_hooks import game_running
 class ModSettings:
     def receive_mod_upload(self, rfile, n, name):
         """手机版选的 Mod 压缩包：边收边写到数据目录再导入，不整个读进内存（2026-12-20；以前转成 base64 发，要占包的 3～4 倍）。"""
+        import shutil
         import tempfile
         self._require_game()
+        if n > (2 << 30):
+            raise ApiError('Mod 压缩包太大（超过 2 GB），请检查是否选错文件', 413)
         os.makedirs(self.data_dir, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix='svmod_up_', suffix='.zip', dir=self.data_dir)
+        try:
+            free = shutil.disk_usage(self.data_dir).free
+            if n > 0 and free < n + (128 << 20):
+                raise ApiError('磁盘剩余空间不足，无法保存 Mod 压缩包', 507)
+        except OSError:
+            pass
+        ext = os.path.splitext(name or '')[1].lower()
+        ext = ext if ext in ('.zip', '.7z', '.rar') else ''
+        fd, tmp = tempfile.mkstemp(prefix='svmod_up_', suffix=ext or '.zip', dir=self.data_dir)
         try:
             with os.fdopen(fd, 'wb') as fp:
                 while n > 0:
@@ -19,7 +30,7 @@ class ModSettings:
                         raise ApiError('文件没有传完整（连接中断），请重试')
                     fp.write(b)
                     n -= len(b)
-            return self.import_mod({'path': tmp, 'name': name[:-4] if name.lower().endswith('.zip') else name or None})
+            return self.import_mod({'path': tmp, 'name': (name[:-len(ext)] if ext else name) or None})
         except OSError as ex:
             raise ApiError(f'保存 Mod 压缩包失败：{ex}')
         finally:

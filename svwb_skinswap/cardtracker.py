@@ -36,9 +36,12 @@ _STATE = re.compile(r'^Hand (\d+) (-?\d+) (\d) (\d)((?: [^ /]+/[^ /]+)*) Field((
 _PAIR = re.compile(r'(\d+)\D*/\D*(\d+)')
 
 
+# 引擎别的线程打的日志有时没换行，粘在我们的行前面（CSysThread::CSysThread :thread 159PlayCardAlly Class …，2027-01-01）：从这里截开再认
+_GLUED = re.compile(r'(?:PlayCardAlly |PlayCardOppo |Hand \d+ -?\d+ \d \d ).*$')
 _RESULT = re.compile(r'^PlayCardAlly Battle (\d+) (-?\d+)\s*$')
 _CR = re.compile(r'^PlayCardAlly Class (-?\d+) (-?\d+)(?: (-?\d+))?\s*$')
 _NAMED = 'PlayCardAlly DeckList '
+_HEADS = ('Hand ', 'PlayCard', 'Card', 'Deck')
 _ALLY = re.compile(r'^PlayCardAlly (?:Card (\d+)|Hand((?: [^ /]+/[^ /]+/\d+)+)|CardDetail((?: \d+)+))\s*$')
 _OPPO = re.compile(r'^PlayCardOppo (Hand|Card|PlayCard|DestroyCard|CardBack|CardDetail|EvolveHandCard)((?: \d+)*)((?: [^ /]*/[^ /]+)*)\s*$')
 _EVENT = re.compile(r'^(Card|CardBack|DeckList|DeckSelect)(?: (\d+))?((?: [^ /]+/[^ /]+)+)\s*$')
@@ -246,7 +249,7 @@ class Battle:
         self.out, self.extra, self.off, self.back, self.ahead = dict(o), dict(e), set(f), set(b), list(ah)
 
     def remaining(self):
-        return self.deck - Counter(self.out.values()) + Counter(self.extra.values())
+        return (self.deck + Counter(self.extra.values())) - Counter(self.out.values())
 
     def _over(self):
         """账上的牌库比游戏给的多几张。"""
@@ -513,10 +516,15 @@ class Live:
 
     def feed(self, text):
         for line in text.splitlines():
+            glued = not line.startswith(_HEADS) and ('PlayCardAlly ' in line or 'PlayCardOppo ' in line or ' Field' in line) and _GLUED.search(line)
+            if glued:
+                line = glued.group()
             if line.startswith('Hand '):
                 m = _STATE.match(line)
-                if m:
-                    self.mark.update(line.rstrip().encode('utf-8'))
+                if m and glued:                  # 以前的版本不认这种行，算编号时也不能算进去
+                    self._state(m)
+                elif m:
+                    self.mark.update(line.rstrip().encode('utf-8'))      # 编号存在战绩里，算法不能变：变了会把记过的局再记一遍
                     self._state(m)
             elif line.startswith(('Card', 'Deck')):
                 m = _EVENT.match(line)
@@ -624,7 +632,8 @@ class Live:
         count, turn, first, ended = (int(m.group(i)) for i in range(1, 5))
         hand, field = ({int(u): self.base_of(int(c)) for u, c in _PAIR.findall(m.group(i))} for i in (5, 6))
         b = self.battle
-        if b is None or self.new_deck or (b.ended and not ended) or turn < b.turn:
+        if b is None or self.new_deck or (b.ended and not ended) or turn < b.turn or (
+                self.over and (not ended or turn != b.turn or count != b.count or not set(hand.items()) <= set(b.now.items()))):
             b = self._start()
         opening = not ended or (b.count is not None and not b.ended)
         self._do('state', count, turn, first, ended, hand, field)

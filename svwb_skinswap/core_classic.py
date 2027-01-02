@@ -5,7 +5,7 @@
 from . import errlog
 from .core_base import (_check, _classic_bg_child, _classic_bg_workers, _classic_gb, _classic_warm, _classic_workers, _encode_workers,
     _texfit, _UI_TPL_LOCK, Cancelled, CATEGORIES, categorize, classic, CLASSIC_PROCS, FIRST_COMPLETED,
-    FIT_CACHE_VER, FRAME_PARTS, functools, hashlib, hotfix, IMAGE_PREFIXES, is_skin_asset, is_special, json,
+    FIT_CACHE_VER, fit_size, FRAME_PARTS, functools, hashlib, hotfix, IMAGE_PREFIXES, is_skin_asset, is_special, json,
     MASTER_NAME, memuse, os, procwatch, re, sha1, short, SLEEVE_PARTS, SPECIAL_FRAME_TYPES, ThreadPoolExecutor,
     UnityPy, wait_futures, wants, xor_file)
 from .core_classic_gen import HEAVY, ClassicJob, ClassicRunner
@@ -678,7 +678,13 @@ class ClassicMixin:
             na, dst = job.na, job.dst
             if job.host:                                   # 加的边框：画好的图放进小头像包，不写进底图那个皮肤
                 na, dst = job.host, self._rows()[job.host]
-                fitted = _texfit.add_sprite(self._read_orig(dst), fitted, na)
+                fitted = fit_size('bundle', _texfit.add_sprite(self._read_orig(dst), fitted, na), dst['l'], self.allow_grow)
+                if fitted is None:
+                    self._inc_note_skip(f'skin:{job.a}')
+                    self._note_failed(f'skin:{job.a}', f'{short(na)} 放不进原文件')
+                    report.append(f'一代 {job.nm}：{short(na)} 放不进原文件，跳过')
+                    stats['too_big'] = stats.get('too_big', 0) + 1
+                    continue
             files[dst['h']] = (na, fitted if op[1] in sealed else xor_file(fitted, dst['e']))
             if frame_groups is not None and not is_skin_asset(na, job.a):
                 frame_groups[dst['h']] = f'skin:{job.a}'

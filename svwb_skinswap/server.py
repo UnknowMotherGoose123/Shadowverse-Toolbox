@@ -606,6 +606,22 @@ class Handler(BaseHTTPRequestHandler):
                 return True
         return not strict and not getattr(b, 'phone_armed', False)
 
+    # 手机版：能改游戏、装代码、导入文件、带出日志的接口，没口令一律不收（GET、POST 同一份名单）
+    PHONE_STRICT = frozenset((
+        '/api/app_update/install_file', '/api/app_update/install', '/api/apply', '/api/revert', '/api/when_closed', '/api/dir',
+        '/api/mods/upload', '/api/mods/import', '/api/mods/act', '/api/classic/upload', '/api/classic/import', '/api/cards1/import',
+        '/api/sleeve1/import', '/api/custom_cards/upload', '/api/profiles', '/api/fps', '/api/restore_meta', '/api/restore_foreign',
+        '/api/import_elsewhere', '/api/foreign_mods/export', '/api/cache/clear', '/api/log/export', '/api/checkup/export',
+        '/api/checkup/save', '/api/diag'))
+
+    def _phone_strict(self, path):
+        return path in self.PHONE_STRICT or path.startswith('/api/tracker')         # 自己的卡组、手牌和战绩也算
+
+    def _phone_refused(self, path):
+        if self._phone_strict(path):
+            return ApiError('手机的网页组件没有存下这次启动的口令，这个操作用不了。请彻底关掉工具箱重新打开；还不行就更新系统的 WebView', 403)
+        return ApiError('只接受工具自己窗口发来的请求', 403)
+
     UPLOAD_MAX = 64 << 20          # 更新包约 4 MB，留足余量；再大的肯定不是更新包
 
     def _upload(self):
@@ -750,8 +766,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self._from_local():
                 raise ApiError('只接受工具自己窗口发来的请求', 403)
             if path.startswith('/api/'):           # 图片、网页文件不核对口令：诊断（svdiag）自己也要读图片
-                if not self._phone_ok(strict=path.startswith('/api/tracker')):      # 自己的卡组、手牌和战绩：没口令一律不给
-                    raise ApiError('只接受工具自己窗口发来的请求', 403)
+                if not self._phone_ok(strict=self._phone_strict(path)):
+                    raise self._phone_refused(path)
                 self._touch()
                 if path == '/api/ping':
                     return self._json({'app': APP_ID, 'version': VERSION, 'build': build_id(), 'code': code_id()})
@@ -917,10 +933,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             # 2026-12-15 安全修复：以前 JSON 接口不看来源，任何网页都能跨站发 text/plain 请求（不用预检）
             # 改方案、开始替换、还原、换目录、退出工具
-            if (not self._from_local() or self.headers.get(self.API_HEADER) != '1'
-                    or not self._phone_ok(strict=path == '/api/app_update/install_file' or path.startswith('/api/tracker'))):
+            if not self._from_local() or self.headers.get(self.API_HEADER) != '1':
                 self.close_connection = True     # 请求体没读，这个连接不能再复用
                 raise ApiError('只接受工具自己窗口发来的请求', 403)
+            if not self._phone_ok(strict=self._phone_strict(path)):
+                self.close_connection = True
+                raise self._phone_refused(path)
             self._touch()
             if path == '/api/bye':
                 b.bye_at = time.time()

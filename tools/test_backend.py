@@ -251,7 +251,7 @@ def cardvoice_tests(tmp):
     raw = core_base.xor_file(data, 7)
     dst = {'h': 'V', 'l': len(raw), 'c': core_base.checksum(raw), 'e': 7}
     sw = SimpleNamespace(custom_cards_dir=tmp, allow_grow=True, _cache_get=lambda k: None, _cache_put=lambda k, v: None,
-                         _read_orig=lambda row: data)
+                         _read_orig=lambda row: data, _base_sig=lambda row: '')
     made, note = CardsMixin._custom_voice_pck(sw, {'file': 'v.zip', 'sha1': 'x'}, 'dx_1', [], dst)
     check(made and '静音' in note and core_base.checksum(core_base.xor_file(made, 7)) == dst['c'], '写好的语音包校验值和资源索引一致')
     check(CardsMixin._custom_voice_pck(sw, {'file': 'no.zip', 'sha1': 'x'}, 'dx_1', [], dst)[0] is None, '语音文件丢了会说明，不会写坏')

@@ -202,7 +202,14 @@ def _scan_labels(entries, text_entries, by_hashes, rows, any_hash=False):
             rs = [mrow] if mrow else [{}]
         else:
             continue
-        raw = ent.read()
+        if ent.size > (64 << 20):
+            continue
+        try:
+            raw = ent.read(64 << 20)
+        except ValueError:
+            continue
+        if not raw:
+            continue
         memuse.done(ent.size)
         got = None
         for r in rs:
@@ -516,10 +523,27 @@ def _collect_archive_dir(src_path: str):
     ) if p and os.path.isfile(p)), None)
     if not exe7:
         raise ValueError('当前环境未安装 7-Zip，请先把 .rar/.7z 解压成文件夹或重新打包成 .zip 后再导入')
+    cflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    try:
+        ls = subprocess.run([exe7, 'l', '-slt', '-p-', src_path], capture_output=True, text=True,
+                            stdin=subprocess.DEVNULL, encoding='mbcs', errors='replace',
+                            timeout=60, creationflags=cflags)
+    except subprocess.TimeoutExpired:
+        raise ValueError('读取 Mod 压缩包清单超时')
+    if ls.returncode != 0:
+        raise ValueError('无法读取 Mod 压缩包清单（如果压缩包有密码请先手动解压成文件夹再导入）')
+    total = sum(int(line.split('=', 1)[1].strip()) for line in ls.stdout.splitlines()
+                if line.startswith('Size = ') and line.split('=', 1)[1].strip().isdigit())
+    if total > MAX_TOTAL:
+        raise ValueError(f'压缩包解压后超过 {MAX_TOTAL >> 30} GB，不像是一个 Mod')
     td = tempfile.mkdtemp(prefix='svmod_ext_')
-    res = subprocess.run([exe7, 'x', '-y', f'-o{td}', src_path], capture_output=True, text=True,
-                         encoding='mbcs', errors='replace',
-                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    try:
+        res = subprocess.run([exe7, 'x', '-y', '-p-', f'-o{td}', src_path], capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, encoding='mbcs', errors='replace',
+                             timeout=120, creationflags=cflags)
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(td, ignore_errors=True)
+        raise ValueError('解压 Mod 压缩包超时')
     if res.returncode != 0:
         shutil.rmtree(td, ignore_errors=True)
         raise ValueError('解压 Mod 压缩包失败（如果压缩包有密码请先手动解压成文件夹再导入）')

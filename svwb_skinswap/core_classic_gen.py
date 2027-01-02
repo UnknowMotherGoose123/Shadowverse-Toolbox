@@ -312,20 +312,27 @@ class ClassicRunner:
         with ThreadPoolExecutor(max_workers=heavy) as ex_big, ThreadPoolExecutor(max_workers=workers) as ex:
             futs = {(ex_big if jobs[ids[0]].kind in ('class', 'vs') else ex).submit(timed, ids): len(ids) for ids in self._batches(order)}
             left = set(futs)
-            while left:
-                ok, left = wait_futures(left, timeout=1, return_when=FIRST_COMPLETED)
-                self._stop_if_cancelled(left)
-                for fut in ok:
-                    try:
-                        fut.result()
-                    except _RetryPool:
-                        self.sw._cancel_point()
-                now = sorted(self.running.items(), key=lambda x: x[1])
-                if left and now:
-                    # 显示还在做的里面最久的那项，不再停在「最后做完的那项」上（看着像卡死，2026-12-18）
-                    i, t0 = now[0]
-                    sec = int(time.time() - t0)
-                    tell(i, f'（还剩 {sum(futs[f] for f in left)} 项' + (f'，这项已用 {sec} 秒' if sec >= 5 else '') + '）')
+            try:
+                while left:
+                    ok, left = wait_futures(left, timeout=1, return_when=FIRST_COMPLETED)
+                    self._stop_if_cancelled(left)
+                    for fut in ok:
+                        try:
+                            fut.result()
+                        except _RetryPool:
+                            self.sw._cancel_point()
+                    now = sorted(self.running.items(), key=lambda x: x[1])
+                    if left and now:
+                        # 显示还在做的里面最久的那项，不再停在「最后做完的那项」上（看着像卡死，2026-12-18）
+                        i, t0 = now[0]
+                        sec = int(time.time() - t0)
+                        tell(i, f'（还剩 {sum(futs[f] for f in left)} 项' + (f'，这项已用 {sec} 秒' if sec >= 5 else '') + '）')
+            except BaseException:
+                for f in left:
+                    f.cancel()
+                if self.proc is not None:
+                    procwatch.kill(self.proc)
+                raise
 
     def _batches(self, order):
         """要做的项分批：同一位主战者的图片每 BATCH 张一批，其余的一项一批。"""

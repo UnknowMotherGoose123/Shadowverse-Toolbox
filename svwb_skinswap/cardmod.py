@@ -91,14 +91,26 @@ def entries(fp):
     with zipfile.ZipFile(fp) as archive:
         if len(archive.filelist) > 4096:
             raise ValueError('ZIP 条目过多')
-        total = 0
+        total = actual_total = 0
         for info in archive.infolist():
             if not _is_asset(info.filename):
                 continue
             total += info.file_size
             if info.flag_bits & 1 or not 0 < info.file_size <= MAX_FILE or total > MAX_UPLOAD:
                 raise ValueError('卡图 ZIP 已加密或解压大小超限')
-            yield info.filename, archive.read(info)
+            with archive.open(info) as item:
+                buf = bytearray()
+                while True:
+                    chunk = item.read(min(1 << 20, MAX_FILE - len(buf) + 1))
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if len(buf) > MAX_FILE:
+                        raise ValueError('卡图 ZIP 实际解压大小超限')
+            actual_total += len(buf)
+            if actual_total > MAX_UPLOAD:
+                raise ValueError('卡图 ZIP 实际解压总大小超限')
+            yield info.filename, bytes(buf)
 
 
 def _picture(raw, row):

@@ -719,6 +719,7 @@ class MetaMixin:
                     self._merge_hotfix(src)
                 for h, rec, _sp, _sz in items:
                     files[h] = rec
+                self.state['inc_dirty'] = True
                 self._save_state()
             except BaseException:
                 # 回滚：状态文件是先写临时文件再改名的，写失败时磁盘上还是旧的，只需把内存里的换回来；

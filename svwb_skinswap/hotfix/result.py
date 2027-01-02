@@ -13,14 +13,42 @@ RES_HEAD, RES_END, RES_DECK, RES_CR = ('PlayCard', 'Ally'), 'Battle', 'DeckList'
 _T = struct.Struct('<I').pack
 
 
-def _cr_body(a, head, text, join, say, i4, tostr, strs):
-    """天梯结算的 CR 分行：PlayCardAlly Class <战前> <战后> <评级>；缺字段就跳过，不影响输赢。"""
+def _field_type_byte(a, tok):
+    """校验 MemberRef 确实是字段（签名首字节 0x06），返回字段类型首字节；不匹配返回 None。"""
+    if not tok or (tok >> 24) != 0x0A:
+        return None
+    row = tok & 0xFFFFFF
+    if not (1 <= row <= a.mr[2]):
+        return None
+    q = a.mr[0] + (row - 1) * a.mr[1] + a.mr[3] + a.sidx
+    sg = a.blob(struct.unpack_from('<H' if a.bidx == 2 else '<I', a.raw, q)[0])
+    if len(sg) < 2 or sg[0] != 0x06:
+        return None
+    return sg[1]
+
+
+def _cr_tokens(a):
+    """定位并校验天梯 CR 分所需的全部 token；任一缺失或签名不符返回 None。"""
     rk = a.typeref_tok('Wizard2.Domain', 'RankBattleFinishData')
     rm = _any_method_tok(a, 'RankBattleFinishData', 'RankMatchResult')
     cr = _any_method_tok(a, 'RankMatchResultData', 'ClassRating')
     cb, ca, cg = (_any_method_tok(a, 'ClassRatingResult', n) for n in ('before_rating', 'after_rating', 'after_grade'))
-    if not (rk and rm and cr and cb and ca and cg and RES_CR in strs):
+    if not (rk and rm and cr and cb and ca and cg):
+        return None
+    if (_field_type_byte(a, rm) != 0x12 or _field_type_byte(a, cr) != 0x12
+            or _field_type_byte(a, cb) not in (0x08, 0x09)
+            or _field_type_byte(a, ca) not in (0x08, 0x09)
+            or _field_type_byte(a, cg) not in (0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x11)):
+        return None
+    return rk, rm, cr, cb, ca, cg
+
+
+def _cr_body(a, head, text, join, say, i4, tostr, strs):
+    """天梯结算的 CR 分行：PlayCardAlly Class <战前> <战后> <评级>；缺字段或签名不符就跳过，不影响输赢。"""
+    toks = _cr_tokens(a) if RES_CR in strs else None
+    if not toks:
         return b''
+    rk, rm, cr, cb, ca, cg = toks
     cast = b'\x03\x75' + _T(rk)
     get_rm = cast + b'\x7b' + _T(rm)
     get_cr = get_rm + b'\x7b' + _T(cr)
@@ -32,12 +60,11 @@ def _cr_body(a, head, text, join, say, i4, tostr, strs):
 
 
 def _result_has_cr(a, rva):
-    """已打补丁的 BattleResultViewData..ctor 是否包含 CR 分记录；游戏里没有 CR 字段时视为满足。"""
-    rk = a.typeref_tok('Wizard2.Domain', 'RankBattleFinishData')
-    ca = _any_method_tok(a, 'ClassRatingResult', 'after_rating')
-    if not (rk and ca):
+    """已打补丁的 BattleResultViewData..ctor 是否包含 CR 分记录；游戏里没有或签名不符时视为满足。"""
+    toks = _cr_tokens(a)
+    if not toks or RES_CR not in _us_tokens(a, (RES_CR,)):
         return True
-    return _T(ca) in _parse_method_blob(a, rva)['code']
+    return _T(toks[4]) in _parse_method_blob(a, rva)['code']
 
 
 def _result_bodies(a, build=True):

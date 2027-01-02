@@ -13,7 +13,7 @@ import threading
 import zipfile
 
 KIND = 'sv1-sleeves'
-VER = 'sleeve1-2026.12.22-2'      # 一代卡背的处理方式有变化时改这里，让结果缓存失效
+VER = 'sleeve1-2027.01.01-1'      # 一代卡背的处理方式有变化时改这里，让结果缓存失效
 PREFIX = 'c1_'
 
 
@@ -309,6 +309,8 @@ def apply_fx(bundle, target_id, template_id, img, mask, fx, texmap, level=100):
         raise ValueError('包里没有主贴图')
     pid_of = {}
     todo = []
+    mobile = int(getattr(texo[main].assets_file, 'target_platform', 0) or 0) == 13
+    fmt = 47 if mobile else 12
     for s1name, (wbname, paint_src) in texmap.items():
         pid = next((p for p, n in names.items() if n == wbname and p not in pid_of.values()), None)
         if pid is None:
@@ -316,8 +318,8 @@ def apply_fx(bundle, target_id, template_id, img, mask, fx, texmap, level=100):
         pid_of[s1name] = pid
         if paint_src is not None:
             im, wu, wv = paint_src
-            # 载体贴图原来可能是不带透明的格式（DXT1）：一律改成 DXT5，名字、环绕方式改成一代的
-            todo.append((pid, im, {'m_Name': s1name, 'm_TextureFormat': 12, 'wrap': (wu, wv)}))
+            # 载体贴图原来可能是不带透明的格式（DXT1）：PC 改成 DXT5，安卓改成 ETC2_RGBA8
+            todo.append((pid, im, {'m_Name': s1name, 'm_TextureFormat': fmt, 'wrap': (wu, wv)}))
     # 主图、遮罩、载体贴图重画
     mt = texo[main].read()
     work = [(mt, img.convert('RGBA').resize((mt.m_Width, mt.m_Height), Image.LANCZOS), False),

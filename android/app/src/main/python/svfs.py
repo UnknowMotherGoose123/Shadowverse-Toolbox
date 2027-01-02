@@ -2,6 +2,8 @@
 import hashlib
 import os
 import posixpath
+import shutil
+import threading
 import time
 
 from svmobile import GameFs, gopen
@@ -13,6 +15,9 @@ class ShizukuFS:
     def __init__(self):
         self._local = {}          # 游戏文件 → (stat_key, 本地副本路径)
         self._dirs = {}           # 目录 → (时间, {名字: (是否目录, 大小, 修改时间毫秒)} 或 None)
+        self._lock = threading.Lock()
+        self._prefetch_lock = threading.Lock()
+        self._local_lock = threading.Lock()
 
     @staticmethod
     def _norm(p):
@@ -45,24 +50,31 @@ class ShizukuFS:
                 return False
         except Exception:
             return False
-        for d, ents in tree.items():
-            self._dirs[d] = (now, ents)
+        with self._lock:
+            for d in [d for d in self._dirs if d.startswith(root + '/') and d not in tree]:
+                del self._dirs[d]                     # 已经不在了的目录：旧记录不能再用
+            for d, ents in tree.items():
+                self._dirs[d] = (now, ents)
         return True
 
     def _listing(self, d):
         d = self._norm(d)
         now = time.monotonic()
-        hit = self._dirs.get(d)
+        with self._lock:
+            hit = self._dirs.get(d)
         if hit and now - hit[0] < self.TTL:
             return hit[1]
         if '/dat/' in d + '/' and not d.endswith('/dat'):
             # dat 下面几百个子目录：第一次碰到就把整个 dat 一次列出来
             base = d[:d.index('/dat/') + 4]            # 带上后面的斜杠找：路径前面有 /data
-            hit = self._dirs.get(base)
-            if not (hit and now - hit[0] < self.TTL) and self.prefetch(base):
+            with self._prefetch_lock:
+                with self._lock:
+                    hit = self._dirs.get(base)
+                fresh = bool(hit and time.monotonic() - hit[0] < self.TTL) or self.prefetch(base)
+            with self._lock:
                 hit = self._dirs.get(d)
-                if hit:
-                    return hit[1]
+            if hit and fresh:                          # 没列成时旧记录不算数，下面单独列这一个目录
+                return hit[1]
         s = GameFs.list(d)
         ents = None
         if s is not None:
@@ -70,11 +82,13 @@ class ShizukuFS:
             for line in str(s).splitlines():
                 kind, size, mtime, n = line.split('\t', 3)
                 ents[n] = (kind == 'd', int(size), int(mtime))
-        self._dirs[d] = (now, ents)
+        with self._lock:
+            self._dirs[d] = (now, ents)
         return ents
 
     def _forget(self, p):
-        self._dirs.pop(posixpath.dirname(self._norm(p)), None)
+        with self._lock:
+            self._dirs.pop(posixpath.dirname(self._norm(p)), None)
 
     def _entry(self, p):
         """父目录里这一项：(是否目录, 大小, 修改时间毫秒) 或 None。"""
@@ -105,11 +119,14 @@ class ShizukuFS:
             return fp.read()
 
     def write_atomic(self, p, data):
+        self._replace(p, lambda fp: fp.write(data))
+
+    def _replace(self, p, fill):
         tmp = p + '.svwbtmp'
         self._forget(p)
         try:
             with gopen(tmp, 'wb') as fp:
-                fp.write(data)
+                fill(fp)
             self._forget(p)
             if not GameFs.rename(tmp, p):
                 raise OSError(f'替换失败：{p}')
@@ -129,8 +146,8 @@ class ShizukuFS:
                 fo.write(b)
 
     def copy_in(self, src, dst):
-        with open(src, 'rb') as fp:
-            self.write_atomic(dst, fp.read())
+        with open(src, 'rb') as fi:                   # 一块一块拷：大文件不整个读进内存
+            self._replace(dst, lambda fo: shutil.copyfileobj(fi, fo, 1 << 20))
 
     def listdir(self, p):
         return sorted((self._listing(p) or {}).keys())
@@ -147,20 +164,28 @@ class ShizukuFS:
 
     def local_path(self, p, cache_dir=None):
         """sqlite3 只能打开本地文件：游戏里的 meta 拷一份到 App 自己的目录，文件变了才重新拷。"""
-        key = self.stat_key(p)
-        hit = self._local.get(p)
-        if hit and hit[0] == key and os.path.exists(hit[1]):
-            return hit[1]
-        d = cache_dir or os.environ.get('TMPDIR') or '/data/local/tmp'
-        os.makedirs(d, exist_ok=True)
-        # 名字带上原路径：两个游戏（官服和 B 站服、双开）的索引不能共用一个副本
-        tag = hashlib.md5(self._norm(p).encode('utf-8')).hexdigest()[:12]
-        local = os.path.join(d, f'game_{tag}_{posixpath.basename(self._norm(p))}.local')
-        tmp = local + '.tmp'
-        self.copy_out(p, tmp)
-        os.replace(tmp, local)
-        self._local[p] = (key, local)
-        return local
+        with self._local_lock:
+            key = self.stat_key(p)
+            hit = self._local.get(p)
+            if hit and hit[0] == key and os.path.exists(hit[1]):
+                return hit[1]
+            d = cache_dir or os.environ.get('TMPDIR') or '/data/local/tmp'
+            os.makedirs(d, exist_ok=True)
+            # 名字带上原路径：两个游戏（官服和 B 站服、双开）的索引不能共用一个副本
+            tag = hashlib.md5(self._norm(p).encode('utf-8')).hexdigest()[:12]
+            local = os.path.join(d, f'game_{tag}_{posixpath.basename(self._norm(p))}.local')
+            tmp = f'{local}.{threading.get_ident()}.tmp'
+            try:
+                self.copy_out(p, tmp)
+                os.replace(tmp, local)
+            except BaseException:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
+            self._local[p] = (key, local)
+            return local
 
 
 def install():

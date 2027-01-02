@@ -2,7 +2,7 @@
 
 2026-12-21 从 core.py 拆出来（纯搬家，方法体没改）。用到的模块级名字都从 core_base 取
 （core_base 第一行导入 memuse，保证它在 numpy 之前）。"""
-from . import errlog
+from . import errlog, procwatch
 from .core_base import (_check, _code_fp, _content_sig, _dir_stat, _each, _inc_guard, _sig_of, APPLY_LOGIC, ApplyCancelled, Cancelled, classic,
     CLASSIC_VSIMG_ADJ, contextlib, custom_cards_stale, CUSTOM_VER, filememo, FIT_CACHE_VER, gamefs, hashlib, HOME_ASSET, hotfix, INC_VER,
     is_skin_asset, json, LSM_COLS_FIX, MASTER_NAME, memuse, NeedFull, norm_custom_cards, norm_faces,
@@ -415,14 +415,21 @@ class ApplyMixin:
             self._apply_wb = wb if buf.wb is not None and isinstance(wb, gamefs._WriteBuffer) else False
         try:
             yield
-        except Cancelled:
+        except BaseException as ex:
             own = self._apply_wb
-            if ev.is_set() and own is not False and own is not None and not own.passed:
+            with self._cancel_lock:
+                can_discard = self._apply_cancel is not None
+            if can_discard and own is not False and own is not None and not own.passed:
                 own.discard()
+                if isinstance(ex, Cancelled) and ev.is_set():
+                    self.state = prev
+                    self._save_state()
+                    self.log('替换已取消：还没开始写游戏文件，游戏里什么都没改', 'info')
+                    raise ApplyCancelled() from None
+                if (self.state or {}).get('inc_dirty'):
+                    prev['inc_dirty'] = True
                 self.state = prev
                 self._save_state()
-                self.log('替换已取消：还没开始写游戏文件，游戏里什么都没改', 'info')
-                raise ApplyCancelled() from None
             raise
 
     def apply_auto(self, swaps, progress=None, full=False, on_plan=None):
@@ -981,9 +988,9 @@ class ApplyMixin:
             res = self._apply_inner(swaps if only is None else eff, sel, progress, only, keep, prev)
         finally:
             pool = getattr(self, '_classic_pool', None)
-            if pool is not None:                         # 预开的子进程没用上（中途出错等）：关掉
+            if pool is not None:                         # 预开的子进程没用上（中途出错等）：立即结束并回收
                 self._classic_pool = None
-                pool.shutdown(wait=False, cancel_futures=True)
+                procwatch.kill(pool)
             if saved:
                 # 5. 2026-12-14 复核：替换期间界面改了自定义卡面/战场背景等（set_custom_cards、载入配置都不拦），
                 # 属性已经换成新对象：不能再恢复成开始时的旧值，不然新设置永远写不进去

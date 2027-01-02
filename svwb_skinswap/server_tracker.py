@@ -70,21 +70,23 @@ class TrackerMixin:
         res = {'win': self._tracker_cfg(), 'running': bool(self.running), 'version': VERSION,
                'task': {'label': t['label'], 'done': t['done'], 'total': t['total'], 'text': t['text']} if t else None,
                'waiting': bool(p and p['kind'] == 'apply'), 'wanted': bool(self.cfg.get('card_tracker'))}
-        if not self.sw or self.demo:
+        sw = self.sw
+        if not sw or self.demo:
             return dict(res, stage='nogame')
         if self.is_phone():
             return self._tracker_phone(res)
         if os.name != 'nt':
             return dict(res, stage='unsupported')
-        if self.sw.is_intl():
+        if sw.is_intl():
             return self._tracker_intl(res)
         if not t and not self._tracker_installed():
             return dict(res, stage='install')
         with self._trk_lock:
             live, info = self._tracker_live()
-            path = self.sw.game_log_path()
+            path = sw.game_log_path()
             if path:
                 live.poll(path)
+                self._rec_add(live)
             return dict(res, stage='ready', partial=bool(self._trk_in and self._trk_in[2]), **self._tracker_view(live, info))
 
     def _tracker_view(self, live, info):

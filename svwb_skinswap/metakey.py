@@ -36,7 +36,7 @@ CTX_FLAGS = 0x10001B                  # CONTEXT_AMD64 | CONTROL | INTEGER | FLOA
 DE_SIZE = 176
 DE_CODE, DE_PID, DE_TID = 0, 4, 8
 DE_LOADDLL_BASE = 24                  # LOAD_DLL_DEBUG_INFO.lpBaseOfDll（联合体从 16 开始）
-DE_EXC_CODE, DE_EXC_ADDR, DE_EXC_FIRST = 16, 32, 168
+DE_EXC_CODE, DE_EXC_ADDR = 16, 32
 
 _IS_WIN = os.name == 'nt'
 
@@ -185,7 +185,14 @@ def _modules(pid):
                         ('modBaseSize', wintypes.DWORD), ('hModule', wintypes.HMODULE),
                         ('szModule', wintypes.WCHAR * 256), ('szExePath', wintypes.WCHAR * 260)]
 
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
         k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        k32.Module32FirstW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        k32.Module32FirstW.restype = wintypes.BOOL
+        k32.Module32NextW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        k32.Module32NextW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = wintypes.BOOL
         snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid)
         if not snap or snap == ctypes.c_void_p(-1).value:
             return []
@@ -218,17 +225,13 @@ def _wait_pid(seconds):
 
 def _launchers(game_root, log):
     """依次尝试的启动方式：Steam 协议（Steam 库）→ 直接跑 exe → Epic 启动器协议。"""
+    from . import gamelaunch
     lower = game_root.replace('/', '\\').lower()
-    steam = os.path.join(os.environ.get('ProgramFiles(x86)') or r'C:\Program Files (x86)',
-                         'Steam', 'steam.exe')
     exe = os.path.join(game_root, PROCESS)
-    if '\\steamapps\\' in lower and os.path.isfile(steam):
+    if '\\steamapps\\' in lower and gamelaunch._has_steam_client():
         def by_steam():
             _log(log, '自动获取口令：通过 Steam 启动游戏')
-            subprocess.Popen(['cmd', '/c', 'start', '', 'steam://rungameid/' + STEAM_ID],
-                             close_fds=True, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             creationflags=0x08000000)
+            os.startfile('steam://rungameid/' + STEAM_ID)
         yield by_steam, 45.0
     if os.path.isfile(exe):
         def by_exe():
@@ -239,12 +242,10 @@ def _launchers(game_root, log):
     app = os.path.basename(game_root)
     if app:
         def by_epic():
+            from . import gamelaunch
+            uri = gamelaunch.find_epic_launch_uri(game_root) or f'com.epicgames.launcher://apps/{app}?action=launch&silent=true'
             _log(log, '自动获取口令：通过 Epic 启动器启动游戏')
-            subprocess.Popen(['cmd', '/c', 'start', '',
-                              'com.epicgames.launcher://apps/%s?action=launch&silent=true' % app],
-                             close_fds=True, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             creationflags=0x08000000)
+            os.startfile(uri)
         yield by_epic, 25.0
 
 
@@ -270,12 +271,13 @@ def _start_game(game_root, restart, log):
 
 # ------------------------------------------------------------------ 调试会话
 def _attach(k32, pid):
+    import ctypes
     if not k32.DebugActiveProcess(pid):
-        raise MetakeyError('无法附加游戏进程（错误 %s）' % (k32.GetLastError(),))
+        raise MetakeyError('无法附加游戏进程（错误 %s）' % (ctypes.get_last_error(),))
     k32.DebugSetProcessKillOnExit(False)
     handle = k32.OpenProcess(0x1F0FFF, False, pid)          # 全部权限
     if not handle:
-        err = k32.GetLastError()
+        err = ctypes.get_last_error()
         k32.DebugActiveProcessStop(pid)
         raise MetakeyError('无法读取游戏进程（错误 %s）' % (err,))
     return handle
@@ -301,6 +303,7 @@ def _capture_key(k32, pid, handle, timeout, log):
     """附加后等 sqlite3_key_v2 被调用，返回口令 bytes。"""
     import ctypes
     bp, orig = 0, None
+    init_bp = False
     last_wait_log = 0.0
 
     def arm():
@@ -343,16 +346,30 @@ def _capture_key(k32, pid, handle, timeout, log):
             dtid = struct.unpack_from('<I', raw, DE_TID)[0]
             cont = 0x00010002                                # DBG_CONTINUE
             try:
-                if code == 6:                                # LOAD_DLL_DEBUG_EVENT
+                if code == 3:                                # CREATE_PROCESS_DEBUG_EVENT：关闭系统复制来的 hFile
+                    hfile = struct.unpack_from('<Q', raw, 16)[0]
+                    if hfile and hfile != 0xFFFFFFFFFFFFFFFF:
+                        k32.CloseHandle(hfile)
+                elif code == 5:                              # EXIT_PROCESS_DEBUG_EVENT
+                    raise MetakeyError('游戏在读取 meta 前已退出')
+                elif code == 6:                              # LOAD_DLL_DEBUG_EVENT
+                    hfile = struct.unpack_from('<Q', raw, 16)[0]
+                    if hfile and hfile != 0xFFFFFFFFFFFFFFFF:
+                        k32.CloseHandle(hfile)
                     base = struct.unpack_from('<Q', raw, DE_LOADDLL_BASE)[0]
                     if base and not bp and orig is None:
                         rva = _find_export(k32, handle, base, b'sqlite3_key_v2')
                         if rva:
                             bp = base + rva
+                            first = _read_mem(k32, handle, bp, 1)
+                            if first and _write_byte(k32, handle, bp, 0xCC):
+                                orig = first
+                                _log(log, '自动获取口令：断点 %#x' % bp)
+                            else:
+                                bp = 0
                 elif code == 1:                              # EXCEPTION_DEBUG_EVENT
                     exc_code = struct.unpack_from('<I', raw, DE_EXC_CODE)[0]
                     exc_addr = struct.unpack_from('<Q', raw, DE_EXC_ADDR)[0]
-                    first_chance = struct.unpack_from('<I', raw, DE_EXC_FIRST)[0]
                     if exc_code == 0x80000003 and bp and exc_addr == bp and orig:
                         th = k32.OpenThread(0x000A, False, dtid)
                         ctx = ctypes.create_string_buffer(CTX_SIZE)
@@ -374,8 +391,13 @@ def _capture_key(k32, pid, handle, timeout, log):
                             _log(log, '自动获取口令：读到 %d 字节' % len(key))
                             return key
                         _log(log, '自动获取口令：命中但没读到口令，重来')
-                    elif first_chance:
-                        cont = 0x80010001                    # DBG_EXCEPTION_NOT_HANDLED
+                    elif exc_code == 0x80000003 and not init_bp:
+                        init_bp = True
+                        cont = 0x00010002                    # 放行 DebugActiveProcess 附加时的初始系统断点
+                    else:
+                        cont = 0x80010001                    # DBG_EXCEPTION_NOT_HANDLED（包括二机会异常，避免无限循环）
+            except MetakeyError:
+                raise
             except Exception:
                 errlog.note()
             finally:

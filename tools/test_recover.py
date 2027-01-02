@@ -357,6 +357,7 @@ def test_late_video(new):
         real_close(self)
         closed.append(self._video_pool is None and not any(t.name.startswith('late_video') for t in threading.enumerate()))
     pools = core_swap.ThreadPoolExecutor
+    memuse_gate = core_swap.memuse.Gate(reserve=0)        # 这里查的是先后次序，不受这台电脑当时空闲内存多少影响
 
     def pool(max_workers):
         return pools(max_workers=max_workers, thread_name_prefix='late_video' if max_workers == 2 else 'other')
@@ -367,7 +368,7 @@ def test_late_video(new):
     records = {h: (r['group'], r['groups'], r['new']) for h, r in plain.sw.state['files'].items()}
     with patch.object(builder, '_look_up', look), patch.object(core.SkinSwapper, '_fit_item', fit), \
             patch.object(builder, 'close', close), patch.object(core_swap, 'ThreadPoolExecutor', pool), \
-            patch.object(core_swap, '_free_mem_gb', return_value=1):
+            patch.object(core_swap, '_free_mem_gb', return_value=1), patch.object(core_swap.memuse, 'gate', memuse_gate):
         lab, others = Lab(new()), threading.Event()
         extras = lab.sw._run_extras
         lab.sw._run_extras = lambda *a, **k: (extras(*a, **k), others.set())
@@ -712,7 +713,7 @@ def test_classic_cached_output(new):
     from svwb_skinswap import core_classic
 
     sw = Lab(new()).sw
-    rows = {str(i): {'h': str(i), 'e': i} for i in range(17)}
+    rows = {str(i): {'h': str(i), 'e': i, 'l': 7} for i in range(17)}
 
     def jobs(rows, skip, donors, slots, grow, seq, add, bg, hosts):
         sw._classic_evo_vo = {}

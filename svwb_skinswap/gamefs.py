@@ -7,6 +7,7 @@ App 自己读写不了，要经 Shizuku 文件服务，启动时用 set_backend(
 import os
 import shutil
 import sys
+import threading
 import time
 from . import errlog
 
@@ -105,7 +106,11 @@ class _WriteBuffer:
 
     def __init__(self, base, match):
         self._base, self._match, self._buf = base, match, {}
+        self._tid = threading.get_ident()
         self.passed = 0         # 没攒、直接写进游戏的次数（2026-12-21：一次都没有时替换还能安全取消，见 core._cancel_guard）
+
+    def _mine(self):
+        return threading.get_ident() == self._tid
 
     def __getattr__(self, name):
         return getattr(self._base, name)
@@ -115,6 +120,8 @@ class _WriteBuffer:
         return os.path.normcase(os.path.abspath(p)) if self._match(p) else None
 
     def _get(self, p):
+        if not self._mine():
+            return None, False
         k = self._k(p)
         return (k, self._buf[k]) if k in self._buf else (k, False)
 
@@ -153,6 +160,8 @@ class _WriteBuffer:
         return v[1]
 
     def write_atomic(self, p, data):
+        if not self._mine():
+            return self._base.write_atomic(p, data)
         k = self._k(p)
         if k is None:
             self.passed += 1
@@ -169,6 +178,8 @@ class _WriteBuffer:
             fp.write(v[1])
 
     def copy_in(self, src, dst):
+        if not self._mine():
+            return self._base.copy_in(src, dst)
         k = self._k(dst)
         if k is None:
             self.passed += 1
@@ -177,6 +188,8 @@ class _WriteBuffer:
             self._buf[k] = [str(dst), fp.read(), None]
 
     def remove(self, p):
+        if not self._mine():
+            return self._base.remove(p)
         k = self._k(p)
         if k is None:
             self.passed += 1
@@ -231,7 +244,7 @@ class buffered:
 
     def __enter__(self):
         global FS
-        if isinstance(FS, _WriteBuffer):
+        if isinstance(FS, _WriteBuffer) and FS._mine():
             return FS
         self.base = FS
         self.wb = FS = _WriteBuffer(self.base, self.match)

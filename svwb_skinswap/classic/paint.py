@@ -214,11 +214,11 @@ def _load_target(data_a):
     return env
 
 
-def fit_blend_modes(env, skel, page):
+def fit_blend_modes(env, skel, page, skel_path_id=None):
     """目标的骨骼资源要求按混合模式换材质（requiresBlendModeMaterials），却没备齐骨骼要用的那几种时，把缺材质的插槽
     改成普通混合（2027-01-01）。不改的话游戏给这些插槽一个空材质，开场立绘画到它就抛异常，每次开战都被踢回标题
     （玛莉亚 1002 只备了正片叠底，一代蛟螭 3504 有 10 个滤色插槽）。备齐的插槽不动；不要求换材质的目标本来就全用普通材质画，也不动。
-    page：写进图集的页名。返回改了几个插槽。"""
+    page：写进图集的页名；skel_path_id：主骨骼对象 PathID（含背景骨骼的包只检查主骨骼自己的资产）。返回改了几个插槽。"""
     used = {s['blend'] for s in skel.get('slots') or [] if s.get('blend', 'normal') != 'normal'}
     if not used:
         return 0
@@ -231,13 +231,20 @@ def fit_blend_modes(env, skel, page):
         except Exception:
             errlog.note()
             continue
-        bm = tt.get('blendModeMaterials') if 'skeletonJSON' in tt else None
-        if not bm or not bm.get('requiresBlendModeMaterials'):
+        sj = tt.get('skeletonJSON') if isinstance(tt, dict) else None
+        if not isinstance(sj, dict):
+            continue
+        if skel_path_id is not None and sj.get('m_PathID') != skel_path_id:
+            continue
+        bm = tt.get('blendModeMaterials')
+        if not isinstance(bm, dict) or not bm.get('requiresBlendModeMaterials'):
             continue
         for mode in used:
             if mode == 'additive' and not bm.get('applyAdditiveMaterial'):
                 continue                      # 叠加默认用普通材质画，不换
-            if not any(x['pageName'] == page and x['material']['m_PathID'] for x in bm.get(mode + 'Materials') or []):
+            if not any(isinstance(x, dict) and x.get('pageName') == page
+                       and isinstance(x.get('material'), dict) and x['material'].get('m_PathID')
+                       for x in bm.get(mode + 'Materials') or []):
                 lack.add(mode)
     n = 0
     for s in skel['slots'] if lack else ():
@@ -314,10 +321,23 @@ def _reload_spine(data_a, sk_name, base):
     return env, skel, atlas, next(o.read() for o in env.objects if o.type.name == 'Texture2D' and o.read().m_Name == base)
 
 
-def _skeleton_out(env, skel, base):
+def _save_dxt5_spine(data_a, sk_name, base, skel, skel_bytes, atlas_str, pma_img):
+    """静态主战者超出预算时重装目标包并改存 DXT5（同步补回剪裁开关）。"""
+    env2, sk2, at2, tx2 = _reload_spine(data_a, sk_name, base)
+    enable_clipping(env2, skel)
+    sk2.m_Name = payload_name(skel_bytes, base)
+    sk2.m_Script = skel_bytes
+    sk2.save()
+    at2.m_Script = atlas_str
+    at2.save()
+    _set_textures(env2, [(tx2, pma_img, True, {'m_TextureFormat': 12})])
+    return env2.file.save(packer=texfit_flags(env2))
+
+
+def _skeleton_out(env, skel, base, skel_path_id=None):
     """骨骼改好以后，和目标模型的组件对一遍（剪裁、混合材质），再转成要写进包的内容：(资源名, 字节)。"""
     enable_clipping(env, skel)
-    n = fit_blend_modes(env, skel, base + '.png')
+    n = fit_blend_modes(env, skel, base + '.png', skel_path_id=skel_path_id)
     if n:
         print(f'[一代主战者] {base}：{n} 个插槽的混合模式没有对应的材质，改用普通材质', flush=True)
     return skeleton_payload(skel, base)
@@ -458,7 +478,8 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         gone = drop_missing_regions(cur_skel, cur_page)
         if gone:
             print(f'[一代主战者] {base}：{len(gone)} 个附件的图集区域不存在，已去掉（{", ".join(sorted({g[3] for g in gone})[:6])}）', flush=True)
-        sk_name_out, sk_bytes = _skeleton_out(cur_env, cur_skel, base)
+        sk_pid = getattr(cur_sk_obj, 'object_reader', None)
+        sk_name_out, sk_bytes = _skeleton_out(cur_env, cur_skel, base, skel_path_id=sk_pid.path_id if sk_pid else None)
         cur_sk_obj.m_Name = sk_name_out
         cur_sk_obj.m_Script = sk_bytes
         cur_sk_obj.save()
@@ -494,14 +515,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
             env3, sk3, at3, tx3 = _reload_spine(data_a, sk_name, base)
             out, skel_bytes, atlas_str, pma_img = _pack_variant(env3, sk3, at3, tx3, img_orig, skel_pre)
     if leader.get('static') and tex.m_TextureFormat == 25 and budget and len(out) > budget and not hq:
-        env2, sk2, at2, tx2 = _reload_spine(data_a, sk_name, base)
-        sk2.m_Name = payload_name(skel_bytes, base)
-        sk2.m_Script = skel_bytes
-        sk2.save()
-        at2.m_Script = atlas_str
-        at2.save()
-        _set_textures(env2, [(tx2, pma_img, True, {'m_TextureFormat': 12})])
-        out = env2.file.save(packer=texfit_flags(env2))
+        out = _save_dxt5_spine(data_a, sk_name, base, skel, skel_bytes, atlas_str, pma_img)
     if leader.get('static') and budget and len(out) > budget:
         tight_bgt = max(int(budget * 0.40), int(budget * (budget * 0.90) / len(out)))
         img = pma_img = out = None                   # 重做一遍，前一遍的先放掉
@@ -509,14 +523,7 @@ def rewrite_spine_bundle(data_a, kind, leader, pack, head=None, budget=None, hq=
         env2, sk2, at2, tx2 = _reload_spine(data_a, sk_name, base)
         out, skel_bytes, atlas_str, pma_img = _pack_variant(env2, sk2, at2, tx2, img, skel, fmt_override=None if hq else (12 if tex.m_TextureFormat == 25 else None))
         if hq and tex.m_TextureFormat == 25 and len(out) > budget:
-            env3, sk3, at3, tx3 = _reload_spine(data_a, sk_name, base)
-            sk3.m_Name = payload_name(skel_bytes, base)
-            sk3.m_Script = skel_bytes
-            sk3.save()
-            at3.m_Script = atlas_str
-            at3.save()
-            _set_textures(env3, [(tx3, pma_img, True, {'m_TextureFormat': 12})])
-            out = env3.file.save(packer=texfit_flags(env3))
+            out = _save_dxt5_spine(data_a, sk_name, base, skel, skel_bytes, atlas_str, pma_img)
     return out
 
 
@@ -602,17 +609,17 @@ def paint_bundle(data_a, make_image, bits=0, scale=1.0):
         sprites = by_tex.get(o.path_id, [])
         if scale < 1 and sprites:
             w, h = max(4, round(W * scale / 4) * 4), max(4, round(H * scale / 4) * 4)
+        pending = []
         for so in sprites:
             tt = so.read_typetree()
             if tt['m_RD']['settingsRaw'] & 0x40 and tt['m_RD']['m_VertexData']['m_VertexCount'] > 4:
                 tt = _full_rect_sprite(tt) or tt
-            if (w, h) != (W, H):
-                sc = texfit._transplant_sprite(tt, tt, (W, H), (w, h), (W, H))
-                if sc is None:
-                    w, h = W, H              # 换算不了就不降分辨率
-                else:
-                    tt = sc
-            so.save_typetree(tt)
+            sc = texfit._transplant_sprite(tt, tt, (W, H), (w, h), (W, H)) if (w, h) != (W, H) else tt
+            if sc is None:
+                w, h = W, H                  # 任一 Sprite 换算不了则整张贴图不降分辨率
+            pending.append((so, tt, sc))
+        for so, tt, sc in pending:
+            so.save_typetree(sc if ((w, h) != (W, H) and sc is not None) else tt)
         if (w, h) != (W, H):
             from PIL import Image as _I
             img = img.resize((w, h), _I.LANCZOS)

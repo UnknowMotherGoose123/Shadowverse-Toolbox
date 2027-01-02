@@ -189,7 +189,7 @@ async function poll() {
    2026-12-22 以前只有战场背景页会重新读，别的页还显示上一个游戏的卡牌、卡背。一代主战者页每次打开都重新读，不用清 */
 function resetGameLists() {
   for (const k of ['cards', 'setfx', 'nameCards', 'styleCards', 'faces', 'faceById', 'homes', 'sleeves',
-    'stageList', 'stSwapList', 'stSid', 'ccCid', 'c1Cid', 'c1From']) S[k] = null;
+    'stageList', 'stSwapList', 'stSid', 'ccCid', 'c1Cid', 'c1From', 'pets', 'petsWhy', 'petsDir']) S[k] = null;
   S.preview = null; S.previewKey = ''; S.previewSeq++;       // 皮肤列表读完后（loadSkins）再按新的游戏预览
   $('#preview').hidden = true;
   if (S.c1Slot) showCards1('');

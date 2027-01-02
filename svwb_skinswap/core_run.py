@@ -14,6 +14,8 @@
 import copy
 from concurrent.futures import ThreadPoolExecutor
 
+from . import procwatch
+
 from .core_base import (_each, _GroupLog, _inc_guard, APPLY_LOGIC, classic, CLASSIC_VSIMG_ADJ, CUSTOM_VER, filememo, fit_size,
     FOIL_SCENE_LABELS, gamefs, is_skin_asset, LSM_COLS_FIX, MASTER_NAME, memuse, NeedFull, norm_custom_cards,
     norm_foil_scenes, os, parkpatch, sha1, short, sleeve1, SLEEVE_PARTS, stagemod, swap_record, time,
@@ -103,12 +105,12 @@ class RunMixin:
                     and (os.cpu_count() or 1) >= 8 and (memuse.free_gb() or 0) >= memuse.gate.RESERVE + 5)
         with ThreadPoolExecutor(max_workers=4) as pool:
             stage = pool.submit(self._extra_batch, r.rows, 'stage') if parallel and self.stages and r.sel else None
+            cards = styles = None
             late = []
             try:
                 self._run_generate(r, late, pool)
                 self._cancel_point()
                 # 首次生成时先让战场背景释放大图，再和剩余模型并行做卡面。原有线程数不变。
-                cards = styles = None
                 if parallel and self.classic:
                     cold = self._classic_stale()
                     if not cold or (stage is not None and self._classic_pool is not None):
@@ -123,6 +125,18 @@ class RunMixin:
                 for build in late:
                     self._cancel_point()
                     self._absorb(r, build.plan.items, build.finish_videos(), build.plan.groups)
+            except BaseException:
+                for f in (stage, cards, styles):
+                    if f is not None:
+                        f.cancel()
+                for f in (r.early_vs or {}).values():
+                    if hasattr(f, 'cancel'):
+                        f.cancel()
+                cpool = getattr(self, '_classic_pool', None)
+                if cpool is not None:
+                    self._classic_pool = None
+                    procwatch.kill(cpool)
+                raise
             finally:
                 for build in late:
                     build.close()
@@ -400,7 +414,7 @@ class RunMixin:
             # 手机国际服没有 GameAssembly.dll 可改（界面上已灰掉），配置里带着别处的设置时直接忽略
             self.log('普卡显示为闪卡：手机国际服暂不支持，这次没有生效')
             foil_scenes = ()
-        has_master = MASTER_NAME in {n for n, _ in r.files.values()}
+        has_master = MASTER_NAME in {n for n, _ in r.files.values()} and not (r.mrow and r.mrow['h'] in self._stuck)
         r.foil_scenes = foil_scenes
         r.evo_ids = evo_ids = self.evo1_ids(r.swaps, r.classic_done)
         # 一代主战者「进化后立绘」（圣辉女剑士进化后面罩抬起，2026-12-08）：装了这种一代主战者才改游戏代码
@@ -615,18 +629,28 @@ class RunMixin:
         r.fresh = [v for v in r.written.values() if v['name'] != MASTER_NAME]
         written = {**self._stuck, **r.keep, **leftover, **r.written}
         has_master = MASTER_NAME in {v['name'] for v in written.values()}     # 主数据没写进去：靠它生效的设置都不算
+        master_new = MASTER_NAME in {v['name'] for v in r.written.values()}
+        m_prev = r.prev if (has_master and not master_new) else None
         self.state = {'engine': 'inplace', 'files': written, 'applied': [swap_record(*s) for s in r.swaps],
                       'grow': bool(self.allow_grow),
-                      'card_art': [int(c) for c in self.card_art] if (has_master and self._can_card_art()) else [],
-                      'card_style': {str(k): int(v) for k, v in self.card_style.items()} if has_master else {},
-                      'card_style_rename': dict(self.card_style_rename) if has_master else {},
+                      'card_art': ([int(c) for c in m_prev.get('card_art') or []] if m_prev is not None else
+                                   [int(c) for c in self.card_art] if (has_master and self._can_card_art()) else []),
+                      'card_style': (dict(m_prev.get('card_style') or {}) if m_prev is not None else
+                                     {str(k): int(v) for k, v in self.card_style.items()} if has_master else {}),
+                      'card_style_rename': (dict(m_prev.get('card_style_rename') or {}) if m_prev is not None else
+                                            dict(self.card_style_rename) if has_master else {}),
                       # 这次实际写进去的国际服联动风格（手机版 12-10 起不提供，用它判断要不要提示重新替换恢复原版）
-                      'xstyles': sorted(self.xstyles_effective()),
-                      'card_style_keepvoice': self.keepvoice_effective() if has_master else [],
-                      'card_style_facevoice': self.facevoice_effective() if has_master else [],
-                      'card_quiet': sorted(int(c) for c in self.card_quiet if int(c) in {int(x) for x in self.card_art})
-                      if (has_master and self._can_card_art()) else [],
-                      'card_faces': self.faces_effective() if has_master else [],
+                      'xstyles': (list(m_prev.get('xstyles') or []) if m_prev is not None else
+                                  sorted(self.xstyles_effective()) if has_master else []),
+                      'card_style_keepvoice': (list(m_prev.get('card_style_keepvoice') or []) if m_prev is not None else
+                                               self.keepvoice_effective() if has_master else []),
+                      'card_style_facevoice': (list(m_prev.get('card_style_facevoice') or []) if m_prev is not None else
+                                               self.facevoice_effective() if has_master else []),
+                      'card_quiet': ([int(c) for c in m_prev.get('card_quiet') or []] if m_prev is not None else
+                                     sorted(int(c) for c in self.card_quiet if int(c) in {int(x) for x in self.card_art})
+                                     if (has_master and self._can_card_art()) else []),
+                      'card_faces': (list(m_prev.get('card_faces') or []) if m_prev is not None else
+                                     self.faces_effective() if has_master else []),
                       'hotfix': r.code_rec,
                       'hotfix_old': self._code_records(r.prev),      # 代码真正写进游戏后才去掉，见 _undo_code
                       'foil_scenes': r.foil_scenes if r.code_ok else [],
@@ -636,16 +660,20 @@ class RunMixin:
                       'vsown': sorted({int(x) for its in (r.code_rec or {}).values()
                                        for it in (its if isinstance(its, list) else [its])
                                        if isinstance(it, dict) for x in (it.get('vsown') or [])}),
-                      'frame_gold': bool(self.frame_gold and self._can_gold()),
-                      'frame_gold_cards': sorted(int(c) for c in self.frame_gold_cards) if self._can_gold() else [],
-                      'card_setfx': self.setfx_effective() if has_master else [],
+                      'frame_gold': (bool(m_prev.get('frame_gold')) if m_prev is not None else
+                                     bool(self.frame_gold and self._can_gold()) if has_master else False),
+                      'frame_gold_cards': ([int(c) for c in m_prev.get('frame_gold_cards') or []] if m_prev is not None else
+                                           sorted(int(c) for c in self.frame_gold_cards) if (has_master and self._can_gold()) else []),
+                      'card_setfx': (list(m_prev.get('card_setfx') or []) if m_prev is not None else
+                                     self.setfx_effective() if has_master else []),
                       # 部分替换时没重做的卡背还是上次的亮度
                       'sleeve_fx': {a: v for src, new in ((r.prev.get('sleeve_fx') or {}, False), (self.sleeve_fx_effective(r.swaps), True))
                                     for a, v in src.items() if (r.only is None or f'sleeve:{a}' in r.only) == new},
-                      'names': {str(k): str(v) for k, v in (self.names or {}).items()} if has_master else {},
-                      'avatar': [list(x) for x in (self.avatar or [])]
-                      if has_master
-                      or getattr(self, '_park_done', None) else [],
+                      'names': (dict(m_prev.get('names') or {}) if m_prev is not None else
+                                {str(k): str(v) for k, v in (self.names or {}).items()} if has_master else {}),
+                      'avatar': ([list(x) for x in (self.avatar or [])] if getattr(self, '_park_done', None) else
+                                 list(m_prev.get('avatar') or []) if m_prev is not None else
+                                 [list(x) for x in (self.avatar or [])] if has_master else []),
                       'park': [list(x) for x in (getattr(self, '_park_done', None) or [])],
                       'title': list(getattr(self, '_title_done', None) or []) or None,
                       'title_custom': bool(getattr(self, '_title_custom_done', False)),
@@ -671,9 +699,10 @@ class RunMixin:
                           getattr(self, '_eff_custom_cards', None) if r.only is not None else self.custom_cards),
                       'stages': stagemod.norm_stages(
                           getattr(self, '_eff_stages', None) if r.only is not None else self.stages),
-                      'stage_swaps': {k: v for k, v in stagemod.norm_stage_swaps(self.stage_swaps).items()
-                                      if int(k) not in {t for t, w in getattr(self, '_stage_swap_skipped', None) or [] if w.endswith('没有下载')}}
-                      if has_master else {},
+                      'stage_swaps': (dict(m_prev.get('stage_swaps') or {}) if m_prev is not None else
+                                      {k: v for k, v in stagemod.norm_stage_swaps(self.stage_swaps).items()
+                                       if int(k) not in {t for t, w in getattr(self, '_stage_swap_skipped', None) or [] if w.endswith('没有下载')}}
+                                      if has_master else {}),
                       # 部分替换时没重做的一代主战者还是旧生成方式做的，版本号沿用之前的
                       'classic_algo': (r.prev.get('classic_algo', '') if r.kept else classic.ALGO_VER) if r.classic_done else '',
                       'classic_ident': (r.prev.get('classic_ident', '') if r.kept else (self.classic_pack.ident if self.classic_pack else '')) if r.classic_done else '',

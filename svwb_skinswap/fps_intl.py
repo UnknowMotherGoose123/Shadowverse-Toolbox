@@ -162,16 +162,16 @@ def status(game_dir):
 
 
 def _write_imm(path, off, state):
-    """原地写 2 个立即数（只写 2 字节，不动文件的其他部分）。"""
-    old, new = (ORIG_IMM, NEW_IMM) if state == '60' else (NEW_IMM, ORIG_IMM)
+    """原地写 2 个立即数（写前先核对整段签名，避免半写损坏 DLL）。"""
+    want_old_sig, want_new_sig = (SIG_60, SIG_120) if state == '60' else (SIG_120, SIG_60)
+    new = NEW_IMM if state == '60' else ORIG_IMM
     spots = ((off + 4, new[0]), (off + 9, new[1]))
     with open(path, 'r+b') as fp:
-        for i, (o, v) in enumerate(spots):
-            fp.seek(o)
-            cur = fp.read(1)
-            want = bytes([old[i]])
-            if cur != want:
-                raise PatchError(f'补丁点内容和预期不符（{cur.hex()} != {want.hex()}），可能被别的工具改过')
+        fp.seek(off)
+        cur_sig = fp.read(len(want_old_sig))
+        if cur_sig != want_old_sig:
+            raise PatchError(f'补丁点内容和预期不符（{cur_sig.hex()} != {want_old_sig.hex()}），可能被别的工具改过')
+        for o, v in spots:
             fp.seek(o)
             fp.write(bytes([v]))
         fp.flush()
@@ -179,9 +179,8 @@ def _write_imm(path, off, state):
     # 写完回读校验
     with open(path, 'rb') as fp:
         fp.seek(off)
-        back = fp.read(len(SIG_60))
-    want = SIG_120 if state == '60' else SIG_60
-    if back != want:
+        back = fp.read(len(want_new_sig))
+    if back != want_new_sig:
         raise PatchError('补丁写进去后回读不一致')
 
 

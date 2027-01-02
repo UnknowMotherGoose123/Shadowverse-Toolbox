@@ -114,7 +114,15 @@ public class FileService extends IFileService.Stub {
             String r = rel.isEmpty() ? f.getName() : rel + "/" + f.getName();
             boolean d = f.isDirectory();
             out.write((d ? "d" : "f") + "\t" + f.length() + "\t" + f.lastModified() + "\t" + r + "\n");
-            if (d) walk(f, r, out);
+            if (d && !isLink(f)) walk(f, r, out);      // 链接不跟进去：可能绕回上层，一直列不完
+        }
+    }
+
+    private static boolean isLink(File f) {
+        try {
+            return android.system.OsConstants.S_ISLNK(android.system.Os.lstat(f.getPath()).st_mode);
+        } catch (android.system.ErrnoException e) {
+            return false;
         }
     }
 

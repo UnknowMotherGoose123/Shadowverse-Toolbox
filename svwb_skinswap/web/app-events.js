@@ -401,25 +401,37 @@ function bind() {
   bindSleeveFx();
   $('#sleeveAnimOnly').addEventListener('change', renderSleeves);
   $('#sleeveGen').addEventListener('change', renderSleeves);
+  const finishSleeveMod = async (r) => {
+    if (r && r.state) onState(r.state);
+    if (!r || r.cancelled || !r.imported) return;
+    S.sleeves = (await listApi('/api/sleeve_list')).sleeves;
+    if (r.kind === 'sleeve') {
+      S.sleevePick.b = 'mod:' + r.imported;
+      if (S.sleevePick.a.length) S.sleevePick.slot = 'b';
+      $('#sleeveGen').value = '';
+      toast('ok', '卡背 Mod 已导入', '已经选在「换成」，再点「我装备的」卡背、点「加入方案」');
+    } else {
+      toast('info', '这是主战者 Mod', '已导入，到「第三方 Mod」页里用');
+    }
+    renderSleeves();
+  };
   $('#sleeveModImport').addEventListener('click', async () => {
     const btn = $('#sleeveModImport');
+    if (window.SvApp) {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = '.zip';                     // 手机上没有 7-Zip，解不开 rar / 7z
+      inp.onchange = async () => {
+        const f = inp.files && inp.files[0];
+        if (!f) return;
+        btn.disabled = true;
+        try { await finishSleeveMod(await uploadThirdMod(f)); } catch (e) { fail(e); } finally { btn.disabled = false; }
+      };
+      inp.click();
+      return;
+    }
     btn.disabled = true;
-    try {
-      const r = await api('/api/mods/import', { mode: 'file' });
-      if (r.state) onState(r.state);
-      if (!r.cancelled && r.imported) {
-        S.sleeves = (await listApi('/api/sleeve_list')).sleeves;
-        if (r.kind === 'sleeve') {
-          S.sleevePick.b = 'mod:' + r.imported;
-          if (S.sleevePick.a.length) S.sleevePick.slot = 'b';
-          $('#sleeveGen').value = '';
-          toast('ok', '卡背 Mod 已导入', '已经选在「换成」，再点「我装备的」卡背、点「加入方案」');
-        } else {
-          toast('info', '这是主战者 Mod', '已导入，到「第三方 Mod」页里用');
-        }
-        renderSleeves();
-      }
-    } catch (e) { fail(e); } finally { btn.disabled = false; }
+    try { await finishSleeveMod(await api('/api/mods/import', { mode: 'file' })); } catch (e) { fail(e); } finally { btn.disabled = false; }
   });
   $('#sleeve1Import').addEventListener('click', async () => {
     try { onState(await api('/api/sleeve1/import', {})); } catch (e) { fail(e); }

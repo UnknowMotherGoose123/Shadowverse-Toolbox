@@ -26,7 +26,7 @@ async function openPets() {
   if (S.pets && S.petsDir === S.state.game.dir) return;        // 换了游戏目录要重新读
   if (!petCfg(S.state).ok) return;
   try {
-    const dir = S.state.game.dir, r = await api('/api/pets');
+    const dir = S.state.game.dir, r = await listApi('/api/pets');
     S.pets = r.pets; S.petsWhy = r.why; S.petsDir = dir;
   } catch (e) { fail(e); return; }
   renderPets();

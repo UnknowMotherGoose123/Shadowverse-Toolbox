@@ -103,7 +103,8 @@ def err(fn):
 try:
     import svapp
     import svfs
-    from svwb_skinswap import core, fps, gamefs, server
+    from unittest.mock import patch
+    from svwb_skinswap import core, fps, gamefs, server, server_config
     gamefs.set_backend(svfs.ShizukuFS())
     os.makedirs(os.path.join(TMP, 'data'))
     svapp._patch(server, core, fps, os.path.join(TMP, 'data'))
@@ -142,13 +143,17 @@ try:
     print('   ', e)
     e, _ = err(lambda: b.choose_dir(intl_dir))
     ok('手动添加：同样的说明', e and '国际服' in e and 'il2cpp/' in e, e)
+    old_pkg, seen = svapp._current['pkg'], []
+    with patch.object(core, 'find_persistent', return_value=intl_dir), \
+            patch.object(server_config, 'find_persistent', side_effect=lambda _p: seen.append(svapp._current['pkg'])):
+        err(lambda: b.set_game_dir(intl_dir))
+    ok('换目录：载入途中查的就是新游戏，没换成再换回去', seen == [INTL] and svapp._current['pkg'] == old_pkg, (seen, svapp._current))
     e, _ = err(lambda: b.set_game_dir(sm.GAME_DIR, auto_check=True, auto_pick=True))      # svapp.start 一个都没扫到时这样调
     ok('启动时：不再报国服目录不存在', e and '国际服' in e and CN not in e, e)
     r = b.diag_report()
     ok('诊断：列出目录内容，另存的文件也补上', 'files/il2cpp/' in r['text'] and '没有权限读' in r['text'] and r['text'].startswith('原报告')
        and gopen(r['path']).read().decode('utf-8') == r['text'], r['text'])
     print(r['text'])
-    from unittest.mock import patch
     from svwb_skinswap import phonedirs
     ok('调试模式只统计实际资源目录', phonedirs.compatibility([{'persist': None}, {'persist': intl_dir}])['found'] == 1)
     with patch.object(GameFs, 'whoami', return_value='uid=0 pid=9'):

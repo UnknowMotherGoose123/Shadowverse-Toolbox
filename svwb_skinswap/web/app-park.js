@@ -32,7 +32,7 @@ function avatarRender() {
   box.innerHTML = rows.length ? rows.map(([[slot, src, dst], i]) => {
     const col = slot === 'costume' ? colOf(src) : '';
     const pic = col ? `<span class="avatar-pair-pic">${costumeColorImg(dst, col)}</span>` : '';
-    return `<div class="home-pair"><span>${lab(slot)}：<b>${nm(slot, src)}</b></span><svg class="ico home-arrow"><use href="#i-arrow"/></svg><span>${pic}<b>${nm(slot, dst, true)}</b>${col ? `（第 ${esc(col)} 种配色）` : ''}</span><button type="button" class="btn btn-ghost btn-sm" data-i="${i}">删除</button></div>`;
+    return `<div class="home-pair"><span>${esc(lab(slot))}：<b>${nm(slot, src)}</b></span><svg class="ico home-arrow"><use href="#i-arrow"/></svg><span>${pic}<b>${nm(slot, dst, true)}</b>${col ? `（第 ${esc(col)} 种配色）` : ''}</span><button type="button" class="btn btn-ghost btn-sm" data-i="${i}">删除</button></div>`;
   }).join('')
     : '<p class="dialog-sub">还没有替换。选好两套后点「加入方案」。</p>';
   box.querySelectorAll('button[data-i]').forEach((b) => b.addEventListener('click', async () => {

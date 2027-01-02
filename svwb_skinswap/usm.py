@@ -274,14 +274,17 @@ def pad_to(chunks, size):
         return None
     per = units // max(1, len(data_idx))
     rest = units - per * len(data_idx)
+    pads = [c.pad for c in chunks]
     grow = 0
     for k, i in enumerate(data_idx):
         add = (per + (1 if k >= len(data_idx) - rest else 0)) * ALIGN
-        if chunks[i].pad + add > MAX_PAD:
-            return None
-        chunks[i].pad += add
+        pads[i] += add
         grow = max(grow, add)
-    last.pad += tail
+    pads[-1] += tail
+    if any(p > MAX_PAD for p in pads):
+        return None
+    for c, p in zip(chunks, pads):
+        c.pad = p
     total = _refresh_tables(chunks, extra_buf=2 * grow)
     if total != size:
         return None

@@ -637,7 +637,9 @@ def uma_result_scale(skel, scale=UMA_RESULT_SCALE, y_bot=UMA_RESULT_BOTTOM):
     ty = round(y_bot - float(root.get('y', 0)) - scale * ay_bot, 3)
     s_val = round(scale, 4)
     n = 0
-    for _an, a in res_anims:
+    anims = skel.get('animations') or {}
+    for an, a in res_anims:
+        a = anims[an] = _jcopy(a)                    # 结算动作可能和 00_idle 共享对象，先深拷贝再修改
         bt = a.setdefault('bones', {}).setdefault(rn, {})
         if 'translate' in bt:
             for k in bt['translate']:

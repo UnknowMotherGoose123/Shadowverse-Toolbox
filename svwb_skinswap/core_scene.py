@@ -902,6 +902,9 @@ class SceneMixin:
                 self._cancel_point()
                 dst = rows[n]
                 key = hashlib.sha1('\0'.join([FIT_CACHE_VER, stagemod.VER, n, dst['h'], str(dst['l']), item['sha1'],
+                                              self._base_sig(dst),
+                                              rows.get(stagemod.SHADER, {}).get('h', ''),
+                                              rows.get(stagemod.CAMERA.format(sid), {}).get('h', ''),
                                               json.dumps(recipe, sort_keys=True), 'grow' if self.allow_grow else ''])
                                    .encode()).hexdigest()
                 res = self._cache_get(key)
@@ -923,7 +926,8 @@ class SceneMixin:
                                                                   stagemod.PANEL_SHADER)
                         if kind == 'scene' and stagemod.is_panel(recipe):
                             # 中间一块（2026-12-13）：原场景不动，加一块正对战场相机的面片
-                            out = stagemod.add_panel(data_a, img, cam[0], cam[1], cam[2], shader_ref, recipe)
+                            out = stagemod.add_panel(data_a, img, cam[0], cam[1], cam[2], shader_ref, recipe,
+                                                     cancel=self._apply_cancel)
                             fitted = fit_size('bundle', out, dst['l'], self.allow_grow)
                             if fitted is None:
                                 notes.append(f'战场背景 {sid} 号场地：{short(n)} 改完比原文件大，'
@@ -934,7 +938,7 @@ class SceneMixin:
                             for size in ((None,) if self.allow_grow else (2048, 1024)):
                                 with memuse.gate.room(2.0, check=self._cancel_point):
                                     out = stagemod.rebuild_scene(data_a, src, cam[0], cam[1], shader_ref, size,
-                                                                 face_cache=face_cache)
+                                                                 face_cache=face_cache, cancel=self._apply_cancel)
                                 memuse.done(memuse.STEP)         # 一个场景解开有几百 MB，做完马上还回去
                                 fitted = fit_size('bundle', out, dst['l'], self.allow_grow)
                                 if fitted is not None:

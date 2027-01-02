@@ -696,6 +696,7 @@ def _premium_fix_edits(a, unpatch=False):
     返回 [(偏移, 新字节)]，不用改返回 []。"""
     row, rva = _premium_row(a)
     edits = []
+    zero_offs = []
     text = _text_sec(a)
     if row and rva and text:
         _name, hoff, vsz, va, _rsz, _rptr = text
@@ -713,21 +714,25 @@ def _premium_fix_edits(a, unpatch=False):
                 if orig:
                     edits.append((rva_off, struct.pack('<I', orig)))
                     edits.append((off - 1, b'\x00' * (n + 1)))
-    edits += _moved_gold_fix_edits(a, unpatch=unpatch)
-    if unpatch and edits:
+                    zero_offs.append(off - 1)
+    mg = _moved_gold_fix_edits(a, unpatch=unpatch)
+    edits += mg
+    if unpatch:
+        zero_offs += [o for o, data in mg if data and not any(data)]
+    if unpatch and zero_offs:
         for nm, hoff, vsz, _va, _rsz, rptr in a.sec_hdrs:
             if nm == '.reloc' or vsz <= 0:
                 continue
+            sec_zeros = [o for o in zero_offs if rptr <= o < rptr + vsz]
+            if not sec_zeros:
+                continue
             buf = bytearray(a.raw[rptr:rptr + vsz])
-            touched = False
             for o, data in edits:
                 if rptr <= o < rptr + vsz:
                     buf[o - rptr:o - rptr + len(data)] = data
-                    touched = True
-            if not touched:
-                continue
+            min_end = min(o - rptr for o in sec_zeros)
             end = len(buf)
-            while end > 0 and buf[end - 1] == 0:
+            while end > min_end and buf[end - 1] == 0:
                 end -= 1
             if end < vsz:
                 edits.append((hoff + 8, struct.pack('<I', end)))

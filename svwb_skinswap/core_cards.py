@@ -796,7 +796,7 @@ class CardsMixin(CustomCardsMixin):
                             skipped.append(f'{short(na)}（转成手机格式失败）')
                             continue
                         fitted = self._xstyle_merge_deps(fitted, f, na, rows, skipped)
-                        fitted = fit_size('bundle', fitted, dst['l'], grow=True)
+                        fitted = fit_size('bundle', fitted, dst['l'], grow=self.allow_grow)
                         if fitted is None:
                             skipped.append(f'{short(na)}（写不进去）')
                             continue
@@ -809,7 +809,8 @@ class CardsMixin(CustomCardsMixin):
                     need = sorted((d, rows[d]['h']) for d in (f.get('deps') or ()) if d in rows)
                     bkey = hashlib.sha1('|'.join([FIT_CACHE_VER, 'xstyle-bundle-1', na, dst['h'], str(dst['l']),
                                                     hashlib.sha1(data).hexdigest(), json.dumps(f.get('cab')),
-                                                    json.dumps(need), json.dumps(sorted(self._deps().get(na, ())))
+                                                    json.dumps(need), json.dumps(sorted(self._deps().get(na, ()))),
+                                                    str(int(bool(self.allow_grow)))
                                                     ]).encode()).hexdigest()
                     hit = self._cache_get(bkey)
                     if hit is not None and hit[0] is not None:
@@ -827,7 +828,7 @@ class CardsMixin(CustomCardsMixin):
                         continue
                     n_sk = len(skipped)
                     data = self._xstyle_merge_deps(data, f, na, rows, skipped)
-                    fitted = fit_size('bundle', data, dst['l'], grow=True)
+                    fitted = fit_size('bundle', data, dst['l'], grow=self.allow_grow)
                     if fitted is not None and len(skipped) == n_sk and cabs_a is not None:
                         self._cache_put(bkey, (fitted, [], {}))
                 else:
@@ -843,6 +844,9 @@ class CardsMixin(CustomCardsMixin):
                         room = pck_room(dst['l'])
                         if room is not None and len(data) <= room and not pck_slow(dst['l']):
                             fitted, why = forge_pck(data + b'\x00' * (dst['l'] - len(data)), len(data), dst)
+                        elif not self.allow_grow:
+                            skipped.append(f'{short(na)}（放不进原文件）')
+                            continue
                         else:
                             L = pck_grow_len(max(len(data), dst['l']) if pck_slow(dst['l']) else len(data))
                             fitted, why = forge_pck(data + b'\x00' * (L - len(data)), len(data), dict(dst, l=L))
@@ -921,7 +925,7 @@ class CardsMixin(CustomCardsMixin):
             enc = memuse.data(enc)
             tid = [(d, texture_key(d)) for d in sorted(textures)]
             tkey = hashlib.sha1('|'.join([FIT_CACHE_VER, 'xstyle-tex-1', na, hashlib.sha1(enc).hexdigest(),
-                                            json.dumps(tid)]).encode()).hexdigest()
+                                            json.dumps(tid), str(int(bool(self.allow_grow)))]).encode()).hexdigest()
             hit = self._cache_get(tkey)
             if hit is not None:
                 if hit[0]:
@@ -979,7 +983,7 @@ class CardsMixin(CustomCardsMixin):
                     continue
                 f = env.file
                 out = f.save(packer=(int(f.dataflags), int(getattr(f, '_block_info_flags', 3))))
-                out = fit_size('bundle', out, row['l'], grow=True)
+                out = fit_size('bundle', out, row['l'], grow=self.allow_grow)
                 if out is not None:
                     files[h] = (na, xor_file(out, row['e']))
                     fixed += 1

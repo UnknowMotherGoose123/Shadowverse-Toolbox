@@ -586,7 +586,7 @@ function renderSleeveBar(st) {
   if (!S.sleeves && sleevePane && !sleevePane.hidden && !S.sleevesLoading) {
     // 刚导入/换了一代卡背数据包：重新读卡背列表
     S.sleevesLoading = true;
-    api('/api/sleeve_list').then((r) => { S.sleeves = r.sleeves; renderSleeves(); })
+    listApi('/api/sleeve_list').then((r) => { S.sleeves = r.sleeves; renderSleeves(); })
       .catch(fail).finally(() => { S.sleevesLoading = false; });
   }
 }

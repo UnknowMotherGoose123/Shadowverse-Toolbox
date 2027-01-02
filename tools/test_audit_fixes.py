@@ -543,6 +543,229 @@ def test_fps_90_and_cooling():
        len(fps.SPINE_RT_ORIG) == len(fps.SPINE_RT_COOL) == 6 and len(fps.PHYS_SYNC_COOL) == 6)
 
 
+def test_audit_round2(tmp):
+    """全面审计（2027-01-01）修复项回归测试。"""
+    import threading
+    from svwb_skinswap import (battlestats, cardtracker, gamefs, hotfix_intl, hotpatch,
+                               server_config, server_content_cards, server_record)
+    from svwb_skinswap.classic import paint
+
+    # 1. gamefs.buffered 线程隔离
+    target_p = os.path.join(tmp, 'View.bytes')
+    with open(target_p, 'wb') as f:
+        f.write(b'ORIG')
+    seen_other = []
+    with gamefs.buffered():
+        gamefs.FS.write_atomic(target_p, b'NEW!')
+        def other():
+            seen_other.append(gamefs.FS.read(target_p))
+        th = threading.Thread(target=other)
+        th.start()
+        th.join(5)
+        inside_self = gamefs.FS.read(target_p)
+    ok('R2 gamefs.buffered 其他线程读底层文件，本线程读缓冲',
+       inside_self == b'NEW!' and seen_other == [b'ORIG'] and open(target_p, 'rb').read() == b'NEW!',
+       (inside_self, seen_other))
+
+    # 2. battlestats.scan 读失败时不标记已扫
+    st_dir = os.path.join(tmp, 'bs')
+    os.makedirs(st_dir, exist_ok=True)
+    log_p = os.path.join(st_dir, '20270101-120000_国服.log')
+    with open(log_p, 'w', encoding='utf-8') as f:
+        f.write('Hand 30 1 1 1 1/100 Field\nPlayCardAlly Battle 1 102\n')
+    stats = battlestats.Stats(os.path.join(st_dir, 'battle_stats.json'))
+    class FailLive:
+        pos = 0
+        def poll(self, _p):
+            return False
+        def take(self):
+            return []
+    stats.scan(st_dir, '国服', FailLive)
+    ok('R2 battlestats.scan 读失败不标已扫', '20270101-120000_国服.log' not in stats.d['logs'])
+    n_ok = stats.scan(st_dir, '国服', lambda: cardtracker.Live(lambda _h: None, lambda c: c))
+    ok('R2 battlestats.scan 重试后补记成功', n_ok == 1 and '20270101-120000_国服.log' in stats.d['logs'])
+
+    # 3. cardtracker.Live 未重选卡组开下一局（self.over=True）应重置
+    lv = cardtracker.Live(lambda _h: None, lambda c: c)
+    lv.feed('Hand 35 0 1 0 1/100 2/101 Field\nPlayCardAlly Battle 2 102\n')
+    lv.feed('Hand 35 0 1 0 3/102 4/103 Field\nPlayCardAlly Battle 1 102\n')
+    got = lv.take()
+    ok('R2 cardtracker 未重选卡组开新局不丢战绩', len(got) == 2 and [g['won'] for g in got] == [False, True], got)
+
+    # 4. server_record.record 手机版 Shizuku 断开（None）不误报 install
+    rb = types.SimpleNamespace(
+        sw=types.SimpleNamespace(is_intl=lambda: False), demo=False,
+        is_phone=lambda: True, _trk_in=(None, None, False, 0),
+        _tracker_installed=lambda: False,
+        _rec_stats=lambda: types.SimpleNamespace(view=lambda: {'decks': [], 'games': []}),
+    )
+    ok('R2 手机 Shizuku 断开时不误报没装记牌器', server_record.RecordMixin.record(rb)['stage'] == 'ready')
+
+    # 5. avatar slot 白名单防注入
+    cleaned = server_config.clean_profile({'avatar': [['costume', '1', '2'], ['<b>x</b>', '1', '2']]})
+    ok('R2 clean_profile 过滤非法 avatar slot', cleaned.get('avatar') == [['costume', '1', '2']], cleaned)
+    fb_av = types.SimpleNamespace(
+        cfg={}, lock=threading.Lock(), sw=None,
+        _save_cfg=lambda: None, state=lambda: {},
+    )
+    server_content_cards.CardSettings.set_avatar(fb_av, [['costume', '1', '2'], ['x" onclick=1', '1', '2']])
+    ok('R2 set_avatar 过滤非法 slot', fb_av.cfg['avatar'] == [['costume', '1', '2']], fb_av.cfg['avatar'])
+
+    # 6. hotpatch.last_disabled 覆盖已存在 .seen
+    hp_root = os.path.join(tmp, 'hp')
+    os.makedirs(hp_root, exist_ok=True)
+    with open(os.path.join(hp_root, 'disabled.json'), 'w', encoding='utf-8') as f:
+        f.write('{"version":"2.8.8","disabled":1}')
+    with open(os.path.join(hp_root, 'disabled.json.seen'), 'w', encoding='utf-8') as f:
+        f.write('old')
+    with patch.object(hotpatch, 'root_dir', return_value=hp_root):
+        d = hotpatch.last_disabled()
+    ok('R2 hotpatch.last_disabled Windows 下覆盖旧 .seen',
+       d and d['version'] == '2.8.8' and not os.path.exists(os.path.join(hp_root, 'disabled.json')))
+
+    # 7. hotfix_intl _upgrade_rec 同时兼容 +12 与 +6 旧跳板升级为 new_ord
+    new_cave = hotfix_intl._patch_cave(0x2000, 0x3000, 0x100C)
+    leg12, leg6 = hotfix_intl._legacy_cave(new_cave)
+    ok('R2 hotfix_intl 旧跳板升级字节核对',
+       len(leg12) == 17 and len(leg6) == 17 and leg12 != new_cave and leg6 != new_cave
+       and hotfix_intl._looks_like_cave(new_cave, 0, legacy=False))
+
+    # 8. classic/paint.fit_blend_modes 按 skel_path_id 过滤且缺失字段不抛 KeyError
+    class Obj:
+        def __init__(self, tt):
+            self.type = types.SimpleNamespace(name='MonoBehaviour')
+            self._tt = tt
+        def read_typetree(self):
+            return self._tt
+    skel = {'slots': [{'name': 's1', 'blend': 'screen'}]}
+    env = types.SimpleNamespace(objects=[
+        Obj({'skeletonJSON': {'m_PathID': 10}, 'blendModeMaterials': {'requiresBlendModeMaterials': 1, 'screenMaterials': [{'pageName': 'main.png', 'material': {'m_PathID': 99}}]}}),
+        Obj({'skeletonJSON': {'m_PathID': 20}, 'blendModeMaterials': {'requiresBlendModeMaterials': 1, 'screenMaterials': [{}]}}),
+    ])
+    n_chg = paint.fit_blend_modes(env, skel, 'main.png', skel_path_id=10)
+    ok('R2 fit_blend_modes 按主骨骼 path_id 过滤不误删', n_chg == 0 and skel['slots'][0].get('blend') == 'screen')
+    n_chg2 = paint.fit_blend_modes(env, skel, 'main.png', skel_path_id=20)
+    ok('R2 fit_blend_modes 缺少字段不抛 KeyError', n_chg2 == 1 and 'blend' not in skel['slots'][0])
+
+
+def test_review_0101(tmp):
+    """36 项核对后修的（2027-01-01）：同时保存、手机文件列表、对局编号。"""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from svwb_skinswap import cardtracker, core_custom_cards, server_config, server_content_cards
+
+    # 对局编号存在用户的战绩里：同一份日志算出来的必须一直不变，变了会把记过的局再记一遍
+    lv = cardtracker.Live(lambda _h: None, lambda c: c)
+    a, b = ' 1/100 2/101', ' 3/102 4/103'
+    st = lambda n, t, e, h: f'Hand {n} {t} 1 {e}{h} Field\n'                            # noqa: E731
+    lv.feed(st(35, 0, 0, a) + st(34, 1, 1, a) + 'PlayCardAlly Battle 1 102\n' + st(34, 1, 1, a) + st(35, 0, 0, b) + st(33, 2, 1, b)
+            + 'PlayCardAlly Battle 2 102\n')
+    keys = [g['key'] for g in lv.take()]
+    ok('R3 对局编号和 v2.8.9 一样', keys == ['df635eb9736d063286af5aae4fd500e20246b451', 'c33f050af3bcdee4b8e7c4941d164be6a2988cc8'], keys)
+
+    # 两份配置同时保存
+    class Cfg(server_config.ConfigMixin):
+        data_dir, cfg, lock, sw = tmp, {}, threading.RLock(), None
+        log = lambda self, *a: None                                                     # noqa: E731
+        state = profiles = _profile_data = lambda self: {}                              # noqa: E731
+        _profile_summary = staticmethod(lambda d: '')
+
+        def _load_profiles(self):
+            got = super()._load_profiles()
+            time.sleep(0.05)
+            return got
+    c = Cfg()
+    with ThreadPoolExecutor(4) as ex:
+        list(ex.map(lambda i: c.profile_action({'action': 'save', 'name': f'方案{i}'}), range(4)))
+    names = sorted(p['name'] for p in c._load_profiles())
+    ok('R3 同时保存几份配置：一份都不丢', names == [f'方案{i}' for i in range(4)], names)
+
+    # 删一张卡面时刚好加了另一张
+    pic = lambda n: {'cid': n, 'fit': 'cover', 'evoSame': True, 'evo': None, 'normal': {'file': f'{n}.png', 'sha1': 'x'}}   # noqa: E731
+
+    class AddsFirst:
+        def __enter__(self):
+            fb.cfg['custom_cards']['3'] = pic(3)
+
+        def __exit__(self, *_a):
+            return False
+    fb = types.SimpleNamespace(cfg={'custom_cards': {'1': pic(1), '2': pic(2)}}, lock=AddsFirst(), sw=None, _save_cfg=lambda: None,
+                               state=lambda: {}, log=lambda *a: None, _card_name=str, _prune_custom_card_files=lambda: None)
+    fb._custom_cards = lambda: dict(fb.cfg['custom_cards'])
+    server_content_cards.CardSettings.set_custom_cards(fb, {'action': 'remove', 'cid': 1})
+    ok('R3 删卡面不会盖掉刚加的另一张', sorted(fb.cfg['custom_cards']) == ['2', '3'], sorted(fb.cfg['custom_cards']))
+
+    # 取消自定义卡面：不等正在做的那张做完
+    stop, gate = threading.Event(), threading.Event()
+
+    def cancel():
+        if stop.is_set():
+            raise KeyboardInterrupt
+    with ThreadPoolExecutor(1) as ex:
+        threading.Timer(0.2, stop.set).start()
+        t0 = time.time()
+        try:
+            list(core_custom_cards._bounded_results(ex, lambda _t: gate.wait(10), [1, 2], 1, cancel))
+            used = 99
+        except KeyboardInterrupt:
+            used = time.time() - t0
+        gate.set()
+    ok('R3 等结果时取消，马上停', used < 2, used)
+
+    # 手机文件列表
+    sizes = {'AB/a.bin': 10, 'CD/b.bin': 5}
+    calls = {'tree': True, 'writes': []}
+
+    class Fs:
+        whoami = staticmethod(lambda: 'uid=2000')
+        rename = staticmethod(lambda a, b: True)
+        delete = staticmethod(lambda p: True)
+
+        @staticmethod
+        def listTreeFd(_r):
+            if not calls['tree']:
+                return -1
+            r, w = os.pipe()
+            text = ''.join(f'd\t0\t1\t{d}\n' for d in sorted({k.split('/')[0] for k in sizes})) + ''.join(f'f\t{s}\t1\t{k}\n' for k, s in sizes.items())
+            os.write(w, text.encode())
+            os.close(w)
+            return r
+
+        @staticmethod
+        def list(d):
+            one = d.rsplit('/', 1)[-1] + '/'
+            hit = [(k[len(one):], s) for k, s in sizes.items() if k.startswith(one)]
+            return ''.join(f'f\t{s}\t1\t{n}\n' for n, s in hit) if hit else None
+
+    class Out:
+        __enter__ = lambda self: self                                                   # noqa: E731
+        __exit__ = lambda self, *a: False                                               # noqa: E731
+        write = staticmethod(lambda b: calls['writes'].append(len(b)))
+    with patch.dict(sys.modules, {'svmobile': types.SimpleNamespace(GameFs=Fs, glist=None, gopen=lambda p, mode='rb': Out())}):
+        sys.modules.pop('svfs', None)
+        import svfs
+        try:
+            fs = svfs.ShizukuFS()
+            fs.TTL = 0.05
+            first = fs.getsize('/x/dat/AB/a.bin')
+            sizes['AB/a.bin'], calls['tree'] = 99, False
+            time.sleep(0.1)
+            ok('R3 手机预读目录失败时不用过期的列表', (first, fs.getsize('/x/dat/AB/a.bin')) == (10, 99))
+            calls['tree'] = True
+            fs.prefetch('/x/dat/')
+            sizes.pop('CD/b.bin')
+            time.sleep(0.1)
+            ok('R3 目录没了以后不再当它还在', fs.getsize('/x/dat/CD/b.bin') == -1 and fs.getsize('/x/dat/AB/a.bin') == 99)
+            big = os.path.join(tmp, 'big.bin')
+            with open(big, 'wb') as fp:
+                fp.write(bytes(3 << 20))
+            fs.copy_in(big, '/x/dat/AB/a.bin')
+            ok('R3 手机拷大文件是一块一块写的', sum(calls['writes']) == 3 << 20 and max(calls['writes']) <= 1 << 20, calls['writes'])
+        finally:
+            sys.modules.pop('svfs', None)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='svwb_audit_')
     try:
@@ -555,6 +778,8 @@ def main():
         test_dl_rollback_exdev(tmp)
         test_boost_and_oppo_null_guard()
         test_fps_90_and_cooling()
+        test_audit_round2(tmp)
+        test_review_0101(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print('ALL_AUDIT_FIX_TESTS_OK' if not BAD else f'有 {len(BAD)} 项不通过：{BAD}')

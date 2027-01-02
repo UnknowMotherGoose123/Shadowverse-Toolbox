@@ -95,6 +95,7 @@ public class ExportActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        ui.removeCallbacksAndMessages(null);
         Shizuku.removeRequestPermissionResultListener(permListener);
         Shizuku.removeBinderReceivedListener(binderListener);
         super.onDestroy();
@@ -242,6 +243,7 @@ public class ExportActivity extends Activity {
     }
 
     private void poll() {
+        if (isFinishing() || isDestroyed()) return;
         try {
             JSONObject st = new JSONObject(Python.getInstance().getModule("svexport").callAttr("progress").toString());
             String phase = st.optString("phase");

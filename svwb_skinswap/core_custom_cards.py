@@ -1,6 +1,6 @@
 """自定义卡面的风格、语音、图片生成和编码调度。"""
 from collections import deque
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 
 from . import cardvoice, errlog
 from .core_base import (
@@ -13,15 +13,21 @@ from .core_base import (
 def _bounded_results(pool, fn, tasks, limit, cancel):
     """按原顺序合并，最多挂起两轮任务，避免慢任务后积压整批编码结果。"""
     pending = deque()
+
+    def first():
+        # 等结果时也看有没有取消：一张图重试几次要好几秒
+        while True:
+            cancel()
+            if wait([pending[0]], timeout=0.3).done:
+                return pending.popleft().result()
     try:
         for task in tasks:
             cancel()
             pending.append(pool.submit(fn, task))
             if len(pending) >= limit:
-                yield pending.popleft().result()
+                yield first()
         while pending:
-            cancel()
-            yield pending.popleft().result()
+            yield first()
     finally:
         for future in pending:
             future.cancel()
@@ -155,7 +161,7 @@ class CustomCardsMixin:
         if not os.path.isfile(path):
             return None, '语音文件不见了，请重新选一次'
         key = hashlib.sha1('\0'.join([FIT_CACHE_VER, cardvoice.sig(bank, texts), voice['sha1'], dst['h'], str(dst['l']),
-                                      str(dst['c']), str(bool(self.allow_grow))]).encode()).hexdigest()
+                                      str(dst['c']), self._base_sig(dst), str(bool(self.allow_grow))]).encode()).hexdigest()
         hit = self._cache_get(key)
         if hit is not None:
             return hit[0], hit[1][0]
@@ -301,7 +307,7 @@ class CustomCardsMixin:
         def run_one(t):
             cid_s, cname, fit, slot_label, na, dst, ipath, isha, centering = t
             key = hashlib.sha1('\0'.join([
-                FIT_CACHE_VER, CUSTOM_VER, 'customcard', na, dst['h'], str(dst['l']), isha, fit, repr(centering),
+                FIT_CACHE_VER, CUSTOM_VER, 'customcard', na, dst['h'], str(dst['l']), self._base_sig(dst), isha, fit, repr(centering),
             ] + (['grow'] if self.allow_grow else [])).encode()).hexdigest()
             hit = self._cache_get(key)
             if hit is not None:
@@ -313,7 +319,7 @@ class CustomCardsMixin:
                     return t, (None, [f'自定义卡面 {cname}：读不到原包 {short(na)}'], {'skipped': 1})
                 im = prepared(ipath, fit, centering, na.startswith('Card/Header/'))
                 fit = 'stretch'
-                with memuse.gate.room(0.4):
+                with memuse.gate.room(0.4, check=self._cancel_point):
                     fitted = self._fit_custom_card_bundle(data_a, im, fit, dst['l'], centering, na, notes)
                 res = (fitted, notes, {} if fitted is not None else {'too_big': 1})
                 if fitted is None:

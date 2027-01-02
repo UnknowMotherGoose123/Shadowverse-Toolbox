@@ -165,7 +165,8 @@ def _guarded(a, rva, body, exc, extra_lsig=0, stack=4, code=None):
             raise HotfixError('方法原来的局部变量和要换的表对不上')
     t = len(body) + 2                              # try：body; leave.s 原代码
     pre = body + b'\xde\x03' + b'\x26\xde\x00'     # catch：pop; leave.s 原代码
-    eh = [(0, 0, t, t, 3, exc)] + [(fl, to + len(pre), tl, ho + len(pre), hl, ft) for fl, to, tl, ho, hl, ft in m['eh']]
+    eh = [(0, 0, t, t, 3, exc)] + [(fl, to + len(pre), tl, ho + len(pre), hl, ft + len(pre) if fl == 1 else ft)
+                                   for fl, to, tl, ho, hl, ft in m['eh']]
     return _pack_method_blob(max(m['maxs'], stack), extra_lsig or m['lsig'], pre + m['code'], eh, m.get('init_locals', True))
 
 

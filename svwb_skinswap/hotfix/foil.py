@@ -121,8 +121,8 @@ def _pack_method_blob(maxs, lsig, code, eh=(), init_locals=True):
     if not eh:
         return hdr + code
     pad = b'\x00' * ((4 - (len(code) % 4)) % 4)
-    need_fat = any(tl > 255 or hl > 255 or to > 65535 or ho_ > 65535
-                   for _, to, tl, ho_, hl, _ in eh)
+    need_fat = len(eh) > 20 or any(tl > 255 or hl > 255 or to > 65535 or ho_ > 65535
+                                   for _, to, tl, ho_, hl, _ in eh)
     if need_fat:
         esz = 4 + 24 * len(eh)
         ebody = b''.join(struct.pack('<IIIIII', fl, to, tl, ho_, hl, ft) for fl, to, tl, ho_, hl, ft in eh)

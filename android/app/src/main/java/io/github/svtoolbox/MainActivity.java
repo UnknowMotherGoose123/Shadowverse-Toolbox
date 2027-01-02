@@ -164,6 +164,18 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         Shizuku.removeRequestPermissionResultListener(permListener);
         Shizuku.removeBinderReceivedListener(binderListener);
+        ui.removeCallbacksAndMessages(null);
+        if (current == this) current = null;
+        if (fileCallback != null) {               // 还在选文件时界面关了：告诉网页没选，不然它一直占着
+            fileCallback.onReceiveValue(null);
+            fileCallback = null;
+        }
+        if (web != null) {
+            android.view.ViewParent vp = web.getParent();
+            if (vp instanceof android.view.ViewGroup) ((android.view.ViewGroup) vp).removeView(web);
+            web.destroy();
+            web = null;
+        }
         super.onDestroy();
     }
 
@@ -275,6 +287,7 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- 界面（和电脑版同一套网页）
     @SuppressLint("SetJavaScriptEnabled")
     private void showWeb(int port) {
+        if (isFinishing() || isDestroyed()) return;       // 启动到一半界面已经关了
         this.port = port;
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(18, 20, 28));

@@ -283,7 +283,7 @@ def last_disabled():
     d = _read_json(p) if p else None
     if d:
         try:
-            os.rename(p, p + '.seen')
+            os.replace(p, p + '.seen')
         except OSError:
             pass
     return d
@@ -410,8 +410,11 @@ def install(zip_path, need_sign=False):
         build = int(man.get('build') or 0)
         # 目录名带构建号：同版本号重新装时不会去删正在用的那份代码
         sub = f'v{ver}' + (f'-b{build}' if build else '')
-        if os.environ.get('SVWB_PATCH_VERSION') and os.path.normcase(os.path.realpath(os.path.join(root, sub))) == \
-                os.path.normcase(os.path.realpath(os.path.join(root, str((_read_json(os.path.join(root, 'current.json')) or {}).get('dir') or '')))):
+        cur_real = os.path.normcase(os.path.realpath(os.path.join(root, str((_read_json(os.path.join(root, 'current.json')) or {}).get('dir') or ''))))
+        run_dir = os.environ.get('SVWB_PATCH_DIR') or ''
+        run_real = os.path.normcase(os.path.realpath(os.path.join(root, run_dir))) if run_dir else ''
+        sub_real = os.path.normcase(os.path.realpath(os.path.join(root, sub)))
+        if os.environ.get('SVWB_PATCH_VERSION') and (sub_real == cur_real or (run_real and sub_real == run_real)):
             sub += f'-{int(time.time())}'
         tmp = os.path.join(root, sub + '.tmp')
         shutil.rmtree(tmp, ignore_errors=True)

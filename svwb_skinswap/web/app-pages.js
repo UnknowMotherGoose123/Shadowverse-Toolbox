@@ -905,7 +905,7 @@ function renderCard1All() {            // 「显示一代卡面」：右边列�
 async function pickCards1(key) {
   const evo = S.c1Slot === 'evo', card = S.faceById[S.c1Cid];
   const old = ((S.state && S.state.customCards) || {})[String(S.c1Cid)];
-  const voice = !!card.voice && (old && old.normalSrc && (S.cards1ById[old.normalSrc.slice(0, 9)] || {}).voice ? !!old.voiceSha1 : S.c1VoiceOn !== false);
+  const voice = !!card.voice && (old && old.normalSrc && ((S.cards1ById[old.normalSrc.slice(0, 9)] || {}).voice || []).length ? !!old.voiceSha1 : S.c1VoiceOn !== false);
   try {
     onState(await api('/api/custom_cards', { action: 'set1', cid: S.c1Cid, src: key, slot: evo ? 'evo' : 'normal', voice }));
     showCards1('');

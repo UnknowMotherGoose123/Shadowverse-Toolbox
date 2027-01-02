@@ -1261,18 +1261,27 @@ def _upgrade_rec(rec):
                 if cur != new:
                     if len(new) == 7 and new[0] == 0xE9 and new[5:] == b'\x90\x90' and cur == new[:6] + b'\x8b':
                         r['new'] = cur.hex()
-                    elif len(new) == CAVE_FILL and _looks_like_cave(new, 0, legacy=True):
-                        up = new[:10] + b'\x8b\xc8\xe9' + struct.pack('<i', struct.unpack_from('<i', new, 13)[0] - 6)
-                        if cur == up:
-                            r['new'] = cur.hex()
+                    elif len(new) == CAVE_FILL and _looks_like_cave(new, 0):
+                        old_ord = new[1:2] == b'\xe8' and new[6:10] == b'\x48\x83\xec\x20'
+                        if old_ord:
+                            mid = new[10:12]
+                            call_rel = struct.unpack_from('<i', new, 2)[0] - 4
+                            jmp_rel = struct.unpack_from('<i', new, 13)[0] - (6 if mid == b'\x8b\xd8' else 0)
+                            up = b'\x53\x48\x83\xec\x20\xe8' + struct.pack('<i', call_rel) + b'\x8b\xc8\xe9' + struct.pack('<i', jmp_rel)
+                            if cur == up:
+                                r['new'] = cur.hex()
+                            elif mid == b'\x8b\xd8':
+                                # 兼容仅做过旧版 +12 -> +6 升级、尚未修正栈顺序的跳板
+                                up_old = new[:10] + b'\x8b\xc8\xe9' + struct.pack('<i', jmp_rel)
+                                if cur == up_old:
+                                    r['new'] = cur.hex()
             fixed.append(r)
         out[p] = fixed
     return out
 
 
 def upgrade(data_dir):
-    """把旧版工具打的 ③（跳过了卡号为 0 的检查，对战里一匹配到人就报错退回主页）原地改成新写法。
-    只改两处：入口第 7 个字节 90 -> 8b；跳板 mov ebx,eax -> mov ecx,eax、跳回地址 +12 -> +6。返回改过的文件。"""
+    """把旧版工具打的 ③（跳过 0 检查，或把 sub rsp,0x20 放在 call 之后破坏 Win64 shadow space）原地改成新写法。返回改过的文件。"""
     done = []
     if _game_running(data_dir):
         return done
@@ -1283,20 +1292,29 @@ def upgrade(data_dir):
             off = _locate_premium(raw)
         except (OSError, HotfixError):
             continue
-        if raw[off:off + 1] != b'\xe9' or raw[off + 5:off + 7] != b'\x90\x90':
+        if raw[off:off + 1] != b'\xe9' or raw[off + 5:off + 7] not in (b'\x90\x90', b'\x90\x8b'):
             continue
         cave_rva = pe.rva(off) + 5 + struct.unpack_from('<i', raw, off + 1)[0]
         try:
             cave_off = pe.off(cave_rva)
         except HotfixError:
             continue
-        if not _looks_like_cave(raw, cave_off, legacy=True):
+        if not _looks_like_cave(raw, cave_off) or _looks_like_cave(raw, cave_off, legacy=False):
             continue
+        # 到这里一定是 old_ord（先 call 后 sub rsp, 0x20）的 +12 或 +6 旧跳板
+        is_old_entry = raw[off + 5:off + 7] == b'\x90\x90'
+        is_skip_zero = raw[cave_off + 10:cave_off + 12] == b'\x8b\xd8'
         rel = struct.unpack_from('<i', raw, cave_off + 13)[0]
-        if cave_rva + 17 + rel != pe.rva(off) + 12:
+        want_target = pe.rva(off) + (12 if is_skip_zero else 6)
+        if cave_rva + 17 + rel != want_target:
             continue
-        _write_at(p, [(off + 6, b'\x8b'),
-                      (cave_off + 10, b'\x8b\xc8\xe9' + struct.pack('<i', rel - 6))])
+        call_rel = struct.unpack_from('<i', raw, cave_off + 2)[0] - 4
+        new_rel = rel - (6 if is_skip_zero else 0)
+        new_cave = b'\x53\x48\x83\xec\x20\xe8' + struct.pack('<i', call_rel) + b'\x8b\xc8\xe9' + struct.pack('<i', new_rel)
+        patches = [(cave_off, new_cave)]
+        if is_old_entry:
+            patches.insert(0, (off + 6, b'\x8b'))
+        _write_at(p, patches)
         done.append(p)
     return done
 

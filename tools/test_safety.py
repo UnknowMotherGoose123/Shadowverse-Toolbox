@@ -806,7 +806,8 @@ def test_title_only(new_dir):
                                          (False, False, 'off', 1000100, 'apply')):
         got = []
         b = backend(server, new_dir(), cfg={'swaps': [], 'title_screen': {'mode': mode}}, is_phone=lambda p=phone: p)
-        b.sw = types.SimpleNamespace(state={}, tracker_wanted=lambda: False, is_intl=lambda i=intl: i, pet_code=lambda p=pet: p)
+        b.sw = types.SimpleNamespace(state={}, tracker_wanted=lambda: False, is_intl=lambda i=intl: i, pet_code=lambda p=pet: p,
+                                     _can_card_art=lambda: True)
         b._sync_sw, b._engine_swaps = lambda sw: None, lambda: []
         b._classic_plan = b._avatar = lambda: []
         b._stages = lambda: {}
@@ -961,6 +962,11 @@ def test_phone_key(new_dir):
         ok('手机：自己的界面照常用', ask('GET', '/api/ping', ck) == 200 and ask('POST', '/api/bye', ck) == 200 and ask('POST', inst, f'a=1; {ck}') == 200)
         ok('手机：界面打开以后，别的 App 什么接口都用不了', {ask('GET', '/api/ping'), ask('POST', '/api/bye'), ask('POST', inst)} == {403})
         ok('手机：诊断读图片不受影响', ask('GET', '/img/card/1') != 403)
+        start(True)
+        paths = [('GET', '/api/log/export'), ('GET', '/api/checkup/export'), ('GET', '/api/tracker'), ('POST', '/api/restore_foreign'),
+                 ('POST', '/api/restore_meta'), ('POST', '/api/import_elsewhere'), ('POST', '/api/mods/import'), ('POST', '/api/profiles')]
+        got = {p: ask(m, p) for m, p in paths}
+        ok('手机：界面打开以前，带出日志、还原、导入这些也一样不收', set(got.values()) == {403}, got)
         ok('手机：重新打开换新口令，旧的作废', start(True) != ck and ask('POST', inst, ck) == 403)
         start(True, False)
         ok('手机存不了 Cookie：界面还能用，只是不能手动装更新包', ask('GET', '/api/ping') == 200 and ask('POST', '/api/bye') == 200

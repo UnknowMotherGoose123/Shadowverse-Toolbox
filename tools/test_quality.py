@@ -21,8 +21,8 @@ sys.path.insert(0, ROOT)
 SKIP = ('android/pyvendor/', 'tools/', 'devtools/')      # 第三方代码；开发脚本和测试不打包
 MAX_LINES = 150
 KNOWN = {
-    'android/app/src/main/python/svapp.py:_patch': 184,
-    'svwb_skinswap/classic/paint.py:rewrite_spine_bundle': 195,
+    'android/app/src/main/python/svapp.py:_patch': 181,
+    'svwb_skinswap/classic/paint.py:rewrite_spine_bundle': 182,
     'svwb_skinswap/classic/uma_clean.py:clean_uma_spine': 296,
     'svwb_skinswap/classic/uma.py:static_idle': 278,
     'svwb_skinswap/classic/voice.py:rewrite_voice_pck': 167,

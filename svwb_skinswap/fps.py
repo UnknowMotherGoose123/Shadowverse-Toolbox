@@ -1277,6 +1277,8 @@ def _android_bump(c, log):
     """手机版开启 120 帧：热更新版本不比安装包新，就把版本号最后一位加一，让游戏加载这里打过补丁的代码。"""
     if 'apk_version' not in c:
         return False
+    if _rec_applies(c):
+        return False                                   # 已经抬升过版本号，不再重复 +1 覆盖原记录
     path = os.path.join(c['path'], ANDROID_VER)
     v, apk = c['version'], c['apk_version']
     if apk and v > apk:
@@ -1376,8 +1378,7 @@ def enable_fps(game_dir, target=120, log=print):
                          'time': time.strftime('%Y-%m-%d %H:%M:%S')}
         _save_manifest(man)
         log(f'[{_label(c)}] {n}：已改成 {target} 帧' + ('（含手机降发热优化）' if _is_phone_copy(c) else ''))
-    only_cap = bool(plan) and all(x[5] == 'cap' for x in plan)     # 只补手机降发热：帧率补丁和版本号都已经是好的
-    bumped = False if only_cap else any(_android_bump(c, log) for c in copies)
+    bumped = any(_android_bump(c, log) for c in copies)
     if not plan and not bumped:
         log(f'所有副本都已经是 {target} 帧')
     return len(plan) + bumped
@@ -1403,10 +1404,12 @@ def restore_60(game_dir, log=print):
                 continue
             phone_copy = _is_phone_copy(c)
             if st == '60':
-                if phone_copy and phone_cool_state(n, plain) == 'cool':
-                    _write(path, bytes(xor_head(set_phone_cool(n, plain, False))))
-                    log(f'[{_label(c)}] {n}：手机降发热设置已恢复原版')
-                    changed += 1
+                if phone_copy:
+                    restored = set_phone_cool(n, plain, False)
+                    if restored != plain:
+                        _write(path, bytes(xor_head(restored)))
+                        log(f'[{_label(c)}] {n}：手机降发热设置已恢复原版')
+                        changed += 1
                 continue
             info = man.get(path) or (man.get(n) if c['kind'] == 'base' else None) or {}
             bak = info.get('backup')

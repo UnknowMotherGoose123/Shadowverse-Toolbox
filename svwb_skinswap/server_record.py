@@ -1,5 +1,6 @@
 """界面后台的一部分：战绩页（battlestats）。对局由记牌器的补丁写进游戏日志，这里负责收集和给界面看。"""
 import os
+import threading
 import time
 
 from . import battlestats, errlog
@@ -9,6 +10,7 @@ from .server_base import ApiError, cardtracker, MASTER_NAME
 class RecordMixin:
     _rec = None                                 # battlestats.Stats
     _rec_live = None                            # 边打边读的那一份：(游戏目录+主数据, cardtracker.Live)
+    _rec_lock = threading.Lock()
 
     def _rec_stats(self):
         if self._rec is None:
@@ -38,17 +40,18 @@ class RecordMixin:
     def _rec_poll(self):
         """游戏开着时每隔几秒读一次日志新增的部分，这样每局的时间是准的。"""
         sw = self.sw
-        if not self._rec_on() or not self.cfg.get('card_tracker'):
+        if not self._rec_on() or not (self.cfg.get('card_tracker') or (self._trk_in and self._trk_in[1])):
             return
         path = sw.game_log_path()
         if not path:
             return
         key = (sw.data_dir, (sw._rows().get(MASTER_NAME) or {}).get('h'))
-        if not self._rec_live or self._rec_live[0] != key:
-            self._rec_live = (key, self._rec_reader(sw))
-        live = self._rec_live[1]
-        live.poll(path)
-        self._rec_add(live)
+        with self._rec_lock:
+            if not self._rec_live or self._rec_live[0] != key:
+                self._rec_live = (key, self._rec_reader(sw))
+            live = self._rec_live[1]
+            live.poll(path)
+            self._rec_add(live)
 
     def _rec_logs(self):
         """补读备份的游戏日志：工具没开着时打的也算进来。"""
@@ -58,7 +61,7 @@ class RecordMixin:
         try:
             n = self._rec_stats().scan(self._gamelogs_dir(), '国服', lambda: self._rec_reader(sw))
             if n:
-                self.log(f'战绩：从游戏日志里补记了 {n} 局', 'info')
+                self.log(f'战绩：从游戏日志里补记了 {n} 局（包括补上 CR 分的）', 'info')
         except Exception as ex:                 # 在监视游戏的线程里调用：出什么错都不能让它停下
             errlog.note()
             self.log(f'战绩：这次没能补读游戏日志（{ex}），下次再试', 'debug')
@@ -75,7 +78,11 @@ class RecordMixin:
             stage = 'intl'
         else:
             try:
-                stage = 'install' if not self._tracker_installed() else 'partial' if self._trk_in[2] else 'ready'
+                inst = self._tracker_installed()
+                if not inst and self.is_phone() and self._trk_in and self._trk_in[1] is None:
+                    stage = 'ready'             # Shizuku 临时读不到游戏代码：别误报没装
+                else:
+                    stage = 'install' if not inst else 'partial' if self._trk_in[2] else 'ready'
             except Exception:                   # 手机上 Shizuku 停了，读不到游戏文件：已经存下的照样能看
                 errlog.note()
                 stage = 'ready'

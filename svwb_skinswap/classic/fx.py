@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import threading
 import zipfile
 
 from .. import errlog
@@ -24,6 +25,9 @@ from ._base import (_PKG_DIR, _jcopy)
 WB_EVO_FX = False
 FX_SCALE = 0.5            # 特效图大多是模糊的光，半分辨率放进贴图就够了（显示大小不变）
 _WB_FX = None
+_WB_FX_LOCK = threading.Lock()
+_CLASSIC_BG_LOCK = threading.Lock()
+_CLASSIC_PFX_LOCK = threading.Lock()
 
 
 def _wb_fx_zip():
@@ -52,7 +56,9 @@ def wb_fx_for(skel_bytes):
     if not z:
         return None
     try:
-        return json.loads(z.read(hashlib.sha1(skel_bytes).hexdigest() + '.json'))
+        with _WB_FX_LOCK:
+            raw = z.read(hashlib.sha1(skel_bytes).hexdigest() + '.json')
+        return json.loads(raw)
     except KeyError:
         return None
 
@@ -370,9 +376,13 @@ def classic_bg(leader):
         return None
     k = str(leader.get('id'))
     try:
-        sk = json.loads(z.read(f'{k}/skel.json').decode('utf-8-sig'))
-        at = z.read(f'{k}/skel.atlas').decode('utf-8-sig')
-        im = Image.open(io.BytesIO(z.read(f'{k}/atlas.webp'))).convert('RGBA')
+        with _CLASSIC_BG_LOCK:
+            sk_raw = z.read(f'{k}/skel.json')
+            at_raw = z.read(f'{k}/skel.atlas')
+            im_raw = z.read(f'{k}/atlas.webp')
+        sk = json.loads(sk_raw.decode('utf-8-sig'))
+        at = at_raw.decode('utf-8-sig')
+        im = Image.open(io.BytesIO(im_raw)).convert('RGBA')
     except KeyError:
         return None
     return sk, at, im
@@ -609,8 +619,11 @@ def classic_pfx(leader, place, anim_names, cutin_box=None):
         return None
     k = str(leader.get('id'))
     try:
-        fx = json.loads(z.read(f'{k}.json'))
-        page = Image.open(io.BytesIO(z.read(f'{k}.webp'))).convert('RGBA')
+        with _CLASSIC_PFX_LOCK:
+            fx_raw = z.read(f'{k}.json')
+            pg_raw = z.read(f'{k}.webp')
+        fx = json.loads(fx_raw)
+        page = Image.open(io.BytesIO(pg_raw)).convert('RGBA')
     except KeyError:
         return None
     if fx.get('cam_space'):

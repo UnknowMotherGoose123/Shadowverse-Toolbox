@@ -319,12 +319,15 @@ def _decrypt_copy_py(src, dst, key):
         plain_bytes = bytes(out)
     with open(dst, 'wb') as fp:
         fp.write(plain_bytes)
+    con = None
     try:
         con = sqlite3.connect(dst)
         con.execute('select count(*) from a').fetchone()
-        con.close()
     except sqlite3.Error as ex:
         raise IntlError(f'解密后的 meta 打不开（{ex}）')
+    finally:
+        if con is not None:
+            con.close()
 
 
 def _decrypt_copy(dll, src, dst, key):

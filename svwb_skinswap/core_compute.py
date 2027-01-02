@@ -155,6 +155,7 @@ class ComputeMixin:
                 return procwatch.result(pool, pool.submit(fn, *args))
             except (procwatch.PoolStuck, BrokenExecutor) as ex:
                 self._classic_pool = None              # 池子坏了：后面的一代主战者另开一个
+                procwatch.kill(pool)
                 print(f'[换皮] 子进程用不了，改在本进程里做：{ex!r}', flush=True)
             except Exception as ex:
                 print(f'[换皮] 子进程里没做成，在本进程里再做一次：{ex!r}', flush=True)

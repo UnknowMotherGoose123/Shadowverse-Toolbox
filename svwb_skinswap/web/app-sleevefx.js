@@ -150,19 +150,27 @@ function sfxText() { $('#sfxValue').textContent = `${$('#sfxRange').value}%`; $(
 /* 看哪一张：刚点的一代动态卡背；没点过就是方案里的第一张；都没有就不显示这一栏 */
 function renderSleeveFx() {
   const id = sfxCan(S.sfxId) ? S.sfxId : (S.sleeveSel.find((p) => sfxCan(p.source)) || {}).source;
+  if (SFX.timer && SFX.id !== id) SFX.flush();        // 刚调完就换了一张：先把上一张的存掉
   $('#sleeveFx').hidden = !id;
   if (!id) { SFX.id = null; SFX.data = null; return; }
   $('#sfxName').textContent = sleeveName(id);
   if (SFX.id !== id || !SFX.timer) { $('#sfxRange').value = sfxLevelOf(id); sfxText(); }
   if (SFX.id !== id) { SFX.id = id; sfxLoad(id); } else if (SFX.data) sfxRun();
 }
-async function sfxSave() {
+async function sfxSave(id = SFX.id, level = Number($('#sfxRange').value)) {
   clearTimeout(SFX.timer); SFX.timer = 0;
-  try { onState(await api('/api/sleeve_fx', { id: SFX.id, level: Number($('#sfxRange').value) })); renderSleeves(); } catch (e) { fail(e); }
+  try { onState(await api('/api/sleeve_fx', { id, level })); renderSleeves(); } catch (e) { fail(e); }
+}
+/* 停手半秒再存：存的是拖动时那一张，不是存的时候正看着的那一张 */
+function sfxLater() {
+  const id = SFX.id, level = Number($('#sfxRange').value);
+  clearTimeout(SFX.timer);
+  SFX.flush = () => sfxSave(id, level);
+  SFX.timer = setTimeout(SFX.flush, 500);
 }
 function bindSleeveFx() {
-  $('#sfxRange').addEventListener('input', () => { sfxText(); clearTimeout(SFX.timer); SFX.timer = setTimeout(sfxSave, 500); });      // 停手半秒再存
-  $('#sfxRange').addEventListener('change', sfxSave);
+  $('#sfxRange').addEventListener('input', () => { sfxText(); sfxLater(); });
+  $('#sfxRange').addEventListener('change', () => sfxSave());
   $('#sfxReset').addEventListener('click', () => { $('#sfxRange').value = 100; sfxText(); sfxSave(); });
   $('#sfxView').addEventListener('webglcontextlost', (e) => { e.preventDefault(); SFX.data = null; });
   $('#sfxView').addEventListener('webglcontextrestored', () => { SFX.gl = null; SFX.tex = {}; if (SFX.id) sfxLoad(SFX.id); });
